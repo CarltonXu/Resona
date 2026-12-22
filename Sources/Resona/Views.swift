@@ -27,6 +27,10 @@ struct MainView: View {
             detailContent
         }
         .navigationSplitViewStyle(.balanced)
+        .sheet(isPresented: $appState.showUpdateSheet) {
+            UpdateSheetView()
+                .environmentObject(appState)
+        }
         .alert(l.t("action.rename"), isPresented: renamePresented) {
             TextField(l.t("action.rename"), text: $appState.renameDraft)
             Button(l.t("action.cancel"), role: .cancel) {
@@ -210,6 +214,31 @@ struct MainView: View {
                 }
             } else {
                 HStack(spacing: 10) {
+                    if let release = appState.updater.availableRelease {
+                        Button {
+                            appState.showUpdateSheet = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                if case .downloading(_, let progress, _, _) = appState.updater.state {
+                                    Text("\(Int(progress * 100))%")
+                                        .font(.caption.weight(.semibold).monospacedDigit())
+                                } else {
+                                    Text(l.tf("update.badge", release.tagName))
+                                        .font(.caption.weight(.semibold))
+                                }
+                            }
+                            .foregroundStyle(Theme.accent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Theme.accentTint, in: Capsule())
+                            .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.3), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                    }
+
                     HoverExpandToolbarButton(
                         title: l.t("session.memo"),
                         systemImage: "waveform.badge.mic",
@@ -2258,6 +2287,31 @@ struct SettingsView: View {
                 }
             } else {
                 HStack(spacing: 10) {
+                    if let release = appState.updater.availableRelease {
+                        Button {
+                            appState.showUpdateSheet = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                if case .downloading(_, let progress, _, _) = appState.updater.state {
+                                    Text("\(Int(progress * 100))%")
+                                        .font(.caption.weight(.semibold).monospacedDigit())
+                                } else {
+                                    Text(l.tf("update.badge", release.tagName))
+                                        .font(.caption.weight(.semibold))
+                                }
+                            }
+                            .foregroundStyle(Theme.accent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Theme.accentTint, in: Capsule())
+                            .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.3), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                    }
+
                     HoverExpandToolbarButton(
                         title: l.t("session.memo"),
                         systemImage: "waveform.badge.mic",
@@ -2512,28 +2566,328 @@ struct SettingsView: View {
     }
 
     private var aboutTab: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(Theme.accentGradient)
-                    .frame(width: 84, height: 84)
-                    .shadow(color: Theme.accent.opacity(0.32), radius: 12, y: 4)
-                ResonanceWave(level: 0.6, active: false, color: .white)
-                    .frame(width: 58, height: 32)
+        ScrollView {
+            VStack(spacing: 18) {
+                VStack(spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(Theme.accentGradient)
+                            .frame(width: 76, height: 76)
+                            .shadow(color: Theme.accent.opacity(0.32), radius: 12, y: 4)
+                        ResonanceWave(level: 0.6, active: false, color: .white)
+                            .frame(width: 52, height: 28)
+                    }
+                    Text("Resona").font(.title2.bold())
+                    Text(l.tf("settings.version", UpdateService.currentVersion))
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Text(l.t("settings.aboutBody"))
+                        .font(.callout)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: 420)
+                }
+
+                // Software Update card
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Label(l.t("update.section"), systemImage: "arrow.triangle.2.circlepath.circle")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        updateStatusBadge
+                    }
+
+                    Toggle(l.t("update.autoCheck"), isOn: $settings.autoCheckUpdates)
+                        .toggleStyle(.switch)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            appState.checkForUpdates(manual: true)
+                        } label: {
+                            HStack(spacing: 6) {
+                                if case .checking = appState.updater.state {
+                                    ProgressView().controlSize(.small)
+                                }
+                                Text(l.t("update.checkNow"))
+                            }
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .disabled({
+                            if case .checking = appState.updater.state { return true }
+                            return false
+                        }())
+
+                        if appState.updater.availableRelease != nil {
+                            Button(l.t("update.downloadAndUpdate")) {
+                                appState.showUpdateSheet = true
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Theme.accent)
+                        }
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: 460, alignment: .leading)
+                .modifier(CardBackground())
+
+                // Open Source card
+                VStack(alignment: .leading, spacing: 10) {
+                    Label(l.t("about.openSource"), systemImage: "chevron.left.forwardslash.chevron.right")
+                        .font(.subheadline.weight(.semibold))
+                    Divider()
+                    aboutLinkRow(title: l.t("about.repository"),
+                                 value: UpdateService.repoSlug,
+                                 url: UpdateService.repoURL)
+                    aboutLinkRow(title: l.t("about.releases"),
+                                 value: "GitHub Releases",
+                                 url: UpdateService.releasesPageURL)
+                    aboutLinkRow(title: l.t("about.issues"),
+                                 value: "GitHub Issues",
+                                 url: UpdateService.issuesURL)
+                    HStack {
+                        Text(l.t("about.license"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("MIT License")
+                            .font(.callout.monospaced())
+                            .foregroundStyle(.primary)
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: 460, alignment: .leading)
+                .modifier(CardBackground())
+
+                Button(l.t("settings.rerunOnboarding")) {
+                    appState.onboardingStep = 0
+                    appState.showOnboarding = true
+                }
+                .buttonStyle(SoftButtonStyle())
             }
-            Text("Resona").font(.title.bold())
-            Text(l.tf("settings.version", "0.6.1")).foregroundStyle(.secondary)
-            Text(l.t("settings.aboutBody"))
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-            Button(l.t("settings.rerunOnboarding")) {
-                appState.onboardingStep = 0
-                appState.showOnboarding = true
-            }
-            .buttonStyle(SoftButtonStyle())
-            Spacer()
+            .padding(24)
+            .frame(maxWidth: .infinity)
         }
-        .padding(32)
+    }
+
+    @ViewBuilder
+    private var updateStatusBadge: some View {
+        switch appState.updater.state {
+        case .idle:
+            EmptyView()
+        case .checking:
+            Text(l.t("update.checking"))
+                .font(.caption).foregroundStyle(.secondary)
+        case .upToDate:
+            Label(l.t("update.upToDate"), systemImage: "checkmark.circle.fill")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.green)
+        case .available(let info):
+            Text(l.tf("update.badge", info.tagName))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+        case .downloading(_, let progress, _, _):
+            Text("\(Int(progress * 100))%")
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(Theme.accent)
+        case .downloaded:
+            Text(l.t("update.downloaded"))
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.green)
+        case .installing:
+            Text(l.t("update.installing"))
+                .font(.caption).foregroundStyle(.secondary)
+        case .failed(let msg):
+            Text(msg)
+                .font(.caption)
+                .foregroundStyle(.red)
+                .lineLimit(1)
+        }
+    }
+
+    private func aboutLinkRow(title: String, value: String, url: URL) -> some View {
+        HStack {
+            Text(title)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button {
+                NSWorkspace.shared.open(url)
+            } label: {
+                HStack(spacing: 4) {
+                    Text(value)
+                        .font(.callout.weight(.medium))
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.caption)
+                }
+                .foregroundStyle(Theme.accent)
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+        }
+    }
+}
+
+private struct UpdateSheetView: View {
+    @EnvironmentObject var appState: AppState
+    @Environment(\.dismiss) private var dismiss
+
+    private var l: L10n { appState.settings.l10n }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let release = appState.updater.availableRelease {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Theme.accentGradient)
+                            .frame(width: 44, height: 44)
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(l.tf("update.title", release.tagName))
+                            .font(.title3.weight(.bold))
+                        Text(l.tf("update.currentToNew", UpdateService.currentVersion, release.version))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if let date = release.publishedAt {
+                        Text(date.formatted(date: .abbreviated, time: .omitted))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Divider()
+
+                Text(l.t("update.releaseNotes"))
+                    .font(.subheadline.weight(.semibold))
+
+                ScrollView {
+                    if release.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(l.t("update.noNotes"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        RichMarkdownView(markdown: release.notes)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, minHeight: 160, maxHeight: 240)
+                .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                updateFooter(release: release)
+            } else if case .failed(let msg) = appState.updater.state {
+                VStack(alignment: .leading, spacing: 12) {
+                    Label(msg, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                    HStack {
+                        Spacer()
+                        Button(l.t("update.cancel")) { dismiss() }
+                            .buttonStyle(SoftButtonStyle())
+                        Button(l.t("update.retry")) { appState.checkForUpdates(manual: true) }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Theme.accent)
+                    }
+                }
+            }
+        }
+        .padding(22)
+        .frame(width: 500)
+    }
+
+    @ViewBuilder
+    private func updateFooter(release: AppReleaseInfo) -> some View {
+        switch appState.updater.state {
+        case .downloading(_, let progress, let received, let total):
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(l.t("update.downloading"))
+                        .font(.callout.weight(.medium))
+                    Spacer()
+                    Text("\(Int(progress * 100))%")
+                        .font(.callout.weight(.bold).monospacedDigit())
+                        .foregroundStyle(Theme.accent)
+                }
+                ProgressView(value: progress)
+                    .tint(Theme.accent)
+                HStack {
+                    Text(formatBytesPair(received: received, total: total))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(l.t("update.cancel")) {
+                        appState.updater.cancelDownload()
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                }
+            }
+        case .downloaded:
+            VStack(alignment: .leading, spacing: 10) {
+                Label(l.t("update.downloaded"), systemImage: "checkmark.circle.fill")
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.green)
+                HStack {
+                    Button(l.t("update.openInstaller")) {
+                        appState.updater.openDownloadedInstaller()
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                    Spacer()
+                    Button(l.t("update.installAndRestart")) {
+                        appState.updater.installDownloadedUpdate()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.accent)
+                }
+            }
+        case .installing:
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text(l.t("update.installing"))
+                    .font(.callout.weight(.medium))
+                Spacer()
+            }
+        default:
+            VStack(alignment: .leading, spacing: 10) {
+                if let name = release.assetName, release.assetSize > 0 {
+                    Text("\(name) · \(ByteCountFormatter.string(fromByteCount: release.assetSize, countStyle: .file))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                HStack {
+                    Button(l.t("update.skipVersion")) {
+                        appState.skipAvailableUpdate()
+                    }
+                    .buttonStyle(SoftButtonStyle())
+
+                    Button(l.t("update.openGitHub")) {
+                        NSWorkspace.shared.open(release.htmlURL)
+                    }
+                    .buttonStyle(SoftButtonStyle())
+
+                    Spacer()
+
+                    Button(l.t("update.downloadAndUpdate")) {
+                        appState.updater.downloadUpdate(release)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.accent)
+                }
+            }
+        }
+    }
+
+    private func formatBytesPair(received: Int64, total: Int64) -> String {
+        let got = ByteCountFormatter.string(fromByteCount: received, countStyle: .file)
+        if total > 0 {
+            let all = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+            return "\(got) / \(all)"
+        }
+        return got
     }
 }
 

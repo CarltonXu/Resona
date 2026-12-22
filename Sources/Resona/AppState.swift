@@ -82,6 +82,8 @@ final class AppState: ObservableObject {
     @Published var weeklyRecordingCount: Int = 0
     @Published var recentSprouts: [(recordingID: String, text: String, isTodo: Bool)] = []
     let playback = PlaybackController()
+    let updater = UpdateService()
+    @Published var showUpdateSheet: Bool = false
 
     // MARK: - Onboarding / engine setup
     /// Kept here because State property wrapper is unavailable with this CLT install.
@@ -137,6 +139,9 @@ final class AppState: ObservableObject {
         settings.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        updater.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
         playback.$activeSegmentID
             .receive(on: RunLoop.main)
             .assign(to: &$activePlaybackSegmentID)
@@ -171,6 +176,43 @@ final class AppState: ObservableObject {
                 Task { @MainActor in self?.refreshPermissions() }
             }
             .store(in: &cancellables)
+
+        if settings.hasCompletedOnboarding && settings.autoCheckUpdates {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(2.5))
+                guard let self, !self.showOnboarding else { return }
+                if await self.updater.checkForUpdates(
+                    manual: false,
+                    skippedVersion: self.settings.skippedUpdateVersion
+                ) != nil, !self.isActive {
+                    self.showUpdateSheet = true
+                }
+            }
+        }
+    }
+
+    func checkForUpdates(manual: Bool = true) {
+        Task { @MainActor in
+            if let release = await updater.checkForUpdates(
+                manual: manual,
+                skippedVersion: manual ? "" : settings.skippedUpdateVersion
+            ) {
+                if manual {
+                    showUpdateSheet = true
+                } else if !isActive {
+                    showUpdateSheet = true
+                }
+                _ = release
+            }
+        }
+    }
+
+    func skipAvailableUpdate() {
+        if let release = updater.availableRelease {
+            settings.skippedUpdateVersion = release.version
+            updater.state = .idle
+        }
+        showUpdateSheet = false
     }
 
     private func applyHotKeySetting() {

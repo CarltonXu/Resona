@@ -101,6 +101,12 @@ final class AppSettings: ObservableObject {
     @Published var autoMinutesOnStop: Bool {
         didSet { UserDefaults.standard.set(autoMinutesOnStop, forKey: "autoMinutesOnStop") }
     }
+    @Published var autoCheckUpdates: Bool {
+        didSet { UserDefaults.standard.set(autoCheckUpdates, forKey: "autoCheckUpdates") }
+    }
+    @Published var skippedUpdateVersion: String {
+        didSet { UserDefaults.standard.set(skippedUpdateVersion, forKey: "skippedUpdateVersion") }
+    }
 
     var l10n: L10n { L10n(mode: languageMode) }
 
@@ -155,6 +161,8 @@ final class AppSettings: ObservableObject {
         autoTitleOnStop = defaults.object(forKey: "autoTitleOnStop") as? Bool ?? true
         autoSummaryOnStop = defaults.object(forKey: "autoSummaryOnStop") as? Bool ?? true
         autoMinutesOnStop = defaults.object(forKey: "autoMinutesOnStop") as? Bool ?? true
+        autoCheckUpdates = defaults.object(forKey: "autoCheckUpdates") as? Bool ?? true
+        skippedUpdateVersion = defaults.string(forKey: "skippedUpdateVersion") ?? ""
         apiKeyInput = loadAPIKey()
         if !pythonPath.isEmpty { defaults.set(pythonPath, forKey: "pythonPath") }
         if !modelDir.isEmpty { defaults.set(modelDir, forKey: "modelDir") }
