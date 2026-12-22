@@ -1,0 +1,311 @@
+import Foundation
+
+/// Local-first storage for recordings (meetings and voice memos alike):
+/// one folder per recording under Application Support, containing WAV
+/// track files, recording.json, segments.json, recording.md and,
+/// once generated, insight.json.
+///
+/// Compatibility: v0.3 stored meetings under Resona/meetings with
+/// meeting.json / meeting.md. Those folders are read in place (dual-read,
+/// no migration move): listing merges both roots, and saving into a
+/// legacy folder keeps the legacy file names. New recordings always go
+/// to Resona/recordings. SQLite can replace the JSON scan later without
+/// changing callers.
+final class RecordingStore {
+    let rootURL: URL
+    private let legacyRootURL: URL
+
+    init() {
+        let support = FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask
+        ).first!
+        self.rootURL = support.appendingPathComponent("Resona/recordings", isDirectory: true)
+        self.legacyRootURL = support.appendingPathComponent("Resona/meetings", isDirectory: true)
+        try? FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+    }
+
+    init(rootURL: URL, legacyRootURL: URL) {
+        self.rootURL = rootURL
+        self.legacyRootURL = legacyRootURL
+        try? FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+    }
+
+    // MARK: - Create / save
+
+    func create(kind: RecordingKind) throws -> (recording: Recording, directory: URL) {
+        let now = Date()
+        let stampFormatter = DateFormatter()
+        stampFormatter.dateFormat = "yyyyMMdd-HHmmss"
+        var name = stampFormatter.string(from: now)
+        var suffix = 2
+        while FileManager.default.fileExists(
+            atPath: rootURL.appendingPathComponent(name).path
+        ) {
+            name = "\(stampFormatter.string(from: now))-\(suffix)"
+            suffix += 1
+        }
+        let directory = rootURL.appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let titleFormatter = DateFormatter()
+        titleFormatter.dateFormat = "yyyy-MM-dd HH:mm"
+        let recording = Recording(
+            id: name,
+            kind: kind,
+            title: "\(titleFormatter.string(from: now)) \(kind.displayName(L10n(mode: "zh")))",
+            startedAt: now,
+            endedAt: nil,
+            directoryName: name
+        )
+        try save(recording: recording, segments: [], in: directory)
+        return (recording, directory)
+    }
+
+    func save(recording: Recording, segments: [Segment], in directory: URL) throws {
+        let encoder = Self.encoder()
+        let base = metaBaseName(in: directory)
+        try encoder.encode(recording)
+            .write(to: directory.appendingPathComponent("\(base).json"), options: .atomic)
+        try encoder.encode(segments)
+            .write(to: directory.appendingPathComponent("segments.json"), options: .atomic)
+        try markdown(recording: recording, segments: segments)
+            .write(to: directory.appendingPathComponent("\(base).md"),
+                   atomically: true, encoding: .utf8)
+    }
+
+    func saveInsight(_ insight: Insight, in directory: URL) throws {
+        try Self.encoder().encode(insight)
+            .write(to: directory.appendingPathComponent("insight.json"), options: .atomic)
+    }
+
+    func appendInsight(_ insight: Insight, in directory: URL) throws -> [Insight] {
+        var list = loadInsights(in: directory)
+        list.insert(insight, at: 0)
+        try Self.encoder().encode(list)
+            .write(to: directory.appendingPathComponent("insights.json"), options: .atomic)
+        try? saveInsight(insight, in: directory)
+        return list
+    }
+
+    func saveQAs(_ entries: [QAEntry], in directory: URL) throws {
+        try Self.encoder().encode(entries)
+            .write(to: directory.appendingPathComponent("qa.json"), options: .atomic)
+    }
+
+    func saveMinutesMarkdown(_ markdown: String, in directory: URL) throws {
+        try markdown.write(
+            to: directory.appendingPathComponent("minutes.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+    }
+
+    // MARK: - Load
+
+    func list() -> [Recording] {
+        var recordings: [Recording] = []
+        for root in [rootURL, legacyRootURL] {
+            guard let entries = try? FileManager.default.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: nil
+            ) else { continue }
+            for directory in entries {
+                if let recording = loadRecording(in: directory) {
+                    recordings.append(recording)
+                }
+            }
+        }
+        return recordings.sorted { $0.startedAt > $1.startedAt }
+    }
+
+    /// Resolve a recording's folder, preferring the current root and
+    /// falling back to the legacy meetings root.
+    func directory(for recording: Recording) -> URL {
+        let current = rootURL.appendingPathComponent(recording.directoryName, isDirectory: true)
+        if FileManager.default.fileExists(atPath: current.path) {
+            return current
+        }
+        return legacyRootURL.appendingPathComponent(recording.directoryName, isDirectory: true)
+    }
+
+    func loadSegments(in directory: URL) -> [Segment] {
+        let url = directory.appendingPathComponent("segments.json")
+        guard let data = try? Data(contentsOf: url),
+              let segments = try? Self.decoder().decode([Segment].self, from: data)
+        else { return [] }
+        return segments.sorted { $0.start < $1.start }
+    }
+
+    func loadInsight(in directory: URL) -> Insight? {
+        loadInsights(in: directory).first
+    }
+
+    func loadInsights(in directory: URL) -> [Insight] {
+        let historyURL = directory.appendingPathComponent("insights.json")
+        if let data = try? Data(contentsOf: historyURL),
+           let list = try? Self.decoder().decode([Insight].self, from: data),
+           !list.isEmpty {
+            return list
+        }
+        let legacyURL = directory.appendingPathComponent("insight.json")
+        if let data = try? Data(contentsOf: legacyURL),
+           let single = try? Self.decoder().decode(Insight.self, from: data) {
+            return [single]
+        }
+        return []
+    }
+
+    func loadQAs(in directory: URL) -> [QAEntry] {
+        let url = directory.appendingPathComponent("qa.json")
+        guard let data = try? Data(contentsOf: url),
+              let list = try? Self.decoder().decode([QAEntry].self, from: data)
+        else { return [] }
+        return list
+    }
+
+    func loadMinutesMarkdown(in directory: URL) -> String {
+        let mdURL = directory.appendingPathComponent("minutes.md")
+        if let text = try? String(contentsOf: mdURL, encoding: .utf8),
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return text
+        }
+        let legacyURL = directory.appendingPathComponent("minutes.json")
+        if let data = try? Data(contentsOf: legacyURL),
+           let m = try? Self.decoder().decode(Minutes.self, from: data) {
+            var lines: [String] = []
+            if !m.overview.isEmpty { lines.append("> \(m.overview)\n") }
+            for topic in m.topics {
+                lines.append("## \(topic.title) \(topic.timeRange.isEmpty ? "" : "`\(topic.timeRange)`")")
+                if !topic.summary.isEmpty { lines.append(topic.summary) }
+                lines.append(contentsOf: topic.bullets.map { "- \($0)" })
+                lines.append("")
+            }
+            if !m.decisions.isEmpty {
+                lines.append("## 关键决定")
+                lines.append(contentsOf: m.decisions.map { "- \($0)" })
+                lines.append("")
+            }
+            if !m.todos.isEmpty {
+                lines.append("## 待办事项")
+                lines.append(contentsOf: m.todos.map { "- [ ] \($0)" })
+            }
+            return lines.joined(separator: "\n")
+        }
+        return ""
+    }
+
+    // MARK: - Manage
+
+    func delete(recording: Recording) throws {
+        try FileManager.default.removeItem(at: directory(for: recording))
+    }
+
+    /// Remove ghost folders left behind when macOS terminates the process
+    /// during a first-time TCC permission prompt (endedAt == nil, no
+    /// transcript segments, and no real audio frames written).
+    func pruneEmptyInterruptedRecordings() {
+        let fm = FileManager.default
+        for recording in list() where recording.endedAt == nil {
+            let dir = directory(for: recording)
+            guard loadSegments(in: dir).isEmpty else { continue }
+            let hasAudioData = Track.allCases.contains { track in
+                let url = dir.appendingPathComponent("\(track.rawValue).wav")
+                let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+                return size > 4096
+            }
+            if !hasAudioData {
+                try? fm.removeItem(at: dir)
+            }
+        }
+    }
+
+    /// Total bytes of the library (both roots), for the storage readout.
+    func totalBytes() -> Int64 {
+        [rootURL, legacyRootURL].reduce(0) { $0 + Self.directoryBytes($1) }
+    }
+
+    func bytes(of recording: Recording) -> Int64 {
+        Self.directoryBytes(directory(for: recording))
+    }
+
+    private static func directoryBytes(_ url: URL) -> Int64 {
+        guard let enumerator = FileManager.default.enumerator(
+            at: url, includingPropertiesForKeys: [.fileSizeKey]
+        ) else { return 0 }
+        var total: Int64 = 0
+        for case let file as URL in enumerator {
+            total += Int64((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        }
+        return total
+    }
+
+    static func formatBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    // MARK: - Markdown export
+
+    func markdown(recording: Recording, segments: [Segment],
+                  insight: Insight? = nil) -> String {
+        var lines: [String] = ["# \(recording.title)", ""]
+        if let insight {
+            lines.append("## AI 洞察")
+            lines.append("")
+            lines.append(insight.summary)
+            lines.append("")
+            if !insight.todos.isEmpty {
+                lines.append("### 待办")
+                lines.append(contentsOf: insight.todos.map { "- [ ] \($0)" })
+                lines.append("")
+            }
+            if !insight.ideas.isEmpty {
+                lines.append("### 关键想法")
+                lines.append(contentsOf: insight.ideas.map { "- \($0)" })
+                lines.append("")
+            }
+            lines.append("## 逐字稿")
+            lines.append("")
+        }
+        for segment in segments.sorted(by: { $0.start < $1.start }) {
+            lines.append("**[\(segment.timeLabel)] \(segment.track.displayName(L10n(mode: "zh")))** \(segment.text)")
+            if let translation = segment.translation, !translation.isEmpty {
+                lines.append("> \(translation)")
+            }
+            lines.append("")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    // MARK: - Private
+
+    private func loadRecording(in directory: URL) -> Recording? {
+        for name in ["recording.json", "meeting.json"] {
+            let url = directory.appendingPathComponent(name)
+            if let data = try? Data(contentsOf: url),
+               let recording = try? Self.decoder().decode(Recording.self, from: data) {
+                return recording
+            }
+        }
+        return nil
+    }
+
+    /// Legacy folders keep meeting.json / meeting.md so nothing on disk
+    /// changes shape under the user's feet; everything else is recording.*.
+    private func metaBaseName(in directory: URL) -> String {
+        let fm = FileManager.default
+        let hasLegacy = fm.fileExists(atPath: directory.appendingPathComponent("meeting.json").path)
+        let hasCurrent = fm.fileExists(atPath: directory.appendingPathComponent("recording.json").path)
+        return hasLegacy && !hasCurrent ? "meeting" : "recording"
+    }
+
+    private static func encoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }
+
+    private static func decoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+}

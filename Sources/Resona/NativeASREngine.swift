@@ -1,0 +1,108 @@
+import CSherpa
+import Foundation
+
+/// Native ASR engine: sherpa-onnx C API via the CSherpa shim
+/// (dlopen'ed dylibs, no Python). Capture callbacks feed PCM16 on
+/// arbitrary queues; all shim calls are serialized on one queue and
+/// segments are delivered from there (AppState hops to the main actor).
+final class NativeASREngine: ASREngine {
+    var onSegment: ((Segment) -> Void)?
+    var onPartial: ((Segment) -> Void)?
+    var onError: ((String) -> Void)?
+    let displayName = "sherpa-onnx"
+
+    private var handle: OpaquePointer?
+    private let queue = DispatchQueue(label: "resona.asr.native")
+    private var glossary: [(String, String)] = []
+
+    func start(settings: AppSettings) throws {
+        guard let libDir = NativeASRLibrary.directory else {
+            throw CaptureError.message(settings.l10n.t("engine.libMissing"))
+        }
+        guard !settings.modelDir.isEmpty, !settings.vadModelPath.isEmpty else {
+            throw CaptureError.message(settings.l10n.t("engine.setupFirst"))
+        }
+        let fm = FileManager.default
+        let int8 = settings.modelDir + "/model.int8.onnx"
+        let model = fm.fileExists(atPath: int8)
+            ? int8 : settings.modelDir + "/model.onnx"
+        let tokens = settings.modelDir + "/tokens.txt"
+        for path in [model, tokens, settings.vadModelPath]
+        where !fm.fileExists(atPath: path) {
+            throw CaptureError.message(settings.l10n.tf("engine.modelMissing", path))
+        }
+        glossary = ASRGlossary.load()
+
+        let threads = Int32(min(4, max(2, ProcessInfo.processInfo.activeProcessorCount / 2)))
+        var err = [CChar](repeating: 0, count: 512)
+        let created = libDir.withCString { lib in
+            model.withCString { modelPtr in
+                tokens.withCString { tokensPtr in
+                    settings.vadModelPath.withCString { vadPtr in
+                        resona_asr_create(lib, modelPtr, tokensPtr, vadPtr,
+                                          threads, &err, Int32(err.count))
+                    }
+                }
+            }
+        }
+        guard let created else {
+            throw CaptureError.message(
+                "原生 ASR 初始化失败：\(String(cString: err))")
+        }
+        handle = created
+    }
+
+    func feed(track: Track, pcm16: Data) {
+        queue.async { [weak self] in
+            guard let self, let handle = self.handle else { return }
+            pcm16.withUnsafeBytes { raw in
+                let samples = raw.bindMemory(to: Int16.self)
+                resona_asr_feed(handle, Int32(track.frameID),
+                                samples.baseAddress,
+                                Int32(samples.count))
+            }
+            self.drain(track: track)
+        }
+    }
+
+    func stop() {
+        queue.sync {
+            guard let handle else { return }
+            for track in Track.allCases {
+                resona_asr_flush(handle, Int32(track.frameID))
+                drain(track: track)
+            }
+            resona_asr_destroy(handle)
+            self.handle = nil
+        }
+    }
+
+    private func drain(track: Track) {
+        guard let handle else { return }
+        var segment = ResonaSegment()
+        while resona_asr_poll(handle, Int32(track.frameID), &segment) == 1 {
+            let rawText = segment.text.map { String(cString: $0) } ?? ""
+            let language = segment.lang.map { String(cString: $0) } ?? ""
+            let start = Double(segment.start_sample) / 16000.0
+            let end = Double(segment.start_sample
+                             + Int64(segment.num_samples)) / 16000.0
+            resona_asr_free_segment(&segment)
+            let trimmed = rawText.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            let decoded = Segment(
+                track: track,
+                start: (start * 1000).rounded() / 1000,
+                end: (end * 1000).rounded() / 1000,
+                language: language,
+                rawText: trimmed,
+                text: ASRGlossary.apply(glossary, to: trimmed),
+                isPartial: segment.is_partial != 0
+            )
+            if decoded.isPartial {
+                onPartial?(decoded)
+            } else {
+                onSegment?(decoded)
+            }
+        }
+    }
+}

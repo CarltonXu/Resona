@@ -1,0 +1,3170 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct MainView: View {
+    @EnvironmentObject var appState: AppState
+
+    private var l: L10n { appState.settings.l10n }
+
+    var body: some View {
+        Group {
+            if appState.showOnboarding {
+                OnboardingView(settings: appState.settings)
+                    .environmentObject(appState)
+                    .preferredColorScheme(colorScheme)
+            } else {
+                mainWorkspace
+            }
+        }
+        .frame(minWidth: 940, minHeight: 620)
+        .background(MainWindowConfigurator())
+    }
+
+    private var mainWorkspace: some View {
+        NavigationSplitView {
+            sidebar
+        } detail: {
+            detailContent
+        }
+        .navigationSplitViewStyle(.balanced)
+        .alert(l.t("action.rename"), isPresented: renamePresented) {
+            TextField(l.t("action.rename"), text: $appState.renameDraft)
+            Button(l.t("action.cancel"), role: .cancel) {
+                appState.renamingRecordingID = nil
+            }
+            Button(l.t("action.save")) { appState.commitRename() }
+        }
+        .confirmationDialog(
+            l.t("action.confirmDeleteTitle"),
+            isPresented: deletePresented,
+            titleVisibility: .visible
+        ) {
+            Button(l.t("action.delete"), role: .destructive) {
+                if let recording = appState.deletingRecording {
+                    appState.deleteRecording(recording)
+                }
+            }
+            Button(l.t("action.cancel"), role: .cancel) {
+                appState.deletingRecording = nil
+            }
+        } message: {
+            Text(l.t("action.confirmDeleteBody"))
+        }
+    }
+
+    private var detailContent: some View {
+        Group {
+            if appState.isActive {
+                VStack(spacing: 16) {
+                    StatusCard(settings: appState.settings)
+                    transcriptCard
+                    if let error = appState.lastError {
+                        errorBanner(error)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 10)
+                .padding(.bottom, 20)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .background(Theme.window)
+            } else if let recording = appState.selectedRecording {
+                HStack(spacing: 14) {
+                    VStack(spacing: 14) {
+                        topActionHeader
+                        PlaybackBar(recording: recording, player: appState.playback)
+                        transcriptCard
+                        if let error = appState.lastError {
+                            errorBanner(error)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+                    if appState.insightExpanded || appState.qaExpanded {
+                        AIInspectorPanel()
+                            .frame(width: 356)
+                            .frame(maxHeight: .infinity)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 10)
+                .padding(.bottom, 20)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .background(Theme.window)
+            } else {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        StatusCard(settings: appState.settings)
+                        HomeOverviewCard()
+                        if let error = appState.lastError {
+                            errorBanner(error)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 10)
+                    .padding(.bottom, 20)
+                }
+                .background(Theme.window)
+            }
+        }
+        .navigationTitle(detailTitle)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Image(systemName: appState.hasMicrophoneDevice
+                      ? "mic.fill" : "mic.slash.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(appState.hasMicrophoneDevice
+                                     ? Theme.memoAccent : Color.orange)
+                    .frame(width: 26, height: 26, alignment: .center)
+                    .background(
+                        (appState.hasMicrophoneDevice
+                         ? Theme.memoAccent : Color.orange).opacity(0.14),
+                        in: Circle()
+                    )
+                    .help(appState.hasMicrophoneDevice
+                          ? (appState.micDeviceName.isEmpty
+                             ? l.t("session.mic") : appState.micDeviceName)
+                          : l.t("status.noMicBanner"))
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(appState.insightConfigured
+                                     ? Theme.accent : Theme.accent.opacity(0.45))
+                    .frame(width: 26, height: 26, alignment: .center)
+                    .background(Theme.accentTint, in: Circle())
+                    .help(appState.translationStatus)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                SettingsLink {
+                    Image(systemName: "gearshape.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 26, height: 26, alignment: .center)
+                        .background(Theme.accentTint, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .help(l.t("menu.settings"))
+            }
+        }
+    }
+
+    private var topActionHeader: some View {
+        HStack(spacing: 12) {
+            if appState.isActive {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(appState.isRecording ? Theme.recordRed : Color.orange)
+                        .frame(width: 9, height: 9)
+                    Text(appState.currentKind.displayName(l))
+                        .font(.subheadline.weight(.semibold))
+                    Text(appState.elapsedLabel)
+                        .font(.callout.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+            } else if let rec = appState.selectedRecording {
+                Button {
+                    appState.selectRecording(id: nil)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left")
+                            .font(.caption.weight(.semibold))
+                        Text(l.t("nav.workspace"))
+                            .font(.callout.weight(.medium))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Theme.subtleFill, in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .help(rec.title)
+            } else {
+                Text(l.t("app.tagline"))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            if appState.isActive {
+                HStack(spacing: 8) {
+                    Button {
+                        appState.togglePause()
+                    } label: {
+                        Label(appState.isPaused ? l.t("session.resume") : l.t("session.pause"),
+                              systemImage: appState.isPaused ? "play.fill" : "pause.fill")
+                    }
+                    .buttonStyle(SoftButtonStyle())
+
+                    Button {
+                        appState.stop()
+                    } label: {
+                        Label(l.t("session.stop"), systemImage: "stop.fill")
+                    }
+                    .buttonStyle(SoftButtonStyle(destructive: true))
+                }
+            } else {
+                HStack(spacing: 10) {
+                    HoverExpandToolbarButton(
+                        title: l.t("session.memo"),
+                        systemImage: "waveform.badge.mic",
+                        isPrimary: false,
+                        accentColor: Theme.memoAccent,
+                        isDisabled: !appState.hasMicrophoneDevice
+                    ) {
+                        appState.toggleMemo()
+                    }
+                    .help(appState.hasMicrophoneDevice
+                          ? l.t("session.startMemo")
+                          : l.t("error.noMicDevice"))
+
+                    HoverExpandToolbarButton(
+                        title: l.t("session.startMeeting"),
+                        systemImage: "mic.fill",
+                        isPrimary: true,
+                        isDisabled: false
+                    ) {
+                        appState.toggle()
+                    }
+                }
+            }
+        }
+    }
+
+    private var detailTitle: String {
+        if appState.isActive {
+            return appState.currentKind.displayName(l)
+        }
+        return appState.selectedRecording == nil ? "Resona" : ""
+    }
+
+    private var colorScheme: ColorScheme? {
+        switch AppearanceMode(rawValue: appState.settings.appearanceMode) ?? .system {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    private var renamePresented: Binding<Bool> {
+        Binding(
+            get: { appState.renamingRecordingID != nil },
+            set: { if !$0 { appState.renamingRecordingID = nil } }
+        )
+    }
+
+    private var deletePresented: Binding<Bool> {
+        Binding(
+            get: { appState.deletingRecording != nil },
+            set: { if !$0 { appState.deletingRecording = nil } }
+        )
+    }
+
+    // MARK: - Sidebar
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Theme.accentGradient)
+                        .frame(width: 34, height: 34)
+                        .shadow(color: Theme.accent.opacity(0.28), radius: 6, y: 2)
+                    ResonanceWave(level: 0.55, active: appState.isRecording, color: .white)
+                        .frame(width: 22, height: 14)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Resona").font(.headline.weight(.bold))
+                    Text(l.t("app.tagline"))
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
+
+            HStack(spacing: 4) {
+                ForEach(LibraryFilter.allCases) { filter in
+                    let selected = appState.libraryFilter == filter
+                    Button {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                            appState.libraryFilter = filter
+                        }
+                    } label: {
+                        Text(filter.displayName(l))
+                            .font(.caption.weight(selected ? .semibold : .medium))
+                            .foregroundStyle(selected ? .primary : .secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(
+                                selected ? Theme.surface : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            )
+                            .shadow(color: selected ? .black.opacity(0.06) : .clear,
+                                    radius: 2, y: 1)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                }
+            }
+            .padding(3)
+            .background(Theme.subtleFill,
+                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(Theme.hairline, lineWidth: 1)
+            )
+            .padding(.horizontal, 12)
+
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary).font(.caption)
+                TextField(l.t("library.search"), text: $appState.searchQuery)
+                    .textFieldStyle(.plain)
+                    .font(.callout)
+                if !appState.searchQuery.isEmpty {
+                    Button {
+                        appState.searchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(Theme.hairline, lineWidth: 1)
+            )
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+
+            List(selection: selectionBinding) {
+                ForEach(groupedRecordings, id: \.title) { group in
+                    Section(group.title) {
+                        ForEach(group.items) { recording in
+                            recordingRow(recording)
+                                .tag(recording.id)
+                                .contextMenu { contextMenu(recording) }
+                        }
+                    }
+                }
+                if appState.filteredRecordings.isEmpty {
+                    Text(l.t("library.empty"))
+                        .font(.callout).foregroundStyle(.secondary)
+                        .padding(.vertical, 16)
+                }
+            }
+            .listStyle(.sidebar)
+
+            Divider()
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Button {
+                        appState.generateDigest(weekly: false)
+                    } label: {
+                        Label(l.t("digest.daily"), systemImage: "calendar")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                    .focusEffectDisabled()
+                    .disabled(appState.digestRunning)
+
+                    Button {
+                        appState.generateDigest(weekly: true)
+                    } label: {
+                        Label(l.t("digest.weekly"), systemImage: "calendar.badge.clock")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                    .focusEffectDisabled()
+                    .disabled(appState.digestRunning)
+
+                    if appState.digestRunning {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                if let status = appState.digestStatus {
+                    Text(status)
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+
+            Divider()
+            HStack {
+                Image(systemName: "internaldrive").font(.caption2)
+                Text(appState.storageLabel).font(.caption2)
+                Spacer()
+                Button {
+                    appState.openDataFolder()
+                } label: {
+                    Image(systemName: "folder")
+                        .font(.caption)
+                }
+                .buttonStyle(.plain)
+                .help(l.t("settings.openDataFolder"))
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .navigationTitle(l.t("library.title"))
+        .navigationSplitViewColumnWidth(min: 250, ideal: 272, max: 340)
+    }
+
+    private struct RecordingGroup {
+        let title: String
+        let items: [Recording]
+    }
+
+    private var groupedRecordings: [RecordingGroup] {
+        let calendar = Calendar.current
+        let now = Date()
+        var favorites: [Recording] = []
+        var today: [Recording] = []
+        var yesterday: [Recording] = []
+        var week: [Recording] = []
+        var earlier: [Recording] = []
+        for recording in appState.filteredRecordings {
+            if recording.isFavorite {
+                favorites.append(recording)
+            } else if calendar.isDateInToday(recording.startedAt) {
+                today.append(recording)
+            } else if calendar.isDateInYesterday(recording.startedAt) {
+                yesterday.append(recording)
+            } else if let days = calendar.dateComponents(
+                [.day], from: recording.startedAt, to: now
+            ).day, days < 7 {
+                week.append(recording)
+            } else {
+                earlier.append(recording)
+            }
+        }
+        let groups: [(String, [Recording])] = [
+            (l.t("library.favorites"), favorites),
+            (l.t("library.today"), today),
+            (l.t("library.yesterday"), yesterday),
+            (l.t("library.thisWeek"), week),
+            (l.t("library.earlier"), earlier),
+        ]
+        return groups.filter { !$0.1.isEmpty }
+            .map { RecordingGroup(title: $0.0, items: $0.1) }
+    }
+
+    private func recordingRow(_ recording: Recording) -> some View {
+        let iconColor = recording.kind == .meeting ? Theme.accent : Theme.memoAccent
+        return HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(iconColor.opacity(0.13))
+                    .frame(width: 28, height: 28)
+                Image(systemName: recording.kind.systemImage)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(iconColor)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(recording.title)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                Text(Self.rowDate(recording.startedAt))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            if recording.isFavorite {
+                Image(systemName: "star.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+            }
+        }
+        .padding(.vertical, 3)
+    }
+
+    private static let rowDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter
+    }()
+
+    private static func rowDate(_ date: Date) -> String {
+        rowDateFormatter.string(from: date)
+    }
+
+    @ViewBuilder
+    private func contextMenu(_ recording: Recording) -> some View {
+        Button(l.t("action.rename")) { appState.beginRename(recording) }
+        Button(recording.isFavorite ? l.t("action.unfavorite")
+                                     : l.t("action.favorite")) {
+            appState.toggleFavorite(recording)
+        }
+        Button(l.t("action.exportMarkdown")) { appState.exportMarkdown(recording) }
+        Menu(l.t("action.exportAudio")) {
+            Button(l.t("action.exportAudioMixed")) {
+                appState.exportAudio(recording, mode: .mixed)
+            }
+            Button(l.t("action.exportAudioSystem")) {
+                appState.exportAudio(recording, mode: .system)
+            }
+            Button(l.t("action.exportAudioMic")) {
+                appState.exportAudio(recording, mode: .mic)
+            }
+        }
+        Button(l.t("action.copyTranscript")) { appState.copyTranscript(recording) }
+        Divider()
+        Button(l.t("action.delete"), role: .destructive) {
+            appState.deletingRecording = recording
+        }
+    }
+
+    private var selectionBinding: Binding<String?> {
+        Binding(
+            get: { appState.selectedRecordingID },
+            set: { appState.selectRecording(id: $0) }
+        )
+    }
+
+    // MARK: - Transcript
+
+    private func errorBanner(_ error: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+            Text(error).font(.callout)
+        }
+        .foregroundStyle(Theme.recordRed)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.recordRed.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var transcriptCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                HStack(spacing: 3) {
+                    detailTabButton(
+                        id: "minutes",
+                        icon: "doc.text.magnifyingglass",
+                        title: l.t("tab.minutes")
+                    )
+                    detailTabButton(
+                        id: "transcript",
+                        icon: "text.quote",
+                        title: l.t("tab.transcript")
+                    )
+                }
+                .padding(3)
+                .background(Theme.subtleFill,
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(Theme.hairline, lineWidth: 1)
+                )
+
+                Spacer()
+
+                if appState.detailTab == "minutes" {
+                    if !appState.displayedMinutesMarkdown.isEmpty {
+                        Button {
+                            appState.copyMinutes()
+                        } label: {
+                            Label(l.t("minutes.copy"), systemImage: "doc.on.doc")
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .focusEffectDisabled()
+                    }
+                    if appState.minutesRunning {
+                        ProgressView().controlSize(.small)
+                    } else if appState.displayedMinutesMarkdown.isEmpty {
+                        Button {
+                            appState.generateMinutes()
+                        } label: {
+                            Label(l.t("minutes.generate"), systemImage: "sparkles")
+                        }
+                        .buttonStyle(PrimaryPillButtonStyle())
+                        .focusEffectDisabled()
+                    } else {
+                        Button {
+                            appState.generateMinutes()
+                        } label: {
+                            Label(l.t("minutes.regenerate"), systemImage: "arrow.clockwise")
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .focusEffectDisabled()
+                    }
+                } else {
+                    if appState.isActive || appState.displayedSegments.contains(where: {
+                        !($0.translation ?? "").isEmpty || $0.translationError != nil
+                    }) {
+                        Button {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                                appState.settings.showTranslation.toggle()
+                            }
+                        } label: {
+                            Label(l.t("session.showTranslation"),
+                                  systemImage: appState.settings.showTranslation
+                                      ? "character.bubble.fill" : "character.bubble")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(appState.settings.showTranslation ? Theme.accent : .secondary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(
+                                    appState.settings.showTranslation ? Theme.accentTint : Theme.subtleFill,
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule().stroke(
+                                        appState.settings.showTranslation ? Theme.accentBorder : Theme.hairline,
+                                        lineWidth: 1
+                                    )
+                                )
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                    }
+
+                    Text(l.tf("transcript.count", appState.displayedSegments.count))
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Theme.accentTint, in: Capsule())
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+
+            Divider().opacity(0.6)
+
+            if appState.detailTab == "minutes" {
+                SmartMinutesView()
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 6) {
+                            ForEach(appState.displayedSegments) { segment in
+                                SegmentRow(segment: segment).id(segment.id)
+                            }
+                            if appState.displayedSegments.isEmpty {
+                                emptyState
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 14)
+                    }
+                    .onChange(of: appState.displayedSegments.count) {
+                        if appState.isActive { scrollToBottom(proxy) }
+                    }
+                    .onChange(of: appState.partialSegments.values.first?.text) {
+                        if appState.isActive { scrollToBottom(proxy) }
+                    }
+                    .onChange(of: appState.activePlaybackSegmentID) {
+                        guard !appState.isActive,
+                              appState.playback.isPlaying,
+                              let id = appState.activePlaybackSegmentID
+                        else { return }
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            proxy.scrollTo(id, anchor: .center)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxHeight: .infinity)
+        .cardStyle()
+    }
+
+    private func detailTabButton(id: String, icon: String, title: String) -> some View {
+        let selected = appState.detailTab == id
+        return Button {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                appState.detailTab = id
+            }
+        } label: {
+            Label(title, systemImage: icon)
+                .font(.caption.weight(selected ? .semibold : .medium))
+                .foregroundStyle(selected ? Theme.accent : .secondary)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(
+                    selected ? Theme.surface : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                )
+                .shadow(color: selected ? .black.opacity(0.06) : .clear, radius: 2, y: 1)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+    }
+
+    private func scrollToBottom(_ proxy: ScrollViewProxy) {
+        guard appState.settings.autoScroll,
+              let last = appState.displayedSegments.last
+        else { return }
+        withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 14) {
+            ResonanceWave(level: appState.isActive ? 0.65 : 0.22,
+                          active: appState.isActive)
+                .frame(width: 180, height: 42)
+            Text(appState.isActive
+                 ? l.t("transcript.emptyLive")
+                 : l.t("transcript.emptyIdle"))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 380)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 44)
+    }
+}
+
+/// Ready-state workspace overview shown when no recording is selected
+/// and no session is active, replacing an empty "0 segments" transcript box.
+struct HomeOverviewCard: View {
+    @EnvironmentObject var appState: AppState
+
+    private var l: L10n { appState.settings.l10n }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Theme.accentTint)
+                        .frame(width: 34, height: 34)
+                    Image(systemName: "sparkles")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                }
+                Text(l.t("home.tipsTitle"))
+                    .font(.headline)
+                if appState.weeklyRecordingCount > 0 {
+                    Text(l.tf("home.weeklyCount", appState.weeklyRecordingCount))
+                        .font(.caption.monospacedDigit().weight(.medium))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Theme.accentTint, in: Capsule())
+                }
+                Spacer()
+                HStack(spacing: 4) {
+                    ForEach(appState.settings.memoHotKeyTokens, id: \.self) { token in
+                        Text(token)
+                            .font(.caption2.monospaced().weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Theme.subtleFill,
+                                        in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .stroke(Theme.hairline, lineWidth: 1)
+                            )
+                    }
+                }
+            }
+
+            HStack(alignment: .top, spacing: 12) {
+                tipTile(
+                    icon: "mic.fill",
+                    color: Theme.accent,
+                    title: l.t("home.modeRecording"),
+                    detail: l.t("home.tipMeeting")
+                )
+                tipTile(
+                    icon: "waveform.badge.mic",
+                    color: Theme.memoAccent,
+                    title: l.t("home.modeMemo"),
+                    detail: l.t("home.tipMemo")
+                )
+            }
+            .fixedSize(horizontal: false, vertical: true)
+
+            if !appState.recentSprouts.isEmpty {
+                Divider().opacity(0.55)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(l.t("home.sproutsTitle"))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ForEach(Array(appState.recentSprouts.enumerated()), id: \.offset) { _, sprout in
+                        Button {
+                            appState.selectRecording(id: sprout.recordingID)
+                            appState.insightExpanded = true
+                        } label: {
+                            HStack(spacing: 9) {
+                                Image(systemName: sprout.isTodo ? "checkmark.square" : "sparkle")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(sprout.isTodo ? Theme.accent : .orange)
+                                Text(sprout.text)
+                                    .font(.callout)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Image(systemName: "arrow.up.right")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background((sprout.isTodo ? Theme.accent : Color.orange).opacity(0.06),
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                    }
+                }
+            }
+
+            if !appState.insightConfigured {
+                SettingsLink {
+                    HStack(spacing: 8) {
+                        Image(systemName: "sparkles")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                        Text(l.t("home.setupAIHint"))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Theme.accent)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(Theme.accentTint,
+                                in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .stroke(Theme.accentBorder, lineWidth: 1)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+            }
+
+            if !appState.recordings.isEmpty {
+                Divider().opacity(0.55)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(l.t("home.recentTitle"))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ForEach(appState.recordings.prefix(3)) { rec in
+                        let color = rec.kind == .meeting ? Theme.accent : Theme.memoAccent
+                        Button {
+                            appState.selectRecording(id: rec.id)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: rec.kind.systemImage)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(color)
+                                    .frame(width: 24, height: 24)
+                                    .background(color.opacity(0.12),
+                                                in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                Text(rec.title)
+                                    .font(.callout.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(Theme.subtleFill,
+                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardStyle()
+    }
+
+    private func tipTile(icon: String, color: Color, title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 7) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(color)
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+            }
+            Text(detail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineSpacing(2)
+        }
+        .padding(13)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Theme.subtleFill,
+                    in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(Theme.hairline, lineWidth: 1)
+        )
+    }
+}
+
+/// Top status card: primary record trigger, resonance wave, live levels
+/// and restrained preference chips.
+struct StatusCard: View {
+    @EnvironmentObject var appState: AppState
+    @ObservedObject var settings: AppSettings
+
+    private var l: L10n { settings.l10n }
+
+    var body: some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 18) {
+                recordButton
+
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(appState.isRecording ? Theme.recordRed
+                                  : (appState.isPaused ? Color.orange
+                                     : (appState.engineReady ? Color.green : Color.orange)))
+                            .frame(width: 8, height: 8)
+                        Text(statusTitle)
+                            .font(.title3.weight(.semibold))
+                        if !appState.isActive {
+                            HStack(spacing: 2) {
+                                modeIconButton(
+                                    kind: .meeting,
+                                    systemImage: "mic.fill",
+                                    color: Theme.accent,
+                                    helpText: l.t("library.meeting"),
+                                    disabled: false
+                                )
+                                modeIconButton(
+                                    kind: .memo,
+                                    systemImage: "waveform.badge.mic",
+                                    color: Theme.memoAccent,
+                                    helpText: appState.hasMicrophoneDevice
+                                        ? l.t("library.memo")
+                                        : l.t("error.noMicDevice"),
+                                    disabled: !appState.hasMicrophoneDevice
+                                )
+                            }
+                            .padding(2.5)
+                            .background(Theme.subtleFill, in: Capsule())
+                            .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
+                        }
+                        if appState.isActive {
+                            Text(appState.elapsedLabel)
+                                .font(.callout.monospacedDigit().weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background(Theme.subtleFill, in: Capsule())
+                        }
+                    }
+
+                    HStack(spacing: 12) {
+                        ResonanceWave(
+                            level: max(appState.systemLevel, appState.micLevel),
+                            active: appState.isRecording
+                        )
+                        .frame(minWidth: 68, maxWidth: 120, minHeight: 24, maxHeight: 24)
+
+                        HStack(spacing: 8) {
+                            sourcePill(
+                                title: l.t("session.meetingSound"),
+                                iconOn: "speaker.wave.2.fill",
+                                iconOff: "speaker.slash.fill",
+                                color: Theme.accent,
+                                level: appState.systemLevel,
+                                isOn: settings.captureSystem,
+                                disabled: appState.isActive
+                            ) {
+                                settings.captureSystem.toggle()
+                            }
+
+                            sourcePill(
+                                title: l.t("session.myMic"),
+                                iconOn: "mic.fill",
+                                iconOff: "mic.slash.fill",
+                                color: Theme.memoAccent,
+                                level: appState.micLevel,
+                                isOn: settings.captureMic && appState.hasMicrophoneDevice,
+                                disabled: appState.isActive || !appState.hasMicrophoneDevice
+                            ) {
+                                settings.captureMic.toggle()
+                            }
+                        }
+                    }
+
+                    Text(appState.translationStatus)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                if appState.isActive {
+                    HStack(spacing: 8) {
+                        Button {
+                            appState.togglePause()
+                        } label: {
+                            Label(appState.isPaused ? l.t("session.resume")
+                                                     : l.t("session.pause"),
+                                  systemImage: appState.isPaused ? "play.fill" : "pause.fill")
+                        }
+                        .buttonStyle(SoftButtonStyle())
+
+                        Button {
+                            appState.stop()
+                        } label: {
+                            Label(l.t("session.stop"), systemImage: "stop.fill")
+                        }
+                        .buttonStyle(SoftButtonStyle(destructive: true))
+                    }
+                }
+            }
+
+            if !appState.hasMicrophoneDevice {
+                HStack(spacing: 8) {
+                    Image(systemName: "mic.slash.fill")
+                        .foregroundStyle(.orange)
+                    Text(l.t("status.noMicBanner"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.orange.opacity(0.1),
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
+        }
+        .padding(18)
+        .background(
+            appState.isActive ? AnyShapeStyle(Theme.subtleAccentGradient)
+                              : AnyShapeStyle(Theme.surface),
+            in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .stroke(appState.isActive ? Theme.accentBorder : Theme.hairline, lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.045), radius: 8, y: 2)
+    }
+
+    private var statusTitle: String {
+        if appState.isActive {
+            return "\(appState.currentKind.displayName(l)) · \(appState.state.label(l))"
+        }
+        if case .error = appState.state {
+            return appState.state.label(l)
+        }
+        return appState.engineReady ? l.t("status.readyTitle") : l.t("status.engineNotReady")
+    }
+
+    private func sourcePill(
+        title: String,
+        iconOn: String,
+        iconOff: String,
+        color: Color,
+        level: Double,
+        isOn: Bool,
+        disabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: isOn ? iconOn : iconOff)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(isOn ? color : .secondary)
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(isOn ? .primary : .secondary)
+                    .lineLimit(1)
+                LevelBars(level: isOn ? level : 0, color: color)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(isOn ? color.opacity(0.11) : Theme.subtleFill, in: Capsule())
+            .overlay(
+                Capsule().stroke(isOn ? color.opacity(0.32) : Theme.hairline, lineWidth: 1)
+            )
+            .fixedSize()
+            .opacity(disabled && !isOn ? 0.55 : 1.0)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .disabled(disabled)
+    }
+
+    private func modeIconButton(
+        kind: RecordingKind,
+        systemImage: String,
+        color: Color,
+        helpText: String,
+        disabled: Bool
+    ) -> some View {
+        let selected = appState.currentKind == kind
+        return Button {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                appState.currentKind = kind
+            }
+        } label: {
+            Image(systemName: systemImage)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(selected ? color : .secondary)
+                .frame(width: 26, height: 22)
+                .background(selected ? Theme.surface : Color.clear, in: Capsule())
+                .shadow(color: selected ? .black.opacity(0.06) : .clear, radius: 2, y: 1)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .disabled(disabled)
+        .opacity(disabled ? 0.4 : 1.0)
+        .help(helpText)
+    }
+
+    private var recordButton: some View {
+        let isMemo = appState.currentKind == .memo
+        return RecordTriggerButton(
+            isActive: appState.isActive,
+            isRecording: appState.isRecording,
+            iconName: isMemo ? "waveform.badge.mic" : "mic.fill",
+            baseColor: isMemo ? Theme.memoAccent : Theme.accent,
+            gradient: isMemo
+                ? LinearGradient(
+                    colors: [Theme.memoAccent, Theme.accent],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                : Theme.accentGradient,
+            helpText: appState.isActive
+                ? l.t("session.stop")
+                : (isMemo ? l.t("session.startMemo") : l.t("session.startMeeting"))
+        ) {
+            appState.toggle(kind: appState.currentKind)
+        }
+    }
+}
+
+/// Unified recording header + sleek 2-row media player for the selected
+/// historical recording.
+struct PlaybackBar: View {
+    @EnvironmentObject var appState: AppState
+    let recording: Recording
+    @ObservedObject var player: PlaybackController
+
+    private var l: L10n { appState.settings.l10n }
+    private var kindColor: Color {
+        recording.kind == .meeting ? Theme.accent : Theme.memoAccent
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Row 1: Recording Title + Kind Badge + Quick Actions + Transport
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(kindColor.opacity(0.14))
+                        .frame(width: 44, height: 44)
+                    Image(systemName: recording.kind.systemImage)
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(kindColor)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(recording.title)
+                            .font(.title3.weight(.bold))
+                            .lineLimit(1)
+                        Text(recording.kind.displayName(l))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(kindColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(kindColor.opacity(0.12), in: Capsule())
+                    }
+                    HStack(spacing: 10) {
+                        Label(Self.formattedDate(recording.startedAt), systemImage: "calendar")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if player.isPlaying {
+                            ResonanceWave(level: 0.6, active: true, color: kindColor)
+                                .frame(width: 48, height: 14)
+                        }
+                    }
+                    if let summary = recording.summary, !summary.isEmpty {
+                        Text(summary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+
+                Spacer()
+
+                HStack(spacing: 6) {
+                    Button {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            let willOpen = !appState.insightExpanded
+                            appState.insightExpanded = willOpen
+                            if willOpen { appState.qaExpanded = false }
+                        }
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "sparkles")
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(appState.insightExpanded ? Theme.accent : .secondary)
+                                .frame(width: 30, height: 30)
+                                .background(
+                                    appState.insightExpanded ? Theme.accentTint : Theme.subtleFill,
+                                    in: Circle()
+                                )
+                                .overlay(
+                                    Circle().stroke(
+                                        appState.insightExpanded ? Theme.accentBorder : Color.clear,
+                                        lineWidth: 1
+                                    )
+                                )
+                            if !appState.selectedInsights.isEmpty && !appState.insightExpanded {
+                                Circle()
+                                    .fill(Theme.accent)
+                                    .frame(width: 6, height: 6)
+                                    .offset(x: -2, y: 2)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                    .fixedSize()
+                    .help(l.t("insight.title"))
+
+                    Button {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            let willOpen = !appState.qaExpanded
+                            appState.qaExpanded = willOpen
+                            if willOpen { appState.insightExpanded = false }
+                        }
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "questionmark.bubble.fill")
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(appState.qaExpanded ? Theme.memoAccent : .secondary)
+                                .frame(width: 30, height: 30)
+                                .background(
+                                    appState.qaExpanded ? Theme.memoAccent.opacity(0.14) : Theme.subtleFill,
+                                    in: Circle()
+                                )
+                                .overlay(
+                                    Circle().stroke(
+                                        appState.qaExpanded ? Theme.memoAccent.opacity(0.35) : Color.clear,
+                                        lineWidth: 1
+                                    )
+                                )
+                            if !appState.selectedQAs.isEmpty && !appState.qaExpanded {
+                                Circle()
+                                    .fill(Theme.memoAccent)
+                                    .frame(width: 6, height: 6)
+                                    .offset(x: -2, y: 2)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                    .fixedSize()
+                    .help(l.t("qa.title"))
+
+                    Button {
+                        appState.toggleFavorite(recording)
+                    } label: {
+                        Image(systemName: recording.isFavorite ? "star.fill" : "star")
+                            .font(.callout)
+                            .foregroundStyle(recording.isFavorite ? .orange : .secondary)
+                            .frame(width: 30, height: 30)
+                            .background(Theme.subtleFill, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Menu {
+                        Button { appState.beginRename(recording) } label: {
+                            Label(l.t("action.rename"), systemImage: "pencil")
+                        }
+                        Button { appState.copyTranscript(recording) } label: {
+                            Label(l.t("action.copyTranscript"), systemImage: "doc.on.doc")
+                        }
+                        Button { appState.exportMarkdown(recording) } label: {
+                            Label(l.t("action.exportMarkdown"), systemImage: "square.and.arrow.up")
+                        }
+                        Menu(l.t("action.exportAudio")) {
+                            Button(l.t("action.exportAudioMixed")) {
+                                appState.exportAudio(recording, mode: .mixed)
+                            }
+                            Button(l.t("action.exportAudioSystem")) {
+                                appState.exportAudio(recording, mode: .system)
+                            }
+                            Button(l.t("action.exportAudioMic")) {
+                                appState.exportAudio(recording, mode: .mic)
+                            }
+                        }
+                        Divider()
+                        Button(role: .destructive) {
+                            appState.deletingRecording = recording
+                        } label: {
+                            Label(l.t("action.delete"), systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 30, height: 30)
+                            .background(Theme.subtleFill, in: Circle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                }
+            }
+
+            Divider().opacity(0.55)
+
+            // Row 2: Media Transport + Scrubber + Track Selector
+            HStack(spacing: 14) {
+                HStack(spacing: 8) {
+                    Button { player.skip(by: -10) } label: {
+                        Image(systemName: "gobackward.10")
+                            .font(.callout.weight(.medium))
+                            .frame(width: 30, height: 30)
+                            .background(Theme.subtleFill, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!player.hasAudio)
+
+                    Button {
+                        player.toggle()
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(player.hasAudio ? AnyShapeStyle(Theme.accentGradient)
+                                                      : AnyShapeStyle(Theme.subtleFill))
+                                .frame(width: 38, height: 38)
+                                .shadow(color: player.isPlaying ? Theme.accent.opacity(0.35) : .clear,
+                                        radius: 8, y: 2)
+                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.callout.weight(.bold))
+                                .foregroundStyle(player.hasAudio ? .white : .secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!player.hasAudio)
+
+                    Button { player.skip(by: 10) } label: {
+                        Image(systemName: "goforward.10")
+                            .font(.callout.weight(.medium))
+                            .frame(width: 30, height: 30)
+                            .background(Theme.subtleFill, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!player.hasAudio)
+                }
+
+                if player.hasAudio {
+                    HStack(spacing: 8) {
+                        AudioSpectrumBars(
+                            level: player.playbackLevel,
+                            isPlaying: player.isPlaying,
+                            color: kindColor,
+                            barCount: 5
+                        )
+                        .fixedSize()
+
+                        Text(PlaybackController.clock(player.currentTime))
+                            .font(.caption.monospacedDigit().weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+
+                        Slider(
+                            value: Binding(
+                                get: { player.currentTime },
+                                set: { player.seek(to: $0) }
+                            ),
+                            in: 0...max(player.duration, 0.01)
+                        )
+                        .tint(Theme.accent)
+                        .frame(minWidth: 110)
+
+                        Text(PlaybackController.clock(player.duration))
+                            .font(.caption.monospacedDigit().weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                    }
+                } else {
+                    Text(l.t("playback.noAudio"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+
+                HStack(spacing: 8) {
+                    if player.hasAudio {
+                        trackPicker(iconOnly: true)
+                            .fixedSize()
+
+                        Menu {
+                            ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
+                                Button("\(rate, specifier: "%.2g")×") {
+                                    player.setRate(rate)
+                                }
+                            }
+                        } label: {
+                            Text("\(player.rate, specifier: "%.2g")×")
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Theme.subtleFill, in: Capsule())
+                                .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .cardStyle()
+    }
+
+    private func trackPicker(iconOnly: Bool) -> some View {
+        HStack(spacing: 2) {
+            ForEach([
+                (PlaybackTrack.both, "person.2.wave.2.fill", l.t("playback.both")),
+                (PlaybackTrack.system, "speaker.wave.2.fill", l.t("playback.system")),
+                (PlaybackTrack.mic, "mic.fill", l.t("playback.mic")),
+            ], id: \.0) { item in
+                let selected = player.track == item.0
+                let available = player.hasTrack(item.0)
+                Button {
+                    player.setTrack(item.0)
+                } label: {
+                    Group {
+                        if iconOnly {
+                            Image(systemName: item.1)
+                                .font(.caption2.weight(selected ? .semibold : .medium))
+                        } else {
+                            Label(item.2, systemImage: item.1)
+                                .font(.caption2.weight(selected ? .semibold : .medium))
+                                .lineLimit(1)
+                        }
+                    }
+                    .foregroundStyle(selected ? Theme.accent : .secondary)
+                    .padding(.horizontal, iconOnly ? 8 : 8)
+                    .padding(.vertical, 5)
+                    .background(
+                        selected ? Theme.surface : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .disabled(!available)
+                .opacity(available ? 1.0 : 0.32)
+                .help(available ? item.2 : "\(item.2)（无音频）")
+            }
+        }
+        .padding(3)
+        .background(Theme.subtleFill,
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Theme.hairline, lineWidth: 1)
+        )
+    }
+
+    private static let headerDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f
+    }()
+
+    private static func formattedDate(_ date: Date) -> String {
+        headerDateFormatter.string(from: date)
+    }
+}
+
+/// Side-by-side right inspector panel hosting AI Insight and Recording Q&A
+/// at full vertical height alongside the transcript.
+struct AIInspectorPanel: View {
+    @EnvironmentObject var appState: AppState
+
+    private var l: L10n { appState.settings.l10n }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                HStack(spacing: 4) {
+                    tabPill(
+                        title: l.t("insight.title"),
+                        icon: "sparkles",
+                        color: Theme.accent,
+                        active: appState.insightExpanded
+                    ) {
+                        appState.insightExpanded = true
+                        appState.qaExpanded = false
+                    }
+                    tabPill(
+                        title: l.t("qa.title"),
+                        icon: "questionmark.bubble.fill",
+                        color: Theme.memoAccent,
+                        active: !appState.insightExpanded && appState.qaExpanded
+                    ) {
+                        appState.insightExpanded = false
+                        appState.qaExpanded = true
+                    }
+                }
+                .padding(3)
+                .background(Theme.subtleFill,
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(Theme.hairline, lineWidth: 1)
+                )
+
+                Spacer()
+
+                Button {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        appState.insightExpanded = false
+                        appState.qaExpanded = false
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 26, height: 26)
+                        .background(Theme.subtleFill, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            Divider().opacity(0.6)
+
+            if appState.insightExpanded {
+                InsightCard()
+            } else {
+                QACard()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .cardStyle()
+    }
+
+    private func tabPill(
+        title: String,
+        icon: String,
+        color: Color,
+        active: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.caption.weight(active ? .semibold : .medium))
+                .foregroundStyle(active ? color : .secondary)
+                .lineLimit(1)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(
+                    active ? Theme.surface : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                )
+                .shadow(color: active ? .black.opacity(0.06) : .clear, radius: 2, y: 1)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+    }
+}
+
+/// Insight ("发芽") content inside the right AI inspector panel.
+struct InsightCard: View {
+    @EnvironmentObject var appState: AppState
+
+    private var l: L10n { appState.settings.l10n }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(Theme.accentTint)
+                            .frame(width: 30, height: 30)
+                        Image(systemName: "sparkles")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(l.t("insight.title"))
+                            .font(.subheadline.weight(.semibold))
+                        if let insight = appState.selectedInsight {
+                            Text(l.tf("insight.generatedBy", insight.model))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    if appState.selectedInsights.count > 1 {
+                        HStack(spacing: 4) {
+                            Button {
+                                appState.selectedInsightIndex = min(
+                                    appState.selectedInsights.count - 1,
+                                    appState.selectedInsightIndex + 1
+                                )
+                            } label: {
+                                Image(systemName: "chevron.left")
+                                    .font(.caption2.weight(.semibold))
+                                    .frame(width: 20, height: 20)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .focusEffectDisabled()
+                            .disabled(appState.selectedInsightIndex >= appState.selectedInsights.count - 1)
+
+                            Text("\(appState.selectedInsights.count - appState.selectedInsightIndex)/\(appState.selectedInsights.count)")
+                                .font(.caption2.monospacedDigit().weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .fixedSize()
+
+                            Button {
+                                appState.selectedInsightIndex = max(0, appState.selectedInsightIndex - 1)
+                            } label: {
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .frame(width: 20, height: 20)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .focusEffectDisabled()
+                            .disabled(appState.selectedInsightIndex <= 0)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Theme.subtleFill, in: Capsule())
+                        .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
+                        .fixedSize()
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    if appState.insightRunning {
+                        ProgressView().controlSize(.small)
+                    } else if appState.selectedInsight == nil {
+                        Button {
+                            appState.generateInsight()
+                        } label: {
+                            Label(l.t("insight.generate"), systemImage: "wand.and.stars")
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(PrimaryPillButtonStyle())
+                        .focusEffectDisabled()
+                        .fixedSize()
+                    } else {
+                        Button {
+                            appState.generateInsight()
+                        } label: {
+                            Label(l.t("insight.regenerate"), systemImage: "arrow.clockwise")
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .focusEffectDisabled()
+                        .fixedSize()
+                    }
+
+                    if let insight = appState.selectedInsight, !insight.todos.isEmpty {
+                        Button {
+                            appState.copyTodos()
+                        } label: {
+                            Label(l.t("action.copyTodos"), systemImage: "checklist")
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .focusEffectDisabled()
+                        .fixedSize()
+                    }
+                    Spacer()
+                }
+            }
+
+            Divider().opacity(0.55).padding(.vertical, 12)
+            ScrollView {
+                insightBody
+            }
+            .frame(maxHeight: .infinity)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private var insightBody: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let insight = appState.selectedInsight {
+                Text(insight.summary)
+                    .font(.body)
+                    .lineSpacing(4)
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.subtleFill,
+                                in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+                if !insight.tags.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(insight.tags, id: \.self) { tag in
+                                Text("# \(tag)")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(Theme.accent)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(Theme.accentTint, in: Capsule())
+                                    .overlay(Capsule().stroke(Theme.accentBorder, lineWidth: 0.8))
+                            }
+                        }
+                    }
+                }
+
+                if !insight.todos.isEmpty || !insight.ideas.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if !insight.todos.isEmpty {
+                            insightList(title: l.t("insight.todos"), items: insight.todos,
+                                        systemImage: "checklist", itemIcon: "checkmark.square",
+                                        iconColor: Theme.accent)
+                        }
+                        if !insight.ideas.isEmpty {
+                            insightList(title: l.t("insight.ideas"), items: insight.ideas,
+                                        systemImage: "lightbulb.fill", itemIcon: "sparkle",
+                                        iconColor: .orange)
+                        }
+                    }
+                }
+            } else if appState.insightConfigured {
+                HStack(spacing: 10) {
+                    Image(systemName: "wand.and.stars.inverse")
+                        .foregroundStyle(Theme.accent)
+                    Text(l.t("insight.prompt"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: "info.circle")
+                        .foregroundStyle(.secondary)
+                    Text(l.t("insight.notConfigured"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let error = appState.insightError {
+                Text(error).font(.callout).foregroundStyle(Theme.recordRed)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func insightList(
+        title: String,
+        items: [String],
+        systemImage: String,
+        itemIcon: String,
+        iconColor: Color
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(iconColor)
+            ForEach(items, id: \.self) { item in
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: itemIcon)
+                        .font(.caption)
+                        .foregroundStyle(iconColor)
+                        .padding(.top, 3)
+                    Text(item)
+                        .font(.callout)
+                        .lineSpacing(2)
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(iconColor.opacity(0.06),
+                    in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(iconColor.opacity(0.16), lineWidth: 1)
+        )
+    }
+}
+
+/// Dedicated Q&A card for asking questions grounded in the selected recording.
+struct QACard: View {
+    @EnvironmentObject var appState: AppState
+
+    private var l: L10n { appState.settings.l10n }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles")
+                        .font(.caption)
+                        .foregroundStyle(Theme.memoAccent)
+                    TextField(l.t("qa.placeholder"), text: $appState.qaQuestion)
+                        .textFieldStyle(.plain)
+                        .onSubmit { appState.askQuestion() }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Theme.subtleFill,
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(Theme.hairline, lineWidth: 1)
+                )
+
+                if appState.qaRunning {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button {
+                        appState.askQuestion()
+                    } label: {
+                        Image(systemName: "paperplane.fill")
+                            .font(.callout.weight(.semibold))
+                    }
+                    .buttonStyle(PrimaryPillButtonStyle(
+                        tint: LinearGradient(
+                            colors: [Theme.memoAccent, Theme.accent],
+                            startPoint: .topLeading, endPoint: .bottomTrailing
+                        )
+                    ))
+                    .help(l.t("qa.ask"))
+                }
+            }
+
+            if let err = appState.qaError {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(Theme.recordRed)
+            }
+
+            if !appState.selectedQAs.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(appState.selectedQAs) { entry in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "person.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Text(entry.question)
+                                        .font(.callout.weight(.semibold))
+                                    Spacer()
+                                    Button {
+                                        appState.copyText(entry.answer)
+                                    } label: {
+                                        Image(systemName: "doc.on.doc")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(l.t("qa.copyAnswer"))
+                                }
+                                HStack(alignment: .top, spacing: 8) {
+                                    Image(systemName: "quote.bubble.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.memoAccent)
+                                        .padding(.top, 2)
+                                    Text(entry.answer)
+                                        .font(.callout)
+                                        .lineSpacing(3)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Theme.memoAccent.opacity(0.07),
+                                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(Theme.memoAccent.opacity(0.20), lineWidth: 1)
+                            )
+                        }
+                    }
+                }
+                .frame(maxHeight: .infinity)
+            } else {
+                Spacer()
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+struct SegmentRow: View {
+    @EnvironmentObject var appState: AppState
+    let segment: Segment
+
+    private var l: L10n { appState.settings.l10n }
+    private var isActiveLine: Bool {
+        appState.activePlaybackSegmentID == segment.id
+    }
+    private var trackColor: Color {
+        segment.track == .system ? Theme.accent : Theme.memoAccent
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(trackColor.opacity(0.14))
+                    .frame(width: 28, height: 28)
+                Text(l.t(segment.track == .system
+                         ? "track.systemShort" : "track.micShort"))
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(trackColor)
+            }
+            .padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    Text(segment.track.displayName(l))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(trackColor)
+                    Text(segment.timeLabel)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                    if isActiveLine {
+                        Image(systemName: "speaker.wave.2.fill")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.accent)
+                    }
+                }
+                if appState.settings.showOriginal {
+                    originalTextView
+                }
+                if appState.settings.showTranslation {
+                    if let translation = segment.translation, !translation.isEmpty {
+                        HStack(spacing: 8) {
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .fill(trackColor.opacity(0.65))
+                                .frame(width: 3)
+                            if !appState.isActive && appState.playback.hasAudio {
+                                if isActiveLine {
+                                    KaraokeTextLine(
+                                        text: translation,
+                                        segment: segment,
+                                        playback: appState.playback,
+                                        highlightColor: trackColor,
+                                        textColor: .secondaryLabelColor,
+                                        font: .systemFont(ofSize: 12),
+                                        fillAlpha: 0.14,
+                                        headAlpha: 0.26
+                                    )
+                                } else {
+                                    InteractiveTranscriptText(
+                                        text: translation,
+                                        progress: 0,
+                                        highlightColor: trackColor,
+                                        textColor: .secondaryLabelColor,
+                                        font: .systemFont(ofSize: 12),
+                                        fillAlpha: 0.14,
+                                        headAlpha: 0.26
+                                    ) { utf16Offset in
+                                        seekAndPlay(offset: utf16Offset, in: translation)
+                                    }
+                                }
+                            } else {
+                                Text(translation)
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                    .lineSpacing(2)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Theme.subtleFill,
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    } else if let error = segment.translationError {
+                        Text(l.tf("transcript.translationFailed", error))
+                            .font(.caption).foregroundStyle(Theme.recordRed)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            isActiveLine ? Theme.accentTint : Color.clear,
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(isActiveLine ? Theme.accentBorder : Color.clear, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard !appState.isActive, !segment.isPartial,
+                  appState.playback.hasAudio else { return }
+            appState.playback.seek(to: segment.start)
+            appState.playback.play()
+        }
+    }
+
+    @ViewBuilder
+    private var originalTextView: some View {
+        if segment.isPartial {
+            HStack(spacing: 4) {
+                Text(segment.text)
+                    .font(.body.italic())
+                    .foregroundStyle(.secondary)
+                Text("…").foregroundStyle(.secondary)
+            }
+        } else if !appState.isActive && appState.playback.hasAudio {
+            if isActiveLine {
+                KaraokeTextLine(
+                    text: segment.text,
+                    segment: segment,
+                    playback: appState.playback,
+                    highlightColor: trackColor,
+                    textColor: .labelColor,
+                    font: .systemFont(ofSize: NSFont.systemFontSize),
+                    fillAlpha: 0.20,
+                    headAlpha: 0.36
+                )
+            } else {
+                InteractiveTranscriptText(
+                    text: segment.text,
+                    progress: 0,
+                    highlightColor: trackColor,
+                    textColor: .labelColor,
+                    font: .systemFont(ofSize: NSFont.systemFontSize),
+                    fillAlpha: 0.20,
+                    headAlpha: 0.36
+                ) { utf16Offset in
+                    seekAndPlay(offset: utf16Offset, in: segment.text)
+                }
+            }
+        } else {
+            Text(segment.text)
+                .font(.body)
+                .lineSpacing(2)
+        }
+    }
+
+    private func seekAndPlay(offset: Int, in text: String) {
+        let fraction = TranscriptTiming.fraction(atUTF16Offset: offset, in: text)
+        let span = max(segment.end - segment.start, 0.2)
+        appState.playback.seek(to: segment.start + fraction * span)
+        appState.playback.play()
+    }
+}
+
+/// Only the single currently playing segment observes PlaybackController's
+/// 12.5 Hz clock, keeping CPU usage near zero for all other rows.
+private struct KaraokeTextLine: View {
+    let text: String
+    let segment: Segment
+    @ObservedObject var playback: PlaybackController
+    let highlightColor: Color
+    let textColor: NSColor
+    let font: NSFont
+    let fillAlpha: Double
+    let headAlpha: Double
+
+    var body: some View {
+        let span = max(segment.end - segment.start, 0.2)
+        let progress = min(max((playback.currentTime - segment.start) / span, 0), 1)
+        InteractiveTranscriptText(
+            text: text,
+            progress: progress,
+            highlightColor: highlightColor,
+            textColor: textColor,
+            font: font,
+            fillAlpha: fillAlpha,
+            headAlpha: headAlpha
+        ) { utf16Offset in
+            let fraction = TranscriptTiming.fraction(atUTF16Offset: utf16Offset, in: text)
+            playback.seek(to: segment.start + fraction * span)
+            playback.play()
+        }
+    }
+}
+
+struct SettingsView: View {
+    @EnvironmentObject var appState: AppState
+    @ObservedObject var settings: AppSettings
+
+    private var l: L10n { settings.l10n }
+
+    private var sections: [(id: String, title: String, icon: String)] {
+        [
+            ("general", l.t("settings.general"), "gearshape"),
+            ("capture", l.t("settings.capture"), "waveform"),
+            ("overlay", l.t("settings.overlay"), "captions.bubble"),
+            ("ai", l.t("settings.ai"), "sparkles"),
+            ("engine", l.t("settings.engine"), "cpu"),
+            ("about", l.t("settings.about"), "info.circle"),
+        ]
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(sections, id: \.id) { section in
+                    let selected = appState.settingsTab == section.id
+                    Button {
+                        appState.settingsTab = section.id
+                    } label: {
+                        Label(section.title, systemImage: section.icon)
+                            .font(.callout.weight(selected ? .semibold : .regular))
+                            .foregroundStyle(selected ? Theme.accent : .primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(
+                                selected ? Theme.accentTint : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                }
+                Spacer()
+            }
+            .padding(12)
+            .frame(width: 184)
+            .background(Theme.subtleFill)
+
+            Divider()
+
+            Group {
+                switch appState.settingsTab {
+                case "capture": captureTab
+                case "overlay": subtitleTab
+                case "ai": aiTab
+                case "engine": engineTab
+                case "about": aboutTab
+                default: generalTab
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(minWidth: 720, idealWidth: 780, maxWidth: 980,
+               minHeight: 600, idealHeight: 650, maxHeight: 820)
+        .background(SettingsWindowConfigurator())
+        .preferredColorScheme(colorScheme)
+        .transaction { $0.animation = nil }
+    }
+
+    private var topActionHeader: some View {
+        HStack(spacing: 12) {
+            if appState.isActive {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(appState.isRecording ? Theme.recordRed : Color.orange)
+                        .frame(width: 9, height: 9)
+                    Text(appState.currentKind.displayName(l))
+                        .font(.subheadline.weight(.semibold))
+                    Text(appState.elapsedLabel)
+                        .font(.callout.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+            } else if let rec = appState.selectedRecording {
+                Button {
+                    appState.selectRecording(id: nil)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left")
+                            .font(.caption.weight(.semibold))
+                        Text(l.t("nav.workspace"))
+                            .font(.callout.weight(.medium))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Theme.subtleFill, in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .help(rec.title)
+            } else {
+                Text(l.t("app.tagline"))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            if appState.isActive {
+                HStack(spacing: 8) {
+                    Button {
+                        appState.togglePause()
+                    } label: {
+                        Label(appState.isPaused ? l.t("session.resume") : l.t("session.pause"),
+                              systemImage: appState.isPaused ? "play.fill" : "pause.fill")
+                    }
+                    .buttonStyle(SoftButtonStyle())
+
+                    Button {
+                        appState.stop()
+                    } label: {
+                        Label(l.t("session.stop"), systemImage: "stop.fill")
+                    }
+                    .buttonStyle(SoftButtonStyle(destructive: true))
+                }
+            } else {
+                HStack(spacing: 10) {
+                    HoverExpandToolbarButton(
+                        title: l.t("session.memo"),
+                        systemImage: "waveform.badge.mic",
+                        isPrimary: false,
+                        accentColor: Theme.memoAccent,
+                        isDisabled: !appState.hasMicrophoneDevice
+                    ) {
+                        appState.toggleMemo()
+                    }
+                    .help(appState.hasMicrophoneDevice
+                          ? l.t("session.startMemo")
+                          : l.t("error.noMicDevice"))
+
+                    HoverExpandToolbarButton(
+                        title: l.t("session.startMeeting"),
+                        systemImage: "mic.fill",
+                        isPrimary: true,
+                        isDisabled: false
+                    ) {
+                        appState.toggle()
+                    }
+                }
+            }
+        }
+    }
+
+    private var detailTitle: String {
+        if appState.isActive {
+            return appState.currentKind.displayName(l)
+        }
+        return appState.selectedRecording == nil ? "Resona" : ""
+    }
+
+    private var colorScheme: ColorScheme? {
+        switch AppearanceMode(rawValue: settings.appearanceMode) ?? .system {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    private var generalTab: some View {
+        Form {
+            Section(l.t("settings.language")) {
+                Picker(l.t("settings.language"), selection: $settings.languageMode) {
+                    Text(l.t("settings.languageSystem")).tag("system")
+                    Text("中文").tag("zh")
+                    Text("English").tag("en")
+                }
+                Picker(l.t("settings.appearance"), selection: $settings.appearanceMode) {
+                    Text(l.t("settings.appearanceSystem")).tag("system")
+                    Text(l.t("settings.appearanceLight")).tag("light")
+                    Text(l.t("settings.appearanceDark")).tag("dark")
+                }
+                .pickerStyle(.segmented)
+            }
+            Section(l.t("settings.general")) {
+                Toggle(l.t("settings.autoScroll"), isOn: $settings.autoScroll)
+                Button(l.t("settings.rerunOnboarding")) {
+                    appState.onboardingStep = 0
+                    appState.showOnboarding = true
+                }
+            }
+            Section(l.t("settings.memoSection")) {
+                Toggle(l.t("settings.memoHotKey"), isOn: $settings.memoHotKeyEnabled)
+                HStack {
+                    Text(l.t("hotkey.label"))
+                    Spacer()
+                    HStack(spacing: 4) {
+                        ForEach(settings.memoHotKeyTokens, id: \.self) { token in
+                            Text(token)
+                                .font(.caption.monospaced().weight(.semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Theme.subtleFill,
+                                            in: RoundedRectangle(cornerRadius: 5))
+                        }
+                    }
+                    Button(appState.isRecordingHotKey
+                           ? l.t("hotkey.recording")
+                           : l.t("hotkey.record")) {
+                        appState.toggleHotKeyRecording()
+                    }
+                    .controlSize(.small)
+                    Button(l.t("hotkey.reset")) {
+                        settings.resetMemoHotKey()
+                    }
+                    .controlSize(.small)
+                }
+                Text(l.t("settings.memoHotKeyHint"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section(l.t("settings.data")) {
+                Text(l.tf("settings.storageUsed",
+                          RecordingStore.formatBytes(appState.storageBytes)))
+                    .font(.callout)
+                Text(l.t("settings.dataPath"))
+                    .font(.callout).foregroundStyle(.secondary)
+                Button(l.t("settings.openDataFolder")) {
+                    appState.openDataFolder()
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { appState.refreshLibrary() }
+    }
+
+    private var captureTab: some View {
+        Form {
+            Section(l.t("settings.captureSources")) {
+                Toggle(l.t("settings.captureSystem"), isOn: $settings.captureSystem)
+                Toggle(l.t("settings.captureMic"), isOn: $settings.captureMic)
+                Text(l.t("settings.captureHint"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var subtitleTab: some View {
+        Form {
+            Section(l.t("settings.panel")) {
+                Toggle(l.t("settings.showOverlay"), isOn: $settings.showOverlay)
+                Toggle(l.t("settings.showFloatingBar"), isOn: $settings.showFloatingBar)
+                Toggle(l.t("settings.showOriginal"), isOn: $settings.showOriginal)
+                Toggle(l.t("settings.showTranslation"), isOn: $settings.showTranslation)
+                Toggle(l.t("settings.edgeSnap"), isOn: $settings.overlayEdgeSnap)
+            }
+            Section(l.t("settings.style")) {
+                HStack {
+                    Text(l.t("settings.fontSize"))
+                    Slider(value: $settings.subtitleFontSize, in: 14...28, step: 1)
+                    Text("\(Int(settings.subtitleFontSize))")
+                        .monospacedDigit().frame(width: 28)
+                }
+                HStack {
+                    Text(l.t("settings.opacity"))
+                    Slider(value: $settings.overlayOpacity, in: 0.35...0.95, step: 0.01)
+                    Text("\(Int(settings.overlayOpacity * 100))%")
+                        .monospacedDigit().frame(width: 40)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var aiTab: some View {
+        Form {
+            Section(l.t("settings.provider")) {
+                Picker(l.t("settings.translationService"),
+                       selection: $settings.translationProvider) {
+                    Text(l.t("settings.providerNone")).tag("none")
+                    Text(l.t("settings.providerQwen")).tag("qwen")
+                    Text(l.t("settings.providerDeepSeek")).tag("deepseek")
+                    Text("OpenAI").tag("openai")
+                    Text(l.t("settings.providerAnthropic")).tag("anthropic")
+                    Text(l.t("settings.providerOllama")).tag("ollama")
+                    Text(l.t("settings.providerCustom")).tag("custom")
+                }
+                .onChange(of: settings.translationProvider) {
+                    settings.applyTranslationPreset(settings.translationProvider)
+                }
+                if settings.translationProvider == "custom" {
+                    Picker(l.t("settings.apiProtocol"),
+                           selection: $settings.translationAPIProtocol) {
+                        Text("OpenAI").tag("openai")
+                        Text("Anthropic").tag("anthropic")
+                    }
+                    .pickerStyle(.segmented)
+                }
+            }
+            Section(l.t("settings.interface")) {
+                TextField(l.t("settings.baseURL"), text: $settings.translationBaseURL,
+                          prompt: Text("https://dashscope.aliyuncs.com/compatible-mode/v1"))
+                TextField(l.t("settings.model"), text: $settings.translationModel,
+                          prompt: Text("qwen-plus"))
+                SecureField(l.t("settings.apiKey"), text: $settings.apiKeyInput)
+                HStack(spacing: 10) {
+                    Button(appState.aiTestRunning
+                           ? l.t("ai.testing")
+                           : l.t("ai.testButton")) {
+                        appState.testAIConnection()
+                    }
+                    .disabled(appState.aiTestRunning || !settings.translationConfigured)
+                    if appState.aiTestRunning {
+                        ProgressView().controlSize(.small)
+                    } else if let ok = appState.aiTestSuccess {
+                        Label(appState.aiTestMessage,
+                              systemImage: ok ? "checkmark.circle.fill"
+                                              : "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(ok ? .green : Theme.recordRed)
+                            .lineLimit(2)
+                    }
+                }
+                Text(l.t("settings.aiHint"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section(l.t("settings.aiAutomation")) {
+                Toggle(l.t("settings.autoTitle"), isOn: $settings.autoTitleOnStop)
+                Toggle(l.t("settings.autoSummary"), isOn: $settings.autoSummaryOnStop)
+                Toggle(l.t("settings.autoMinutes"), isOn: $settings.autoMinutesOnStop)
+                Text(l.t("settings.autoHint"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var engineTab: some View {
+        Form {
+            Section(l.t("settings.engineStatus")) {
+                if appState.engineReady {
+                    Label(l.t("settings.engineReady"),
+                          systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                } else {
+                    Label(l.t("settings.engineMissing"),
+                          systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
+                if appState.setupRunning || appState.setupProgress > 0 {
+                    ProgressView(value: appState.setupProgress)
+                    Text(appState.setupStatus)
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Button(appState.engineReady
+                       ? l.t("settings.engineRepair")
+                       : l.t("settings.engineInstall")) {
+                    appState.runEngineSetup()
+                }
+                .disabled(appState.setupRunning)
+            }
+            Section(l.t("settings.engine")) {
+                Picker(l.t("settings.enginePicker"), selection: $settings.asrEngineMode) {
+                    Text(l.t("settings.engineAuto")).tag("auto")
+                    Text(l.t("settings.engineNative")).tag("native")
+                    Text(l.t("settings.enginePython")).tag("python")
+                }
+                Text(l.tf("settings.engineCurrent", appState.currentEngineLabel))
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Section(l.t("settings.advanced")) {
+                TextField(l.t("settings.pythonPath"), text: $settings.pythonPath)
+                TextField(l.t("settings.modelDir"), text: $settings.modelDir)
+                TextField(l.t("settings.vadPath"), text: $settings.vadModelPath)
+                TextField(l.t("settings.workerPath"), text: $settings.workerPath)
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { appState.refreshEngineReady() }
+    }
+
+    private var aboutTab: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(Theme.accentGradient)
+                    .frame(width: 84, height: 84)
+                    .shadow(color: Theme.accent.opacity(0.32), radius: 12, y: 4)
+                ResonanceWave(level: 0.6, active: false, color: .white)
+                    .frame(width: 58, height: 32)
+            }
+            Text("Resona").font(.title.bold())
+            Text(l.tf("settings.version", "0.6.1")).foregroundStyle(.secondary)
+            Text(l.t("settings.aboutBody"))
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+            Button(l.t("settings.rerunOnboarding")) {
+                appState.onboardingStep = 0
+                appState.showOnboarding = true
+            }
+            .buttonStyle(SoftButtonStyle())
+            Spacer()
+        }
+        .padding(32)
+    }
+}
+
+/// Clears initial keyboard focus ring on launch so the built-in sidebar
+/// toggle button does not display an unsolicited circular focus outline.
+private struct MainWindowConfigurator: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { FocusClearView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class FocusClearView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            DispatchQueue.main.async {
+                window.makeFirstResponder(nil)
+            }
+        }
+    }
+}
+
+/// Hides the default "Resona Settings" titlebar text so the custom
+/// left sidebar divider reaches the top cleanly without text overlap.
+private struct SettingsWindowConfigurator: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = ConfigView()
+        return view
+    }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class ConfigView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.styleMask.insert(.resizable)
+            window.contentMinSize = NSSize(width: 720, height: 600)
+            window.contentMaxSize = NSSize(width: 980, height: 820)
+        }
+    }
+}
+
+/// Shared weighted character + punctuation timing model used by both
+/// word-by-word karaoke highlighting and click-to-seek positioning.
+private enum TranscriptTiming {
+    private static let pauses = Set("，。！？；：、,.!?;:")
+
+    private static func buildWeights(for text: String) -> [(index: String.Index, cumulative: Double)] {
+        var weights: [(index: String.Index, cumulative: Double)] = []
+        var total = 0.0
+        for idx in text.indices {
+            let ch = text[idx]
+            let w: Double
+            if pauses.contains(ch) {
+                w = 2.8
+            } else if ch.isWhitespace {
+                w = 0.4
+            } else {
+                w = 1.0
+            }
+            total += w
+            weights.append((idx, total))
+        }
+        return weights
+    }
+
+    static func cutoff(
+        forProgress progress: Double,
+        in text: String
+    ) -> (endIndex: String.Index, headStartIndex: String.Index?)? {
+        let weights = buildWeights(for: text)
+        guard let total = weights.last?.cumulative, total > 0 else { return nil }
+        let target = progress * total
+        let offset = weights.firstIndex { $0.cumulative >= target } ?? weights.count - 1
+        let endIdx = progress >= 0.99
+            ? text.endIndex
+            : text.index(after: weights[offset].index)
+        let headStart = (offset < weights.count && progress < 0.99)
+            ? weights[offset].index : nil
+        return (endIdx, headStart)
+    }
+
+    static func fraction(atUTF16Offset offset: Int, in text: String) -> Double {
+        let weights = buildWeights(for: text)
+        guard let total = weights.last?.cumulative, total > 0 else { return 0 }
+        let clamped = max(0, min(offset, text.utf16.count))
+        let targetIndex = text.utf16.index(text.utf16.startIndex, offsetBy: clamped)
+        if let entry = weights.first(where: { $0.index >= targetIndex }) {
+            return min(max((entry.cumulative - 0.5) / total, 0), 1)
+        }
+        return 1.0
+    }
+}
+
+/// Lightweight read-only NSTextView wrapper that supports both:
+/// - Click (mouse travel < 4pt) -> exact clicked character index -> audio seek
+/// - Drag (mouse travel >= 4pt) -> native text selection for copying
+/// Caches the rendered cutoff so inactive rows do zero layout work.
+private struct InteractiveTranscriptText: NSViewRepresentable {
+    let text: String
+    let progress: Double
+    let highlightColor: Color
+    let textColor: NSColor
+    let font: NSFont
+    let fillAlpha: Double
+    let headAlpha: Double
+    let onTapCharacter: (Int) -> Void
+
+    func makeNSView(context: Context) -> ClickableTextView {
+        let view = ClickableTextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.drawsBackground = false
+        view.textContainerInset = .zero
+        view.textContainer?.lineFragmentPadding = 0
+        view.textContainer?.widthTracksTextView = true
+        view.isVerticallyResizable = false
+        view.isHorizontallyResizable = false
+        view.onTapCharacter = onTapCharacter
+        applyText(to: view)
+        return view
+    }
+
+    func updateNSView(_ nsView: ClickableTextView, context: Context) {
+        nsView.onTapCharacter = onTapCharacter
+        let bucket = progress > 0 ? Int((progress * 100).rounded()) : 0
+        if nsView.cachedText == text && nsView.cachedBucket == bucket {
+            return
+        }
+        applyText(to: nsView, bucket: bucket)
+    }
+
+    private func applyText(to view: ClickableTextView, bucket: Int = 0) {
+        view.cachedText = text
+        view.cachedBucket = bucket
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 3
+        let result = NSMutableAttributedString(
+            string: text,
+            attributes: [
+                .font: font,
+                .foregroundColor: textColor,
+                .paragraphStyle: paragraph,
+            ]
+        )
+        if !text.isEmpty, progress > 0,
+           let cutoff = TranscriptTiming.cutoff(forProgress: progress, in: text) {
+            let nsHighlight = NSColor(highlightColor)
+            let endUTF16 = text.utf16.distance(from: text.startIndex, to: cutoff.endIndex)
+            if endUTF16 > 0 {
+                result.addAttribute(
+                    .backgroundColor,
+                    value: nsHighlight.withAlphaComponent(fillAlpha),
+                    range: NSRange(location: 0, length: endUTF16)
+                )
+                if let headStart = cutoff.headStartIndex {
+                    let headLoc = text.utf16.distance(from: text.startIndex, to: headStart)
+                    let headLen = endUTF16 - headLoc
+                    if headLen > 0 {
+                        result.addAttribute(
+                            .backgroundColor,
+                            value: nsHighlight.withAlphaComponent(headAlpha),
+                            range: NSRange(location: headLoc, length: headLen)
+                        )
+                    }
+                }
+            }
+        }
+        let selected = view.selectedRange()
+        view.textStorage?.setAttributedString(result)
+        if selected.length > 0, selected.location + selected.length <= result.length {
+            view.setSelectedRange(selected)
+        }
+    }
+
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        nsView: ClickableTextView,
+        context: Context
+    ) -> CGSize? {
+        let width = max(proposal.width ?? 400, 60)
+        guard let container = nsView.textContainer,
+              let layoutManager = nsView.layoutManager else {
+            return CGSize(width: width, height: 20)
+        }
+        container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        layoutManager.ensureLayout(for: container)
+        let rect = layoutManager.usedRect(for: container)
+        return CGSize(width: width, height: ceil(max(rect.height, 16)))
+    }
+
+    final class ClickableTextView: NSTextView {
+        var onTapCharacter: ((Int) -> Void)?
+        var cachedText: String = ""
+        var cachedBucket: Int = -1
+
+        override func mouseDown(with event: NSEvent) {
+            let downPt = event.locationInWindow
+            super.mouseDown(with: event)
+            let upPt = NSApp.currentEvent?.locationInWindow ?? downPt
+            if hypot(upPt.x - downPt.x, upPt.y - downPt.y) < 4 {
+                setSelectedRange(NSRange(location: 0, length: 0))
+                let localPt = convert(downPt, from: nil)
+                let idx = characterIndexForInsertion(at: localPt)
+                onTapCharacter?(idx)
+            }
+        }
+
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
+}
+
+/// Live & archived Markdown Smart Minutes view with rich formatting,
+/// tables, callouts, checklists, and visual Mermaid flowchart cards.
+private struct SmartMinutesView: View {
+    @EnvironmentObject var appState: AppState
+
+    private var l: L10n { appState.settings.l10n }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                let md = appState.displayedMinutesMarkdown
+                if !md.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    RichMarkdownView(markdown: md)
+                } else {
+                    VStack(spacing: 14) {
+                        ZStack {
+                            Circle()
+                                .fill(Theme.accentTint)
+                                .frame(width: 54, height: 54)
+                            Image(systemName: "doc.text.magnifyingglass")
+                                .font(.title2)
+                                .foregroundStyle(Theme.accent)
+                        }
+                        Text(appState.insightConfigured
+                             ? l.t("minutes.prompt")
+                             : l.t("insight.notConfigured"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 360)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 48)
+                }
+
+                if let err = appState.minutesError {
+                    Text(err)
+                        .font(.callout)
+                        .foregroundStyle(Theme.recordRed)
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: .infinity)
+    }
+}
+
+/// Lightweight block-level Markdown renderer tailored for Resona Smart Minutes:
+/// renders headings, quote callouts, task lists, bullets, tables, code blocks,
+/// and Mermaid flowcharts as styled visual cards.
+private struct RichMarkdownView: View {
+    let markdown: String
+
+    private enum Block: Identifiable {
+        case heading(id: Int, level: Int, text: String)
+        case quote(id: Int, text: String)
+        case todo(id: Int, checked: Bool, text: String)
+        case bullet(id: Int, text: String)
+        case paragraph(id: Int, text: String)
+        case table(id: Int, headers: [String], rows: [[String]])
+        case mermaid(id: Int, code: String)
+        case code(id: Int, lang: String, code: String)
+        case divider(id: Int)
+
+        var id: Int {
+            switch self {
+            case .heading(let id, _, _),
+                 .quote(let id, _),
+                 .todo(let id, _, _),
+                 .bullet(let id, _),
+                 .paragraph(let id, _),
+                 .table(let id, _, _),
+                 .mermaid(let id, _),
+                 .code(let id, _, _),
+                 .divider(let id):
+                return id
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(parseBlocks(markdown)) { block in
+                switch block {
+                case .heading(_, let level, let text):
+                    VStack(alignment: .leading, spacing: 4) {
+                        inlineMarkdown(text)
+                            .font(level == 1 ? .title3.bold()
+                                  : (level == 2 ? .headline : .subheadline.weight(.semibold)))
+                            .foregroundStyle(.primary)
+                            .textSelection(.enabled)
+                    }
+                    .padding(.top, level <= 2 ? 6 : 2)
+
+                case .quote(_, let text):
+                    HStack(spacing: 10) {
+                        RoundedRectangle(cornerRadius: 1.5)
+                            .fill(Theme.accent)
+                            .frame(width: 3)
+                        inlineMarkdown(text)
+                            .font(.callout)
+                            .lineSpacing(3)
+                            .textSelection(.enabled)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.accentTint,
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                case .todo(_, let checked, let text):
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: checked ? "checkmark.square.fill" : "square")
+                            .font(.callout)
+                            .foregroundStyle(checked ? Theme.memoAccent : Theme.accent)
+                            .padding(.top, 2)
+                        inlineMarkdown(text)
+                            .font(.callout)
+                            .strikethrough(checked, color: .secondary)
+                            .foregroundStyle(checked ? .secondary : .primary)
+                            .lineSpacing(2)
+                            .textSelection(.enabled)
+                    }
+
+                case .bullet(_, let text):
+                    HStack(alignment: .top, spacing: 8) {
+                        Circle()
+                            .fill(Theme.accent)
+                            .frame(width: 5, height: 5)
+                            .padding(.top, 6)
+                        inlineMarkdown(text)
+                            .font(.callout)
+                            .lineSpacing(2)
+                            .textSelection(.enabled)
+                    }
+
+                case .paragraph(_, let text):
+                    inlineMarkdown(text)
+                        .font(.callout)
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+
+                case .table(_, let headers, let rows):
+                    tableView(headers: headers, rows: rows)
+
+                case .mermaid(_, let code):
+                    mermaidFlowCard(code: code)
+
+                case .code(_, let lang, let code):
+                    VStack(alignment: .leading, spacing: 4) {
+                        if !lang.isEmpty {
+                            Text(lang.uppercased())
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(code)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.subtleFill,
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                case .divider:
+                    Divider().opacity(0.6).padding(.vertical, 4)
+                }
+            }
+        }
+    }
+
+    private func inlineMarkdown(_ text: String) -> Text {
+        if let attr = try? AttributedString(markdown: text) {
+            return Text(attr)
+        }
+        return Text(text)
+    }
+
+    private func tableView(headers: [String], rows: [[String]]) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
+                    inlineMarkdown(header)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .background(Theme.accentTint)
+
+            ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
+                Divider().opacity(0.45)
+                HStack(spacing: 0) {
+                    ForEach(0..<headers.count, id: \.self) { cIdx in
+                        let cell = cIdx < row.count ? row[cIdx] : ""
+                        inlineMarkdown(cell)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .background(rIdx % 2 == 1 ? Theme.subtleFill : Color.clear)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Theme.hairline, lineWidth: 1)
+        )
+    }
+
+    private func mermaidFlowCard(code: String) -> some View {
+        let steps = parseMermaidSteps(code)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+                Text("Flowchart")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+            }
+
+            if !steps.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(steps.enumerated()), id: \.offset) { idx, label in
+                            Text(label)
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 7)
+                                .background(Theme.surface,
+                                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .stroke(Theme.accentBorder, lineWidth: 1)
+                                )
+                            if idx < steps.count - 1 {
+                                Image(systemName: "arrow.right")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(Theme.accent)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            } else {
+                Text(code)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.subtleAccentGradient,
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Theme.accentBorder, lineWidth: 1)
+        )
+    }
+
+    private func parseMermaidSteps(_ code: String) -> [String] {
+        var nodes: [String] = []
+        var labels: [String: String] = [:]
+        for rawLine in code.split(separator: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("flowchart") || line.hasPrefix("graph") || line.hasPrefix("%%") {
+                continue
+            }
+            let parts = line.components(separatedBy: "-->")
+            if parts.count > 1 {
+                for rawPart in parts {
+                    let clean = cleanMermaidNode(rawPart, labels: &labels)
+                    if !clean.isEmpty, !nodes.contains(clean) {
+                        nodes.append(clean)
+                    }
+                }
+            }
+        }
+        return nodes
+    }
+
+    private func cleanMermaidNode(_ raw: String, labels: inout [String: String]) -> String {
+        var s = raw.trimmingCharacters(in: .whitespaces)
+        if let pipe = s.range(of: "|") {
+            let afterPipe = String(s[pipe.upperBound...]).trimmingCharacters(in: .whitespaces)
+            if let secondPipe = afterPipe.range(of: "|") {
+                s = String(afterPipe[secondPipe.upperBound...]).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        for (open, close) in [("[", "]"), ("(", ")"), ("{", "}")] {
+            if let o = s.firstIndex(of: Character(open)),
+               let c = s.lastIndex(of: Character(close)), o < c {
+                let id = String(s[..<o]).trimmingCharacters(in: .whitespaces)
+                let label = String(s[s.index(after: o)..<c])
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\"' [](){}"))
+                if !id.isEmpty && !label.isEmpty { labels[id] = label }
+                return label.isEmpty ? id : label
+            }
+        }
+        return labels[s] ?? s
+    }
+
+    private func parseBlocks(_ md: String) -> [Block] {
+        let lines = md.components(separatedBy: "\n")
+        var blocks: [Block] = []
+        var i = 0
+        var nextID = 0
+        func allocID() -> Int { defer { nextID += 1 }; return nextID }
+
+        while i < lines.count {
+            let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { i += 1; continue }
+
+            // Fenced code / mermaid block
+            if trimmed.hasPrefix("```") {
+                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces).lowercased()
+                i += 1
+                var codeLines: [String] = []
+                while i < lines.count && !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                    codeLines.append(lines[i])
+                    i += 1
+                }
+                i += 1
+                let code = codeLines.joined(separator: "\n")
+                if lang == "mermaid" {
+                    blocks.append(.mermaid(id: allocID(), code: code))
+                } else {
+                    blocks.append(.code(id: allocID(), lang: lang, code: code))
+                }
+                continue
+            }
+
+            // Divider
+            if trimmed == "---" || trimmed == "***" {
+                blocks.append(.divider(id: allocID()))
+                i += 1
+                continue
+            }
+
+            // Headings
+            if trimmed.hasPrefix("### ") {
+                blocks.append(.heading(id: allocID(), level: 3, text: String(trimmed.dropFirst(4))))
+                i += 1; continue
+            }
+            if trimmed.hasPrefix("## ") {
+                blocks.append(.heading(id: allocID(), level: 2, text: String(trimmed.dropFirst(3))))
+                i += 1; continue
+            }
+            if trimmed.hasPrefix("# ") {
+                blocks.append(.heading(id: allocID(), level: 1, text: String(trimmed.dropFirst(2))))
+                i += 1; continue
+            }
+
+            // Blockquote
+            if trimmed.hasPrefix("> ") {
+                var quoteLines: [String] = []
+                while i < lines.count && lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("> ") {
+                    quoteLines.append(String(lines[i].trimmingCharacters(in: .whitespaces).dropFirst(2)))
+                    i += 1
+                }
+                blocks.append(.quote(id: allocID(), text: quoteLines.joined(separator: "\n")))
+                continue
+            }
+
+            // Markdown table
+            if trimmed.hasPrefix("|") && i + 1 < lines.count && lines[i + 1].contains("---") {
+                let headers = splitTableRow(trimmed)
+                i += 2
+                var rows: [[String]] = []
+                while i < lines.count && lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("|") {
+                    rows.append(splitTableRow(lines[i]))
+                    i += 1
+                }
+                blocks.append(.table(id: allocID(), headers: headers, rows: rows))
+                continue
+            }
+
+            // Checklist
+            if trimmed.hasPrefix("- [ ] ") || trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ") {
+                let checked = !trimmed.hasPrefix("- [ ] ")
+                blocks.append(.todo(id: allocID(), checked: checked, text: String(trimmed.dropFirst(6))))
+                i += 1; continue
+            }
+
+            // Bullet
+            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+                blocks.append(.bullet(id: allocID(), text: String(trimmed.dropFirst(2))))
+                i += 1; continue
+            }
+
+            blocks.append(.paragraph(id: allocID(), text: trimmed))
+            i += 1
+        }
+        return blocks
+    }
+
+    private func splitTableRow(_ line: String) -> [String] {
+        var s = line.trimmingCharacters(in: .whitespaces)
+        if s.hasPrefix("|") { s.removeFirst() }
+        if s.hasSuffix("|") { s.removeLast() }
+        return s.split(separator: "|", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+}
+
+extension AppState {
+    var translationStatus: String {
+        let l = settings.l10n
+        return settings.translationConfigured
+            ? l.tf("session.translation", settings.translationModel)
+            : l.t("session.translationOff")
+    }
+}

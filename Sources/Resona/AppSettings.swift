@@ -1,0 +1,336 @@
+import AppKit
+import Carbon
+import Foundation
+import Security
+
+/// User settings. Non-secret values live in UserDefaults; the translation
+/// API key lives in the macOS Keychain and is never written to disk in plain
+/// text or logged.
+final class AppSettings: ObservableObject {
+    @Published var translationBaseURL: String {
+        didSet { UserDefaults.standard.set(translationBaseURL, forKey: "translationBaseURL") }
+    }
+    @Published var translationModel: String {
+        didSet { UserDefaults.standard.set(translationModel, forKey: "translationModel") }
+    }
+    @Published var pythonPath: String {
+        didSet { UserDefaults.standard.set(pythonPath, forKey: "pythonPath") }
+    }
+    @Published var modelDir: String {
+        didSet { UserDefaults.standard.set(modelDir, forKey: "modelDir") }
+    }
+    @Published var vadModelPath: String {
+        didSet { UserDefaults.standard.set(vadModelPath, forKey: "vadModelPath") }
+    }
+    @Published var workerPath: String {
+        didSet { UserDefaults.standard.set(workerPath, forKey: "workerPath") }
+    }
+    @Published var showOverlay: Bool {
+        didSet { UserDefaults.standard.set(showOverlay, forKey: "showOverlay") }
+    }
+    @Published var hasCompletedOnboarding: Bool {
+        didSet { UserDefaults.standard.set(hasCompletedOnboarding, forKey: "hasCompletedOnboarding") }
+    }
+    @Published var translationProvider: String {
+        didSet { UserDefaults.standard.set(translationProvider, forKey: "translationProvider") }
+    }
+    /// API protocol: "openai" (chat/completions) | "anthropic" (messages).
+    @Published var translationAPIProtocol: String {
+        didSet { UserDefaults.standard.set(translationAPIProtocol, forKey: "translationAPIProtocol") }
+    }
+
+    // MARK: - Capture / subtitles / floating bar preferences
+    @Published var captureSystem: Bool {
+        didSet { UserDefaults.standard.set(captureSystem, forKey: "captureSystem") }
+    }
+    @Published var captureMic: Bool {
+        didSet { UserDefaults.standard.set(captureMic, forKey: "captureMic") }
+    }
+    @Published var showFloatingBar: Bool {
+        didSet { UserDefaults.standard.set(showFloatingBar, forKey: "showFloatingBar") }
+    }
+    @Published var showOriginal: Bool {
+        didSet { UserDefaults.standard.set(showOriginal, forKey: "showOriginal") }
+    }
+    @Published var showTranslation: Bool {
+        didSet { UserDefaults.standard.set(showTranslation, forKey: "showTranslation") }
+    }
+    @Published var subtitleFontSize: Double {
+        didSet { UserDefaults.standard.set(subtitleFontSize, forKey: "subtitleFontSize") }
+    }
+    @Published var overlayOpacity: Double {
+        didSet { UserDefaults.standard.set(overlayOpacity, forKey: "overlayOpacity") }
+    }
+    @Published var autoScroll: Bool {
+        didSet { UserDefaults.standard.set(autoScroll, forKey: "autoScroll") }
+    }
+    /// Global hot key toggling voice memo capture (default Option+Space).
+    @Published var memoHotKeyEnabled: Bool {
+        didSet { UserDefaults.standard.set(memoHotKeyEnabled, forKey: "memoHotKeyEnabled") }
+    }
+    @Published var memoHotKeyCode: UInt32 {
+        didSet { UserDefaults.standard.set(Int(memoHotKeyCode), forKey: "memoHotKeyCode") }
+    }
+    @Published var memoHotKeyModifiers: UInt32 {
+        didSet { UserDefaults.standard.set(Int(memoHotKeyModifiers), forKey: "memoHotKeyModifiers") }
+    }
+    /// ASR engine selection: "auto" | "native" | "python".
+    @Published var asrEngineMode: String {
+        didSet { UserDefaults.standard.set(asrEngineMode, forKey: "asrEngineMode") }
+    }
+    /// UI language: "system" | "zh" | "en".
+    @Published var languageMode: String {
+        didSet { UserDefaults.standard.set(languageMode, forKey: "languageMode") }
+    }
+    /// Appearance: "system" | "light" | "dark".
+    @Published var appearanceMode: String {
+        didSet {
+            UserDefaults.standard.set(appearanceMode, forKey: "appearanceMode")
+            applyAppearance()
+        }
+    }
+    @Published var overlayEdgeSnap: Bool {
+        didSet { UserDefaults.standard.set(overlayEdgeSnap, forKey: "overlayEdgeSnap") }
+    }
+    @Published var autoTitleOnStop: Bool {
+        didSet { UserDefaults.standard.set(autoTitleOnStop, forKey: "autoTitleOnStop") }
+    }
+    @Published var autoSummaryOnStop: Bool {
+        didSet { UserDefaults.standard.set(autoSummaryOnStop, forKey: "autoSummaryOnStop") }
+    }
+    @Published var autoMinutesOnStop: Bool {
+        didSet { UserDefaults.standard.set(autoMinutesOnStop, forKey: "autoMinutesOnStop") }
+    }
+
+    var l10n: L10n { L10n(mode: languageMode) }
+
+    /// Editable API key field; persisted to Keychain on every change.
+    /// (Kept here instead of State property wrapper in the view: this CLT install lacks the
+    /// SwiftUI macro plugin, so State property wrapper does not compile.)
+    @Published var apiKeyInput: String = "" {
+        didSet { saveAPIKey(apiKeyInput) }
+    }
+
+    init() {
+        let defaults = UserDefaults.standard
+        let env = ProcessInfo.processInfo.environment
+        translationBaseURL = defaults.string(forKey: "translationBaseURL")
+            ?? env["RESONA_TRANSLATE_BASE_URL"] ?? ""
+        translationModel = defaults.string(forKey: "translationModel")
+            ?? env["RESONA_TRANSLATE_MODEL"] ?? ""
+        // Dev-launch env (scripts/run_dev.sh) wins over stored values and is
+        // persisted, so later Finder/Dock launches keep the model paths.
+        // (didSet does not fire during init, hence the explicit writes.)
+        pythonPath = env["RESONA_PYTHON"]
+            ?? defaults.string(forKey: "pythonPath") ?? ""
+        modelDir = env["RESONA_MODEL_DIR"]
+            ?? defaults.string(forKey: "modelDir") ?? ""
+        vadModelPath = env["RESONA_VAD_MODEL"]
+            ?? defaults.string(forKey: "vadModelPath") ?? ""
+        workerPath = env["RESONA_WORKER"]
+            ?? defaults.string(forKey: "workerPath") ?? ""
+        showOverlay = defaults.object(forKey: "showOverlay") as? Bool ?? true
+        hasCompletedOnboarding = defaults.object(forKey: "hasCompletedOnboarding") as? Bool ?? false
+        translationProvider = defaults.string(forKey: "translationProvider") ?? "none"
+        translationAPIProtocol = defaults.string(forKey: "translationAPIProtocol") ?? "openai"
+        captureSystem = defaults.object(forKey: "captureSystem") as? Bool ?? true
+        captureMic = defaults.object(forKey: "captureMic") as? Bool ?? true
+        showFloatingBar = defaults.object(forKey: "showFloatingBar") as? Bool ?? true
+        showOriginal = defaults.object(forKey: "showOriginal") as? Bool ?? true
+        showTranslation = defaults.object(forKey: "showTranslation") as? Bool ?? true
+        subtitleFontSize = defaults.object(forKey: "subtitleFontSize") as? Double ?? 18
+        overlayOpacity = defaults.object(forKey: "overlayOpacity") as? Double ?? 0.72
+        autoScroll = defaults.object(forKey: "autoScroll") as? Bool ?? true
+        memoHotKeyEnabled = defaults.object(forKey: "memoHotKeyEnabled") as? Bool ?? true
+        memoHotKeyCode = defaults.object(forKey: "memoHotKeyCode") != nil
+            ? UInt32(defaults.integer(forKey: "memoHotKeyCode"))
+            : UInt32(kVK_Space)
+        memoHotKeyModifiers = defaults.object(forKey: "memoHotKeyModifiers") != nil
+            ? UInt32(defaults.integer(forKey: "memoHotKeyModifiers"))
+            : UInt32(optionKey)
+        asrEngineMode = defaults.string(forKey: "asrEngineMode") ?? "auto"
+        languageMode = defaults.string(forKey: "languageMode") ?? "system"
+        appearanceMode = defaults.string(forKey: "appearanceMode") ?? "system"
+        overlayEdgeSnap = defaults.object(forKey: "overlayEdgeSnap") as? Bool ?? true
+        autoTitleOnStop = defaults.object(forKey: "autoTitleOnStop") as? Bool ?? true
+        autoSummaryOnStop = defaults.object(forKey: "autoSummaryOnStop") as? Bool ?? true
+        autoMinutesOnStop = defaults.object(forKey: "autoMinutesOnStop") as? Bool ?? true
+        apiKeyInput = loadAPIKey()
+        if !pythonPath.isEmpty { defaults.set(pythonPath, forKey: "pythonPath") }
+        if !modelDir.isEmpty { defaults.set(modelDir, forKey: "modelDir") }
+        if !vadModelPath.isEmpty { defaults.set(vadModelPath, forKey: "vadModelPath") }
+        if !workerPath.isEmpty { defaults.set(workerPath, forKey: "workerPath") }
+    }
+
+    /// Apply appearance directly to NSApp so switching back to "system"
+    /// immediately resets windows instead of sticking on light/dark.
+    func applyAppearance() {
+        DispatchQueue.main.async { [appearanceMode] in
+            switch AppearanceMode(rawValue: appearanceMode) ?? .system {
+            case .system:
+                NSApp?.appearance = nil
+            case .light:
+                NSApp?.appearance = NSAppearance(named: .aqua)
+            case .dark:
+                NSApp?.appearance = NSAppearance(named: .darkAqua)
+            }
+        }
+    }
+
+    private static let presetDefaults: [String: String] = [
+        "qwen": "qwen-plus",
+        "deepseek": "deepseek-chat",
+        "openai": "gpt-4o-mini",
+        "anthropic": "claude-3-5-sonnet-latest",
+        "ollama": "qwen2.5:7b",
+    ]
+
+    /// Apply a translation provider preset (base URL, protocol, default model).
+    func applyTranslationPreset(_ provider: String) {
+        let wasDefault = Self.presetDefaults.values.contains(translationModel)
+        translationProvider = provider
+        switch provider {
+        case "qwen":
+            translationAPIProtocol = "openai"
+            translationBaseURL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+            if translationModel.isEmpty || wasDefault { translationModel = "qwen-plus" }
+        case "deepseek":
+            translationAPIProtocol = "openai"
+            translationBaseURL = "https://api.deepseek.com/v1"
+            if translationModel.isEmpty || wasDefault { translationModel = "deepseek-chat" }
+        case "openai":
+            translationAPIProtocol = "openai"
+            translationBaseURL = "https://api.openai.com/v1"
+            if translationModel.isEmpty || wasDefault { translationModel = "gpt-4o-mini" }
+        case "anthropic":
+            translationAPIProtocol = "anthropic"
+            translationBaseURL = "https://api.anthropic.com/v1"
+            if translationModel.isEmpty || wasDefault {
+                translationModel = "claude-3-5-sonnet-latest"
+            }
+        case "ollama":
+            translationAPIProtocol = "openai"
+            translationBaseURL = "http://localhost:11434/v1"
+            if translationModel.isEmpty || wasDefault { translationModel = "qwen2.5:7b" }
+        case "none":
+            translationBaseURL = ""
+        default:
+            break
+        }
+    }
+
+    func resetMemoHotKey() {
+        memoHotKeyCode = UInt32(kVK_Space)
+        memoHotKeyModifiers = UInt32(optionKey)
+    }
+
+    var memoHotKeyTokens: [String] {
+        var tokens: [String] = []
+        if memoHotKeyModifiers & UInt32(controlKey) != 0 { tokens.append("⌃") }
+        if memoHotKeyModifiers & UInt32(optionKey) != 0 { tokens.append("⌥") }
+        if memoHotKeyModifiers & UInt32(shiftKey) != 0 { tokens.append("⇧") }
+        if memoHotKeyModifiers & UInt32(cmdKey) != 0 { tokens.append("⌘") }
+        tokens.append(Self.keyName(for: memoHotKeyCode))
+        return tokens
+    }
+
+    static func carbonModifiers(from flags: NSEvent.ModifierFlags) -> UInt32 {
+        var result: UInt32 = 0
+        if flags.contains(.control) { result |= UInt32(controlKey) }
+        if flags.contains(.option) { result |= UInt32(optionKey) }
+        if flags.contains(.shift) { result |= UInt32(shiftKey) }
+        if flags.contains(.command) { result |= UInt32(cmdKey) }
+        return result
+    }
+
+    private static func keyName(for code: UInt32) -> String {
+        switch Int(code) {
+        case kVK_Space: return "Space"
+        case kVK_Return: return "Return"
+        case kVK_Tab: return "Tab"
+        case kVK_Escape: return "Esc"
+        case kVK_ANSI_A: return "A"
+        case kVK_ANSI_B: return "B"
+        case kVK_ANSI_C: return "C"
+        case kVK_ANSI_D: return "D"
+        case kVK_ANSI_E: return "E"
+        case kVK_ANSI_F: return "F"
+        case kVK_ANSI_G: return "G"
+        case kVK_ANSI_H: return "H"
+        case kVK_ANSI_I: return "I"
+        case kVK_ANSI_J: return "J"
+        case kVK_ANSI_K: return "K"
+        case kVK_ANSI_L: return "L"
+        case kVK_ANSI_M: return "M"
+        case kVK_ANSI_N: return "N"
+        case kVK_ANSI_O: return "O"
+        case kVK_ANSI_P: return "P"
+        case kVK_ANSI_Q: return "Q"
+        case kVK_ANSI_R: return "R"
+        case kVK_ANSI_S: return "S"
+        case kVK_ANSI_T: return "T"
+        case kVK_ANSI_U: return "U"
+        case kVK_ANSI_V: return "V"
+        case kVK_ANSI_W: return "W"
+        case kVK_ANSI_X: return "X"
+        case kVK_ANSI_Y: return "Y"
+        case kVK_ANSI_Z: return "Z"
+        case kVK_ANSI_0: return "0"
+        case kVK_ANSI_1: return "1"
+        case kVK_ANSI_2: return "2"
+        case kVK_ANSI_3: return "3"
+        case kVK_ANSI_4: return "4"
+        case kVK_ANSI_5: return "5"
+        case kVK_ANSI_6: return "6"
+        case kVK_ANSI_7: return "7"
+        case kVK_ANSI_8: return "8"
+        case kVK_ANSI_9: return "9"
+        default: return "Key\(code)"
+        }
+    }
+
+    var translationConfigured: Bool {
+        !translationBaseURL.trimmingCharacters(in: .whitespaces).isEmpty
+            && !translationModel.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    // MARK: - Keychain
+
+    private let keychainService = "com.carlton.resona"
+    private let keychainAccount = "translation-api-key"
+
+    var apiKey: String {
+        if !apiKeyInput.isEmpty { return apiKeyInput }
+        return ProcessInfo.processInfo.environment["RESONA_TRANSLATE_API_KEY"] ?? ""
+    }
+
+    private func loadAPIKey() -> String {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess,
+              let data = item as? Data,
+              let value = String(data: data, encoding: .utf8)
+        else { return "" }
+        return value
+    }
+
+    private func saveAPIKey(_ value: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: keychainAccount,
+        ]
+        SecItemDelete(query as CFDictionary)
+        guard !value.isEmpty, let data = value.data(using: .utf8) else { return }
+        var attributes = query
+        attributes[kSecValueData as String] = data
+        SecItemAdd(attributes as CFDictionary, nil)
+    }
+}

@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos-universal:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify L10n key alignment
+        run: python3 scripts/check_l10n.py
+
+      - name: Fetch universal2 native sherpa-onnx libraries
+        run: |
+          chmod +x scripts/*.sh
+          ./scripts/fetch_native_asr.sh
+
+      - name: Sync CFBundleShortVersionString with tag
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $TAG_VER" Info.plist
+
+      - name: Build Universal macOS DMG (arm64 + x86_64)
+        run: |
+          ./scripts/make_dmg.sh --universal
+          TAG_NAME="${GITHUB_REF_NAME}"
+          SRC_DMG="$(ls dist/Resona-*.dmg | head -n 1)"
+          OUT_DMG="dist/Resona-${TAG_NAME}-macos-universal.dmg"
+          if [ "$SRC_DMG" != "$OUT_DMG" ]; then
+            mv "$SRC_DMG" "$OUT_DMG"
+          fi
+          shasum -a 256 "$OUT_DMG" > "${OUT_DMG}.sha256"
+          ls -lh dist/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          draft: false
+          files: |
+            dist/Resona-*.dmg
+            dist/Resona-*.dmg.sha256

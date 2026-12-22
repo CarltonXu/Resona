@@ -1,0 +1,447 @@
+import AVFoundation
+import CoreAudio
+import Foundation
+
+// Dual-track capture validated in the stage-0 spike on Carlton's M4 MacBook
+// Air (macOS 27.0.1): Core Audio process tap for system/meeting audio plus
+// AVAudioEngine for the microphone. Each track writes its own WAV file and
+// forwards PCM buffers to the ASR pipeline.
+
+typealias PCMHandler = (Track, AVAudioPCMBuffer) -> Void
+
+enum CaptureError: Error, CustomStringConvertible {
+    case osStatus(String, OSStatus)
+    case message(String)
+
+    var description: String {
+        switch self {
+        case .osStatus(let step, let status):
+            return "\(step) failed with OSStatus \(status)"
+        case .message(let text):
+            return text
+        }
+    }
+}
+
+private func check(_ step: String, _ status: OSStatus) throws {
+    guard status == noErr else { throw CaptureError.osStatus(step, status) }
+}
+
+final class MicrophoneRecorder {
+    /// When true, buffers are dropped: nothing is written or transcribed.
+    var isPaused = false
+    private let engine = AVAudioEngine()
+    private var file: AVAudioFile?
+    private let handler: PCMHandler
+    private let writeQueue = DispatchQueue(label: "resona.mic-write", qos: .userInitiated)
+
+    init(handler: @escaping PCMHandler) {
+        self.handler = handler
+    }
+
+    func start(outputURL: URL) throws {
+        guard Self.hasValidDefaultInputDevice() else {
+            throw CaptureError.message("No valid microphone input device available")
+        }
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            throw CaptureError.message("Microphone input format invalid (sampleRate=\(format.sampleRate), ch=\(format.channelCount))")
+        }
+        file = try AVAudioFile(forWriting: outputURL, settings: format.settings)
+        input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
+            guard let self, !self.isPaused,
+                  let copy = Self.copyBuffer(buffer)
+            else { return }
+            self.writeQueue.async {
+                try? self.file?.write(from: copy)
+                self.handler(.mic, copy)
+            }
+        }
+        engine.prepare()
+        try engine.start()
+    }
+
+    static func hasValidDefaultInputDevice() -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var deviceID = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        let status = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address, 0, nil, &size, &deviceID
+        )
+        return status == noErr && deviceID != kAudioObjectUnknown
+    }
+
+    func stop() {
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        writeQueue.sync {
+            file = nil
+        }
+    }
+
+    private static func copyBuffer(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        guard let copy = AVAudioPCMBuffer(
+            pcmFormat: buffer.format,
+            frameCapacity: buffer.frameLength
+        ) else { return nil }
+        copy.frameLength = buffer.frameLength
+        let frames = Int(buffer.frameLength)
+        let channels = Int(buffer.format.channelCount)
+        if let src = buffer.floatChannelData, let dst = copy.floatChannelData {
+            let byteCount = frames * MemoryLayout<Float>.size
+            for ch in 0..<channels {
+                memcpy(dst[ch], src[ch], byteCount)
+            }
+            return copy
+        }
+        if let src = buffer.int16ChannelData, let dst = copy.int16ChannelData {
+            let byteCount = frames * MemoryLayout<Int16>.size
+            for ch in 0..<channels {
+                memcpy(dst[ch], src[ch], byteCount)
+            }
+            return copy
+        }
+        return nil
+    }
+}
+
+final class SystemTapRecorder {
+    /// When true, buffers are dropped: nothing is written or transcribed.
+    var isPaused = false
+    private var tapID = AudioObjectID(kAudioObjectUnknown)
+    private var aggregateID = AudioObjectID(kAudioObjectUnknown)
+    private var procID: AudioDeviceIOProcID?
+    private var file: AVAudioFile?
+    private let handler: PCMHandler
+    private let writeQueue = DispatchQueue(label: "resona.system-write", qos: .userInitiated)
+
+    init(handler: @escaping PCMHandler) {
+        self.handler = handler
+    }
+
+    /// Capture the whole system output, or one process when `pid` is given.
+    func start(outputURL: URL, pid: pid_t? = nil) throws {
+        let description: CATapDescription
+        if let pid {
+            let processObject = try Self.processObject(for: pid)
+            description = CATapDescription(stereoMixdownOfProcesses: [processObject])
+        } else {
+            description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+        }
+        description.uuid = UUID()
+        description.isPrivate = true
+        description.muteBehavior = .unmuted
+
+        try check("AudioHardwareCreateProcessTap",
+                  AudioHardwareCreateProcessTap(description, &tapID))
+
+        let format = try tapFormat()
+        guard format.sampleRate > 0, format.channelCount > 0,
+              let fileFormat = AVAudioFormat(
+                  commonFormat: .pcmFormatFloat32,
+                  sampleRate: format.sampleRate,
+                  channels: format.channelCount,
+                  interleaved: false
+              ) else {
+            throw CaptureError.message("System audio tap format unavailable (permission may be pending)")
+        }
+        file = try AVAudioFile(forWriting: outputURL, settings: fileFormat.settings)
+
+        let outputUID = try Self.defaultOutputDeviceUID()
+        let aggregate: [String: Any] = [
+            kAudioAggregateDeviceNameKey: "Resona",
+            kAudioAggregateDeviceUIDKey: UUID().uuidString,
+            kAudioAggregateDeviceMainSubDeviceKey: outputUID,
+            kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceIsStackedKey: false,
+            kAudioAggregateDeviceTapAutoStartKey: true,
+            kAudioAggregateDeviceSubDeviceListKey: [
+                [kAudioSubDeviceUIDKey: outputUID]
+            ],
+            kAudioAggregateDeviceTapListKey: [
+                [
+                    kAudioSubTapUIDKey: description.uuid.uuidString,
+                    kAudioSubTapDriftCompensationKey: true,
+                ]
+            ],
+        ]
+        try check("AudioHardwareCreateAggregateDevice",
+                  AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &aggregateID))
+
+        let queue = DispatchQueue(label: "resona.system-tap", qos: .userInitiated)
+        var newProcID: AudioDeviceIOProcID?
+        try check("AudioDeviceCreateIOProcIDWithBlock",
+                  AudioDeviceCreateIOProcIDWithBlock(&newProcID, aggregateID, queue) { [weak self] _, inputData, _, _, _ in
+                      guard let self, !self.isPaused else { return }
+                      let bufferList = UnsafeMutableAudioBufferListPointer(
+                          UnsafeMutablePointer(mutating: inputData)
+                      )
+                      guard let buffer = Self.copyToPCMBuffer(
+                          bufferList: bufferList,
+                          channels: Int(format.channelCount),
+                          sampleRate: format.sampleRate
+                      ) else { return }
+                      self.writeQueue.async {
+                          try? self.file?.write(from: buffer)
+                          self.handler(.system, buffer)
+                      }
+                  })
+        procID = newProcID
+        try check("AudioDeviceStart", AudioDeviceStart(aggregateID, procID))
+    }
+
+    func stop() {
+        if aggregateID != kAudioObjectUnknown, let procID {
+            AudioDeviceStop(aggregateID, procID)
+            AudioDeviceDestroyIOProcID(aggregateID, procID)
+        }
+        procID = nil
+        if aggregateID != kAudioObjectUnknown {
+            AudioHardwareDestroyAggregateDevice(aggregateID)
+            aggregateID = AudioObjectID(kAudioObjectUnknown)
+        }
+        if tapID != kAudioObjectUnknown {
+            AudioHardwareDestroyProcessTap(tapID)
+            tapID = AudioObjectID(kAudioObjectUnknown)
+        }
+        writeQueue.sync {
+            file = nil
+        }
+    }
+
+    /// Copy raw IOProc buffers into a non-interleaved float32 PCM buffer.
+    /// Handles one interleaved buffer or N planar buffers. (The zero-copy
+    /// bufferListNoCopy path failed every write in the spike; do not revert.)
+    private static func copyToPCMBuffer(
+        bufferList: UnsafeMutableAudioBufferListPointer,
+        channels: Int,
+        sampleRate: Double
+    ) -> AVAudioPCMBuffer? {
+        guard channels > 0, bufferList.count > 0 else { return nil }
+        let bytesPerSample = MemoryLayout<Float>.size
+        let frames: Int
+        if bufferList.count == 1 {
+            let buffer = bufferList[0]
+            frames = (Int(buffer.mDataByteSize) / bytesPerSample)
+                / max(Int(buffer.mNumberChannels), 1)
+        } else {
+            frames = Int(bufferList[0].mDataByteSize) / bytesPerSample
+        }
+        guard frames > 0,
+              let format = AVAudioFormat(
+                  commonFormat: .pcmFormatFloat32,
+                  sampleRate: sampleRate,
+                  channels: AVAudioChannelCount(channels),
+                  interleaved: false
+              ),
+              let output = AVAudioPCMBuffer(
+                  pcmFormat: format,
+                  frameCapacity: AVAudioFrameCount(frames)
+              ),
+              let destination = output.floatChannelData
+        else { return nil }
+        output.frameLength = AVAudioFrameCount(frames)
+
+        if bufferList.count == 1 {
+            let buffer = bufferList[0]
+            guard let raw = buffer.mData else { return output }
+            let source = raw.assumingMemoryBound(to: Float.self)
+            let sourceChannels = max(Int(buffer.mNumberChannels), 1)
+            for channel in 0..<channels {
+                let sourceChannel = min(channel, sourceChannels - 1)
+                for frame in 0..<frames {
+                    destination[channel][frame] = source[frame * sourceChannels + sourceChannel]
+                }
+            }
+        } else {
+            for channel in 0..<channels {
+                let sourceBuffer = bufferList[min(channel, bufferList.count - 1)]
+                guard let raw = sourceBuffer.mData else { continue }
+                let source = raw.assumingMemoryBound(to: Float.self)
+                let available = Int(sourceBuffer.mDataByteSize) / bytesPerSample
+                for frame in 0..<min(frames, available) {
+                    destination[channel][frame] = source[frame]
+                }
+            }
+        }
+        return output
+    }
+
+    private func tapFormat() throws -> AVAudioFormat {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioTapPropertyFormat,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var streamDescription = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        try check("AudioObjectGetPropertyData(kAudioTapPropertyFormat)",
+                  AudioObjectGetPropertyData(tapID, &address, 0, nil, &size, &streamDescription))
+        guard let format = AVAudioFormat(streamDescription: &streamDescription) else {
+            throw CaptureError.message("Could not build AVAudioFormat from tap format")
+        }
+        return format
+    }
+
+    private static func processObject(for pid: pid_t) throws -> AudioObjectID {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var qualifier = pid
+        var processObject = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        try check("TranslatePIDToProcessObject",
+                  AudioObjectGetPropertyData(
+                      AudioObjectID(kAudioObjectSystemObject),
+                      &address,
+                      UInt32(MemoryLayout<pid_t>.size),
+                      &qualifier,
+                      &size,
+                      &processObject
+                  ))
+        guard processObject != kAudioObjectUnknown else {
+            throw CaptureError.message("PID \(pid) has no Core Audio process object")
+        }
+        return processObject
+    }
+
+    private static func defaultOutputDeviceUID() throws -> String {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var deviceID = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        try check("GetDefaultOutputDevice",
+                  AudioObjectGetPropertyData(
+                      AudioObjectID(kAudioObjectSystemObject),
+                      &address, 0, nil, &size, &deviceID
+                  ))
+
+        var uidAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceUID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var uidRef: Unmanaged<CFString>?
+        var uidSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        try check("GetDeviceUID",
+                  AudioObjectGetPropertyData(deviceID, &uidAddress, 0, nil, &uidSize, &uidRef))
+        guard let uid = uidRef?.takeRetainedValue() else {
+            throw CaptureError.message("Default output device has no UID")
+        }
+        return uid as String
+    }
+}
+
+/// Converts capture buffers (48 kHz stereo/mono float) to 16 kHz mono PCM16
+/// for the ASR worker.
+final class PCM16Converter {
+    private var converter: AVAudioConverter?
+    private var inputFormat: AVAudioFormat?
+    private let outputFormat = AVAudioFormat(
+        commonFormat: .pcmFormatInt16,
+        sampleRate: 16000,
+        channels: 1,
+        interleaved: true
+    )!
+
+    func convert(_ buffer: AVAudioPCMBuffer) -> Data? {
+        if inputFormat != buffer.format {
+            inputFormat = buffer.format
+            converter = AVAudioConverter(from: buffer.format, to: outputFormat)
+        }
+        guard let converter else { return nil }
+        let ratio = 16000.0 / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 1024
+        guard let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity)
+        else { return nil }
+
+        var supplied = false
+        var error: NSError?
+        let status = converter.convert(to: output, error: &error) { _, outStatus in
+            if supplied {
+                outStatus.pointee = .noDataNow
+                return nil
+            }
+            supplied = true
+            outStatus.pointee = .haveData
+            return buffer
+        }
+        guard status != .error, output.frameLength > 0,
+              let channel = output.int16ChannelData
+        else { return nil }
+        return Data(bytes: channel[0], count: Int(output.frameLength) * MemoryLayout<Int16>.size)
+    }
+}
+
+/// Streams an AVAudioFile in fixed-size mono Float32 chunks at `targetFormat`
+/// (handling channel downmix and sample-rate conversion when needed).
+final class MonoAudioChunkReader {
+    private let file: AVAudioFile
+    private let targetFormat: AVAudioFormat
+    private let converter: AVAudioConverter?
+    private let ratio: Double
+
+    init(file: AVAudioFile, targetFormat: AVAudioFormat) {
+        self.file = file
+        self.targetFormat = targetFormat
+        if file.processingFormat != targetFormat {
+            self.converter = AVAudioConverter(from: file.processingFormat, to: targetFormat)
+            self.ratio = targetFormat.sampleRate / file.processingFormat.sampleRate
+        } else {
+            self.converter = nil
+            self.ratio = 1.0
+        }
+    }
+
+    func read(maxFrames: AVAudioFrameCount) throws -> [Float] {
+        let remaining = file.length - file.framePosition
+        if remaining <= 0 { return [] }
+
+        let inputCapacity = AVAudioFrameCount(
+            max(1, min(AVAudioFramePosition(Double(maxFrames) / ratio), remaining))
+        )
+        guard let inBuffer = AVAudioPCMBuffer(
+            pcmFormat: file.processingFormat, frameCapacity: inputCapacity
+        ) else { return [] }
+        try file.read(into: inBuffer, frameCount: inputCapacity)
+        if inBuffer.frameLength == 0 { return [] }
+
+        guard let converter else {
+            guard let ch = inBuffer.floatChannelData?[0] else { return [] }
+            return Array(UnsafeBufferPointer(start: ch, count: Int(inBuffer.frameLength)))
+        }
+
+        let outCapacity = AVAudioFrameCount(Double(inBuffer.frameLength) * ratio) + 64
+        guard let outBuffer = AVAudioPCMBuffer(
+            pcmFormat: targetFormat, frameCapacity: outCapacity
+        ) else { return [] }
+
+        var supplied = false
+        var error: NSError?
+        let status = converter.convert(to: outBuffer, error: &error) { _, outStatus in
+            if supplied {
+                outStatus.pointee = .noDataNow
+                return nil
+            }
+            supplied = true
+            outStatus.pointee = .haveData
+            return inBuffer
+        }
+        if let error { throw error }
+        guard status != .error, outBuffer.frameLength > 0,
+              let ch = outBuffer.floatChannelData?[0]
+        else { return [] }
+        return Array(UnsafeBufferPointer(start: ch, count: Int(outBuffer.frameLength)))
+    }
+}

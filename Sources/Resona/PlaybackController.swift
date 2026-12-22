@@ -1,0 +1,215 @@
+import AVFoundation
+import Foundation
+
+/// Which track(s) to play back. Meetings keep system + mic as separate
+/// WAVs; "both" plays the two files in sync so the conversation sounds
+/// whole, while single-track modes isolate one side.
+enum PlaybackTrack: String, CaseIterable, Identifiable {
+    case both, system, mic
+    var id: String { rawValue }
+}
+
+/// Audio review player for a finished recording. Owns up to two
+/// AVAudioPlayers kept in sync by a shared clock; the view highlights
+/// the transcript segment under `currentTime` and seeks on tap.
+@MainActor
+final class PlaybackController: ObservableObject {
+    @Published var isPlaying = false
+    @Published var currentTime: Double = 0
+    @Published var duration: Double = 0
+    @Published var rate: Double = 1.0
+    @Published var track: PlaybackTrack = .both
+    @Published var hasAudio = false
+    /// Live normalized audio output level (0...1) for the playback equalizer.
+    @Published var playbackLevel: Double = 0
+    /// Currently playing segment ID; changes only when crossing sentence boundaries.
+    @Published var activeSegmentID: UUID?
+
+    private var players: [Track: AVAudioPlayer] = [:]
+    private var urls: [Track: URL] = [:]
+    private var segments: [Segment] = []
+    private var timer: Timer?
+
+    /// Load the track files of a recording directory (system.wav /
+    /// mic.wav, whichever exist). Safe to call on every selection.
+    func load(directory: URL?, segments: [Segment] = []) {
+        stopTimer()
+        players.values.forEach { $0.stop() }
+        players = [:]
+        urls = [:]
+        self.segments = segments
+        isPlaying = false
+        currentTime = 0
+        duration = 0
+        activeSegmentID = nil
+        guard let directory else { hasAudio = false; return }
+        for track in Track.allCases {
+            let url = directory.appendingPathComponent("\(track.rawValue).wav")
+            if FileManager.default.fileExists(atPath: url.path),
+               let probe = try? AVAudioPlayer(contentsOf: url),
+               probe.duration >= 0.2 {
+                urls[track] = url
+            }
+        }
+        hasAudio = !urls.isEmpty
+        if hasAudio && urls.count == 1 {
+            track = urls.keys.first == .system ? .system : .mic
+        } else if hasAudio {
+            track = .both
+        }
+        preparePlayers()
+    }
+
+    func hasTrack(_ mode: PlaybackTrack) -> Bool {
+        switch mode {
+        case .both: return urls.count > 1
+        case .system: return urls[.system] != nil
+        case .mic: return urls[.mic] != nil
+        }
+    }
+
+    private func activeTracks() -> [Track] {
+        switch track {
+        case .both: return Track.allCases.filter { urls[$0] != nil }
+        case .system: return urls[.system] != nil ? [.system] : []
+        case .mic: return urls[.mic] != nil ? [.mic] : []
+        }
+    }
+
+    private func preparePlayers() {
+        players = [:]
+        duration = 0
+        for track in activeTracks() {
+            guard let url = urls[track],
+                  let player = try? AVAudioPlayer(contentsOf: url),
+                  player.duration >= 0.2
+            else { continue }
+            player.enableRate = true
+            player.isMeteringEnabled = true
+            player.rate = Float(rate)
+            player.prepareToPlay()
+            players[track] = player
+            duration = max(duration, player.duration)
+        }
+        hasAudio = !players.isEmpty
+        if currentTime > duration { currentTime = 0 }
+        applyTime()
+    }
+
+    func setTrack(_ newTrack: PlaybackTrack) {
+        guard hasTrack(newTrack) else { return }
+        let wasPlaying = isPlaying
+        pause()
+        track = newTrack
+        preparePlayers()
+        if wasPlaying { play() }
+    }
+
+    func setRate(_ newRate: Double) {
+        rate = newRate
+        players.values.forEach { $0.rate = Float(newRate) }
+    }
+
+    func toggle() {
+        isPlaying ? pause() : play()
+    }
+
+    func play() {
+        guard hasAudio, !players.isEmpty else { return }
+        if duration > 0 && currentTime >= duration - 0.05 {
+            currentTime = 0
+            applyTime()
+        }
+        players.values.forEach { $0.play() }
+        isPlaying = true
+        startTimer()
+    }
+
+    func pause() {
+        players.values.forEach { $0.pause() }
+        isPlaying = false
+        playbackLevel = 0
+        stopTimer()
+        syncTime()
+    }
+
+    func seek(to time: Double) {
+        currentTime = min(max(time, 0), duration)
+        applyTime()
+        let nextID = (isPlaying || currentTime > 0)
+            ? segments.last(where: { $0.start <= currentTime })?.id
+            : nil
+        if activeSegmentID != nextID {
+            activeSegmentID = nextID
+        }
+    }
+
+    func skip(by delta: Double) {
+        seek(to: currentTime + delta)
+    }
+
+    private func applyTime() {
+        players.values.forEach { $0.currentTime = currentTime }
+    }
+
+    private func syncTime() {
+        guard let primary = players.values.first else {
+            playbackLevel = 0
+            return
+        }
+        currentTime = primary.currentTime
+        var peakLinear: Double = 0
+        for player in players.values {
+            if player.isPlaying {
+                player.updateMeters()
+                let db = Double(player.averagePower(forChannel: 0))
+                let linear = max(0, min(1, pow(10.0, db / 24.0)))
+                peakLinear = max(peakLinear, linear)
+            }
+        }
+        playbackLevel = peakLinear
+        // Keep dual-track AVAudioPlayers aligned during long or sped-up playback.
+        for other in players.values.dropFirst() {
+            if abs(other.currentTime - currentTime) > 0.08 {
+                other.currentTime = currentTime
+            }
+        }
+        let nextID = (isPlaying || currentTime > 0)
+            ? segments.last(where: { $0.start <= currentTime })?.id
+            : nil
+        if activeSegmentID != nextID {
+            activeSegmentID = nextID
+        }
+    }
+
+    private func startTimer() {
+        stopTimer()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.syncTime()
+                if self.duration > 0 && self.currentTime >= self.duration - 0.05 {
+                    self.pause()
+                    self.currentTime = self.duration
+                }
+            }
+        }
+    }
+
+    private func stopTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    var timeLabel: String {
+        "\(Self.clock(currentTime)) / \(Self.clock(duration))"
+    }
+
+    static func clock(_ seconds: Double) -> String {
+        let total = Int(seconds)
+        if total >= 3600 {
+            return String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
+        }
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+}

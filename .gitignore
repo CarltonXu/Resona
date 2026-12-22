@@ -1,0 +1,8 @@
+.build/
+build/
+dist/
+*.dmg
+*.zip
+.DS_Store
+__pycache__/
+Vendor/

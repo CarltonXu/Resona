@@ -1,0 +1,1237 @@
+import AVFoundation
+import Combine
+import AppKit
+import UniformTypeIdentifiers
+import Foundation
+
+/// Single source of truth for UI state and the capture session lifecycle.
+/// One session pipeline serves both recording kinds: a meeting captures
+/// system + mic per settings and translates live; a memo captures mic
+/// only and feeds the insight layer instead. Kind is a parameter, never
+/// a second code path.
+@MainActor
+final class AppState: ObservableObject {
+    // MARK: - Session
+    @Published var state: SessionState = .idle
+    @Published var currentKind: RecordingKind = .meeting
+    @Published var segments: [Segment] = []
+    /// Streaming previews of the in-progress utterance, one per track.
+    /// Display-only: never persisted, replaced by the final segment.
+    @Published var partialSegments: [Track: Segment] = [:]
+    // Detail-page collapsible sections (history review stays uncluttered).
+    @Published var insightExpanded: Bool = false
+    @Published var qaExpanded: Bool = false
+    // AI connection test state (onboarding + settings).
+    @Published var aiTestRunning: Bool = false
+    @Published var aiTestSuccess: Bool?
+    @Published var aiTestMessage: String = ""
+    /// Selected settings section (custom static sidebar navigation).
+    @Published var settingsTab: String = "general"
+    @Published var elapsed: TimeInterval = 0
+    @Published var lastError: String?
+    /// Live input levels (0...1) for the waveform indicator.
+    @Published var systemLevel: Double = 0
+    @Published var micLevel: Double = 0
+
+    // MARK: - Library
+    @Published var recordings: [Recording] = []
+    @Published var libraryFilter: LibraryFilter = .all
+    @Published var searchQuery: String = ""
+    @Published var selectedRecordingID: String?
+    @Published var selectedSegments: [Segment] = []
+    @Published var selectedInsights: [Insight] = []
+    @Published var selectedInsightIndex: Int = 0
+    @Published var insightRunning: Bool = false
+    @Published var insightError: String?
+    @Published var storageBytes: Int64 = 0
+    /// Floating panel collapsed to a capsule (waveform + timer).
+    @Published var overlayCollapsed: Bool = false
+    // Rename / delete confirmation state (no State wrapper available).
+    @Published var renamingRecordingID: String?
+    @Published var renameDraft: String = ""
+    @Published var deletingRecording: Recording?
+    // Q&A over the selected recording.
+    @Published var qaQuestion: String = ""
+    @Published var selectedQAs: [QAEntry] = []
+    @Published var qaError: String?
+    @Published var qaRunning: Bool = false
+    // Smart Minutes ("智能纪要") tab & live/saved Markdown state.
+    @Published var detailTab: String = "transcript" // "minutes" | "transcript"
+    @Published var liveMinutesMarkdown: String = ""
+    @Published var selectedMinutesMarkdown: String = ""
+    @Published var minutesRunning: Bool = false
+    @Published var minutesError: String?
+    private var lastMinutesSegmentCount: Int = 0
+    private var lastMinutesUpdateAt: Date = .distantPast
+
+    var displayedMinutesMarkdown: String {
+        isActive ? liveMinutesMarkdown : selectedMinutesMarkdown
+    }
+
+    var selectedInsight: Insight? {
+        guard selectedInsightIndex >= 0, selectedInsightIndex < selectedInsights.count else {
+            return selectedInsights.first
+        }
+        return selectedInsights[selectedInsightIndex]
+    }
+    // Daily / weekly digest.
+    @Published var digestRunning: Bool = false
+    @Published var digestStatus: String?
+    @Published var activePlaybackSegmentID: UUID?
+    /// Aggregated home overview items (computed off-main-thread in refreshLibrary).
+    @Published var weeklyRecordingCount: Int = 0
+    @Published var recentSprouts: [(recordingID: String, text: String, isTodo: Bool)] = []
+    let playback = PlaybackController()
+
+    // MARK: - Onboarding / engine setup
+    /// Kept here because State property wrapper is unavailable with this CLT install.
+    @Published var onboardingStep: Int = 0
+    @Published var showOnboarding: Bool = false
+    @Published var micPermissionGranted: Bool = false
+    @Published var hasMicrophoneDevice: Bool = true
+    @Published var micDeviceName: String = ""
+    @Published var systemAudioAuthorized: Bool = false
+    @Published var systemAudioCheckError: String?
+    @Published var isRecordingHotKey: Bool = false
+    @Published var setupRunning: Bool = false
+    @Published var setupProgress: Double = 0
+    @Published var setupStatus: String = ""
+    @Published var setupDetail: String = ""
+    @Published var setupUseMirror: Bool = false
+    @Published var setupLog: String = ""
+    @Published var engineReady: Bool = false
+    @Published var currentEngineLabel: String = ""
+    var setupTask: Task<Void, Never>?
+    private var hotKeyMonitor: Any?
+
+    let settings = AppSettings()
+    private let store = RecordingStore()
+    private var llm: LLMClient
+    private var translation: TranslationService
+    private var insightService: InsightService
+    private let hotKey = HotKeyManager()
+
+    private var systemRecorder: SystemTapRecorder?
+    private var micRecorder: MicrophoneRecorder?
+    private var asrEngine: ASREngine?
+    private var converters: [Track: PCM16Converter] = [.system: PCM16Converter(), .mic: PCM16Converter()]
+    private var currentRecording: Recording?
+    private var currentDirectory: URL?
+    private var timer: Timer?
+    private var persistTask: Task<Void, Never>?
+    private var libraryIndexTask: Task<Void, Never>?
+    private var startedAt: Date?
+    private var accumulatedElapsed: TimeInterval = 0
+    private let levelThrottler = LevelThrottler()
+    /// Lowercased title + transcript per recording id, for library search.
+    private var searchIndex: [String: String] = [:]
+
+    private var cancellables: Set<AnyCancellable> = []
+
+    init() {
+        llm = LLMClient(settings: settings)
+        translation = TranslationService(client: llm)
+        insightService = InsightService(client: llm)
+        // Forward settings changes so views observing AppState refresh
+        // when toggles/sliders change in Settings or the floating bar.
+        settings.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        playback.$activeSegmentID
+            .receive(on: RunLoop.main)
+            .assign(to: &$activePlaybackSegmentID)
+        showOnboarding = !settings.hasCompletedOnboarding
+        settings.applyAppearance()
+        store.pruneEmptyInterruptedRecordings()
+        refreshPermissions()
+        refreshEngineReady()
+        refreshLibrary()
+        hotKey.onPressed = { [weak self] in
+            Task { @MainActor in self?.toggleMemo() }
+        }
+        applyHotKeySetting()
+        settings.$memoHotKeyEnabled
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.applyHotKeySetting() }
+            }
+            .store(in: &cancellables)
+        settings.$memoHotKeyCode
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.applyHotKeySetting() }
+            }
+            .store(in: &cancellables)
+        settings.$memoHotKeyModifiers
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.applyHotKeySetting() }
+            }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)
+            .merge(with: NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification))
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.refreshPermissions() }
+            }
+            .store(in: &cancellables)
+    }
+
+    private func applyHotKeySetting() {
+        if settings.memoHotKeyEnabled {
+            hotKey.register(keyCode: settings.memoHotKeyCode,
+                            modifiers: settings.memoHotKeyModifiers)
+        } else {
+            hotKey.unregister()
+        }
+    }
+
+    func toggleHotKeyRecording() {
+        if isRecordingHotKey {
+            stopHotKeyRecording()
+        } else {
+            isRecordingHotKey = true
+            hotKey.unregister()
+            hotKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self else { return event }
+                if event.keyCode == 53 { // Escape cancels
+                    Task { @MainActor in self.stopHotKeyRecording() }
+                    return nil
+                }
+                let mods = AppSettings.carbonModifiers(from: event.modifierFlags)
+                guard mods != 0 else { return nil }
+                Task { @MainActor in
+                    self.settings.memoHotKeyCode = UInt32(event.keyCode)
+                    self.settings.memoHotKeyModifiers = mods
+                    self.stopHotKeyRecording()
+                }
+                return nil
+            }
+        }
+    }
+
+    func stopHotKeyRecording() {
+        isRecordingHotKey = false
+        if let hotKeyMonitor {
+            NSEvent.removeMonitor(hotKeyMonitor)
+            self.hotKeyMonitor = nil
+        }
+        applyHotKeySetting()
+    }
+
+    // MARK: - Engine / onboarding
+
+    func refreshEngineReady() {
+        let fm = FileManager.default
+        let modelsReady = !settings.modelDir.isEmpty
+            && fm.fileExists(atPath: settings.modelDir + "/model.int8.onnx")
+            && !settings.vadModelPath.isEmpty
+            && fm.fileExists(atPath: settings.vadModelPath)
+        // Native engine needs only the models; Python fallback also
+        // needs its interpreter.
+        let runtimeReady = NativeASRLibrary.isAvailable
+            || (!settings.pythonPath.isEmpty
+                && fm.fileExists(atPath: settings.pythonPath))
+        engineReady = modelsReady && runtimeReady
+        currentEngineLabel = ASREngineFactory.currentLabel(settings: settings)
+    }
+
+    func refreshPermissions() {
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.microphone, .external],
+            mediaType: .audio,
+            position: .unspecified
+        )
+        let hasCoreAudioInput = MicrophoneRecorder.hasValidDefaultInputDevice()
+        hasMicrophoneDevice = hasCoreAudioInput && !discovery.devices.isEmpty
+        micDeviceName = hasMicrophoneDevice ? (discovery.devices.first?.localizedName ?? "") : ""
+        micPermissionGranted = hasMicrophoneDevice
+            && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+    }
+
+    func requestMicPermission() {
+        refreshPermissions()
+        guard hasMicrophoneDevice else { return }
+        AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+            Task { @MainActor in
+                self?.refreshPermissions()
+                self?.micPermissionGranted = granted
+            }
+        }
+    }
+
+    /// Briefly initializes a silent SystemTapRecorder to trigger macOS's
+    /// System Audio Recording TCC prompt during onboarding.
+    func requestSystemAudioPermission() {
+        systemAudioCheckError = nil
+        let tmpURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("resona-perm-probe.wav")
+        let probe = SystemTapRecorder { _, _ in }
+        do {
+            try probe.start(outputURL: tmpURL)
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(250))
+                probe.stop()
+                try? FileManager.default.removeItem(at: tmpURL)
+                self.systemAudioAuthorized = true
+            }
+        } catch {
+            probe.stop()
+            try? FileManager.default.removeItem(at: tmpURL)
+            systemAudioAuthorized = false
+            systemAudioCheckError = "\(error)"
+        }
+    }
+
+    func openSystemAudioPrivacySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func testAIConnection() {
+        guard !aiTestRunning else { return }
+        guard settings.translationConfigured else {
+            aiTestSuccess = false
+            aiTestMessage = settings.l10n.t("error.aiNotConfigured")
+            return
+        }
+        aiTestRunning = true
+        aiTestSuccess = nil
+        aiTestMessage = ""
+        let client = LLMClient(settings: settings)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let ms = try await client.testConnection()
+                self.aiTestSuccess = true
+                self.aiTestMessage = self.settings.l10n.tf("ai.testSuccess", ms)
+            } catch {
+                self.aiTestSuccess = false
+                self.aiTestMessage = "\(error)"
+            }
+            self.aiTestRunning = false
+        }
+    }
+
+    func finishOnboarding() {
+        settings.hasCompletedOnboarding = true
+        showOnboarding = false
+        onboardingStep = 0
+    }
+
+    // MARK: - Session control
+
+    var isRecording: Bool { state == .recording }
+    var isPaused: Bool { state == .paused }
+    var isActive: Bool { isRecording || isPaused }
+
+    /// Main record button / menu item: toggles a meeting session.
+    func toggle() {
+        toggle(kind: .meeting)
+    }
+
+    /// Hot key / memo button: toggles a memo session. Never interrupts a
+    /// running meeting — a stray Option+Space must not kill a recording.
+    func toggleMemo() {
+        if isActive {
+            if currentKind == .memo { stop() }
+        } else {
+            start(kind: .memo)
+        }
+    }
+
+    func toggle(kind: RecordingKind) {
+        if isActive {
+            stop()
+        } else {
+            start(kind: kind)
+        }
+    }
+
+    func pause() {
+        guard isRecording else { return }
+        if let startedAt {
+            accumulatedElapsed += Date().timeIntervalSince(startedAt)
+        }
+        startedAt = nil
+        systemRecorder?.isPaused = true
+        micRecorder?.isPaused = true
+        systemLevel = 0
+        micLevel = 0
+        state = .paused
+    }
+
+    func resume() {
+        guard isPaused else { return }
+        startedAt = Date()
+        systemRecorder?.isPaused = false
+        micRecorder?.isPaused = false
+        state = .recording
+    }
+
+    func togglePause() {
+        if isRecording { pause() } else if isPaused { resume() }
+    }
+
+    func start(kind: RecordingKind) {
+        guard state == .idle || isError else { return }
+        refreshPermissions()
+        if kind == .memo && !hasMicrophoneDevice {
+            lastError = settings.l10n.t("error.noMicDevice")
+            return
+        }
+        state = .starting
+        currentKind = kind
+        lastError = nil
+        segments = []
+        partialSegments = [:]
+        liveMinutesMarkdown = ""
+        minutesError = nil
+        lastMinutesSegmentCount = 0
+        lastMinutesUpdateAt = .distantPast
+        elapsed = 0
+        accumulatedElapsed = 0
+        // Rebuild LLM services so fresh settings (provider/key) apply.
+        llm = LLMClient(settings: settings)
+        translation = TranslationService(client: llm)
+        insightService = InsightService(client: llm)
+
+        let tracks = captureTracks(for: kind)
+        guard tracks.mic else {
+            beginCapture(kind: kind)
+            return
+        }
+        AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+            Task { @MainActor in
+                guard let self else { return }
+                guard granted else {
+                    self.state = .error(self.settings.l10n.t("error.micDenied"))
+                    return
+                }
+                self.beginCapture(kind: kind)
+            }
+        }
+    }
+
+    private var isError: Bool {
+        if case .error = state { return true }
+        return false
+    }
+
+    /// Tracks for a kind: memos are mic-only by definition; meetings
+    /// follow the capture toggles (skipping mic when no hardware exists).
+    private func captureTracks(for kind: RecordingKind) -> (system: Bool, mic: Bool) {
+        switch kind {
+        case .memo:
+            return (system: false, mic: hasMicrophoneDevice)
+        case .meeting:
+            return (system: settings.captureSystem,
+                    mic: settings.captureMic && hasMicrophoneDevice)
+        }
+    }
+
+    private func beginCapture(kind: RecordingKind) {
+        do {
+            let tracks = captureTracks(for: kind)
+            guard tracks.system || tracks.mic else {
+                throw CaptureError.message(settings.l10n.t("error.noTrack"))
+            }
+            let (recording, directory) = try store.create(kind: kind)
+            currentRecording = recording
+            currentDirectory = directory
+
+            let engine = try ASREngineFactory.make(settings: settings)
+            engine.onSegment = { [weak self] segment in
+                Task { @MainActor in self?.append(segment) }
+            }
+            engine.onPartial = { [weak self] segment in
+                Task { @MainActor in self?.appendPartial(segment) }
+            }
+            engine.onError = { [weak self] message in
+                Task { @MainActor in self?.lastError = message }
+            }
+            try engine.start(settings: settings)
+            self.asrEngine = engine
+            currentEngineLabel = engine.displayName
+
+            let handler: PCMHandler = { [weak self] track, buffer in
+                guard let self else { return }
+                if self.levelThrottler.shouldReport(track) {
+                    let level = Self.rmsLevel(buffer)
+                    Task { @MainActor in
+                        if track == .system {
+                            self.systemLevel = level
+                        } else {
+                            self.micLevel = level
+                        }
+                    }
+                }
+                guard let converter = self.converters[track],
+                      let pcm = converter.convert(buffer)
+                else { return }
+                engine.feed(track: track, pcm16: pcm)
+            }
+
+            if tracks.system {
+                let systemRecorder = SystemTapRecorder(handler: handler)
+                try systemRecorder.start(
+                    outputURL: directory.appendingPathComponent("system.wav")
+                )
+                self.systemRecorder = systemRecorder
+            }
+            if tracks.mic {
+                let micRecorder = MicrophoneRecorder(handler: handler)
+                try micRecorder.start(
+                    outputURL: directory.appendingPathComponent("mic.wav")
+                )
+                self.micRecorder = micRecorder
+            }
+
+            startedAt = Date()
+            state = .recording
+            timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if let startedAt = self.startedAt {
+                        self.elapsed = self.accumulatedElapsed
+                            + Date().timeIntervalSince(startedAt)
+                    } else {
+                        self.elapsed = self.accumulatedElapsed
+                    }
+                }
+            }
+        } catch {
+            cleanupAfterFailure()
+            state = .error("\(error)")
+            lastError = "\(error)"
+        }
+    }
+
+    func stop() {
+        guard isActive else { return }
+        state = .stopping
+        timer?.invalidate()
+        timer = nil
+        persistTask?.cancel()
+        persistTask = nil
+        micRecorder?.stop()
+        systemRecorder?.stop()
+        micRecorder = nil
+        systemRecorder = nil
+        asrEngine?.stop()
+        asrEngine = nil
+
+        var finishedRecording: Recording?
+        var finishedDirectory: URL?
+        let finishedSegments = segments
+        if var recording = currentRecording, let directory = currentDirectory {
+            recording.endedAt = Date()
+            currentRecording = recording
+            try? store.save(recording: recording, segments: segments, in: directory)
+            finishedRecording = recording
+            finishedDirectory = directory
+        }
+        systemLevel = 0
+        micLevel = 0
+        partialSegments = [:]
+        state = .idle
+        refreshLibrary()
+        // Land on the just-finished recording so insight generation is
+        // one click away.
+        if let rec = finishedRecording {
+            selectRecording(id: rec.id)
+            if let dir = finishedDirectory {
+                autoTitleAndSummarizeIfNeeded(
+                    recording: rec, segments: finishedSegments, directory: dir
+                )
+            }
+        }
+    }
+
+    private func autoTitleAndSummarizeIfNeeded(
+        recording: Recording,
+        segments: [Segment],
+        directory: URL
+    ) {
+        guard !segments.isEmpty, llm.isConfigured,
+              settings.autoTitleOnStop || settings.autoSummaryOnStop || settings.autoMinutesOnStop
+        else { return }
+        let service = insightService
+        let store = self.store
+        let wantTitle = settings.autoTitleOnStop
+        let wantSummary = settings.autoSummaryOnStop
+        let wantMinutes = settings.autoMinutesOnStop
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if wantTitle || wantSummary {
+                if let result = try? await service.summarizeTitleAndDescription(
+                    recording: recording, segments: segments
+                ) {
+                    var updated = self.recordings.first { $0.id == recording.id } ?? recording
+                    var changed = false
+                    if wantTitle, let title = result.title, !title.isEmpty,
+                       updated.title.hasPrefix(String(updated.id.prefix(4))) {
+                        updated.title = title
+                        changed = true
+                    }
+                    if wantSummary, let summary = result.summary, !summary.isEmpty {
+                        updated.summary = summary
+                        changed = true
+                    }
+                    if changed {
+                        try? store.save(recording: updated, segments: segments, in: directory)
+                        self.refreshLibrary()
+                    }
+                }
+            }
+            if wantMinutes {
+                if let md = try? await service.generateMinutesMarkdown(
+                    recording: recording,
+                    segments: segments,
+                    existingMarkdown: self.liveMinutesMarkdown,
+                    isFinal: true
+                ) {
+                    try? store.saveMinutesMarkdown(md, in: directory)
+                    if self.selectedRecordingID == recording.id {
+                        self.selectedMinutesMarkdown = md
+                    }
+                }
+            }
+        }
+    }
+
+    private func cleanupAfterFailure() {
+        micRecorder?.stop()
+        systemRecorder?.stop()
+        asrEngine?.stop()
+        micRecorder = nil
+        systemRecorder = nil
+        asrEngine = nil
+        if let dir = currentDirectory, segments.isEmpty {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        currentRecording = nil
+        currentDirectory = nil
+    }
+
+    private func appendPartial(_ segment: Segment) {
+        guard isActive else { return }
+        partialSegments[segment.track] = segment
+    }
+
+    private func append(_ segment: Segment) {
+        // The final segment supersedes its streaming preview.
+        if let partial = partialSegments[segment.track],
+           segment.end >= partial.start {
+            partialSegments[segment.track] = nil
+        }
+        segments.append(segment)
+        segments.sort { $0.start < $1.start }
+        schedulePersist()
+        maybeUpdateLiveMinutes()
+        // Live translation is a meeting feature; memos go through the
+        // insight layer after capture instead.
+        guard currentKind == .meeting, translation.isConfigured else { return }
+        let context = segments
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let translated = try await self.translation.translate(segment, context: context)
+                if let index = self.segments.firstIndex(where: { $0.id == segment.id }) {
+                    self.segments[index].translation = translated
+                    self.schedulePersist()
+                }
+            } catch {
+                if let index = self.segments.firstIndex(where: { $0.id == segment.id }) {
+                    self.segments[index].translationError = "\(error)"
+                }
+            }
+        }
+    }
+
+    /// Debounce disk writes during live capture so long meetings do not
+    /// rewrite segments.json + recording.md on every single utterance.
+    /// `stop()` flushes immediately.
+    private func schedulePersist() {
+        persistTask?.cancel()
+        persistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.persist()
+        }
+    }
+
+    private func persist() {
+        guard let recording = currentRecording, let directory = currentDirectory else { return }
+        try? store.save(recording: recording, segments: segments, in: directory)
+    }
+
+    var elapsedLabel: String {
+        let total = Int(elapsed)
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
+    /// Last lines for the floating panel, including live previews.
+    var recentSegments: [Segment] {
+        Array(displayedSegments.suffix(3))
+    }
+
+    // MARK: - Library
+
+    var filteredRecordings: [Recording] {
+        let query = searchQuery
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return recordings.filter { recording in
+            guard libraryFilter.matches(recording.kind) else { return false }
+            guard !query.isEmpty else { return true }
+            return (searchIndex[recording.id] ?? recording.title.lowercased())
+                .contains(query)
+        }
+    }
+
+    var selectedRecording: Recording? {
+        recordings.first { $0.id == selectedRecordingID }
+    }
+
+    /// Segments shown in the detail pane: live session while capturing,
+    /// otherwise the selected library recording.
+    var displayedSegments: [Segment] {
+        guard isActive else { return selectedSegments }
+        return (segments + partialSegments.values)
+            .sorted { $0.start < $1.start }
+    }
+
+    func refreshLibrary() {
+        recordings = store.list()
+        if let selectedRecordingID,
+           !recordings.contains(where: { $0.id == selectedRecordingID }) {
+            self.selectedRecordingID = nil
+            selectedSegments = []
+            selectedInsights = []
+            selectedInsightIndex = 0
+            selectedQAs = []
+        }
+        let weekAgo = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date()
+        let weeklyCount = recordings.filter { $0.startedAt >= weekAgo }.count
+        weeklyRecordingCount = weeklyCount
+
+        let snapshot = recordings
+        let store = self.store
+        libraryIndexTask?.cancel()
+        libraryIndexTask = Task { [weak self] in
+            let (bytes, index, sprouts) = await Task.detached(priority: .utility) {
+                var built: [String: String] = [:]
+                var collectedSprouts: [(recordingID: String, text: String, isTodo: Bool)] = []
+                for recording in snapshot {
+                    if Task.isCancelled { break }
+                    let directory = store.directory(for: recording)
+                    let text = store.loadSegments(in: directory)
+                        .map { $0.text }
+                        .joined(separator: " ")
+                    built[recording.id] = (recording.title + " " + text).lowercased()
+                    if collectedSprouts.count < 4,
+                       let insight = store.loadInsight(in: directory) {
+                        for todo in insight.todos where collectedSprouts.count < 4 {
+                            collectedSprouts.append((recording.id, todo, true))
+                        }
+                        for idea in insight.ideas where collectedSprouts.count < 4 {
+                            collectedSprouts.append((recording.id, idea, false))
+                        }
+                    }
+                }
+                return (store.totalBytes(), built, sprouts: collectedSprouts)
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.storageBytes = bytes
+            self.searchIndex = index
+            self.recentSprouts = sprouts
+        }
+    }
+
+    func selectRecording(id: String?) {
+        selectedRecordingID = id
+        insightError = nil
+        qaError = nil
+        minutesError = nil
+        guard let recording = recordings.first(where: { $0.id == id }) else {
+            selectedSegments = []
+            selectedInsights = []
+            selectedInsightIndex = 0
+            selectedQAs = []
+            selectedMinutesMarkdown = ""
+            playback.load(directory: nil, segments: [])
+            return
+        }
+        let directory = store.directory(for: recording)
+        selectedSegments = store.loadSegments(in: directory)
+        selectedInsights = store.loadInsights(in: directory)
+        selectedInsightIndex = 0
+        selectedQAs = store.loadQAs(in: directory)
+        selectedMinutesMarkdown = store.loadMinutesMarkdown(in: directory)
+        playback.load(directory: directory, segments: selectedSegments)
+    }
+
+    // MARK: - Smart Minutes (Live & On-Demand)
+
+    private func maybeUpdateLiveMinutes() {
+        guard isActive, settings.autoMinutesOnStop, llm.isConfigured, !minutesRunning else { return }
+        let newCount = segments.count - lastMinutesSegmentCount
+        let elapsedSince = Date().timeIntervalSince(lastMinutesUpdateAt)
+        // First pass after >= 4 segments, subsequent passes every >= 6 segments & >= 25s.
+        let shouldTrigger = lastMinutesSegmentCount == 0
+            ? newCount >= 4
+            : (newCount >= 6 && elapsedSince >= 25)
+        guard shouldTrigger,
+              let recording = currentRecording,
+              let directory = currentDirectory else { return }
+        lastMinutesSegmentCount = segments.count
+        lastMinutesUpdateAt = Date()
+        minutesRunning = true
+        minutesError = nil
+        let snapshot = segments
+        let existing = liveMinutesMarkdown
+        let service = insightService
+        let store = self.store
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let md = try await service.generateMinutesMarkdown(
+                    recording: recording,
+                    segments: snapshot,
+                    existingMarkdown: existing,
+                    isFinal: false
+                )
+                self.liveMinutesMarkdown = md
+                try? store.saveMinutesMarkdown(md, in: directory)
+            } catch {
+                self.minutesError = "\(error)"
+            }
+            self.minutesRunning = false
+        }
+    }
+
+    func generateMinutes() {
+        let targetRecording = isActive ? currentRecording : selectedRecording
+        let targetSegments = isActive ? segments : selectedSegments
+        let targetDir = isActive ? currentDirectory : targetRecording.map { store.directory(for: $0) }
+        guard let recording = targetRecording, let directory = targetDir, !minutesRunning else { return }
+        guard llm.isConfigured else {
+            minutesError = settings.l10n.t("error.aiNotConfigured")
+            return
+        }
+        minutesRunning = true
+        minutesError = nil
+        let existing = displayedMinutesMarkdown
+        let isFinal = !isActive
+        let service = insightService
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let md = try await service.generateMinutesMarkdown(
+                    recording: recording,
+                    segments: targetSegments,
+                    existingMarkdown: existing,
+                    isFinal: isFinal
+                )
+                try self.store.saveMinutesMarkdown(md, in: directory)
+                if self.isActive {
+                    self.liveMinutesMarkdown = md
+                } else if self.selectedRecordingID == recording.id {
+                    self.selectedMinutesMarkdown = md
+                }
+            } catch {
+                self.minutesError = "\(error)"
+            }
+            self.minutesRunning = false
+        }
+    }
+
+    func copyMinutes() {
+        let md = displayedMinutesMarkdown
+        guard !md.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        copyText(md)
+    }
+
+    // MARK: - Insight
+
+    var insightConfigured: Bool { llm.isConfigured }
+
+    func generateInsight() {
+        guard let recording = selectedRecording, !insightRunning else { return }
+        guard llm.isConfigured else {
+            insightError = settings.l10n.t("error.aiNotConfigured")
+            return
+        }
+        insightRunning = true
+        insightError = nil
+        let segments = selectedSegments
+        let directory = store.directory(for: recording)
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let insight = try await self.insightService.generate(
+                    recording: recording, segments: segments
+                )
+                let updatedList = try self.store.appendInsight(insight, in: directory)
+                if self.selectedRecordingID == recording.id {
+                    self.selectedInsights = updatedList
+                    self.selectedInsightIndex = 0
+                }
+                var updatedRec = recording
+                var changed = false
+                if self.settings.autoTitleOnStop,
+                   let title = insight.title, !title.isEmpty,
+                   recording.title.hasPrefix(String(recording.id.prefix(4))) {
+                    updatedRec.title = title
+                    changed = true
+                }
+                if self.settings.autoSummaryOnStop,
+                   (updatedRec.summary ?? "").isEmpty {
+                    updatedRec.summary = insight.summary
+                    changed = true
+                }
+                if changed {
+                    try? self.store.save(recording: updatedRec,
+                                         segments: segments, in: directory)
+                    self.refreshLibrary()
+                }
+            } catch {
+                self.insightError = "\(error)"
+            }
+            self.insightRunning = false
+        }
+    }
+
+    // MARK: - Library management
+
+    var storageLabel: String {
+        settings.l10n.tf("library.storage", RecordingStore.formatBytes(storageBytes))
+    }
+
+    func beginRename(_ recording: Recording) {
+        renamingRecordingID = recording.id
+        renameDraft = recording.title
+    }
+
+    func commitRename() {
+        guard let id = renamingRecordingID,
+              var recording = recordings.first(where: { $0.id == id })
+        else { renamingRecordingID = nil; return }
+        let title = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty {
+            recording.title = title
+            let directory = store.directory(for: recording)
+            try? store.save(recording: recording,
+                            segments: store.loadSegments(in: directory),
+                            in: directory)
+            refreshLibrary()
+        }
+        renamingRecordingID = nil
+    }
+
+    func toggleFavorite(_ recording: Recording) {
+        var updated = recording
+        updated.isFavorite.toggle()
+        let directory = store.directory(for: recording)
+        try? store.save(recording: updated,
+                        segments: store.loadSegments(in: directory),
+                        in: directory)
+        refreshLibrary()
+    }
+
+    func deleteRecording(_ recording: Recording) {
+        if selectedRecordingID == recording.id {
+            playback.load(directory: nil, segments: [])
+            selectedRecordingID = nil
+            selectedSegments = []
+            selectedInsights = []
+            selectedInsightIndex = 0
+            selectedQAs = []
+        }
+        try? store.delete(recording: recording)
+        deletingRecording = nil
+        refreshLibrary()
+    }
+
+    func copyTranscript(_ recording: Recording) {
+        let directory = store.directory(for: recording)
+        let text = store.markdown(
+            recording: recording,
+            segments: store.loadSegments(in: directory),
+            insight: store.loadInsight(in: directory)
+        )
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    func copyTodos() {
+        guard let insight = selectedInsight, !insight.todos.isEmpty else { return }
+        let text = insight.todos.map { "- [ ] \($0)" }.joined(separator: "\n")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    func exportMarkdown(_ recording: Recording) {
+        let directory = store.directory(for: recording)
+        let text = store.markdown(
+            recording: recording,
+            segments: store.loadSegments(in: directory),
+            insight: store.loadInsight(in: directory)
+        )
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "\(recording.title).md"
+        panel.allowedContentTypes = [.plainText]
+        if panel.runModal() == .OK, let url = panel.url {
+            try? text.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+
+    enum AudioExportMode {
+        case system, mic, mixed
+    }
+
+    /// Export the original audio: one track as-is, or both tracks mixed
+    /// down to a single WAV (sample-summed with clamping).
+    func exportAudio(_ recording: Recording, mode: AudioExportMode) {
+        let directory = store.directory(for: recording)
+        let systemURL = directory.appendingPathComponent("system.wav")
+        let micURL = directory.appendingPathComponent("mic.wav")
+        let fm = FileManager.default
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.wav]
+        switch mode {
+        case .system:
+            guard fm.fileExists(atPath: systemURL.path) else {
+                lastError = settings.l10n.t("playback.noAudio"); return
+            }
+            panel.nameFieldStringValue = "\(recording.title)-system.wav"
+            if panel.runModal() == .OK, let url = panel.url {
+                try? fm.removeItem(at: url)
+                try? fm.copyItem(at: systemURL, to: url)
+            }
+        case .mic:
+            guard fm.fileExists(atPath: micURL.path) else {
+                lastError = settings.l10n.t("playback.noAudio"); return
+            }
+            panel.nameFieldStringValue = "\(recording.title)-mic.wav"
+            if panel.runModal() == .OK, let url = panel.url {
+                try? fm.removeItem(at: url)
+                try? fm.copyItem(at: micURL, to: url)
+            }
+        case .mixed:
+            panel.nameFieldStringValue = "\(recording.title)-mixed.wav"
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            do {
+                try Self.mixAudio(system: systemURL, mic: micURL, to: url)
+            } catch {
+                lastError = "\(error)"
+            }
+        }
+    }
+
+    private static func mixAudio(system: URL, mic: URL, to output: URL) throws {
+        let fm = FileManager.default
+        let systemFile = fm.fileExists(atPath: system.path)
+            ? try AVAudioFile(forReading: system) : nil
+        let micFile = fm.fileExists(atPath: mic.path)
+            ? try AVAudioFile(forReading: mic) : nil
+        guard systemFile != nil || micFile != nil else {
+            throw CaptureError.message("no audio to export")
+        }
+
+        let rate = max(
+            systemFile?.processingFormat.sampleRate ?? 0,
+            micFile?.processingFormat.sampleRate ?? 0
+        )
+        let targetRate = rate > 0 ? rate : 48000
+        guard let targetFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: targetRate,
+            channels: 1,
+            interleaved: false
+        ) else {
+            throw CaptureError.message("cannot create export format")
+        }
+
+        let chunkFrames: AVAudioFrameCount = 65536
+        let systemReader = systemFile.map { MonoAudioChunkReader(file: $0, targetFormat: targetFormat) }
+        let micReader = micFile.map { MonoAudioChunkReader(file: $0, targetFormat: targetFormat) }
+
+        try? fm.removeItem(at: output)
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: targetRate,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsNonInterleaved: false,
+        ]
+        let outFile = try AVAudioFile(
+            forWriting: output, settings: settings,
+            commonFormat: .pcmFormatFloat32, interleaved: false
+        )
+        guard let outBuffer = AVAudioPCMBuffer(
+            pcmFormat: targetFormat, frameCapacity: chunkFrames
+        ) else {
+            throw CaptureError.message("cannot create export buffer")
+        }
+
+        while true {
+            let sysSamples = try systemReader?.read(maxFrames: chunkFrames) ?? []
+            let micSamples = try micReader?.read(maxFrames: chunkFrames) ?? []
+            let count = max(sysSamples.count, micSamples.count)
+            if count == 0 { break }
+            outBuffer.frameLength = AVAudioFrameCount(count)
+            if let dst = outBuffer.floatChannelData?[0] {
+                for frame in 0..<count {
+                    let a = frame < sysSamples.count ? sysSamples[frame] : 0
+                    let b = frame < micSamples.count ? micSamples[frame] : 0
+                    dst[frame] = max(-1, min(1, a + b))
+                }
+            }
+            try outFile.write(from: outBuffer)
+        }
+    }
+
+    func openDataFolder() {
+        NSWorkspace.shared.open(store.rootURL.deletingLastPathComponent())
+    }
+
+    /// Segment under the playback clock, for highlight + auto-scroll.
+
+    // MARK: - Q&A and digests
+
+    func askQuestion() {
+        guard let recording = selectedRecording, !qaRunning else { return }
+        let question = qaQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty else { return }
+        guard llm.isConfigured else {
+            qaError = settings.l10n.t("qa.notConfigured")
+            return
+        }
+        qaRunning = true
+        qaError = nil
+        let segments = selectedSegments
+        let directory = store.directory(for: recording)
+        let model = llm.modelName
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let answer = try await self.insightService.ask(
+                    question: question, recording: recording, segments: segments
+                )
+                let entry = QAEntry(
+                    question: question,
+                    answer: answer,
+                    createdAt: Date(),
+                    model: model
+                )
+                var updated = self.store.loadQAs(in: directory)
+                updated.insert(entry, at: 0)
+                try? self.store.saveQAs(updated, in: directory)
+                if self.selectedRecordingID == recording.id {
+                    self.selectedQAs = updated
+                    self.qaQuestion = ""
+                }
+            } catch {
+                self.qaError = "\(error)"
+            }
+            self.qaRunning = false
+        }
+    }
+
+    func copyText(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    /// Generate a daily (today) or weekly (last 7 days) digest file
+    /// under Application Support/Resona/digests and reveal it.
+    func generateDigest(weekly: Bool) {
+        guard !digestRunning else { return }
+        guard llm.isConfigured else {
+            digestStatus = settings.l10n.t("error.aiNotConfigured")
+            return
+        }
+        let calendar = Calendar.current
+        let start = weekly
+            ? calendar.date(byAdding: .day, value: -7, to: Date())!
+            : calendar.startOfDay(for: Date())
+        let entries = recordings
+            .filter { $0.startedAt >= start }
+            .sorted { $0.startedAt < $1.startedAt }
+            .map { recording in
+                let directory = store.directory(for: recording)
+                return (recording: recording,
+                        segments: store.loadSegments(in: directory),
+                        insight: store.loadInsight(in: directory))
+            }
+        guard !entries.isEmpty else {
+            digestStatus = settings.l10n.t("digest.empty")
+            return
+        }
+        digestRunning = true
+        digestStatus = nil
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        let label = weekly
+            ? "\(formatter.string(from: start)) ~ \(formatter.string(from: Date()))"
+            : formatter.string(from: Date())
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let body = try await self.insightService.digest(
+                    periodLabel: label, entries: entries
+                )
+                let support = FileManager.default.urls(
+                    for: .applicationSupportDirectory, in: .userDomainMask
+                ).first!
+                let dir = support.appendingPathComponent("Resona/digests", isDirectory: true)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let name = "\(weekly ? "weekly" : "daily")-\(formatter.string(from: Date())).md"
+                let url = dir.appendingPathComponent(name)
+                try "# Resona \(label)\n\n\(body)".write(
+                    to: url, atomically: true, encoding: .utf8
+                )
+                self.digestStatus = self.settings.l10n.tf("digest.saved", url.path)
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } catch {
+                self.digestStatus = "\(error)"
+            }
+            self.digestRunning = false
+        }
+    }
+
+    // MARK: - Levels
+
+    private static func rmsLevel(_ buffer: AVAudioPCMBuffer) -> Double {
+        guard let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return 0 }
+        let frames = Int(buffer.frameLength)
+        var sum: Float = 0
+        let channelCount = Int(buffer.format.channelCount)
+        for channel in 0..<channelCount {
+            for frame in stride(from: 0, to: frames, by: 16) {
+                let sample = channels[channel][frame]
+                sum += sample * sample
+            }
+        }
+        let count = Float(max(frames / 16, 1) * channelCount)
+        let rms = sqrt(sum / count)
+        return min(Double(rms) * 4.0, 1.0)
+    }
+}
+
+/// Throttles level callbacks from audio threads to about 10 per second.
+final class LevelThrottler {
+    private var lastReport: [Track: Date] = [:]
+    private let lock = NSLock()
+
+    func shouldReport(_ track: Track) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = Date()
+        if let last = lastReport[track], now.timeIntervalSince(last) < 0.1 {
+            return false
+        }
+        lastReport[track] = now
+        return true
+    }
+}

@@ -1,0 +1,18 @@
+# source	target	note
+hyper bdr	HyperBDR	product name, ASR correction
+HyBDR	HyperBDR	observed in self-test transcript 2026-12-22
+Hy BDR	HyperBDR	product name, ASR correction
+Bridge Note	Resona	observed in self-test transcript 2026-12-22
+hyper motion	HyperMotion	product name, ASR correction
+HyperBDR	HyperBDR	keep as-is
+HyperMotion	HyperMotion	keep as-is
+HyperFileLens	HyperFileLens	keep as-is
+AGIOne	AGIOne	keep as-is
+OneProCloud	OneProCloud	keep as-is
+RTO	RTO	recovery time objective
+RPO	RPO	recovery point objective
+failback	failback	keep English term in Chinese translation
+cutover	cutover	keep English term in Chinese translation
+# Note: drill=演练 and disaster recovery=容灾 are translation-side terms.
+# They must not be applied to the transcript itself (observed 2026-12-22:
+# an English sentence came out with 演练 mixed in).

@@ -1,0 +1,411 @@
+// Resona native ASR shim: Silero VAD + SenseVoice via sherpa-onnx C API.
+// Mirrors asr/worker.py exactly (512-sample windows, VAD thresholds,
+// use_itn) so native and Python engines produce the same segments.
+#include "resona_asr.h"
+
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "sherpa-onnx/c-api/c-api.h"
+
+#define kTracks 2
+#define kWindow 512
+#define kSampleRate 16000
+
+typedef const SherpaOnnxOfflineRecognizer *(*CreateRecognizerFn)(
+    const SherpaOnnxOfflineRecognizerConfig *);
+typedef void (*DestroyRecognizerFn)(const SherpaOnnxOfflineRecognizer *);
+typedef const SherpaOnnxOfflineStream *(*CreateStreamFn)(
+    const SherpaOnnxOfflineRecognizer *);
+typedef void (*DestroyStreamFn)(const SherpaOnnxOfflineStream *);
+typedef void (*AcceptWaveformFn)(const SherpaOnnxOfflineStream *, int32_t,
+                                 const float *, int32_t);
+typedef void (*DecodeFn)(const SherpaOnnxOfflineRecognizer *,
+                         const SherpaOnnxOfflineStream *);
+typedef const SherpaOnnxOfflineRecognizerResult *(*GetResultFn)(
+    const SherpaOnnxOfflineStream *);
+typedef void (*DestroyResultFn)(const SherpaOnnxOfflineRecognizerResult *);
+typedef const SherpaOnnxVoiceActivityDetector *(*CreateVadFn)(
+    const SherpaOnnxVadModelConfig *, float);
+typedef void (*DestroyVadFn)(const SherpaOnnxVoiceActivityDetector *);
+typedef void (*VadAcceptFn)(const SherpaOnnxVoiceActivityDetector *,
+                            const float *, int32_t);
+typedef int32_t (*VadEmptyFn)(const SherpaOnnxVoiceActivityDetector *);
+typedef int32_t (*VadDetectedFn)(const SherpaOnnxVoiceActivityDetector *);
+typedef const SherpaOnnxSpeechSegment *(*VadFrontFn)(
+    const SherpaOnnxVoiceActivityDetector *);
+typedef void (*VadPopFn)(const SherpaOnnxVoiceActivityDetector *);
+typedef void (*VadFlushFn)(const SherpaOnnxVoiceActivityDetector *);
+typedef void (*DestroySegmentFn)(const SherpaOnnxSpeechSegment *);
+typedef const char *(*VersionFn)(void);
+
+typedef struct SegmentNode {
+  ResonaSegment segment;
+  struct SegmentNode *next;
+} SegmentNode;
+
+// Streaming partials: keep a rolling window of recent audio per track
+// so the in-progress utterance can be re-decoded every ~0.6 s while the
+// VAD still considers it open. SenseVoice int8 decodes far faster than
+// realtime, so this costs little and gives live captions.
+#define kHistorySeconds 20
+#define kPartialIntervalSamples 9600   // 0.6 s at 16 kHz
+#define kPartialMinSamples 8000        // don't preview < 0.5 s of speech
+#define kPartialMaxSamples 192000      // cap preview window at 12 s
+
+typedef struct TrackState {
+  const SherpaOnnxVoiceActivityDetector *vad;
+  float pending[kWindow];
+  int32_t pending_count;
+  SegmentNode *head;
+  SegmentNode *tail;
+  float *history;              // rolling float audio, kHistorySeconds max
+  int64_t history_start;       // absolute sample index of history[0]
+  int32_t history_count;
+  int64_t total_samples;       // absolute samples fed so far
+  int64_t last_final_end;      // absolute end of last final segment
+  int64_t last_partial_at;     // total_samples at last partial decode
+} TrackState;
+
+struct ResonaASR {
+  void *handle;
+  const SherpaOnnxOfflineRecognizer *recognizer;
+  TrackState tracks[kTracks];
+  CreateStreamFn create_stream;
+  DestroyStreamFn destroy_stream;
+  AcceptWaveformFn accept_waveform;
+  DecodeFn decode;
+  GetResultFn get_result;
+  DestroyResultFn destroy_result;
+  DestroyRecognizerFn destroy_recognizer;
+  DestroyVadFn destroy_vad;
+  VadAcceptFn vad_accept;
+  VadEmptyFn vad_empty;
+  VadDetectedFn vad_detected;
+  VadFrontFn vad_front;
+  VadPopFn vad_pop;
+  VadFlushFn vad_flush;
+  DestroySegmentFn destroy_segment;
+  VersionFn version;
+};
+
+static void set_err(char *err, int32_t err_len, const char *message) {
+  if (err && err_len > 0) snprintf(err, (size_t)err_len, "%s", message);
+}
+
+static void *sym(void *handle, const char *name, char *err, int32_t err_len) {
+  void *p = dlsym(handle, name);
+  if (!p) {
+    char buf[256];
+    snprintf(buf, sizeof(buf), "missing symbol %s in sherpa-onnx library",
+             name);
+    set_err(err, err_len, buf);
+  }
+  return p;
+}
+
+static char *dup_or_empty(const char *s) {
+  const char *src = s ? s : "";
+  size_t len = strlen(src) + 1;
+  char *copy = (char *)malloc(len);
+  if (copy) memcpy(copy, src, len);
+  return copy;
+}
+
+static void enqueue(TrackState *track, ResonaSegment segment) {
+  SegmentNode *node = (SegmentNode *)malloc(sizeof(SegmentNode));
+  if (!node) {
+    free(segment.text);
+    free(segment.lang);
+    return;
+  }
+  node->segment = segment;
+  node->next = NULL;
+  if (track->tail) {
+    track->tail->next = node;
+  } else {
+    track->head = node;
+  }
+  track->tail = node;
+}
+
+static void decode_audio(ResonaASR *asr, TrackState *track,
+                         int64_t start_sample, const float *samples,
+                         int32_t n, int32_t is_partial) {
+  const SherpaOnnxOfflineStream *stream = asr->create_stream(asr->recognizer);
+  if (!stream) return;
+  asr->accept_waveform(stream, kSampleRate, samples, n);
+  asr->decode(asr->recognizer, stream);
+  const SherpaOnnxOfflineRecognizerResult *result = asr->get_result(stream);
+  if (result && result->text && result->text[0] != '\0') {
+    ResonaSegment out;
+    out.start_sample = start_sample;
+    out.num_samples = n;
+    out.text = dup_or_empty(result->text);
+    out.lang = dup_or_empty(result->lang);
+    out.is_partial = is_partial;
+    enqueue(track, out);
+  }
+  if (result) asr->destroy_result(result);
+  asr->destroy_stream(stream);
+}
+
+static void decode_segment(ResonaASR *asr, TrackState *track,
+                           const SherpaOnnxSpeechSegment *segment) {
+  decode_audio(asr, track, segment->start, segment->samples, segment->n, 0);
+  track->last_final_end = segment->start + segment->n;
+  track->last_partial_at = track->total_samples;
+}
+
+// Re-decode the still-open utterance from the rolling history.
+static void maybe_partial(ResonaASR *asr, TrackState *track) {
+  if (!asr->vad_detected || !asr->vad_detected(track->vad)) return;
+  if (track->total_samples - track->last_partial_at <
+      kPartialIntervalSamples) {
+    return;
+  }
+  int64_t start = track->last_final_end;
+  if (start < track->history_start) start = track->history_start;
+  int64_t available = track->total_samples - start;
+  if (available < kPartialMinSamples) return;
+  if (available > kPartialMaxSamples) {
+    start = track->total_samples - kPartialMaxSamples;
+    available = kPartialMaxSamples;
+  }
+  int32_t offset = (int32_t)(start - track->history_start);
+  if (offset < 0 || offset + available > track->history_count) return;
+  track->last_partial_at = track->total_samples;
+  decode_audio(asr, track, start, track->history + offset,
+               (int32_t)available, 1);
+}
+
+static void history_append(TrackState *track, const float *samples,
+                           int32_t n) {
+  const int32_t capacity = kHistorySeconds * kSampleRate;
+  if (!track->history) {
+    track->history = (float *)malloc((size_t)capacity * sizeof(float));
+    if (!track->history) return;
+    track->history_start = track->total_samples;
+    track->history_count = 0;
+  }
+  if (track->history_count + n > capacity) {
+    int32_t drop = track->history_count + n - capacity;
+    if (drop > track->history_count) drop = track->history_count;
+    memmove(track->history, track->history + drop,
+            (size_t)(track->history_count - drop) * sizeof(float));
+    track->history_count -= drop;
+    track->history_start += drop;
+  }
+  int32_t take = n;
+  if (take > capacity - track->history_count) {
+    take = capacity - track->history_count;
+  }
+  memcpy(track->history + track->history_count, samples,
+         (size_t)take * sizeof(float));
+  track->history_count += take;
+}
+
+static void drain_vad(ResonaASR *asr, TrackState *track) {
+  while (!asr->vad_empty(track->vad)) {
+    const SherpaOnnxSpeechSegment *segment = asr->vad_front(track->vad);
+    if (segment) decode_segment(asr, track, segment);
+    asr->vad_pop(track->vad);
+    if (segment) asr->destroy_segment(segment);
+  }
+}
+
+ResonaASR *resona_asr_create(const char *lib_dir, const char *model,
+                             const char *tokens, const char *vad_model,
+                             int32_t num_threads, char *err,
+                             int32_t err_len) {
+  char path[4096];
+  snprintf(path, sizeof(path), "%s/libsherpa-onnx-c-api.dylib", lib_dir);
+  void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+  if (!handle) {
+    set_err(err, err_len, dlerror());
+    return NULL;
+  }
+
+  ResonaASR *asr = (ResonaASR *)calloc(1, sizeof(ResonaASR));
+  if (!asr) {
+    dlclose(handle);
+    set_err(err, err_len, "out of memory");
+    return NULL;
+  }
+  asr->handle = handle;
+
+  CreateRecognizerFn create_recognizer =
+      (CreateRecognizerFn)sym(handle, "SherpaOnnxCreateOfflineRecognizer",
+                              err, err_len);
+  CreateVadFn create_vad = (CreateVadFn)sym(
+      handle, "SherpaOnnxCreateVoiceActivityDetector", err, err_len);
+  asr->create_stream = (CreateStreamFn)sym(
+      handle, "SherpaOnnxCreateOfflineStream", err, err_len);
+  asr->destroy_stream = (DestroyStreamFn)sym(
+      handle, "SherpaOnnxDestroyOfflineStream", err, err_len);
+  asr->accept_waveform = (AcceptWaveformFn)sym(
+      handle, "SherpaOnnxAcceptWaveformOffline", err, err_len);
+  asr->decode =
+      (DecodeFn)sym(handle, "SherpaOnnxDecodeOfflineStream", err, err_len);
+  asr->get_result = (GetResultFn)sym(
+      handle, "SherpaOnnxGetOfflineStreamResult", err, err_len);
+  asr->destroy_result = (DestroyResultFn)sym(
+      handle, "SherpaOnnxDestroyOfflineRecognizerResult", err, err_len);
+  asr->destroy_recognizer = (DestroyRecognizerFn)sym(
+      handle, "SherpaOnnxDestroyOfflineRecognizer", err, err_len);
+  asr->destroy_vad = (DestroyVadFn)sym(
+      handle, "SherpaOnnxDestroyVoiceActivityDetector", err, err_len);
+  asr->vad_accept = (VadAcceptFn)sym(
+      handle, "SherpaOnnxVoiceActivityDetectorAcceptWaveform", err, err_len);
+  asr->vad_empty = (VadEmptyFn)sym(
+      handle, "SherpaOnnxVoiceActivityDetectorEmpty", err, err_len);
+  // Optional: partial previews degrade gracefully without it.
+  asr->vad_detected = (VadDetectedFn)dlsym(
+      handle, "SherpaOnnxVoiceActivityDetectorDetected");
+  asr->vad_front = (VadFrontFn)sym(
+      handle, "SherpaOnnxVoiceActivityDetectorFront", err, err_len);
+  asr->vad_pop = (VadPopFn)sym(handle, "SherpaOnnxVoiceActivityDetectorPop",
+                               err, err_len);
+  asr->vad_flush = (VadFlushFn)sym(
+      handle, "SherpaOnnxVoiceActivityDetectorFlush", err, err_len);
+  asr->destroy_segment = (DestroySegmentFn)sym(
+      handle, "SherpaOnnxDestroySpeechSegment", err, err_len);
+  asr->version =
+      (VersionFn)sym(handle, "SherpaOnnxGetVersionStr", err, err_len);
+
+  if (!create_recognizer || !create_vad || !asr->create_stream ||
+      !asr->destroy_stream || !asr->accept_waveform || !asr->decode ||
+      !asr->get_result || !asr->destroy_result || !asr->destroy_recognizer ||
+      !asr->destroy_vad || !asr->vad_accept || !asr->vad_empty ||
+      !asr->vad_front || !asr->vad_pop || !asr->vad_flush ||
+      !asr->destroy_segment) {
+    resona_asr_destroy(asr);
+    return NULL;
+  }
+
+  SherpaOnnxOfflineRecognizerConfig config;
+  memset(&config, 0, sizeof(config));
+  config.feat_config.sample_rate = kSampleRate;
+  config.feat_config.feature_dim = 80;
+  config.model_config.sense_voice.model = model;
+  config.model_config.sense_voice.language = "auto";
+  config.model_config.sense_voice.use_itn = 1;
+  config.model_config.tokens = tokens;
+  config.model_config.num_threads = num_threads > 0 ? num_threads : 4;
+  config.model_config.provider = "cpu";
+  config.decoding_method = "greedy_search";
+  asr->recognizer = create_recognizer(&config);
+  if (!asr->recognizer) {
+    set_err(err, err_len, "failed to create SenseVoice recognizer");
+    resona_asr_destroy(asr);
+    return NULL;
+  }
+
+  for (int i = 0; i < kTracks; i++) {
+    SherpaOnnxVadModelConfig vad_config;
+    memset(&vad_config, 0, sizeof(vad_config));
+    vad_config.silero_vad.model = vad_model;
+    vad_config.silero_vad.threshold = 0.5f;
+    vad_config.silero_vad.min_silence_duration = 0.45f;
+    vad_config.silero_vad.min_speech_duration = 0.2f;
+    vad_config.silero_vad.window_size = kWindow;
+    vad_config.silero_vad.max_speech_duration = 15.0f;
+    vad_config.sample_rate = kSampleRate;
+    vad_config.num_threads = 1;
+    vad_config.provider = "cpu";
+    asr->tracks[i].vad = create_vad(&vad_config, 120.0f);
+    if (!asr->tracks[i].vad) {
+      set_err(err, err_len, "failed to create Silero VAD");
+      resona_asr_destroy(asr);
+      return NULL;
+    }
+  }
+  return asr;
+}
+
+void resona_asr_feed(ResonaASR *asr, int32_t track_id, const int16_t *pcm,
+                     int32_t num_samples) {
+  if (!asr || track_id < 0 || track_id >= kTracks || !pcm) return;
+  TrackState *track = &asr->tracks[track_id];
+  int32_t offset = 0;
+  while (offset < num_samples) {
+    int32_t take = kWindow - track->pending_count;
+    if (take > num_samples - offset) take = num_samples - offset;
+    for (int32_t i = 0; i < take; i++) {
+      track->pending[track->pending_count + i] =
+          (float)pcm[offset + i] / 32768.0f;
+    }
+    track->pending_count += take;
+    offset += take;
+    if (track->pending_count == kWindow) {
+      history_append(track, track->pending, kWindow);
+      track->total_samples += kWindow;
+      asr->vad_accept(track->vad, track->pending, kWindow);
+      track->pending_count = 0;
+      drain_vad(asr, track);
+      maybe_partial(asr, track);
+    }
+  }
+}
+
+void resona_asr_flush(ResonaASR *asr, int32_t track_id) {
+  if (!asr || track_id < 0 || track_id >= kTracks) return;
+  TrackState *track = &asr->tracks[track_id];
+  if (track->pending_count > 0) {
+    memset(track->pending + track->pending_count, 0,
+           (size_t)(kWindow - track->pending_count) * sizeof(float));
+    asr->vad_accept(track->vad, track->pending, kWindow);
+    track->pending_count = 0;
+  }
+  asr->vad_flush(track->vad);
+  drain_vad(asr, track);
+}
+
+int32_t resona_asr_poll(ResonaASR *asr, int32_t track_id,
+                        ResonaSegment *out) {
+  if (!asr || track_id < 0 || track_id >= kTracks || !out) return 0;
+  TrackState *track = &asr->tracks[track_id];
+  SegmentNode *node = track->head;
+  if (!node) return 0;
+  track->head = node->next;
+  if (!track->head) track->tail = NULL;
+  *out = node->segment;
+  free(node);
+  return 1;
+}
+
+void resona_asr_free_segment(ResonaSegment *segment) {
+  if (!segment) return;
+  free(segment->text);
+  free(segment->lang);
+  segment->text = NULL;
+  segment->lang = NULL;
+}
+
+void resona_asr_destroy(ResonaASR *asr) {
+  if (!asr) return;
+  for (int i = 0; i < kTracks; i++) {
+    TrackState *track = &asr->tracks[i];
+    SegmentNode *node = track->head;
+    while (node) {
+      SegmentNode *next = node->next;
+      resona_asr_free_segment(&node->segment);
+      free(node);
+      node = next;
+    }
+    free(track->history);
+    if (track->vad && asr->destroy_vad) asr->destroy_vad(track->vad);
+  }
+  if (asr->recognizer && asr->destroy_recognizer) {
+    asr->destroy_recognizer(asr->recognizer);
+  }
+  if (asr->handle) dlclose(asr->handle);
+  free(asr);
+}
+
+const char *resona_asr_version(ResonaASR *asr) {
+  if (!asr || !asr->version) return "";
+  return asr->version();
+}

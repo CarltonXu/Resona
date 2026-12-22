@@ -1,0 +1,13 @@
+# Translation-side glossary: applied by the translation prompt only,
+# never to the transcript itself.
+HyperBDR	HyperBDR	keep product name
+HyperMotion	HyperMotion	keep product name
+HyperFileLens	HyperFileLens	keep product name
+AGIOne	AGIOne	keep product name
+OneProCloud	OneProCloud	keep company name
+RTO	RTO	recovery time objective
+RPO	RPO	recovery point objective
+failback	failback	keep English term in Chinese translation
+cutover	cutover	keep English term in Chinese translation
+drill	演练	DR drill
+disaster recovery	容灾	DR
