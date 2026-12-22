@@ -198,6 +198,19 @@ final class RecordingStore {
         try FileManager.default.removeItem(at: directory(for: recording))
     }
 
+    /// Resolve a track's audio file URL, preferring `.m4a` and falling back
+    /// to legacy `.wav` recordings.
+    static func audioFileURL(for track: Track, in directory: URL) -> URL? {
+        let fm = FileManager.default
+        for ext in ["m4a", "wav"] {
+            let url = directory.appendingPathComponent("\(track.rawValue).\(ext)")
+            if fm.fileExists(atPath: url.path) {
+                return url
+            }
+        }
+        return nil
+    }
+
     /// Remove ghost folders left behind when macOS terminates the process
     /// during a first-time TCC permission prompt (endedAt == nil, no
     /// transcript segments, and no real audio frames written).
@@ -207,9 +220,10 @@ final class RecordingStore {
             let dir = directory(for: recording)
             guard loadSegments(in: dir).isEmpty else { continue }
             let hasAudioData = Track.allCases.contains { track in
-                let url = dir.appendingPathComponent("\(track.rawValue).wav")
+                guard let url = Self.audioFileURL(for: track, in: dir) else { return false }
                 let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-                return size > 4096
+                let minBytes = url.pathExtension.lowercased() == "m4a" ? 512 : 4096
+                return size > minBytes
             }
             if !hasAudioData {
                 try? fm.removeItem(at: dir)

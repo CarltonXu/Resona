@@ -472,14 +472,14 @@ final class AppState: ObservableObject {
             if tracks.system {
                 let systemRecorder = SystemTapRecorder(handler: handler)
                 try systemRecorder.start(
-                    outputURL: directory.appendingPathComponent("system.wav")
+                    outputURL: directory.appendingPathComponent("system.m4a")
                 )
                 self.systemRecorder = systemRecorder
             }
             if tracks.mic {
                 let micRecorder = MicrophoneRecorder(handler: handler)
                 try micRecorder.start(
-                    outputURL: directory.appendingPathComponent("mic.wav")
+                    outputURL: directory.appendingPathComponent("mic.m4a")
                 )
                 self.micRecorder = micRecorder
             }
@@ -989,35 +989,39 @@ final class AppState: ObservableObject {
     }
 
     /// Export the original audio: one track as-is, or both tracks mixed
-    /// down to a single WAV (sample-summed with clamping).
+    /// down to a single M4A/WAV file (sample-summed with clamping).
     func exportAudio(_ recording: Recording, mode: AudioExportMode) {
         let directory = store.directory(for: recording)
-        let systemURL = directory.appendingPathComponent("system.wav")
-        let micURL = directory.appendingPathComponent("mic.wav")
+        let systemURL = RecordingStore.audioFileURL(for: .system, in: directory)
+        let micURL = RecordingStore.audioFileURL(for: .mic, in: directory)
         let fm = FileManager.default
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [.wav]
         switch mode {
         case .system:
-            guard fm.fileExists(atPath: systemURL.path) else {
+            guard let systemURL else {
                 lastError = settings.l10n.t("playback.noAudio"); return
             }
-            panel.nameFieldStringValue = "\(recording.title)-system.wav"
+            let ext = systemURL.pathExtension
+            panel.allowedContentTypes = [ext.lowercased() == "m4a" ? .mpeg4Audio : .wav]
+            panel.nameFieldStringValue = "\(recording.title)-system.\(ext)"
             if panel.runModal() == .OK, let url = panel.url {
                 try? fm.removeItem(at: url)
                 try? fm.copyItem(at: systemURL, to: url)
             }
         case .mic:
-            guard fm.fileExists(atPath: micURL.path) else {
+            guard let micURL else {
                 lastError = settings.l10n.t("playback.noAudio"); return
             }
-            panel.nameFieldStringValue = "\(recording.title)-mic.wav"
+            let ext = micURL.pathExtension
+            panel.allowedContentTypes = [ext.lowercased() == "m4a" ? .mpeg4Audio : .wav]
+            panel.nameFieldStringValue = "\(recording.title)-mic.\(ext)"
             if panel.runModal() == .OK, let url = panel.url {
                 try? fm.removeItem(at: url)
                 try? fm.copyItem(at: micURL, to: url)
             }
         case .mixed:
-            panel.nameFieldStringValue = "\(recording.title)-mixed.wav"
+            panel.allowedContentTypes = [.mpeg4Audio, .wav]
+            panel.nameFieldStringValue = "\(recording.title)-mixed.m4a"
             guard panel.runModal() == .OK, let url = panel.url else { return }
             do {
                 try Self.mixAudio(system: systemURL, mic: micURL, to: url)
@@ -1027,21 +1031,22 @@ final class AppState: ObservableObject {
         }
     }
 
-    private static func mixAudio(system: URL, mic: URL, to output: URL) throws {
+    private static func mixAudio(system: URL?, mic: URL?, to output: URL) throws {
         let fm = FileManager.default
-        let systemFile = fm.fileExists(atPath: system.path)
-            ? try AVAudioFile(forReading: system) : nil
-        let micFile = fm.fileExists(atPath: mic.path)
-            ? try AVAudioFile(forReading: mic) : nil
+        let systemFile = try system.map { try AVAudioFile(forReading: $0) }
+        let micFile = try mic.map { try AVAudioFile(forReading: $0) }
         guard systemFile != nil || micFile != nil else {
             throw CaptureError.message("no audio to export")
         }
 
+        let isWAV = output.pathExtension.lowercased() == "wav"
         let rate = max(
             systemFile?.processingFormat.sampleRate ?? 0,
             micFile?.processingFormat.sampleRate ?? 0
         )
-        let targetRate = rate > 0 ? rate : 48000
+        let targetRate: Double = isWAV
+            ? (rate > 0 ? rate : 48000)
+            : (rate == 44100 ? 44100 : 48000)
         guard let targetFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: targetRate,
@@ -1056,14 +1061,21 @@ final class AppState: ObservableObject {
         let micReader = micFile.map { MonoAudioChunkReader(file: $0, targetFormat: targetFormat) }
 
         try? fm.removeItem(at: output)
-        let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: targetRate,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 32,
-            AVLinearPCMIsFloatKey: true,
-            AVLinearPCMIsNonInterleaved: false,
-        ]
+        let settings: [String: Any] = isWAV
+            ? [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: targetRate,
+                AVNumberOfChannelsKey: 1,
+                AVLinearPCMBitDepthKey: 32,
+                AVLinearPCMIsFloatKey: true,
+                AVLinearPCMIsNonInterleaved: false,
+            ]
+            : [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: targetRate,
+                AVNumberOfChannelsKey: 1,
+                AVEncoderBitRateKey: 96_000,
+            ]
         let outFile = try AVAudioFile(
             forWriting: output, settings: settings,
             commonFormat: .pcmFormatFloat32, interleaved: false

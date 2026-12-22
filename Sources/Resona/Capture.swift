@@ -31,7 +31,7 @@ final class MicrophoneRecorder {
     /// When true, buffers are dropped: nothing is written or transcribed.
     var isPaused = false
     private let engine = AVAudioEngine()
-    private var file: AVAudioFile?
+    private var writer: M4AAudioWriter?
     private let handler: PCMHandler
     private let writeQueue = DispatchQueue(label: "resona.mic-write", qos: .userInitiated)
 
@@ -48,13 +48,17 @@ final class MicrophoneRecorder {
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw CaptureError.message("Microphone input format invalid (sampleRate=\(format.sampleRate), ch=\(format.channelCount))")
         }
-        file = try AVAudioFile(forWriting: outputURL, settings: format.settings)
+        writer = try M4AAudioWriter(
+            outputURL: outputURL,
+            inputFormat: format,
+            bitRate: format.channelCount > 1 ? 96_000 : 64_000
+        )
         input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
             guard let self, !self.isPaused,
                   let copy = Self.copyBuffer(buffer)
             else { return }
             self.writeQueue.async {
-                try? self.file?.write(from: copy)
+                try? self.writer?.write(copy)
                 self.handler(.mic, copy)
             }
         }
@@ -81,7 +85,7 @@ final class MicrophoneRecorder {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         writeQueue.sync {
-            file = nil
+            writer = nil
         }
     }
 
@@ -117,7 +121,7 @@ final class SystemTapRecorder {
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
-    private var file: AVAudioFile?
+    private var writer: M4AAudioWriter?
     private let handler: PCMHandler
     private let writeQueue = DispatchQueue(label: "resona.system-write", qos: .userInitiated)
 
@@ -143,7 +147,7 @@ final class SystemTapRecorder {
 
         let format = try tapFormat()
         guard format.sampleRate > 0, format.channelCount > 0,
-              let fileFormat = AVAudioFormat(
+              let inputFormat = AVAudioFormat(
                   commonFormat: .pcmFormatFloat32,
                   sampleRate: format.sampleRate,
                   channels: format.channelCount,
@@ -151,7 +155,11 @@ final class SystemTapRecorder {
               ) else {
             throw CaptureError.message("System audio tap format unavailable (permission may be pending)")
         }
-        file = try AVAudioFile(forWriting: outputURL, settings: fileFormat.settings)
+        writer = try M4AAudioWriter(
+            outputURL: outputURL,
+            inputFormat: inputFormat,
+            bitRate: inputFormat.channelCount > 1 ? 96_000 : 64_000
+        )
 
         let outputUID = try Self.defaultOutputDeviceUID()
         let aggregate: [String: Any] = [
@@ -188,7 +196,7 @@ final class SystemTapRecorder {
                           sampleRate: format.sampleRate
                       ) else { return }
                       self.writeQueue.async {
-                          try? self.file?.write(from: buffer)
+                          try? self.writer?.write(buffer)
                           self.handler(.system, buffer)
                       }
                   })
@@ -211,7 +219,7 @@ final class SystemTapRecorder {
             tapID = AudioObjectID(kAudioObjectUnknown)
         }
         writeQueue.sync {
-            file = nil
+            writer = nil
         }
     }
 
@@ -340,6 +348,80 @@ final class SystemTapRecorder {
             throw CaptureError.message("Default output device has no UID")
         }
         return uid as String
+    }
+}
+
+/// Streams PCM buffers into an AAC-compressed `.m4a` file, converting sample rate
+/// or channel count only when the hardware format exceeds AAC limits.
+final class M4AAudioWriter {
+    private let file: AVAudioFile
+    private let processingFormat: AVAudioFormat
+    private var converter: AVAudioConverter?
+
+    init(outputURL: URL, inputFormat: AVAudioFormat, bitRate: Int) throws {
+        let targetChannels = AVAudioChannelCount(min(max(Int(inputFormat.channelCount), 1), 2))
+        let targetRate = Self.aacSampleRate(for: inputFormat.sampleRate)
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: targetRate,
+            AVNumberOfChannelsKey: Int(targetChannels),
+            AVEncoderBitRateKey: bitRate,
+        ]
+        self.file = try AVAudioFile(
+            forWriting: outputURL,
+            settings: settings,
+            commonFormat: .pcmFormatFloat32,
+            interleaved: false
+        )
+        self.processingFormat = file.processingFormat
+        if inputFormat != processingFormat {
+            self.converter = AVAudioConverter(from: inputFormat, to: processingFormat)
+        }
+    }
+
+    func write(_ buffer: AVAudioPCMBuffer) throws {
+        guard buffer.frameLength > 0 else { return }
+        if buffer.format == processingFormat {
+            try file.write(from: buffer)
+            return
+        }
+        if converter == nil || converter?.inputFormat != buffer.format {
+            converter = AVAudioConverter(from: buffer.format, to: processingFormat)
+        }
+        guard let converter else { return }
+        let ratio = processingFormat.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 256
+        guard let converted = AVAudioPCMBuffer(
+            pcmFormat: processingFormat,
+            frameCapacity: capacity
+        ) else { return }
+
+        var supplied = false
+        var error: NSError?
+        let status = converter.convert(to: converted, error: &error) { _, outStatus in
+            if supplied {
+                outStatus.pointee = .noDataNow
+                return nil
+            }
+            supplied = true
+            outStatus.pointee = .haveData
+            return buffer
+        }
+        if let error { throw error }
+        guard status != .error, converted.frameLength > 0 else { return }
+        try file.write(from: converted)
+    }
+
+    private static func aacSampleRate(for sampleRate: Double) -> Double {
+        let rounded = Int(sampleRate.rounded())
+        let standard = [48000, 44100, 32000, 24000, 22050, 16000]
+        if standard.contains(rounded) {
+            return Double(rounded)
+        }
+        if rounded == 88200 || rounded == 176400 {
+            return 44100
+        }
+        return 48000
     }
 }
 

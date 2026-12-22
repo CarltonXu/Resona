@@ -2,7 +2,7 @@ import AVFoundation
 import Foundation
 
 /// Which track(s) to play back. Meetings keep system + mic as separate
-/// WAVs; "both" plays the two files in sync so the conversation sounds
+/// audio files; "both" plays the two files in sync so the conversation sounds
 /// whole, while single-track modes isolate one side.
 enum PlaybackTrack: String, CaseIterable, Identifiable {
     case both, system, mic
@@ -30,8 +30,8 @@ final class PlaybackController: ObservableObject {
     private var segments: [Segment] = []
     private var timer: Timer?
 
-    /// Load the track files of a recording directory (system.wav /
-    /// mic.wav, whichever exist). Safe to call on every selection.
+    /// Load the track files of a recording directory (system / mic in `.m4a`
+    /// or legacy `.wav`, whichever exist). Safe to call on every selection.
     func load(directory: URL?, segments: [Segment] = []) {
         stopTimer()
         players.values.forEach { $0.stop() }
@@ -44,8 +44,7 @@ final class PlaybackController: ObservableObject {
         activeSegmentID = nil
         guard let directory else { hasAudio = false; return }
         for track in Track.allCases {
-            let url = directory.appendingPathComponent("\(track.rawValue).wav")
-            if FileManager.default.fileExists(atPath: url.path),
+            if let url = RecordingStore.audioFileURL(for: track, in: directory),
                let probe = try? AVAudioPlayer(contentsOf: url),
                probe.duration >= 0.2 {
                 urls[track] = url
