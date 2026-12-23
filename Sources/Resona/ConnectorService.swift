@@ -31,11 +31,9 @@ struct ResonaHistorySource: KnowledgeSource, @unchecked Sendable {
     }
 
     func search(query: String, limit: Int) async -> [SourceHit] {
-        let keywords = query
-            .lowercased()
-            .split(whereSeparator: { $0.isWhitespace || $0.isPunctuation })
-            .map(String.init)
-            .filter { $0.count >= 2 }
+        // Same tokenization as library search (P1-7): Chinese terms
+        // match by substring/subsequence, single CJK characters count.
+        let keywords = LibrarySearch.terms(from: query)
         guard !keywords.isEmpty else { return [] }
 
         let recordings = store.list()
@@ -47,10 +45,7 @@ struct ResonaHistorySource: KnowledgeSource, @unchecked Sendable {
             let transcriptText = segments.map { $0.text }.joined(separator: " ")
             let haystack = "\(rec.title)\n\(rec.summary ?? "")\n\(minutes)\n\(transcriptText)".lowercased()
 
-            var hitsCount = 0
-            for kw in keywords where haystack.contains(kw) {
-                hitsCount += 1
-            }
+            let hitsCount = LibrarySearch.matchCount(indexText: haystack, terms: keywords)
             guard hitsCount > 0 else { continue }
 
             let snippetSource = !minutes.isEmpty ? minutes : (!rec.summary.isNilOrEmpty ? rec.summary! : transcriptText)
@@ -71,7 +66,8 @@ struct ResonaHistorySource: KnowledgeSource, @unchecked Sendable {
     private static func extractSnippet(from text: String, keywords: [String], maxLength: Int) -> String {
         let lower = text.lowercased()
         for kw in keywords {
-            if let range = lower.range(of: kw) {
+            let needle = lower.contains(kw) ? kw : String(kw.prefix(1))
+            if let range = lower.range(of: needle) {
                 let idx = text.distance(from: text.startIndex, to: range.lowerBound)
                 let startOffset = max(0, idx - 60)
                 let start = text.index(text.startIndex, offsetBy: startOffset)

@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct MainView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var library: LibraryStore
     @ObservedObject var setup: SetupStore
 
     private var l: L10n { appState.settings.l10n }
@@ -40,11 +41,11 @@ struct MainView: View {
                 .environmentObject(appState)
         }
         .alert(l.t("action.rename"), isPresented: renamePresented) {
-            TextField(l.t("action.rename"), text: $appState.renameDraft)
+            TextField(l.t("action.rename"), text: $library.renameDraft)
             Button(l.t("action.cancel"), role: .cancel) {
-                appState.renamingRecordingID = nil
+                library.renamingRecordingID = nil
             }
-            Button(l.t("action.save")) { appState.commitRename() }
+            Button(l.t("action.save")) { library.commitRename() }
         }
         .confirmationDialog(
             l.t("action.confirmDeleteTitle"),
@@ -52,12 +53,12 @@ struct MainView: View {
             titleVisibility: .visible
         ) {
             Button(l.t("action.delete"), role: .destructive) {
-                if let recording = appState.deletingRecording {
-                    appState.deleteRecording(recording)
+                if let recording = library.deletingRecording {
+                    library.delete(recording)
                 }
             }
             Button(l.t("action.cancel"), role: .cancel) {
-                appState.deletingRecording = nil
+                library.deletingRecording = nil
             }
         } message: {
             Text(l.t("action.confirmDeleteBody"))
@@ -89,14 +90,14 @@ struct MainView: View {
                 .padding(.bottom, 20)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(Theme.window)
-            } else if let recording = appState.selectedRecording {
+            } else if let recording = library.selectedRecording {
                 HStack(spacing: 14) {
                     VStack(spacing: 14) {
                         topActionHeader
                         if appState.isImportingMedia {
                             importProgressBanner
                         } else {
-                            PlaybackBar(recording: recording, player: appState.playback)
+                            PlaybackBar(recording: recording, player: library.playback)
                         }
                         transcriptCard
                         if let error = appState.lastError {
@@ -238,9 +239,9 @@ struct MainView: View {
                         .font(.callout.monospacedDigit().weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
-            } else if let rec = appState.selectedRecording {
+            } else if let rec = library.selectedRecording {
                 Button {
-                    appState.selectRecording(id: nil)
+                    library.select(id: nil)
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.left")
@@ -325,7 +326,7 @@ struct MainView: View {
         if appState.isActive {
             return appState.currentKind.displayName(l)
         }
-        return appState.selectedRecording == nil ? "Resona" : ""
+        return library.selectedRecording == nil ? "Resona" : ""
     }
 
     private var colorScheme: ColorScheme? {
@@ -338,15 +339,15 @@ struct MainView: View {
 
     private var renamePresented: Binding<Bool> {
         Binding(
-            get: { appState.renamingRecordingID != nil },
-            set: { if !$0 { appState.renamingRecordingID = nil } }
+            get: { library.renamingRecordingID != nil },
+            set: { if !$0 { library.renamingRecordingID = nil } }
         )
     }
 
     private var deletePresented: Binding<Bool> {
         Binding(
-            get: { appState.deletingRecording != nil },
-            set: { if !$0 { appState.deletingRecording = nil } }
+            get: { library.deletingRecording != nil },
+            set: { if !$0 { library.deletingRecording = nil } }
         )
     }
 
@@ -376,10 +377,10 @@ struct MainView: View {
 
             HStack(spacing: 4) {
                 ForEach(LibraryFilter.allCases) { filter in
-                    let selected = appState.libraryFilter == filter
+                    let selected = library.filter == filter
                     Button {
                         withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
-                            appState.libraryFilter = filter
+                            library.filter = filter
                         }
                     } label: {
                         Text(filter.displayName(l))
@@ -411,12 +412,12 @@ struct MainView: View {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary).font(.caption)
-                TextField(l.t("library.search"), text: $appState.searchQuery)
+                TextField(l.t("library.search"), text: $library.searchQuery)
                     .textFieldStyle(.plain)
                     .font(.callout)
-                if !appState.searchQuery.isEmpty {
+                if !library.searchQuery.isEmpty {
                     Button {
-                        appState.searchQuery = ""
+                        library.searchQuery = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.caption)
@@ -436,8 +437,8 @@ struct MainView: View {
             .padding(.vertical, 10)
 
             List(selection: selectionBinding) {
-                ForEach(groupedRecordings, id: \.title) { group in
-                    Section(group.title) {
+                ForEach(groupedRecordings, id: \.group) { group in
+                    Section(l.t(group.group.titleKey)) {
                         ForEach(group.items) { recording in
                             recordingRow(recording)
                                 .tag(recording.id)
@@ -445,7 +446,7 @@ struct MainView: View {
                         }
                     }
                 }
-                if appState.filteredRecordings.isEmpty {
+                if groupedRecordings.isEmpty {
                     Text(l.t("library.empty"))
                         .font(.callout).foregroundStyle(.secondary)
                         .padding(.vertical, 16)
@@ -497,7 +498,7 @@ struct MainView: View {
             Divider()
             HStack {
                 Image(systemName: "internaldrive").font(.caption2)
-                Text(appState.storageLabel).font(.caption2)
+                Text(library.storageLabel).font(.caption2)
                 Spacer()
                 Button {
                     appState.openDataFolder()
@@ -517,43 +518,8 @@ struct MainView: View {
         .navigationSplitViewColumnWidth(min: 250, ideal: 272, max: 340)
     }
 
-    private struct RecordingGroup {
-        let title: String
-        let items: [Recording]
-    }
-
-    private var groupedRecordings: [RecordingGroup] {
-        let calendar = Calendar.current
-        let now = Date()
-        var favorites: [Recording] = []
-        var today: [Recording] = []
-        var yesterday: [Recording] = []
-        var week: [Recording] = []
-        var earlier: [Recording] = []
-        for recording in appState.filteredRecordings {
-            if recording.isFavorite {
-                favorites.append(recording)
-            } else if calendar.isDateInToday(recording.startedAt) {
-                today.append(recording)
-            } else if calendar.isDateInYesterday(recording.startedAt) {
-                yesterday.append(recording)
-            } else if let days = calendar.dateComponents(
-                [.day], from: recording.startedAt, to: now
-            ).day, days < 7 {
-                week.append(recording)
-            } else {
-                earlier.append(recording)
-            }
-        }
-        let groups: [(String, [Recording])] = [
-            (l.t("library.favorites"), favorites),
-            (l.t("library.today"), today),
-            (l.t("library.yesterday"), yesterday),
-            (l.t("library.thisWeek"), week),
-            (l.t("library.earlier"), earlier),
-        ]
-        return groups.filter { !$0.1.isEmpty }
-            .map { RecordingGroup(title: $0.0, items: $0.1) }
+    private var groupedRecordings: [(group: LibraryGroup, items: [Recording])] {
+        LibraryGrouping.grouped(library.filteredRecordings, now: Date(), calendar: .current)
     }
 
     private func recordingRow(_ recording: Recording) -> some View {
@@ -597,34 +563,34 @@ struct MainView: View {
 
     @ViewBuilder
     private func contextMenu(_ recording: Recording) -> some View {
-        Button(l.t("action.rename")) { appState.beginRename(recording) }
+        Button(l.t("action.rename")) { library.beginRename(recording) }
         Button(recording.isFavorite ? l.t("action.unfavorite")
                                      : l.t("action.favorite")) {
-            appState.toggleFavorite(recording)
+            library.toggleFavorite(recording)
         }
-        Button(l.t("action.exportMarkdown")) { appState.exportMarkdown(recording) }
+        // Export menu renders from the registry (blueprint §3.3):
+        // top-level targets, then the audio submenu, in registry order.
+        ForEach(ExportRegistry.topLevel) { target in
+            Button(l.t(target.titleKey)) { library.export(target, recording: recording) }
+        }
         Menu(l.t("action.exportAudio")) {
-            Button(l.t("action.exportAudioMixed")) {
-                appState.exportAudio(recording, mode: .mixed)
-            }
-            Button(l.t("action.exportAudioSystem")) {
-                appState.exportAudio(recording, mode: .system)
-            }
-            Button(l.t("action.exportAudioMic")) {
-                appState.exportAudio(recording, mode: .mic)
+            ForEach(ExportRegistry.audioMenu) { target in
+                Button(l.t(target.titleKey)) { library.export(target, recording: recording) }
             }
         }
-        Button(l.t("action.copyTranscript")) { appState.copyTranscript(recording) }
+        ForEach(ExportRegistry.topLevelAfterAudio) { target in
+            Button(l.t(target.titleKey)) { library.export(target, recording: recording) }
+        }
         Divider()
         Button(l.t("action.delete"), role: .destructive) {
-            appState.deletingRecording = recording
+            library.deletingRecording = recording
         }
     }
 
     private var selectionBinding: Binding<String?> {
         Binding(
-            get: { appState.selectedRecordingID },
-            set: { appState.selectRecording(id: $0) }
+            get: { library.selectedRecordingID },
+            set: { library.select(id: $0) }
         )
     }
 
@@ -768,7 +734,7 @@ struct MainView: View {
                 } else {
                     if !appState.isActive
                         && appState.insightConfigured
-                        && appState.selectedSegments.contains(where: {
+                        && library.selectedSegments.contains(where: {
                             ($0.translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         }) {
                         Button {
@@ -863,10 +829,10 @@ struct MainView: View {
                     .onChange(of: appState.partialSegments.values.first?.text) {
                         if appState.isActive { scrollToBottom(proxy) }
                     }
-                    .onChange(of: appState.activePlaybackSegmentID) {
+                    .onChange(of: library.activePlaybackSegmentID) {
                         guard !appState.isActive,
-                              appState.playback.isPlaying,
-                              let id = appState.activePlaybackSegmentID
+                              library.playback.isPlaying,
+                              let id = library.activePlaybackSegmentID
                         else { return }
                         withAnimation(.easeInOut(duration: 0.25)) {
                             proxy.scrollTo(id, anchor: .center)
@@ -931,6 +897,7 @@ struct MainView: View {
 /// and no session is active, replacing an empty "0 segments" transcript box.
 struct HomeOverviewCard: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var library: LibraryStore
     @ObservedObject var setup: SetupStore
 
     private var l: L10n { appState.settings.l10n }
@@ -948,8 +915,8 @@ struct HomeOverviewCard: View {
                 }
                 Text(l.t("home.tipsTitle"))
                     .font(.headline)
-                if appState.weeklyRecordingCount > 0 {
-                    Text(l.tf("home.weeklyCount", appState.weeklyRecordingCount))
+                if library.weeklyRecordingCount > 0 {
+                    Text(l.tf("home.weeklyCount", library.weeklyRecordingCount))
                         .font(.caption.monospacedDigit().weight(.medium))
                         .foregroundStyle(Theme.accent)
                         .padding(.horizontal, 8)
@@ -1002,15 +969,15 @@ struct HomeOverviewCard: View {
             }
             .fixedSize(horizontal: false, vertical: true)
 
-            if !appState.recentSprouts.isEmpty {
+            if !library.recentSprouts.isEmpty {
                 Divider().opacity(0.55)
                 VStack(alignment: .leading, spacing: 8) {
                     Text(l.t("home.sproutsTitle"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    ForEach(Array(appState.recentSprouts.enumerated()), id: \.offset) { _, sprout in
+                    ForEach(Array(library.recentSprouts.enumerated()), id: \.offset) { _, sprout in
                         Button {
-                            appState.selectRecording(id: sprout.recordingID)
+                            library.select(id: sprout.recordingID)
                             appState.insightExpanded = true
                         } label: {
                             HStack(spacing: 9) {
@@ -1063,16 +1030,16 @@ struct HomeOverviewCard: View {
                 .focusEffectDisabled()
             }
 
-            if !appState.recordings.isEmpty {
+            if !library.recordings.isEmpty {
                 Divider().opacity(0.55)
                 VStack(alignment: .leading, spacing: 8) {
                     Text(l.t("home.recentTitle"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    ForEach(appState.recordings.prefix(3)) { rec in
+                    ForEach(library.recordings.prefix(3)) { rec in
                         let color = rec.kind == .meeting ? Theme.accent : Theme.memoAccent
                         Button {
-                            appState.selectRecording(id: rec.id)
+                            library.select(id: rec.id)
                         } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: rec.kind.systemImage)
@@ -1490,6 +1457,7 @@ struct StatusCard: View {
 /// historical recording.
 struct PlaybackBar: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var library: LibraryStore
     let recording: Recording
     @ObservedObject var player: PlaybackController
 
@@ -1565,7 +1533,7 @@ struct PlaybackBar: View {
                                         lineWidth: 1
                                     )
                                 )
-                            if !appState.selectedInsights.isEmpty && !appState.insightExpanded {
+                            if !library.selectedInsights.isEmpty && !appState.insightExpanded {
                                 Circle()
                                     .fill(Theme.accent)
                                     .frame(width: 6, height: 6)
@@ -1600,7 +1568,7 @@ struct PlaybackBar: View {
                                         lineWidth: 1
                                     )
                                 )
-                            if !appState.selectedQAs.isEmpty && !appState.qaExpanded {
+                            if !library.selectedQAs.isEmpty && !appState.qaExpanded {
                                 Circle()
                                     .fill(Theme.memoAccent)
                                     .frame(width: 6, height: 6)
@@ -1614,7 +1582,7 @@ struct PlaybackBar: View {
                     .help(l.t("qa.title"))
 
                     Button {
-                        appState.toggleFavorite(recording)
+                        library.toggleFavorite(recording)
                     } label: {
                         Image(systemName: recording.isFavorite ? "star.fill" : "star")
                             .font(.callout)
@@ -1625,29 +1593,31 @@ struct PlaybackBar: View {
                     .buttonStyle(.plain)
 
                     Menu {
-                        Button { appState.beginRename(recording) } label: {
+                        Button { library.beginRename(recording) } label: {
                             Label(l.t("action.rename"), systemImage: "pencil")
                         }
-                        Button { appState.copyTranscript(recording) } label: {
-                            Label(l.t("action.copyTranscript"), systemImage: "doc.on.doc")
-                        }
-                        Button { appState.exportMarkdown(recording) } label: {
-                            Label(l.t("action.exportMarkdown"), systemImage: "square.and.arrow.up")
+                        ForEach(ExportRegistry.topLevel) { target in
+                            Button { library.export(target, recording: recording) } label: {
+                                Label(l.t(target.titleKey),
+                                      systemImage: target.systemImage ?? "square.and.arrow.up")
+                            }
                         }
                         Menu(l.t("action.exportAudio")) {
-                            Button(l.t("action.exportAudioMixed")) {
-                                appState.exportAudio(recording, mode: .mixed)
+                            ForEach(ExportRegistry.audioMenu) { target in
+                                Button(l.t(target.titleKey)) {
+                                    library.export(target, recording: recording)
+                                }
                             }
-                            Button(l.t("action.exportAudioSystem")) {
-                                appState.exportAudio(recording, mode: .system)
-                            }
-                            Button(l.t("action.exportAudioMic")) {
-                                appState.exportAudio(recording, mode: .mic)
+                        }
+                        ForEach(ExportRegistry.topLevelAfterAudio) { target in
+                            Button { library.export(target, recording: recording) } label: {
+                                Label(l.t(target.titleKey),
+                                      systemImage: target.systemImage ?? "doc.on.doc")
                             }
                         }
                         Divider()
                         Button(role: .destructive) {
-                            appState.deletingRecording = recording
+                            library.deletingRecording = recording
                         } label: {
                             Label(l.t("action.delete"), systemImage: "trash")
                         }
@@ -1929,6 +1899,7 @@ struct AIInspectorPanel: View {
 /// Insight ("发芽") content inside the right AI inspector panel.
 struct InsightCard: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var library: LibraryStore
 
     private var l: L10n { appState.settings.l10n }
 
@@ -1947,7 +1918,7 @@ struct InsightCard: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(l.t("insight.title"))
                             .font(.subheadline.weight(.semibold))
-                        if let insight = appState.selectedInsight {
+                        if let insight = library.selectedInsight {
                             Text(l.tf("insight.generatedBy", insight.model))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
@@ -1955,12 +1926,12 @@ struct InsightCard: View {
                         }
                     }
                     Spacer(minLength: 4)
-                    if appState.selectedInsights.count > 1 {
+                    if library.selectedInsights.count > 1 {
                         HStack(spacing: 4) {
                             Button {
-                                appState.selectedInsightIndex = min(
-                                    appState.selectedInsights.count - 1,
-                                    appState.selectedInsightIndex + 1
+                                library.selectedInsightIndex = min(
+                                    library.selectedInsights.count - 1,
+                                    library.selectedInsightIndex + 1
                                 )
                             } label: {
                                 Image(systemName: "chevron.left")
@@ -1970,15 +1941,15 @@ struct InsightCard: View {
                             }
                             .buttonStyle(.plain)
                             .focusEffectDisabled()
-                            .disabled(appState.selectedInsightIndex >= appState.selectedInsights.count - 1)
+                            .disabled(library.selectedInsightIndex >= library.selectedInsights.count - 1)
 
-                            Text("\(appState.selectedInsights.count - appState.selectedInsightIndex)/\(appState.selectedInsights.count)")
+                            Text("\(library.selectedInsights.count - library.selectedInsightIndex)/\(library.selectedInsights.count)")
                                 .font(.caption2.monospacedDigit().weight(.medium))
                                 .foregroundStyle(.secondary)
                                 .fixedSize()
 
                             Button {
-                                appState.selectedInsightIndex = max(0, appState.selectedInsightIndex - 1)
+                                library.selectedInsightIndex = max(0, library.selectedInsightIndex - 1)
                             } label: {
                                 Image(systemName: "chevron.right")
                                     .font(.caption2.weight(.semibold))
@@ -1987,7 +1958,7 @@ struct InsightCard: View {
                             }
                             .buttonStyle(.plain)
                             .focusEffectDisabled()
-                            .disabled(appState.selectedInsightIndex <= 0)
+                            .disabled(library.selectedInsightIndex <= 0)
                         }
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
@@ -2000,7 +1971,7 @@ struct InsightCard: View {
                 HStack(spacing: 8) {
                     if appState.insightRunning {
                         ProgressView().controlSize(.small)
-                    } else if appState.selectedInsight == nil {
+                    } else if library.selectedInsight == nil {
                         Button {
                             appState.generateInsight()
                         } label: {
@@ -2022,7 +1993,7 @@ struct InsightCard: View {
                         .fixedSize()
                     }
 
-                    if let insight = appState.selectedInsight, !insight.todos.isEmpty {
+                    if let insight = library.selectedInsight, !insight.todos.isEmpty {
                         Button {
                             appState.copyTodos()
                         } label: {
@@ -2050,7 +2021,7 @@ struct InsightCard: View {
     @ViewBuilder
     private var insightBody: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let insight = appState.selectedInsight {
+            if let insight = library.selectedInsight {
                 Text(insight.summary)
                     .font(.body)
                     .lineSpacing(4)
@@ -2150,6 +2121,7 @@ struct InsightCard: View {
 /// Dedicated Q&A card for asking questions grounded in the selected recording.
 struct QACard: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var library: LibraryStore
 
     private var l: L10n { appState.settings.l10n }
 
@@ -2198,10 +2170,10 @@ struct QACard: View {
                     .foregroundStyle(Theme.recordRed)
             }
 
-            if !appState.selectedQAs.isEmpty {
+            if !library.selectedQAs.isEmpty {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
-                        ForEach(appState.selectedQAs) { entry in
+                        ForEach(library.selectedQAs) { entry in
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 6) {
                                     Image(systemName: "person.fill")
@@ -2254,11 +2226,12 @@ struct QACard: View {
 
 struct SegmentRow: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var library: LibraryStore
     let segment: Segment
 
     private var l: L10n { appState.settings.l10n }
     private var isActiveLine: Bool {
-        appState.activePlaybackSegmentID == segment.id
+        library.activePlaybackSegmentID == segment.id
     }
         private var trackColor: Color {
         Theme.speakerColor(for: segment)
@@ -2319,12 +2292,12 @@ struct SegmentRow: View {
                             RoundedRectangle(cornerRadius: 1.5)
                                 .fill(trackColor.opacity(0.65))
                                 .frame(width: 3)
-                            if !appState.isActive && appState.playback.hasAudio {
+                            if !appState.isActive && library.playback.hasAudio {
                                 if isActiveLine {
                                     KaraokeTextLine(
                                         text: translation,
                                         segment: segment,
-                                        playback: appState.playback,
+                                        playback: library.playback,
                                         highlightColor: trackColor,
                                         textColor: .secondaryLabelColor,
                                         font: .systemFont(ofSize: 12),
@@ -2376,9 +2349,9 @@ struct SegmentRow: View {
         .contentShape(Rectangle())
         .onTapGesture {
             guard !appState.isActive, !segment.isPartial,
-                  appState.playback.hasAudio else { return }
-            appState.playback.seek(to: segment.start)
-            appState.playback.play()
+                  library.playback.hasAudio else { return }
+            library.playback.seek(to: segment.start)
+            library.playback.play()
         }
     }
 
@@ -2391,12 +2364,12 @@ struct SegmentRow: View {
                     .foregroundStyle(.secondary)
                 Text("…").foregroundStyle(.secondary)
             }
-        } else if !appState.isActive && appState.playback.hasAudio {
+        } else if !appState.isActive && library.playback.hasAudio {
             if isActiveLine {
                 KaraokeTextLine(
                     text: segment.text,
                     segment: segment,
-                    playback: appState.playback,
+                    playback: library.playback,
                     highlightColor: trackColor,
                     textColor: .labelColor,
                     font: .systemFont(ofSize: NSFont.systemFontSize),
@@ -2426,8 +2399,8 @@ struct SegmentRow: View {
     private func seekAndPlay(offset: Int, in text: String) {
         let fraction = TranscriptTiming.fraction(atUTF16Offset: offset, in: text)
         let span = max(segment.end - segment.start, 0.2)
-        appState.playback.seek(to: segment.start + fraction * span)
-        appState.playback.play()
+        library.playback.seek(to: segment.start + fraction * span)
+        library.playback.play()
     }
 }
 
@@ -2464,6 +2437,7 @@ private struct KaraokeTextLine: View {
 
 struct SettingsView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var library: LibraryStore
     @ObservedObject var settings: AppSettings
     @ObservedObject var updater: UpdateService
     @ObservedObject var setup: SetupStore
@@ -2546,9 +2520,9 @@ struct SettingsView: View {
                         .font(.callout.monospacedDigit().weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
-            } else if let rec = appState.selectedRecording {
+            } else if let rec = library.selectedRecording {
                 Button {
-                    appState.selectRecording(id: nil)
+                    library.select(id: nil)
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.left")
@@ -2633,7 +2607,7 @@ struct SettingsView: View {
         if appState.isActive {
             return appState.currentKind.displayName(l)
         }
-        return appState.selectedRecording == nil ? "Resona" : ""
+        return library.selectedRecording == nil ? "Resona" : ""
     }
 
     private var colorScheme: ColorScheme? {
@@ -2700,7 +2674,7 @@ struct SettingsView: View {
             }
             Section(l.t("settings.data")) {
                 Text(l.tf("settings.storageUsed",
-                          RecordingStore.formatBytes(appState.storageBytes)))
+                          RecordingStore.formatBytes(library.storageBytes)))
                     .font(.callout)
                 Text(l.t("settings.dataPath"))
                     .font(.callout).foregroundStyle(.secondary)
@@ -2710,7 +2684,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear { appState.refreshLibrary() }
+        .onAppear { library.refresh() }
     }
 
     private var captureTab: some View {
@@ -3829,6 +3803,7 @@ private struct InteractiveTranscriptText: NSViewRepresentable {
 /// tables, callouts, checklists, and visual Mermaid flowchart cards.
 private struct SmartMinutesView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var library: LibraryStore
 
     private var l: L10n { appState.settings.l10n }
 

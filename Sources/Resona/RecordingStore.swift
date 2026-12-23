@@ -260,33 +260,9 @@ final class RecordingStore {
 
     func markdown(recording: Recording, segments: [Segment],
                   insight: Insight? = nil) -> String {
-        var lines: [String] = ["# \(recording.title)", ""]
-        if let insight {
-            lines.append("## AI 洞察")
-            lines.append("")
-            lines.append(insight.summary)
-            lines.append("")
-            if !insight.todos.isEmpty {
-                lines.append("### 待办")
-                lines.append(contentsOf: insight.todos.map { "- [ ] \($0)" })
-                lines.append("")
-            }
-            if !insight.ideas.isEmpty {
-                lines.append("### 关键想法")
-                lines.append(contentsOf: insight.ideas.map { "- \($0)" })
-                lines.append("")
-            }
-            lines.append("## 逐字稿")
-            lines.append("")
-        }
-        for segment in segments.sorted(by: { $0.start < $1.start }) {
-            lines.append("**[\(segment.timeLabel)] \(segment.track.displayName(L10n(mode: "zh")))** \(segment.text)")
-            if let translation = segment.translation, !translation.isEmpty {
-                lines.append("> \(translation)")
-            }
-            lines.append("")
-        }
-        return lines.joined(separator: "\n")
+        // Export primitive; the document builder is pure logic in
+        // LibraryCore so the core tests can lock its exact output.
+        LibraryMarkdown.document(recording: recording, segments: segments, insight: insight)
     }
 
     // MARK: - Private

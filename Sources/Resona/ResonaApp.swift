@@ -9,6 +9,7 @@ struct ResonaApp: App {
         WindowGroup("Resona") {
             MainView(setup: appState.setup)
                 .environmentObject(appState)
+                .environmentObject(appState.library)
                 .preferredColorScheme(colorScheme)
                 .onAppear {
                     overlay.bind(appState: appState)
@@ -54,6 +55,7 @@ struct ResonaApp: App {
         Settings {
             SettingsView(settings: appState.settings, updater: appState.updater, setup: appState.setup)
                 .environmentObject(appState)
+                .environmentObject(appState.library)
         }
     }
 

@@ -549,6 +549,192 @@ do {
           "setup flow: last step does not advance")
 }
 
+
+// MARK: - Library search (P1-7: Chinese tokenization)
+
+do {
+    checkEqual(LibrarySearch.terms(from: "  容灾 演练，结果 "), ["容灾", "演练", "结果"],
+               "search terms: split on whitespace/punctuation")
+    checkEqual(LibrarySearch.terms(from: "HyperBDR 容灾"), ["hyperbdr", "容灾"],
+               "search terms: latin lowercased, mixed query kept")
+    checkEqual(LibrarySearch.terms(from: "   "), [], "search terms: blank query")
+    checkEqual(LibrarySearch.terms(from: "灾"), ["灾"],
+               "search terms: single CJK character kept")
+
+    let index = LibrarySearch.indexText(
+        title: "容灾方案评审",
+        segmentTexts: ["今天讨论 HyperBDR 容灾方案", "下周做演练并确认 RTO"])
+    check(LibrarySearch.matches(indexText: index, terms: []),
+          "search: blank query matches everything")
+    check(LibrarySearch.matches(indexText: index, terms: LibrarySearch.terms(from: "容灾")),
+          "search: Chinese substring")
+    check(LibrarySearch.matches(indexText: index, terms: LibrarySearch.terms(from: "演练 容灾")),
+          "search: multi-keyword any order")
+    check(!LibrarySearch.matches(indexText: index, terms: LibrarySearch.terms(from: "容灾 备份")),
+          "search: all terms required (AND)")
+    check(LibrarySearch.matches(indexText: index, terms: LibrarySearch.terms(from: "容灾演练")),
+          "search: unspaced Chinese phrase matches across wording (subsequence)")
+    check(LibrarySearch.matches(indexText: index, terms: LibrarySearch.terms(from: "hyperbdr 演练")),
+          "search: mixed Chinese/English query")
+    check(LibrarySearch.matches(indexText: index, terms: LibrarySearch.terms(from: "HYPER")),
+          "search: English substring case-insensitive (no regression)")
+    check(LibrarySearch.matches(indexText: index, terms: LibrarySearch.terms(from: "灾")),
+          "search: single Chinese character")
+    check(!LibrarySearch.matches(indexText: index, terms: LibrarySearch.terms(from: "数据库迁移")),
+          "search: absent Chinese phrase does not match")
+
+    // Scattered common characters must not false-positive: the same
+    // characters spread far apart exceed the subsequence window.
+    let scattered = LibrarySearch.indexText(
+        title: "周会",
+        segmentTexts: ["容" + String(repeating: "的", count: 60) + "灾"
+            + String(repeating: "的", count: 60) + "演"
+            + String(repeating: "的", count: 60) + "练"])
+    check(!LibrarySearch.matches(indexText: scattered, terms: ["容灾演练"]),
+          "search: scattered characters outside window do not match")
+
+    checkEqual(LibrarySearch.matchCount(indexText: index, terms: ["容灾", "演练", "备份"]), 2,
+               "search: matchCount scores matched terms")
+    checkEqual(LibrarySearch.terms(from: "2026-12-23 hyper_bdr node.js v0.13.2"),
+               ["2026-12-23", "hyper_bdr", "node.js", "v0.13.2"],
+               "search terms: identifier connectors preserved")
+    checkEqual(LibrarySearch.terms(from: "！！！"), [],
+               "search terms: pure punctuation yields no terms (caller falls back)")
+    checkEqual(LibrarySearch.terms(from: "容灾演练RTO"), ["容灾演练", "rto"],
+               "search terms: mixed CJK/Latin run splits at script boundary")
+    check(LibrarySearch.matches(indexText: index,
+                                terms: LibrarySearch.terms(from: "容灾演练RTO")),
+          "search: mixed run without spaces matches")
+    let entry = LibrarySearch.IndexEntry(title: "容灾方案评审",
+                                         segmentTexts: ["下周做演练并确认 RTO"])
+    check(LibrarySearch.matches(index: entry, terms: ["容灾演练", "rto"]),
+          "search: pre-segmented index entry matches like text")
+    check(!LibrarySearch.matches(index: entry, terms: ["数据库"]),
+          "search: index entry rejects absent term")
+}
+
+// MARK: - Library grouping / filter
+
+do {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+    let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 22))!
+    func rec(_ id: String, daysAgo: Double, favorite: Bool = false,
+             kind: RecordingKind = .meeting) -> Recording {
+        var r = Recording(id: id, kind: kind, title: id,
+                          startedAt: now.addingTimeInterval(-daysAgo * 86400),
+                          endedAt: nil, directoryName: id)
+        r.isFavorite = favorite
+        return r
+    }
+    let groups = LibraryGrouping.grouped(
+        [rec("fav-old", daysAgo: 30, favorite: true), rec("today", daysAgo: 0.1),
+         rec("yesterday", daysAgo: 1), rec("week", daysAgo: 3),
+         rec("earlier", daysAgo: 10), rec("fav-today", daysAgo: 0.2, favorite: true)],
+        now: now, calendar: calendar)
+    checkEqual(groups.map(\.group), [.favorites, .today, .yesterday, .thisWeek, .earlier],
+               "grouping: order favorites/today/yesterday/week/earlier")
+    checkEqual(groups.first?.items.map(\.id), ["fav-old", "fav-today"],
+               "grouping: favorites pulled out regardless of date, order kept")
+    checkEqual(LibraryGrouping.grouped([], now: now, calendar: calendar).count, 0,
+               "grouping: empty input, no groups")
+    checkEqual(LibraryGrouping.weeklyCount(
+        [rec("a", daysAgo: 1), rec("b", daysAgo: 6.9), rec("c", daysAgo: 7.1)],
+        now: now, calendar: calendar), 2,
+        "grouping: weekly count uses 7-day cutoff")
+    check(LibraryFilter.all.matches(.memo) && LibraryFilter.meeting.matches(.meeting)
+          && !LibraryFilter.meeting.matches(.memo) && LibraryFilter.memo.matches(.memo),
+          "filter: all/meeting/memo matching")
+}
+
+// MARK: - Markdown export primitive (exact output locked)
+
+do {
+    let recording = Recording(id: "20261223-220000", kind: .meeting, title: "容灾评审",
+                              startedAt: Date(timeIntervalSince1970: 0),
+                              endedAt: nil, directoryName: "20261223-220000")
+    let segments = [
+        Segment(track: .mic, start: 65, end: 70, language: "zh",
+                rawText: "第二句", text: "第二句", translation: "Second."),
+        Segment(track: .system, start: 5, end: 9, language: "zh",
+                rawText: "第一句", text: "第一句"),
+    ]
+    checkEqual(LibraryMarkdown.document(recording: recording, segments: segments),
+               "# 容灾评审\n\n**[00:05] 说话人 1** 第一句\n\n**[01:05] 说话人 2** 第二句\n> Second.\n",
+               "markdown: title, sorted segments, track labels, translation quote")
+    let insight = Insight(title: nil, summary: "摘要", todos: ["跟进"], tags: [],
+                          ideas: ["想法"], generatedAt: Date(timeIntervalSince1970: 0),
+                          model: "test")
+    checkEqual(LibraryMarkdown.document(recording: recording, segments: [], insight: insight),
+               "# 容灾评审\n\n## AI 洞察\n\n摘要\n\n### 待办\n- [ ] 跟进\n\n### 关键想法\n- 想法\n\n## 逐字稿\n",
+               "markdown: insight section before transcript")
+}
+
+// MARK: - RecordingStore legacy compatibility (v0.3 dual-read)
+
+do {
+    let fm = FileManager.default
+    let base = fm.temporaryDirectory
+        .appendingPathComponent("resona-library-tests-\(UUID().uuidString)", isDirectory: true)
+    let root = base.appendingPathComponent("recordings", isDirectory: true)
+    let legacy = base.appendingPathComponent("meetings", isDirectory: true)
+    defer { try? fm.removeItem(at: base) }
+    let store = RecordingStore(rootURL: root, legacyRootURL: legacy)
+
+    // Legacy v0.3 folder: meeting.json without kind/isFavorite/summary,
+    // segments.json with missing optional fields.
+    let legacyDir = legacy.appendingPathComponent("20260101-100000", isDirectory: true)
+    try! fm.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+    try! """
+    {"id":"20260101-100000","title":"旧会议","startedAt":"2026-01-01T02:00:00Z",
+     "directoryName":"20260101-100000"}
+    """.write(to: legacyDir.appendingPathComponent("meeting.json"),
+              atomically: true, encoding: .utf8)
+    try! """
+    [{"track":"mic","start":1,"end":2,"text":"旧逐字稿"}]
+    """.write(to: legacyDir.appendingPathComponent("segments.json"),
+              atomically: true, encoding: .utf8)
+
+    // Current folder via the store's own create/save.
+    let (created, createdDir) = try! store.create(kind: .memo, title: "新速记")
+    try! store.save(recording: created,
+                    segments: [Segment(track: .mic, start: 0, end: 1, language: "zh",
+                                       rawText: "新", text: "新")],
+                    in: createdDir)
+
+    let listed = store.list()
+    checkEqual(listed.count, 2, "compat: list merges recordings + legacy meetings roots")
+    let legacyRec = listed.first { $0.id == "20260101-100000" }
+    check(legacyRec != nil, "compat: legacy meeting.json is listed")
+    checkEqual(legacyRec?.kind, .meeting, "compat: missing kind defaults to meeting")
+    checkEqual(legacyRec?.isFavorite, false, "compat: missing isFavorite defaults to false")
+    check(legacyRec?.summary == nil && legacyRec?.endedAt == nil,
+          "compat: missing summary/endedAt decode as nil")
+    if let legacyRec {
+        checkEqual(store.directory(for: legacyRec).path, legacyDir.path,
+                   "compat: legacy folder resolves to meetings root")
+        let segs = store.loadSegments(in: legacyDir)
+        checkEqual(segs.count, 1, "compat: legacy segments load")
+        checkEqual(segs.first?.language, "", "compat: missing segment language defaults empty")
+        checkEqual(segs.first?.isPartial, false, "compat: missing isPartial defaults false")
+
+        // Saving into a legacy folder keeps legacy file names.
+        var renamed = legacyRec
+        renamed.title = "旧会议改名"
+        try! store.save(recording: renamed, segments: segs, in: legacyDir)
+        check(fm.fileExists(atPath: legacyDir.appendingPathComponent("meeting.json").path)
+              && fm.fileExists(atPath: legacyDir.appendingPathComponent("meeting.md").path)
+              && !fm.fileExists(atPath: legacyDir.appendingPathComponent("recording.json").path),
+              "compat: save into legacy folder keeps meeting.json/meeting.md")
+        checkEqual(store.list().first { $0.id == legacyRec.id }?.title, "旧会议改名",
+                   "compat: renamed legacy recording re-reads")
+    }
+    check(fm.fileExists(atPath: createdDir.appendingPathComponent("recording.json").path)
+          && fm.fileExists(atPath: createdDir.appendingPathComponent("recording.md").path),
+          "compat: new recordings use recording.json/recording.md")
+    check(store.totalBytes() > 0, "compat: storage bytes counted across both roots")
+}
+
 // MARK: - Result
 
 if failures.isEmpty {
