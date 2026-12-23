@@ -66,11 +66,21 @@ struct MainView: View {
     private var detailContent: some View {
         Group {
             if appState.isActive && appState.viewingLiveSession {
-                VStack(spacing: 16) {
-                    StatusCard(settings: appState.settings)
-                    transcriptCard
-                    if let error = appState.lastError {
-                        errorBanner(error)
+                HStack(spacing: 14) {
+                    VStack(spacing: 14) {
+                        StatusCard(settings: appState.settings)
+                        transcriptCard
+                        if let error = appState.lastError {
+                            errorBanner(error)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+                    if !appState.liveSprouts.isEmpty || appState.copilotThinking {
+                        LiveSproutPanel()
+                            .frame(width: 330)
+                            .frame(maxHeight: .infinity)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
                 .padding(.horizontal, 20)
@@ -1287,6 +1297,22 @@ struct StatusCard: View {
 
                 if appState.isActive {
                     HStack(spacing: 8) {
+                        if appState.hasMicrophoneDevice && appState.insightConfigured {
+                            Button {
+                                appState.toggleWhisperCopilot()
+                            } label: {
+                                Label(
+                                    appState.isWhisperListening
+                                        ? l.t("copilot.listening")
+                                        : l.t("copilot.whisper"),
+                                    systemImage: appState.isWhisperListening
+                                        ? "waveform.circle.fill" : "sparkles"
+                                )
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(appState.isWhisperListening ? Theme.memoAccent : Theme.accent)
+                        }
+
                         Button {
                             appState.togglePause()
                         } label: {
@@ -2466,6 +2492,7 @@ struct SettingsView: View {
             ("capture", l.t("settings.capture"), "waveform"),
             ("overlay", l.t("settings.overlay"), "captions.bubble"),
             ("ai", l.t("settings.ai"), "sparkles"),
+            ("connectors", l.t("settings.connectors"), "point.3.connected.trianglepath.dotted"),
             ("engine", l.t("settings.engine"), "cpu"),
             ("about", l.t("settings.about"), "info.circle"),
         ]
@@ -2507,6 +2534,7 @@ struct SettingsView: View {
                 case "capture": captureTab
                 case "overlay": subtitleTab
                 case "ai": aiTab
+                case "connectors": connectorsTab
                 case "engine": engineTab
                 case "about": aboutTab
                 default: generalTab
@@ -2832,6 +2860,54 @@ struct SettingsView: View {
                 Toggle(l.t("settings.autoMinutes"), isOn: $settings.autoMinutesOnStop)
                 Text(l.t("settings.autoHint"))
                     .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var connectorsTab: some View {
+        Form {
+            Section(l.t("connectors.scoutSection")) {
+                Toggle(l.t("connectors.proactiveScout"), isOn: $settings.proactiveScoutEnabled)
+                Toggle(l.t("connectors.historySource"), isOn: $settings.historySourceEnabled)
+            }
+            Section(l.t("connectors.notionSection")) {
+                Toggle(l.t("connectors.notionEnable"), isOn: $settings.notionEnabled)
+                SecureField(l.t("connectors.notionToken"), text: $settings.notionToken)
+                HStack {
+                    Button(l.t("connectors.test")) {
+                        appState.testNotionConnector()
+                    }
+                    .disabled(settings.notionToken.isEmpty)
+                    if let ok = appState.connectorTestSuccess, appState.connectorTestMessage.contains("Notion") || !ok {
+                        Text(appState.connectorTestMessage)
+                            .font(.caption)
+                            .foregroundStyle(ok ? .green : Theme.recordRed)
+                    }
+                }
+            }
+            Section(l.t("connectors.feishuSection")) {
+                Toggle(l.t("connectors.feishuEnable"), isOn: $settings.feishuEnabled)
+                TextField(l.t("connectors.feishuAppID"), text: $settings.feishuAppID)
+                SecureField(l.t("connectors.feishuAppSecret"), text: $settings.feishuAppSecret)
+                HStack {
+                    Button(l.t("connectors.test")) {
+                        appState.testFeishuConnector()
+                    }
+                    .disabled(settings.feishuAppID.isEmpty || settings.feishuAppSecret.isEmpty)
+                    if let ok = appState.connectorTestSuccess, appState.connectorTestMessage.contains("Feishu") || !ok {
+                        Text(appState.connectorTestMessage)
+                            .font(.caption)
+                            .foregroundStyle(ok ? .green : Theme.recordRed)
+                    }
+                }
+            }
+            Section(l.t("connectors.customSection")) {
+                Toggle(l.t("connectors.customEnable"), isOn: $settings.customConnectorEnabled)
+                TextField(l.t("connectors.customName"), text: $settings.customConnectorName)
+                TextField(l.t("connectors.customURL"), text: $settings.customConnectorURL,
+                          prompt: Text("http://127.0.0.1:8787/search"))
+                SecureField(l.t("connectors.customToken"), text: $settings.customConnectorToken)
             }
         }
         .formStyle(.grouped)
@@ -3312,6 +3388,115 @@ private struct UpdateSheetView: View {
             return "\(got) / \(all)"
         }
         return got
+    }
+}
+
+private struct LiveSproutPanel: View {
+    @EnvironmentObject var appState: AppState
+
+    private var l: L10n { appState.settings.l10n }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "leaf.fill")
+                    .foregroundStyle(.green)
+                Text(l.t("copilot.sproutsTitle"))
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if appState.copilotThinking {
+                    ProgressView().controlSize(.small)
+                }
+            }
+
+            if appState.copilotThinking {
+                Text(l.t("copilot.thinking"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(appState.liveSprouts) { item in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Image(systemName: item.isCopilotAnswer ? "sparkles" : "lightbulb.fill")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(item.isCopilotAnswer ? Theme.accent : .orange)
+                                Text(item.title)
+                                    .font(.callout.weight(.semibold))
+                                    .lineLimit(2)
+                            }
+                            Text(item.answer)
+                                .font(.caption)
+                                .foregroundStyle(.primary)
+                                .textSelection(.enabled)
+
+                            if !item.sources.isEmpty {
+                                FlowLayoutSources(hits: item.sources)
+                            }
+                        }
+                        .padding(11)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+            }
+
+            HStack(spacing: 6) {
+                TextField(l.t("copilot.askPlaceholder"), text: $appState.copilotInput)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        let q = appState.copilotInput
+                        appState.copilotInput = ""
+                        appState.askCopilot(q)
+                    }
+                Button {
+                    let q = appState.copilotInput
+                    appState.copilotInput = ""
+                    appState.askCopilot(q)
+                } label: {
+                    Image(systemName: "paperplane.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.accent)
+                .disabled(appState.copilotInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || appState.copilotThinking)
+            }
+        }
+        .padding(14)
+        .modifier(CardBackground())
+    }
+}
+
+private struct FlowLayoutSources: View {
+    let hits: [SourceHit]
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(hits) { hit in
+                    Button {
+                        if let url = hit.url {
+                            NSWorkspace.shared.open(url)
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(hit.sourceName)
+                                .font(.caption2.weight(.semibold))
+                            Text("· \(hit.title)")
+                                .font(.caption2)
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Theme.accentTint, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(hit.url == nil)
+                }
+            }
+        }
     }
 }
 

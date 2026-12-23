@@ -136,7 +136,17 @@ final class AppState: ObservableObject {
     let store = RecordingStore()
     let eventBus = ResonaEventBus()
     let voiceprints = VoiceprintStore()
+    let connectors = ConnectorRegistry()
+    private var scoutTentacle: ProactiveScoutTentacle?
     @Published var taggingSegment: Segment?
+    @Published var liveSprouts: [LiveSproutItem] = []
+    @Published var isWhisperListening: Bool = false
+    @Published var copilotThinking: Bool = false
+    @Published var copilotInput: String = ""
+    @Published var connectorTestMessage: String = ""
+    @Published var connectorTestSuccess: Bool?
+    private var whisperBuffer: [String] = []
+    private var whisperLatestPartial: String = ""
     private var llm: LLMClient
     private var translation: TranslationService
     private var insightService: InsightService
@@ -168,6 +178,9 @@ final class AppState: ObservableObject {
         llm = LLMClient(settings: settings)
         translation = TranslationService(client: llm)
         insightService = InsightService(client: llm)
+        let scout = ProactiveScoutTentacle(appState: self)
+        self.scoutTentacle = scout
+        eventBus.register(scout)
         // Forward settings changes so views observing AppState refresh
         // when toggles/sliders change in Settings or the floating bar.
         settings.objectWillChange
@@ -277,6 +290,58 @@ final class AppState: ObservableObject {
     func returnToLiveSession() {
         guard isActive else { return }
         viewingLiveSession = true
+    }
+
+    func toggleWhisperCopilot() {
+        guard isActive, hasMicrophoneDevice else { return }
+        if !isWhisperListening {
+            whisperBuffer.removeAll()
+            whisperLatestPartial = ""
+            isWhisperListening = true
+        } else {
+            isWhisperListening = false
+            var parts = whisperBuffer
+            let tail = whisperLatestPartial.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tail.isEmpty { parts.append(tail) }
+            whisperBuffer.removeAll()
+            whisperLatestPartial = ""
+            let question = parts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !question.isEmpty else { return }
+            askCopilot(question)
+        }
+    }
+
+    func askCopilot(_ question: String) {
+        let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let contextSegs = isActive ? segments : selectedSegments
+        let recID = isActive ? currentRecording?.id : selectedRecordingID
+        Task { @MainActor [weak self] in
+            await self?.scoutTentacle?.answerCopilot(
+                question: trimmed,
+                recentSegments: contextSegs,
+                recordingID: recID
+            )
+        }
+    }
+
+    func testNotionConnector() {
+        let token = settings.notionToken
+        Task { @MainActor in
+            let (ok, msg) = await NotionKnowledgeSource.testConnection(token: token)
+            connectorTestSuccess = ok
+            connectorTestMessage = msg
+        }
+    }
+
+    func testFeishuConnector() {
+        let appID = settings.feishuAppID
+        let secret = settings.feishuAppSecret
+        Task { @MainActor in
+            let (ok, msg) = await FeishuKnowledgeSource.testConnection(appID: appID, appSecret: secret)
+            connectorTestSuccess = ok
+            connectorTestMessage = msg
+        }
     }
 
     func tagSpeaker(
@@ -650,10 +715,17 @@ final class AppState: ObservableObject {
         partialTracker.reset()
         speakerTracker.reset()
         sessionEmbeddings.removeAll()
+        liveSprouts.removeAll()
+        isWhisperListening = false
+        whisperBuffer.removeAll()
+        whisperLatestPartial = ""
         // Rebuild LLM services so fresh settings (provider/key) apply.
         llm = LLMClient(settings: settings)
         translation = TranslationService(client: llm)
         insightService = InsightService(client: llm)
+        let scout = ProactiveScoutTentacle(appState: self)
+        self.scoutTentacle = scout
+        eventBus.register(scout)
 
         let tracks = captureTracks(for: kind)
         guard tracks.mic else {
@@ -818,6 +890,9 @@ final class AppState: ObservableObject {
         partialTracker.reset()
         viewingLiveSession = false
         overlayExpanded = false
+        isWhisperListening = false
+        whisperBuffer.removeAll()
+        whisperLatestPartial = ""
         sessionTranslateEnabled = settings.autoTranslateMeeting
         state = .idle
         refreshLibrary()
@@ -902,6 +977,10 @@ final class AppState: ObservableObject {
 
     private func appendPartial(_ segment: Segment) {
         guard isActive else { return }
+        if isWhisperListening && segment.track == .mic {
+            whisperLatestPartial = segment.text
+            return
+        }
         let (newlyCommitted, remaining) = partialTracker.processPartial(segment)
         if !newlyCommitted.isEmpty {
             commitFinalSegments(newlyCommitted)
@@ -910,6 +989,12 @@ final class AppState: ObservableObject {
     }
 
     private func append(_ segment: Segment) {
+        if isWhisperListening && segment.track == .mic {
+            let clean = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty { whisperBuffer.append(clean) }
+            whisperLatestPartial = ""
+            return
+        }
         partialSegments[segment.track] = nil
         let finalSentences = partialTracker.processFinal(segment)
         guard !finalSentences.isEmpty else { return }

@@ -262,10 +262,10 @@ private struct OctopusPetContainerView: View {
                     meter: appState.meter,
                     isRecording: appState.isRecording,
                     isPaused: appState.isPaused,
-                    isThinking: appState.isImportingMedia || appState.minutesRunning,
+                    isThinking: appState.isImportingMedia || appState.minutesRunning || appState.copilotThinking,
                     isHovered: controller.isHovered || controller.isDropTargeted,
                     isDragging: controller.isDragging,
-                    hasUpdate: appState.updater.availableRelease != nil,
+                    hasUpdate: appState.updater.availableRelease != nil || !appState.liveSprouts.isEmpty,
                     gazeOffset: controller.gazeOffset
                 )
                 .frame(width: 144, height: 128)
@@ -337,6 +337,16 @@ private struct OctopusPetContainerView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
+
+                if appState.hasMicrophoneDevice && appState.insightConfigured {
+                    petMenuRow(
+                        title: appState.isWhisperListening ? l.t("copilot.listening") : l.t("copilot.whisper"),
+                        icon: appState.isWhisperListening ? "waveform.circle.fill" : "sparkles",
+                        color: appState.isWhisperListening ? Theme.memoAccent : Theme.accent
+                    ) {
+                        appState.toggleWhisperCopilot()
+                    }
+                }
             } else {
                 petMenuRow(
                     title: l.t("session.startMeeting"),

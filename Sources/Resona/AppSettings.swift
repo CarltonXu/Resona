@@ -147,6 +147,39 @@ final class AppSettings: ObservableObject {
     @Published var voiceprintEnabled: Bool {
         didSet { UserDefaults.standard.set(voiceprintEnabled, forKey: "voiceprintEnabled") }
     }
+    @Published var proactiveScoutEnabled: Bool {
+        didSet { UserDefaults.standard.set(proactiveScoutEnabled, forKey: "proactiveScoutEnabled") }
+    }
+    @Published var historySourceEnabled: Bool {
+        didSet { UserDefaults.standard.set(historySourceEnabled, forKey: "historySourceEnabled") }
+    }
+    @Published var notionEnabled: Bool {
+        didSet { UserDefaults.standard.set(notionEnabled, forKey: "notionEnabled") }
+    }
+    @Published var feishuEnabled: Bool {
+        didSet { UserDefaults.standard.set(feishuEnabled, forKey: "feishuEnabled") }
+    }
+    @Published var feishuAppID: String {
+        didSet { UserDefaults.standard.set(feishuAppID, forKey: "feishuAppID") }
+    }
+    @Published var customConnectorEnabled: Bool {
+        didSet { UserDefaults.standard.set(customConnectorEnabled, forKey: "customConnectorEnabled") }
+    }
+    @Published var customConnectorName: String {
+        didSet { UserDefaults.standard.set(customConnectorName, forKey: "customConnectorName") }
+    }
+    @Published var customConnectorURL: String {
+        didSet { UserDefaults.standard.set(customConnectorURL, forKey: "customConnectorURL") }
+    }
+    @Published var notionToken: String = "" {
+        didSet { saveSecret(notionToken, account: "notion-token") }
+    }
+    @Published var feishuAppSecret: String = "" {
+        didSet { saveSecret(feishuAppSecret, account: "feishu-app-secret") }
+    }
+    @Published var customConnectorToken: String = "" {
+        didSet { saveSecret(customConnectorToken, account: "custom-connector-token") }
+    }
 
     var l10n: L10n { L10n(mode: languageMode) }
 
@@ -154,7 +187,7 @@ final class AppSettings: ObservableObject {
     /// (Kept here instead of State property wrapper in the view: this CLT install lacks the
     /// SwiftUI macro plugin, so State property wrapper does not compile.)
     @Published var apiKeyInput: String = "" {
-        didSet { saveAPIKey(apiKeyInput) }
+        didSet { saveSecret(apiKeyInput, account: "translation-api-key") }
     }
 
     init() {
@@ -215,7 +248,18 @@ final class AppSettings: ObservableObject {
         petAutoPeek = defaults.object(forKey: "petAutoPeek") as? Bool ?? false
         speakerModelPath = defaults.string(forKey: "speakerModelPath") ?? ""
         voiceprintEnabled = defaults.object(forKey: "voiceprintEnabled") as? Bool ?? true
-        apiKeyInput = loadAPIKey()
+        proactiveScoutEnabled = defaults.object(forKey: "proactiveScoutEnabled") as? Bool ?? true
+        historySourceEnabled = defaults.object(forKey: "historySourceEnabled") as? Bool ?? true
+        notionEnabled = defaults.object(forKey: "notionEnabled") as? Bool ?? false
+        feishuEnabled = defaults.object(forKey: "feishuEnabled") as? Bool ?? false
+        feishuAppID = defaults.string(forKey: "feishuAppID") ?? ""
+        customConnectorEnabled = defaults.object(forKey: "customConnectorEnabled") as? Bool ?? false
+        customConnectorName = defaults.string(forKey: "customConnectorName") ?? "MCP / Agent"
+        customConnectorURL = defaults.string(forKey: "customConnectorURL") ?? ""
+        notionToken = loadSecret(account: "notion-token")
+        feishuAppSecret = loadSecret(account: "feishu-app-secret")
+        customConnectorToken = loadSecret(account: "custom-connector-token")
+        apiKeyInput = loadSecret(account: "translation-api-key")
     }
 
     /// Apply appearance directly to NSApp so switching back to "system"
@@ -353,18 +397,17 @@ final class AppSettings: ObservableObject {
     // MARK: - Keychain
 
     private let keychainService = "com.carlton.resona"
-    private let keychainAccount = "translation-api-key"
 
     var apiKey: String {
         if !apiKeyInput.isEmpty { return apiKeyInput }
         return ProcessInfo.processInfo.environment["RESONA_TRANSLATE_API_KEY"] ?? ""
     }
 
-    private func loadAPIKey() -> String {
+    private func loadSecret(account: String) -> String {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
+            kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
@@ -377,11 +420,11 @@ final class AppSettings: ObservableObject {
         return value
     }
 
-    private func saveAPIKey(_ value: String) {
+    private func saveSecret(_ value: String, account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
+            kSecAttrAccount as String: account,
         ]
         SecItemDelete(query as CFDictionary)
         guard !value.isEmpty, let data = value.data(using: .utf8) else { return }
