@@ -361,18 +361,30 @@ final class M4AAudioWriter {
     init(outputURL: URL, inputFormat: AVAudioFormat, bitRate: Int) throws {
         let targetChannels = AVAudioChannelCount(min(max(Int(inputFormat.channelCount), 1), 2))
         let targetRate = Self.aacSampleRate(for: inputFormat.sampleRate)
-        let settings: [String: Any] = [
+        var settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
             AVSampleRateKey: targetRate,
             AVNumberOfChannelsKey: Int(targetChannels),
             AVEncoderBitRateKey: bitRate,
         ]
-        self.file = try AVAudioFile(
+        if let configured = try? AVAudioFile(
             forWriting: outputURL,
             settings: settings,
             commonFormat: .pcmFormatFloat32,
             interleaved: false
-        )
+        ) {
+            self.file = configured
+        } else {
+            // Fallback without explicit bit rate if the CoreAudio AAC encoder
+            // rejects the bitRate for this hardware format.
+            settings.removeValue(forKey: AVEncoderBitRateKey)
+            self.file = try AVAudioFile(
+                forWriting: outputURL,
+                settings: settings,
+                commonFormat: .pcmFormatFloat32,
+                interleaved: false
+            )
+        }
         self.processingFormat = file.processingFormat
         if inputFormat != processingFormat {
             self.converter = AVAudioConverter(from: inputFormat, to: processingFormat)
@@ -414,11 +426,7 @@ final class M4AAudioWriter {
 
     private static func aacSampleRate(for sampleRate: Double) -> Double {
         let rounded = Int(sampleRate.rounded())
-        let standard = [48000, 44100, 32000, 24000, 22050, 16000]
-        if standard.contains(rounded) {
-            return Double(rounded)
-        }
-        if rounded == 88200 || rounded == 176400 {
+        if rounded == 44100 || rounded == 88200 || rounded == 176400 {
             return 44100
         }
         return 48000
