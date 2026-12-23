@@ -17,13 +17,20 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
     private var resizeCancellable: AnyCancellable?
 
     private static let originKey = "overlayOrigin"
-    private static let panelWidth: CGFloat = 760
+    private static let compactWidth: CGFloat = 760
+    private static let expandedWidth: CGFloat = 960
+    private static let expandedHeight: CGFloat = 500
+
+    private var targetWidth: CGFloat {
+        (appState?.overlayExpanded == true && appState?.overlayCollapsed == false)
+            ? Self.expandedWidth : Self.compactWidth
+    }
 
     func show(appState: AppState) {
         self.appState = appState
         if panel == nil {
             let panel = NSPanel(
-                contentRect: NSRect(x: 0, y: 0, width: Self.panelWidth, height: 230),
+                contentRect: NSRect(x: 0, y: 0, width: Self.compactWidth, height: 230),
                 styleMask: [.nonactivatingPanel, .fullSizeContentView],
                 backing: .buffered,
                 defer: false
@@ -66,16 +73,23 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
     }
 
     /// Resize the panel to the content's fitting height, anchored at the
-    /// bottom edge so the control bar never jumps or clips.
+    /// bottom edge and clamped inside the visible screen so expanding never clips.
     private func resizeToFit() {
         guard let panel, let hosting else { return }
+        let isExpanded = (appState?.overlayExpanded == true && appState?.overlayCollapsed == false)
+        let width = targetWidth
         hosting.layoutSubtreeIfNeeded()
         let fitting = hosting.fittingSize
-        let height = max(min(fitting.height, 560), 64)
-        guard abs(height - panel.frame.height) > 0.5 else { return }
+        let height = isExpanded ? Self.expandedHeight : max(min(fitting.height, 420), 64)
+        guard abs(height - panel.frame.height) > 0.5 || abs(width - panel.frame.width) > 0.5 else { return }
         var frame = panel.frame
         frame.origin.y += frame.height - height
-        frame.size = NSSize(width: Self.panelWidth, height: height)
+        frame.origin.x += (frame.width - width) / 2
+        frame.size = NSSize(width: width, height: height)
+        if let visible = (panel.screen ?? NSScreen.main)?.visibleFrame {
+            frame.origin.x = min(max(frame.origin.x, visible.minX + 12), visible.maxX - width - 12)
+            frame.origin.y = min(max(frame.origin.y, visible.minY + 12), visible.maxY - height - 12)
+        }
         panel.setFrame(frame, display: true)
     }
 
@@ -90,7 +104,7 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
         }
         if let screen = NSScreen.main {
             let frame = screen.visibleFrame
-            return NSPoint(x: frame.midX - Self.panelWidth / 2,
+            return NSPoint(x: frame.midX - Self.compactWidth / 2,
                            y: frame.minY + 28)
         }
         return NSPoint(x: 100, y: 100)
@@ -161,24 +175,20 @@ struct FloatingPanelView: View {
         Group {
             if appState.overlayCollapsed {
                 collapsedCapsule
+                    .frame(width: 740)
+            } else if appState.overlayExpanded {
+                expandedSplitOverlay
+                    .frame(width: 944, height: 484)
             } else {
-                VStack(spacing: 10) {
-                    gripStrip
-                    if settings.showOverlay {
-                        subtitleArea
-                    }
-                    if settings.showFloatingBar {
-                        controlBar
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 10)
+                unifiedCompactOverlay
+                    .frame(width: 740)
             }
         }
-        .frame(width: 740)
         .preferredColorScheme(colorScheme)
-        .animation(.spring(response: 0.35, dampingFraction: 0.85),
+        .animation(.spring(response: 0.32, dampingFraction: 0.86),
                    value: appState.overlayCollapsed)
+        .animation(.spring(response: 0.32, dampingFraction: 0.86),
+                   value: appState.overlayExpanded)
     }
 
     private var colorScheme: ColorScheme? {
@@ -201,6 +211,112 @@ struct FloatingPanelView: View {
         .contentShape(Rectangle())
     }
 
+    /// Unified Feishu-style rectangular overlay: live subtitles on top fused
+    /// seamlessly with the bottom control toolbar inside one glass container.
+    private var unifiedCompactOverlay: some View {
+        VStack(spacing: 0) {
+            gripStrip
+            if settings.showOverlay {
+                subtitleScrollList(maxHeight: 220, items: appState.recentSegments)
+                if settings.showFloatingBar {
+                    Divider().overlay(Color.white.opacity(0.12))
+                }
+            }
+            if settings.showFloatingBar || !settings.showOverlay {
+                controlBar(embedded: true)
+            }
+        }
+        .background(overlayContainerBackground(cornerRadius: 18))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Color.white.opacity(0.18), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: .black.opacity(0.24), radius: 16, y: 6)
+        .padding(8)
+    }
+
+    /// Expanded two-column split overlay: left has top control toolbar + live
+    /// transcript stream; right displays live Smart Minutes.
+    private var expandedSplitOverlay: some View {
+        HStack(spacing: 0) {
+            // Left column: top control bar + live transcript
+            VStack(spacing: 0) {
+                controlBar(embedded: true)
+                Divider().overlay(Color.white.opacity(0.12))
+                subtitleScrollList(maxHeight: .infinity, items: appState.liveSegments)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Divider().overlay(Color.white.opacity(0.14))
+
+            // Right column: live Smart Minutes
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: "doc.text.magnifyingglass")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.78, green: 0.74, blue: 1.0))
+                    Text(l.t("detail.tabMinutes"))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    if appState.minutesRunning {
+                        ProgressView().controlSize(.mini).colorScheme(.dark)
+                    } else if appState.insightConfigured && !appState.segments.isEmpty {
+                        Button {
+                            appState.generateMinutes()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .frame(width: 24, height: 24)
+                                .background(Color.white.opacity(0.12), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+
+                Divider().overlay(Color.white.opacity(0.12))
+
+                ScrollView {
+                    if appState.liveMinutesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(l.t("overlay.minutesEmpty"))
+                            .font(.callout)
+                            .foregroundStyle(.white.opacity(0.65))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                    } else {
+                        RichMarkdownView(markdown: appState.liveMinutesMarkdown)
+                            .environment(\.colorScheme, .dark)
+                            .padding(16)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .frame(width: 430)
+            .frame(maxHeight: .infinity)
+        }
+        .background(overlayContainerBackground(cornerRadius: 18))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Color.white.opacity(0.18), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: .black.opacity(0.28), radius: 20, y: 8)
+        .padding(8)
+    }
+
+    private func overlayContainerBackground(cornerRadius: CGFloat) -> some View {
+        ZStack {
+            VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(Color.black.opacity(max(settings.overlayOpacity * 0.72, 0.45)))
+            WindowDragHandle()
+        }
+    }
+
     /// Collapsed: living wave, timer, and quick expand/stop.
     private var collapsedCapsule: some View {
         HStack(spacing: 12) {
@@ -218,6 +334,11 @@ struct FloatingPanelView: View {
                 .foregroundStyle(.white)
             barButton(systemImage: "chevron.up", help: l.t("overlay.expand")) {
                 appState.overlayCollapsed = false
+            }
+            barButton(systemImage: "arrow.up.left.and.arrow.down.right",
+                      help: l.t("overlay.expandSplit")) {
+                appState.overlayCollapsed = false
+                appState.overlayExpanded = true
             }
             barButton(systemImage: "stop.fill", destructive: true,
                       help: l.t("session.stopMeeting")) {
@@ -242,11 +363,11 @@ struct FloatingPanelView: View {
         .padding(10)
     }
 
-    private var subtitleArea: some View {
+    private func subtitleScrollList(maxHeight: CGFloat, items: [Segment]) -> some View {
         ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 10) {
-                    if appState.recentSegments.isEmpty {
+                    if items.isEmpty {
                         HStack(spacing: 10) {
                             LiveResonanceWave(
                                 meter: appState.meter,
@@ -261,7 +382,7 @@ struct FloatingPanelView: View {
                                 .foregroundStyle(.white.opacity(0.85))
                         }
                     }
-                    ForEach(appState.recentSegments) { segment in
+                    ForEach(items) { segment in
                         HStack(alignment: .top, spacing: 10) {
                             Text(l.t(segment.track == .system
                                      ? "track.systemShort" : "track.micShort"))
@@ -299,46 +420,21 @@ struct FloatingPanelView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 18)
-                .padding(.vertical, 14)
+                .padding(.vertical, 12)
             }
-            .frame(maxHeight: 240)
-            .onChange(of: appState.recentSegments.last?.text) {
-                if let last = appState.recentSegments.last {
+            .frame(maxHeight: maxHeight)
+            .onChange(of: items.last?.text) {
+                if let last = items.last {
                     withAnimation(.easeOut(duration: 0.2)) {
                         proxy.scrollTo(last.id, anchor: .bottom)
                     }
                 }
             }
         }
-        // Soft top fade instead of a hard cut.
-        .mask(
-            LinearGradient(
-                stops: [
-                    .init(color: .black.opacity(0.25), location: 0),
-                    .init(color: .black, location: 0.16),
-                    .init(color: .black, location: 1),
-                ],
-                startPoint: .top, endPoint: .bottom
-            )
-        )
-        .background(
-            ZStack {
-                VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color.black.opacity(settings.overlayOpacity * 0.65))
-                WindowDragHandle()
-            }
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.white.opacity(0.18), lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .shadow(color: .black.opacity(0.22), radius: 16, y: 6)
     }
 
-    private var controlBar: some View {
-        HStack(spacing: 12) {
+    private func controlBar(embedded: Bool = false) -> some View {
+        HStack(spacing: 10) {
             HStack(spacing: 7) {
                 Circle()
                     .fill(appState.isRecording ? Theme.recordRed : Color.orange)
@@ -353,9 +449,9 @@ struct FloatingPanelView: View {
                 active: appState.isRecording,
                 color: .white
             )
-            .frame(width: 70, height: 20)
+            .frame(width: 68, height: 20)
 
-            Divider().frame(height: 16).overlay(Color.white.opacity(0.22))
+            Spacer(minLength: 4)
 
             barButton(
                 systemImage: appState.isPaused ? "play.fill" : "pause.fill",
@@ -367,12 +463,14 @@ struct FloatingPanelView: View {
                 appState.stop()
             }
 
-            barButton(
-                systemImage: settings.showOverlay
-                    ? "captions.bubble.fill" : "captions.bubble",
-                active: settings.showOverlay,
-                help: l.t("overlay.subtitleToggle")
-            ) { settings.showOverlay.toggle() }
+            if !appState.overlayExpanded {
+                barButton(
+                    systemImage: settings.showOverlay
+                        ? "captions.bubble.fill" : "captions.bubble",
+                    active: settings.showOverlay,
+                    help: l.t("overlay.subtitleToggle")
+                ) { settings.showOverlay.toggle() }
+            }
 
             if appState.currentKind == .meeting {
                 barButton(
@@ -383,24 +481,24 @@ struct FloatingPanelView: View {
                 ) { settings.showTranslation.toggle() }
             }
 
+            barButton(
+                systemImage: appState.overlayExpanded
+                    ? "arrow.down.right.and.arrow.up.left"
+                    : "arrow.up.left.and.arrow.down.right",
+                active: appState.overlayExpanded,
+                help: appState.overlayExpanded
+                    ? l.t("overlay.restoreSplit") : l.t("overlay.expandSplit")
+            ) {
+                appState.overlayExpanded.toggle()
+            }
+
             barButton(systemImage: "chevron.down", help: l.t("overlay.collapse")) {
+                appState.overlayExpanded = false
                 appState.overlayCollapsed = true
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(
-            ZStack {
-                VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
-                Capsule().fill(Color.black.opacity(settings.overlayOpacity * 0.65))
-                WindowDragHandle()
-            }
-            .clipShape(Capsule())
-        )
-        .overlay(
-            Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.22), radius: 14, y: 5)
+        .padding(.vertical, embedded ? 9 : 8)
     }
 
     private func barButton(

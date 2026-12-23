@@ -77,9 +77,6 @@ struct MainView: View {
             } else if let recording = appState.selectedRecording {
                 HStack(spacing: 14) {
                     VStack(spacing: 14) {
-                        if appState.isActive {
-                            liveBackgroundBanner
-                        }
                         topActionHeader
                         if appState.isImportingMedia {
                             importProgressBanner
@@ -108,9 +105,6 @@ struct MainView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 16) {
-                        if appState.isActive {
-                            liveBackgroundBanner
-                        }
                         if appState.isImportingMedia {
                             importProgressBanner
                         }
@@ -129,6 +123,30 @@ struct MainView: View {
         }
         .navigationTitle(detailTitle)
         .toolbar {
+            if appState.isActive && !appState.viewingLiveSession {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        appState.returnToLiveSession()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(appState.isRecording ? Theme.recordRed : Color.orange)
+                                .frame(width: 7, height: 7)
+                            LiveElapsedText(meter: appState.meter)
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                            Text(l.t("recording.returnToLive"))
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(Theme.recordRed)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Theme.recordRed.opacity(0.11), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Theme.recordRed.opacity(0.32), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                }
+            }
             if let release = appState.updater.availableRelease {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
@@ -215,7 +233,7 @@ struct MainView: View {
 
     private var topActionHeader: some View {
         HStack(spacing: 12) {
-            if appState.isActive {
+            if appState.isActive && appState.viewingLiveSession {
                 HStack(spacing: 8) {
                     Circle()
                         .fill(appState.isRecording ? Theme.recordRed : Color.orange)
@@ -253,7 +271,7 @@ struct MainView: View {
 
             Spacer()
 
-            if appState.isActive {
+            if appState.isActive && appState.viewingLiveSession {
                 HStack(spacing: 8) {
                     Button {
                         appState.togglePause()
@@ -2482,7 +2500,7 @@ struct SettingsView: View {
 
     private var topActionHeader: some View {
         HStack(spacing: 12) {
-            if appState.isActive {
+            if appState.isActive && appState.viewingLiveSession {
                 HStack(spacing: 8) {
                     Circle()
                         .fill(appState.isRecording ? Theme.recordRed : Color.orange)
@@ -2520,7 +2538,7 @@ struct SettingsView: View {
 
             Spacer()
 
-            if appState.isActive {
+            if appState.isActive && appState.viewingLiveSession {
                 HStack(spacing: 8) {
                     Button {
                         appState.togglePause()
@@ -3474,7 +3492,7 @@ private struct SmartMinutesView: View {
 /// Lightweight block-level Markdown renderer tailored for Resona Smart Minutes:
 /// renders headings, quote callouts, task lists, bullets, tables, code blocks,
 /// and Mermaid flowcharts as styled visual cards.
-private struct RichMarkdownView: View {
+struct RichMarkdownView: View {
     let markdown: String
 
     private enum Block: Identifiable {

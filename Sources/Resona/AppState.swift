@@ -59,6 +59,8 @@ final class AppState: ObservableObject {
     @Published var storageBytes: Int64 = 0
     /// Floating panel collapsed to a capsule (waveform + timer).
     @Published var overlayCollapsed: Bool = false
+    /// Floating panel expanded to a split two-column live transcript + minutes window.
+    @Published var overlayExpanded: Bool = false
     // Rename / delete confirmation state (no State wrapper available).
     @Published var renamingRecordingID: String?
     @Published var renameDraft: String = ""
@@ -146,6 +148,8 @@ final class AppState: ObservableObject {
     private var timer: Timer?
     private var persistTask: Task<Void, Never>?
     private var libraryIndexTask: Task<Void, Never>?
+    private var updateCheckTask: Task<Void, Never>?
+    private var lastUpdateCheckAt: Date = .distantPast
     private var startedAt: Date?
     private var accumulatedElapsed: TimeInterval = 0
     private let levelThrottler = LevelThrottler()
@@ -200,23 +204,45 @@ final class AppState: ObservableObject {
             .merge(with: NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification))
             .merge(with: NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
             .sink { [weak self] _ in
-                Task { @MainActor in self?.refreshPermissions() }
+                Task { @MainActor in
+                    self?.refreshPermissions()
+                    self?.maybeAutoCheckUpdates()
+                }
             }
             .store(in: &cancellables)
 
         if settings.hasCompletedOnboarding && settings.autoCheckUpdates {
-            Task { @MainActor [weak self] in
+            updateCheckTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(2.5))
-                guard let self, !self.showOnboarding else { return }
-                _ = await self.updater.checkForUpdates(
-                    manual: false,
-                    skippedVersion: self.settings.skippedUpdateVersion
-                )
+                while !Task.isCancelled {
+                    guard let self else { break }
+                    self.maybeAutoCheckUpdates(forceIntervalBypass: self.lastUpdateCheckAt == .distantPast)
+                    try? await Task.sleep(for: .seconds(1800))
+                }
             }
         }
     }
 
+    private func maybeAutoCheckUpdates(forceIntervalBypass: Bool = false) {
+        guard settings.hasCompletedOnboarding,
+              settings.autoCheckUpdates,
+              !showOnboarding
+        else { return }
+        if !forceIntervalBypass && Date().timeIntervalSince(lastUpdateCheckAt) < 900 {
+            return
+        }
+        lastUpdateCheckAt = Date()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.updater.checkForUpdates(
+                manual: false,
+                skippedVersion: self.settings.skippedUpdateVersion
+            )
+        }
+    }
+
     func checkForUpdates(manual: Bool = true) {
+        lastUpdateCheckAt = Date()
         Task { @MainActor in
             if let release = await updater.checkForUpdates(
                 manual: manual,
@@ -700,6 +726,7 @@ final class AppState: ObservableObject {
         partialSegments = [:]
         partialTracker.reset()
         viewingLiveSession = false
+        overlayExpanded = false
         sessionTranslateEnabled = settings.autoTranslateMeeting
         state = .idle
         refreshLibrary()
@@ -854,8 +881,14 @@ final class AppState: ObservableObject {
     }
 
     /// Last lines for the floating panel, including live previews.
+    /// Live segments for the active recording session (always reflects the
+    /// ongoing session even when browsing history in the main window).
+    var liveSegments: [Segment] {
+        (segments + partialSegments.values).sorted { $0.start < $1.start }
+    }
+
     var recentSegments: [Segment] {
-        Array(displayedSegments.suffix(3))
+        Array(liveSegments.suffix(4))
     }
 
     // MARK: - Library
@@ -880,8 +913,7 @@ final class AppState: ObservableObject {
     /// otherwise the selected library recording.
     var displayedSegments: [Segment] {
         guard isActive && viewingLiveSession else { return selectedSegments }
-        return (segments + partialSegments.values)
-            .sorted { $0.start < $1.start }
+        return liveSegments
     }
 
     func refreshLibrary() {
