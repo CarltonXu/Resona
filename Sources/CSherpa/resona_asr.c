@@ -207,10 +207,22 @@ static void history_append(TrackState *track, const float *samples,
   track->history_count += take;
 }
 
+static int segment_has_energy(const SherpaOnnxSpeechSegment *segment) {
+  if (!segment || !segment->samples || segment->n <= 0) return 0;
+  double sum_sq = 0.0;
+  for (int32_t i = 0; i < segment->n; i++) {
+    double s = (double)segment->samples[i];
+    sum_sq += s * s;
+  }
+  double mean_sq = sum_sq / (double)segment->n;
+  // Drop pure electrical/muted-mic noise floor (RMS < 0.0025).
+  return mean_sq >= (0.0025 * 0.0025);
+}
+
 static void drain_vad(ResonaASR *asr, TrackState *track) {
   while (!asr->vad_empty(track->vad)) {
     const SherpaOnnxSpeechSegment *segment = asr->vad_front(track->vad);
-    if (segment) decode_segment(asr, track, segment);
+    if (segment && segment_has_energy(segment)) decode_segment(asr, track, segment);
     asr->vad_pop(track->vad);
     if (segment) asr->destroy_segment(segment);
   }
@@ -307,9 +319,11 @@ ResonaASR *resona_asr_create(const char *lib_dir, const char *model,
     SherpaOnnxVadModelConfig vad_config;
     memset(&vad_config, 0, sizeof(vad_config));
     vad_config.silero_vad.model = vad_model;
-    vad_config.silero_vad.threshold = 0.35f;
+    // Track 0 (system) needs higher sensitivity for attenuated meeting audio;
+    // Track 1 (mic) uses a stricter threshold to ignore muted-mic noise/clicks.
+    vad_config.silero_vad.threshold = (i == 0) ? 0.35f : 0.55f;
     vad_config.silero_vad.min_silence_duration = 0.45f;
-    vad_config.silero_vad.min_speech_duration = 0.2f;
+    vad_config.silero_vad.min_speech_duration = (i == 0) ? 0.2f : 0.3f;
     vad_config.silero_vad.window_size = kWindow;
     vad_config.silero_vad.max_speech_duration = 15.0f;
     vad_config.sample_rate = kSampleRate;

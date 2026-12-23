@@ -236,17 +236,38 @@ final class UpdateService: ObservableObject {
         let currentBundleURL = Bundle.main.bundleURL
         let pid = ProcessInfo.processInfo.processIdentifier
         let script = """
-        while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
-        rm -rf "$1" && ditto "$2" "$1"
-        hdiutil detach "$3" -quiet || true
-        open "$1"
+        i=0
+        while kill -0 \(pid) 2>/dev/null && [ $i -lt 15 ]; do
+          sleep 0.2
+          i=$((i + 1))
+        done
+        if kill -0 \(pid) 2>/dev/null; then
+          kill -9 \(pid) 2>/dev/null || true
+          sleep 0.2
+        fi
+        if rm -rf "$1" && ditto "$2" "$1"; then
+          hdiutil detach "$3" -quiet || true
+          open -n "$1"
+        else
+          hdiutil detach "$3" -quiet || true
+          open "$4"
+        fi
         """
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", script, "sh", currentBundleURL.path, appInDMG.path, mountPoint.path]
+        process.arguments = [
+            "-c", script, "sh",
+            currentBundleURL.path, appInDMG.path, mountPoint.path, dmgURL.path
+        ]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
         do {
             try process.run()
             NSApplication.shared.terminate(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                exit(0)
+            }
         } catch {
             NSWorkspace.shared.open(dmgURL)
             state = .downloaded(info: info, fileURL: dmgURL)
@@ -293,7 +314,7 @@ final class UpdateService: ObservableObject {
     nonisolated private static func attachDMG(at dmgURL: URL) throws -> URL {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
-        proc.arguments = ["attach", dmgURL.path, "-nobrowse", "-readonly", "-plist"]
+        proc.arguments = ["attach", dmgURL.path, "-nobrowse", "-noautoopen", "-noidme", "-readonly", "-plist"]
         let out = Pipe()
         proc.standardOutput = out
         try proc.run()

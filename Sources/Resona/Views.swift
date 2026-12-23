@@ -123,6 +123,48 @@ struct MainView: View {
         }
         .navigationTitle(detailTitle)
         .toolbar {
+            if let release = appState.updater.availableRelease {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        appState.showUpdateSheet = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                            if case .downloading(_, let progress, _, _) = appState.updater.state {
+                                Text("\(Int(progress * 100))%")
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                            } else {
+                                Text(l.tf("update.badge", release.tagName))
+                                    .font(.caption2.weight(.semibold))
+                            }
+                        }
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Theme.accentTint, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.3), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    appState.chooseAndImportMedia()
+                } label: {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 26, height: 26, alignment: .center)
+                        .background(Theme.accentTint, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .disabled(appState.isActive || appState.isImportingMedia || !appState.engineReady)
+                .help(l.t("import.help"))
+            }
             ToolbarItem(placement: .primaryAction) {
                 Image(systemName: appState.hasMicrophoneDevice
                       ? "mic.fill" : "mic.slash.fill")
@@ -224,31 +266,6 @@ struct MainView: View {
                 }
             } else {
                 HStack(spacing: 10) {
-                    if let release = appState.updater.availableRelease {
-                        Button {
-                            appState.showUpdateSheet = true
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "arrow.down.circle.fill")
-                                    .font(.system(size: 12, weight: .semibold))
-                                if case .downloading(_, let progress, _, _) = appState.updater.state {
-                                    Text("\(Int(progress * 100))%")
-                                        .font(.caption.weight(.semibold).monospacedDigit())
-                                } else {
-                                    Text(l.tf("update.badge", release.tagName))
-                                        .font(.caption.weight(.semibold))
-                                }
-                            }
-                            .foregroundStyle(Theme.accent)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Theme.accentTint, in: Capsule())
-                            .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.3), lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                        .focusEffectDisabled()
-                    }
-
                     HoverExpandToolbarButton(
                         title: l.t("import.button"),
                         systemImage: "square.and.arrow.down",
@@ -913,6 +930,19 @@ struct HomeOverviewCard: View {
                     title: l.t("home.modeMemo"),
                     detail: l.t("home.tipMemo")
                 )
+                Button {
+                    appState.chooseAndImportMedia()
+                } label: {
+                    tipTile(
+                        icon: "square.and.arrow.down.fill",
+                        color: Theme.accentSecondary,
+                        title: l.t("home.modeImport"),
+                        detail: l.t("home.tipImport")
+                    )
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .disabled(appState.isActive || appState.isImportingMedia || !appState.engineReady)
             }
             .fixedSize(horizontal: false, vertical: true)
 
@@ -2416,31 +2446,6 @@ struct SettingsView: View {
                 }
             } else {
                 HStack(spacing: 10) {
-                    if let release = appState.updater.availableRelease {
-                        Button {
-                            appState.showUpdateSheet = true
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "arrow.down.circle.fill")
-                                    .font(.system(size: 12, weight: .semibold))
-                                if case .downloading(_, let progress, _, _) = appState.updater.state {
-                                    Text("\(Int(progress * 100))%")
-                                        .font(.caption.weight(.semibold).monospacedDigit())
-                                } else {
-                                    Text(l.tf("update.badge", release.tagName))
-                                        .font(.caption.weight(.semibold))
-                                }
-                            }
-                            .foregroundStyle(Theme.accent)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Theme.accentTint, in: Capsule())
-                            .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.3), lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                        .focusEffectDisabled()
-                    }
-
                     HoverExpandToolbarButton(
                         title: l.t("import.button"),
                         systemImage: "square.and.arrow.down",

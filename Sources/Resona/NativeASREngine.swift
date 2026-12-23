@@ -91,8 +91,8 @@ final class NativeASREngine: ASREngine {
             let end = Double(segment.start_sample
                              + Int64(segment.num_samples)) / 16000.0
             resona_asr_free_segment(&segment)
-            let trimmed = rawText.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty else { continue }
+            let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !Self.isHallucination(trimmed, duration: end - start) else { continue }
             let decoded = Segment(
                 track: track,
                 start: (start * 1000).rounded() / 1000,
@@ -108,5 +108,22 @@ final class NativeASREngine: ASREngine {
                 onSegment?(decoded)
             }
         }
+    }
+
+    private static let shortHallucinations: Set<String> = [
+        "she", "he", "the", "a", "i", "uh", "um", "oh", "ah", "you", "it", "yeah"
+    ]
+
+    private static func isHallucination(_ text: String, duration: Double) -> Bool {
+        let stripped = text
+            .components(separatedBy: CharacterSet.punctuationCharacters
+                .union(.symbols)
+                .union(.whitespacesAndNewlines))
+            .joined()
+        if stripped.isEmpty { return true }
+        if duration < 0.45 && shortHallucinations.contains(stripped.lowercased()) {
+            return true
+        }
+        return false
     }
 }
