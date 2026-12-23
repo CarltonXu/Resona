@@ -48,9 +48,22 @@ Resona 源自 Resonance（共鸣）：两根弦同频，谓之知音。它不只
 
 ### 方式一：下载 GitHub Releases 预编译包（推荐）
 
-前往 [Releases](../../releases) 页面下载最新版本的 `Resona-v*-macos-universal.dmg`，打开后将 `Resona.app` 拖入「应用程序」文件夹。
+前往 [Releases](../../releases) 页面下载最新版本的 `Resona-v*-macos-universal.dmg`，打开后将 `Resona.app` 拖入「应用程序」文件夹。建议同时下载同名的 `.sha256` 文件并校验完整性，例如在下载目录执行 `shasum -a 256 -c Resona-v*-macos-universal.dmg.sha256`，输出 `OK` 再安装。
 
-> **注意**：当前安装包为 ad-hoc 签名，首次打开如遇 macOS 提示“无法验证开发者”，请右键点击 `Resona.app` 选择「打开」即可。
+> **注意（ad-hoc 签名，未公证）**：当前安装包为 ad-hoc 签名、未经 Apple 公证（notarization），首次打开会被 Gatekeeper 拦截。macOS 15 及更高版本起，右键点击选择「打开」已不能绕过该拦截，请按以下流程放行：
+>
+> 1. 双击打开 `Resona.app`，在拦截提示中点「完成」/「好」（不要移到废纸篓）。
+> 2. 打开「系统设置 → 隐私与安全性」，滚动到「安全性」区域。
+> 3. 在「已阻止使用 Resona」一类提示旁点击「仍要打开」，按提示输入 Mac 登录密码（或使用 Touch ID）确认。
+> 4. 再次打开 `Resona.app`，在确认弹窗中点击「打开」即可；此后可正常启动。
+>
+> 也可以改用终端去除隔离标记（效果相同，二选一）：
+>
+> ```bash
+> xattr -cr /Applications/Resona.app
+> ```
+>
+> 请只对从本仓库 Releases 页面下载、且 sha256 校验通过的安装包执行上述放行。
 
 ### 方式二：从源码本地构建
 

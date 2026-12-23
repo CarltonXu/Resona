@@ -46,9 +46,22 @@ Resona (from *Resonance*) is a local-first macOS voice workspace for meetings, c
 
 ### Option 1: Download Prebuilt DMG
 
-Download the latest `Resona-v*-macos-universal.dmg` from [Releases](../../releases), open it, and drag `Resona.app` into Applications.
+Download the latest `Resona-v*-macos-universal.dmg` from [Releases](../../releases), open it, and drag `Resona.app` into Applications. We recommend also downloading the matching `.sha256` file and verifying integrity before installing, e.g. run `shasum -a 256 -c Resona-v*-macos-universal.dmg.sha256` in your Downloads folder and confirm it prints `OK`.
 
-> **Note**: Releases are ad-hoc signed. On first launch, right-click `Resona.app` and choose **Open** if macOS Gatekeeper prompts.
+> **Note (ad-hoc signed, not notarized)**: Releases are ad-hoc signed and not notarized by Apple, so Gatekeeper blocks the first launch. On macOS 15 and later, right-clicking and choosing **Open** no longer bypasses this block. Use this flow instead:
+>
+> 1. Double-click `Resona.app` and dismiss the block prompt with **Done** / **OK** (do not move it to Trash).
+> 2. Open **System Settings → Privacy & Security** and scroll to the **Security** section.
+> 3. Next to the message that Resona was blocked, click **Open Anyway** and authenticate with your Mac password (or Touch ID).
+> 4. Open `Resona.app` again and click **Open** in the confirmation dialog; it will launch normally from then on.
+>
+> Alternatively, remove the quarantine attribute in Terminal (same effect — pick one):
+>
+> ```bash
+> xattr -cr /Applications/Resona.app
+> ```
+>
+> Only do this for builds downloaded from this repository's Releases page whose sha256 checksum you have verified.
 
 ### Option 2: Build from Source
 
