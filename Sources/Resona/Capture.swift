@@ -339,10 +339,7 @@ final class SystemTapRecorder {
                 guard let raw = sourceBuffer.mData else { continue }
                 let available = Int(sourceBuffer.mDataByteSize) / bytesPerSample
                 if isFloat32 {
-                    let source = raw.assumingMemoryBound(to: Float.self)
-                    for frame in 0..<min(frames, available) {
-                        destination[channel][frame] = source[frame]
-                    }
+                    memcpy(destination[channel], raw, min(frames, available) * bytesPerSample)
                 } else {
                     let source = raw.assumingMemoryBound(to: Int16.self)
                     for frame in 0..<min(frames, available) {

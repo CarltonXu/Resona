@@ -47,13 +47,12 @@ typedef struct SegmentNode {
 } SegmentNode;
 
 // Streaming partials: keep a rolling window of recent audio per track
-// so the in-progress utterance can be re-decoded every ~0.6 s while the
-// VAD still considers it open. SenseVoice int8 decodes far faster than
-// realtime, so this costs little and gives live captions.
-#define kHistorySeconds 20
-#define kPartialIntervalSamples 9600   // 0.6 s at 16 kHz
+// so the in-progress utterance is re-decoded at most every 1.5 s (capped
+// at 6 s) to keep live-capture CPU usage low.
+#define kHistorySeconds 12
+#define kPartialIntervalSamples 24000  // 1.5 s at 16 kHz
 #define kPartialMinSamples 8000        // don't preview < 0.5 s of speech
-#define kPartialMaxSamples 192000      // cap preview window at 12 s
+#define kPartialMaxSamples 96000       // cap preview window at 6 s
 
 typedef struct TrackState {
   const SherpaOnnxVoiceActivityDetector *vad;
@@ -228,10 +227,9 @@ static void drain_vad(ResonaASR *asr, TrackState *track) {
   }
 }
 
-ResonaASR *resona_asr_create(const char *lib_dir, const char *model,
-                             const char *tokens, const char *vad_model,
-                             int32_t num_threads, char *err,
-                             int32_t err_len) {
+static ResonaASR *resona_asr_create_with_config(
+    const char *lib_dir, const SherpaOnnxOfflineRecognizerConfig *config,
+    const char *vad_model, char *err, int32_t err_len) {
   char path[4096];
   snprintf(path, sizeof(path), "%s/libsherpa-onnx-c-api.dylib", lib_dir);
   void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
@@ -297,20 +295,9 @@ ResonaASR *resona_asr_create(const char *lib_dir, const char *model,
     return NULL;
   }
 
-  SherpaOnnxOfflineRecognizerConfig config;
-  memset(&config, 0, sizeof(config));
-  config.feat_config.sample_rate = kSampleRate;
-  config.feat_config.feature_dim = 80;
-  config.model_config.sense_voice.model = model;
-  config.model_config.sense_voice.language = "auto";
-  config.model_config.sense_voice.use_itn = 1;
-  config.model_config.tokens = tokens;
-  config.model_config.num_threads = num_threads > 0 ? num_threads : 4;
-  config.model_config.provider = "cpu";
-  config.decoding_method = "greedy_search";
-  asr->recognizer = create_recognizer(&config);
+  asr->recognizer = create_recognizer(config);
   if (!asr->recognizer) {
-    set_err(err, err_len, "failed to create SenseVoice recognizer");
+    set_err(err, err_len, "failed to create offline ASR recognizer");
     resona_asr_destroy(asr);
     return NULL;
   }
@@ -337,6 +324,44 @@ ResonaASR *resona_asr_create(const char *lib_dir, const char *model,
     }
   }
   return asr;
+}
+
+ResonaASR *resona_asr_create(const char *lib_dir, const char *model,
+                             const char *tokens, const char *vad_model,
+                             int32_t num_threads, char *err,
+                             int32_t err_len) {
+  SherpaOnnxOfflineRecognizerConfig config;
+  memset(&config, 0, sizeof(config));
+  config.feat_config.sample_rate = kSampleRate;
+  config.feat_config.feature_dim = 80;
+  config.model_config.sense_voice.model = model;
+  config.model_config.sense_voice.language = "auto";
+  config.model_config.sense_voice.use_itn = 1;
+  config.model_config.tokens = tokens;
+  config.model_config.num_threads = num_threads > 0 ? num_threads : 2;
+  config.model_config.provider = "cpu";
+  config.decoding_method = "greedy_search";
+  return resona_asr_create_with_config(lib_dir, &config, vad_model, err, err_len);
+}
+
+ResonaASR *resona_asr_create_whisper(
+    const char *lib_dir, const char *encoder, const char *decoder,
+    const char *tokens, const char *vad_model, const char *language,
+    int32_t num_threads, char *err, int32_t err_len) {
+  SherpaOnnxOfflineRecognizerConfig config;
+  memset(&config, 0, sizeof(config));
+  config.feat_config.sample_rate = kSampleRate;
+  config.feat_config.feature_dim = 80;
+  config.model_config.whisper.encoder = encoder;
+  config.model_config.whisper.decoder = decoder;
+  config.model_config.whisper.language = (language && language[0]) ? language : "";
+  config.model_config.whisper.task = "transcribe";
+  config.model_config.whisper.tail_paddings = -1;
+  config.model_config.tokens = tokens;
+  config.model_config.num_threads = num_threads > 0 ? num_threads : 2;
+  config.model_config.provider = "cpu";
+  config.decoding_method = "greedy_search";
+  return resona_asr_create_with_config(lib_dir, &config, vad_model, err, err_len);
 }
 
 void resona_asr_feed(ResonaASR *asr, int32_t track_id, const int16_t *pcm,

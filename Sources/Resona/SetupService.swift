@@ -40,6 +40,33 @@ extension AppState {
         }
     }
 
+    func runWhisperSetup() {
+        guard !setupRunning else { return }
+        setupRunning = true
+        setupProgress = 0
+        setupDetail = ""
+        setupLog = ""
+        setupTask = Task { @MainActor in
+            do {
+                try await performWhisperSetup()
+                setupStatus = settings.l10n.t("setup.whisperReady")
+                setupDetail = ""
+                setupProgress = 1
+                settings.asrModelFamily = "whisper"
+                refreshEngineReady()
+            } catch is CancellationError {
+                setupStatus = settings.l10n.t("setup.cancelled")
+                setupDetail = ""
+            } catch {
+                setupStatus = settings.l10n.tf("setup.failed", "\(error)")
+                setupDetail = ""
+                appendSetupLog("ERROR: \(error)")
+            }
+            setupRunning = false
+            setupTask = nil
+        }
+    }
+
     func cancelEngineSetup() {
         setupTask?.cancel()
         setupTask = nil
@@ -81,10 +108,30 @@ extension AppState {
         return hasModel && hasTokens
     }
 
+    nonisolated static func whisperModelFiles(in dir: URL) -> (encoder: String, decoder: String, tokens: String)? {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+            return nil
+        }
+        let names = items.map { $0.lastPathComponent }
+        let encoder = names.first(where: { $0.hasSuffix("-encoder.int8.onnx") || $0 == "encoder.int8.onnx" })
+            ?? names.first(where: { $0.hasSuffix("-encoder.onnx") || $0 == "encoder.onnx" })
+        let decoder = names.first(where: { $0.hasSuffix("-decoder.int8.onnx") || $0 == "decoder.int8.onnx" })
+            ?? names.first(where: { $0.hasSuffix("-decoder.onnx") || $0 == "decoder.onnx" })
+        let tokens = names.first(where: { $0.hasSuffix("-tokens.txt") || $0 == "tokens.txt" })
+        guard let encoder, let decoder, let tokens else { return nil }
+        return (
+            dir.appendingPathComponent(encoder).path,
+            dir.appendingPathComponent(decoder).path,
+            dir.appendingPathComponent(tokens).path
+        )
+    }
+
     /// Recover from stale or deleted model paths (e.g. leftover dev env paths)
     /// by clearing broken values and falling back to Application Support.
     func autoRecoverEnginePaths() {
         let fm = FileManager.default
+        let modelsSubdir = engineRoot.appendingPathComponent("models", isDirectory: true)
         if !settings.modelDir.isEmpty {
             let current = URL(fileURLWithPath: settings.modelDir)
             if !Self.isValidSenseVoiceDir(current) {
@@ -92,15 +139,36 @@ extension AppState {
             }
         }
         if settings.modelDir.isEmpty {
-            let preferred = engineRoot.appendingPathComponent(
-                "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
-            )
-            if Self.isValidSenseVoiceDir(preferred) {
-                settings.modelDir = preferred.path
+            let candidates = [
+                modelsSubdir.appendingPathComponent("sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"),
+                engineRoot.appendingPathComponent("sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"),
+            ]
+            if let found = candidates.first(where: { Self.isValidSenseVoiceDir($0) }) {
+                settings.modelDir = found.path
             } else if let children = try? fm.contentsOfDirectory(
-                at: engineRoot, includingPropertiesForKeys: [.isDirectoryKey]
+                at: modelsSubdir, includingPropertiesForKeys: [.isDirectoryKey]
             ), let found = children.first(where: { Self.isValidSenseVoiceDir($0) }) {
                 settings.modelDir = found.path
+            }
+        }
+
+        if !settings.whisperModelDir.isEmpty {
+            let current = URL(fileURLWithPath: settings.whisperModelDir)
+            if Self.whisperModelFiles(in: current) == nil {
+                settings.whisperModelDir = ""
+            }
+        }
+        if settings.whisperModelDir.isEmpty {
+            let whisperCandidates = [
+                modelsSubdir.appendingPathComponent("sherpa-onnx-whisper-small"),
+                modelsSubdir.appendingPathComponent("sherpa-onnx-whisper-base"),
+            ]
+            if let found = whisperCandidates.first(where: { Self.whisperModelFiles(in: $0) != nil }) {
+                settings.whisperModelDir = found.path
+            } else if let children = try? fm.contentsOfDirectory(
+                at: modelsSubdir, includingPropertiesForKeys: [.isDirectoryKey]
+            ), let found = children.first(where: { Self.whisperModelFiles(in: $0) != nil }) {
+                settings.whisperModelDir = found.path
             }
         }
 
@@ -134,6 +202,33 @@ extension AppState {
         if setupLog.count > 12000 {
             setupLog = String(setupLog.suffix(12000))
         }
+    }
+
+    private func performWhisperSetup() async throws {
+        let fm = FileManager.default
+        let root = engineRoot
+        let modelsDir = root.appendingPathComponent("models", isDirectory: true)
+        try fm.createDirectory(at: modelsDir, withIntermediateDirectories: true)
+
+        let whisperDir = modelsDir.appendingPathComponent("sherpa-onnx-whisper-small", isDirectory: true)
+        if Self.whisperModelFiles(in: whisperDir) == nil {
+            setupStatus = settings.l10n.t("setup.downloadingWhisper")
+            setupProgress = 0.08
+            let archive = modelsDir.appendingPathComponent("whisper-small.tar.bz2")
+            try await download(
+                from: resolvedURL("https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-small.tar.bz2"),
+                to: archive,
+                progressRange: 0.08...0.90
+            )
+            setupStatus = settings.l10n.t("setup.extracting")
+            setupDetail = ""
+            try await runCommand("/usr/bin/tar", ["-xjf", archive.path, "-C", modelsDir.path])
+            try? fm.removeItem(at: archive)
+        }
+        guard Self.whisperModelFiles(in: whisperDir) != nil else {
+            throw CaptureError.message("Whisper model files incomplete after extraction")
+        }
+        settings.whisperModelDir = whisperDir.path
     }
 
     private func performEngineSetup() async throws {

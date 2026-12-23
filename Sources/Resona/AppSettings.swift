@@ -107,6 +107,25 @@ final class AppSettings: ObservableObject {
     @Published var skippedUpdateVersion: String {
         didSet { UserDefaults.standard.set(skippedUpdateVersion, forKey: "skippedUpdateVersion") }
     }
+    /// ASR model family: "sensevoice" (zh/en/ja/ko/yue) | "whisper" (99 langs).
+    @Published var asrModelFamily: String {
+        didSet { UserDefaults.standard.set(asrModelFamily, forKey: "asrModelFamily") }
+    }
+    @Published var whisperModelDir: String {
+        didSet { UserDefaults.standard.set(whisperModelDir, forKey: "whisperModelDir") }
+    }
+    /// Optional ASR language hint ("auto" = auto-detect).
+    @Published var asrLanguageHint: String {
+        didSet { UserDefaults.standard.set(asrLanguageHint, forKey: "asrLanguageHint") }
+    }
+    /// Global default: whether new meetings start with live translation enabled.
+    @Published var autoTranslateMeeting: Bool {
+        didSet { UserDefaults.standard.set(autoTranslateMeeting, forKey: "autoTranslateMeeting") }
+    }
+    /// Translation target language ("auto" = en<->zh / others->zh, or "zh", "en", "ja", "ko", "es", "th", "fr", "de").
+    @Published var translationTargetLanguage: String {
+        didSet { UserDefaults.standard.set(translationTargetLanguage, forKey: "translationTargetLanguage") }
+    }
 
     var l10n: L10n { L10n(mode: languageMode) }
 
@@ -163,6 +182,11 @@ final class AppSettings: ObservableObject {
         autoMinutesOnStop = defaults.object(forKey: "autoMinutesOnStop") as? Bool ?? true
         autoCheckUpdates = defaults.object(forKey: "autoCheckUpdates") as? Bool ?? true
         skippedUpdateVersion = defaults.string(forKey: "skippedUpdateVersion") ?? ""
+        asrModelFamily = defaults.string(forKey: "asrModelFamily") ?? "sensevoice"
+        whisperModelDir = defaults.string(forKey: "whisperModelDir") ?? ""
+        asrLanguageHint = defaults.string(forKey: "asrLanguageHint") ?? "auto"
+        autoTranslateMeeting = defaults.object(forKey: "autoTranslateMeeting") as? Bool ?? true
+        translationTargetLanguage = defaults.string(forKey: "translationTargetLanguage") ?? "auto"
         apiKeyInput = loadAPIKey()
     }
 

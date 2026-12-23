@@ -19,28 +19,56 @@ final class NativeASREngine: ASREngine {
         guard let libDir = NativeASRLibrary.directory else {
             throw CaptureError.message(settings.l10n.t("engine.libMissing"))
         }
-        guard !settings.modelDir.isEmpty, !settings.vadModelPath.isEmpty else {
+        guard !settings.vadModelPath.isEmpty,
+              FileManager.default.fileExists(atPath: settings.vadModelPath) else {
             throw CaptureError.message(settings.l10n.t("engine.setupFirst"))
-        }
-        let fm = FileManager.default
-        let int8 = settings.modelDir + "/model.int8.onnx"
-        let model = fm.fileExists(atPath: int8)
-            ? int8 : settings.modelDir + "/model.onnx"
-        let tokens = settings.modelDir + "/tokens.txt"
-        for path in [model, tokens, settings.vadModelPath]
-        where !fm.fileExists(atPath: path) {
-            throw CaptureError.message(settings.l10n.tf("engine.modelMissing", path))
         }
         glossary = ASRGlossary.load()
 
         let threads = Int32(min(2, max(1, ProcessInfo.processInfo.activeProcessorCount / 4)))
         var err = [CChar](repeating: 0, count: 512)
-        let created = libDir.withCString { lib in
-            model.withCString { modelPtr in
-                tokens.withCString { tokensPtr in
-                    settings.vadModelPath.withCString { vadPtr in
-                        resona_asr_create(lib, modelPtr, tokensPtr, vadPtr,
-                                          threads, &err, Int32(err.count))
+        let created: OpaquePointer?
+
+        if settings.asrModelFamily == "whisper",
+           !settings.whisperModelDir.isEmpty,
+           let files = AppState.whisperModelFiles(in: URL(fileURLWithPath: settings.whisperModelDir)) {
+            let lang = settings.asrLanguageHint == "auto" ? "" : settings.asrLanguageHint
+            created = libDir.withCString { lib in
+                files.encoder.withCString { enc in
+                    files.decoder.withCString { dec in
+                        files.tokens.withCString { tok in
+                            settings.vadModelPath.withCString { vadPtr in
+                                lang.withCString { langPtr in
+                                    resona_asr_create_whisper(
+                                        lib, enc, dec, tok, vadPtr, langPtr,
+                                        threads, &err, Int32(err.count)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            guard !settings.modelDir.isEmpty else {
+                throw CaptureError.message(settings.l10n.t("engine.setupFirst"))
+            }
+            let fm = FileManager.default
+            let int8 = settings.modelDir + "/model.int8.onnx"
+            let model = fm.fileExists(atPath: int8)
+                ? int8 : settings.modelDir + "/model.onnx"
+            let tokens = settings.modelDir + "/tokens.txt"
+            for path in [model, tokens, settings.vadModelPath]
+            where !fm.fileExists(atPath: path) {
+                throw CaptureError.message(settings.l10n.tf("engine.modelMissing", path))
+            }
+            created = libDir.withCString { lib in
+                model.withCString { modelPtr in
+                    tokens.withCString { tokensPtr in
+                        settings.vadModelPath.withCString { vadPtr in
+                            resona_asr_create(lib, modelPtr, tokensPtr, vadPtr,
+                                              threads, &err, Int32(err.count))
+                        }
                     }
                 }
             }

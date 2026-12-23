@@ -65,7 +65,7 @@ final class AppState: ObservableObject {
     private var lastMinutesUpdateAt: Date = .distantPast
 
     var displayedMinutesMarkdown: String {
-        isActive ? liveMinutesMarkdown : selectedMinutesMarkdown
+        (isActive && viewingLiveSession) ? liveMinutesMarkdown : selectedMinutesMarkdown
     }
 
     var selectedInsight: Insight? {
@@ -113,6 +113,8 @@ final class AppState: ObservableObject {
     @Published var importStatusText: String = ""
     @Published var batchTranslating: Bool = false
     @Published var batchTranslateProgress: Double = 0
+    @Published var viewingLiveSession: Bool = false
+    @Published var sessionTranslateEnabled: Bool = true
     var importTask: Task<Void, Never>?
 
     let settings = AppSettings()
@@ -155,6 +157,7 @@ final class AppState: ObservableObject {
             .receive(on: RunLoop.main)
             .assign(to: &$activePlaybackSegmentID)
         showOnboarding = !settings.hasCompletedOnboarding
+        sessionTranslateEnabled = settings.autoTranslateMeeting
         settings.applyAppearance()
         store.pruneEmptyInterruptedRecordings()
         refreshPermissions()
@@ -223,6 +226,11 @@ final class AppState: ObservableObject {
         showUpdateSheet = false
     }
 
+    func returnToLiveSession() {
+        guard isActive else { return }
+        viewingLiveSession = true
+    }
+
     func translateSelectedRecording() {
         guard !isActive, !batchTranslating, let rec = selectedRecording else { return }
         let service = TranslationService(client: LLMClient(settings: settings))
@@ -243,12 +251,15 @@ final class AppState: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let total = Double(pendingIndices.count)
+            let targetLang = self.settings.translationTargetLanguage
             for (step, idx) in pendingIndices.enumerated() {
                 guard self.selectedRecordingID == rec.id else { break }
                 let seg = self.selectedSegments[idx]
                 let contextStart = max(0, idx - 3)
                 let context = Array(self.selectedSegments[contextStart..<idx])
-                if let translated = try? await service.translate(seg, context: context),
+                if let translated = try? await service.translate(
+                    seg, context: context, targetLanguage: targetLang
+                ),
                    !translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self.selectedSegments[idx].translation = translated
                 }
@@ -308,10 +319,18 @@ final class AppState: ObservableObject {
     func refreshEngineReady() {
         autoRecoverEnginePaths()
         let fm = FileManager.default
-        let modelsReady = !settings.modelDir.isEmpty
-            && Self.isValidSenseVoiceDir(URL(fileURLWithPath: settings.modelDir))
-            && !settings.vadModelPath.isEmpty
+        let vadReady = !settings.vadModelPath.isEmpty
             && fm.fileExists(atPath: settings.vadModelPath)
+        let senseVoiceReady = !settings.modelDir.isEmpty
+            && Self.isValidSenseVoiceDir(URL(fileURLWithPath: settings.modelDir))
+        let whisperReady = !settings.whisperModelDir.isEmpty
+            && Self.whisperModelFiles(in: URL(fileURLWithPath: settings.whisperModelDir)) != nil
+        let modelsReady: Bool
+        if settings.asrModelFamily == "whisper" {
+            modelsReady = vadReady && whisperReady
+        } else {
+            modelsReady = vadReady && senseVoiceReady
+        }
         // Native engine needs only the models; Python fallback also
         // needs its interpreter.
         let runtimeReady = NativeASRLibrary.isAvailable
@@ -319,6 +338,11 @@ final class AppState: ObservableObject {
                 && fm.fileExists(atPath: settings.pythonPath))
         engineReady = modelsReady && runtimeReady
         currentEngineLabel = ASREngineFactory.currentLabel(settings: settings)
+    }
+
+    var isWhisperInstalled: Bool {
+        !settings.whisperModelDir.isEmpty
+            && Self.whisperModelFiles(in: URL(fileURLWithPath: settings.whisperModelDir)) != nil
     }
 
     func openEngineSetup() {
@@ -613,6 +637,7 @@ final class AppState: ObservableObject {
             }
 
             startedAt = Date()
+            viewingLiveSession = true
             state = .recording
             timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
                 Task { @MainActor in
@@ -659,6 +684,8 @@ final class AppState: ObservableObject {
         systemLevel = 0
         micLevel = 0
         partialSegments = [:]
+        viewingLiveSession = false
+        sessionTranslateEnabled = settings.autoTranslateMeeting
         state = .idle
         refreshLibrary()
         // Land on the just-finished recording so insight generation is
@@ -756,12 +783,15 @@ final class AppState: ObservableObject {
         maybeUpdateLiveMinutes()
         // Live translation is a meeting feature; memos go through the
         // insight layer after capture instead.
-        guard currentKind == .meeting, translation.isConfigured else { return }
+        guard currentKind == .meeting, sessionTranslateEnabled, translation.isConfigured else { return }
         let context = segments
+        let targetLang = settings.translationTargetLanguage
         Task { [weak self] in
             guard let self else { return }
             do {
-                let translated = try await self.translation.translate(segment, context: context)
+                let translated = try await self.translation.translate(
+                    segment, context: context, targetLanguage: targetLang
+                )
                 if let index = self.segments.firstIndex(where: { $0.id == segment.id }) {
                     self.segments[index].translation = translated
                     self.schedulePersist()
@@ -822,7 +852,7 @@ final class AppState: ObservableObject {
     /// Segments shown in the detail pane: live session while capturing,
     /// otherwise the selected library recording.
     var displayedSegments: [Segment] {
-        guard isActive else { return selectedSegments }
+        guard isActive && viewingLiveSession else { return selectedSegments }
         return (segments + partialSegments.values)
             .sorted { $0.start < $1.start }
     }
@@ -875,6 +905,7 @@ final class AppState: ObservableObject {
     }
 
     func selectRecording(id: String?) {
+        viewingLiveSession = false
         selectedRecordingID = id
         insightError = nil
         qaError = nil

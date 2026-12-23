@@ -30,6 +30,11 @@ ResonaASR *resona_asr_create(const char *lib_dir, const char *model,
                              const char *tokens, const char *vad_model,
                              int32_t num_threads, char *err, int32_t err_len);
 
+ResonaASR *resona_asr_create_whisper(
+    const char *lib_dir, const char *encoder, const char *decoder,
+    const char *tokens, const char *vad_model, const char *language,
+    int32_t num_threads, char *err, int32_t err_len);
+
 // Feed PCM16 mono 16 kHz. track: 0 = system, 1 = microphone.
 // Decoded segments queue internally; drain with resona_asr_poll.
 void resona_asr_feed(ResonaASR *asr, int32_t track, const int16_t *pcm,

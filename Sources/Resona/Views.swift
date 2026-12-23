@@ -61,7 +61,7 @@ struct MainView: View {
 
     private var detailContent: some View {
         Group {
-            if appState.isActive {
+            if appState.isActive && appState.viewingLiveSession {
                 VStack(spacing: 16) {
                     StatusCard(settings: appState.settings)
                     transcriptCard
@@ -77,6 +77,9 @@ struct MainView: View {
             } else if let recording = appState.selectedRecording {
                 HStack(spacing: 14) {
                     VStack(spacing: 14) {
+                        if appState.isActive {
+                            liveBackgroundBanner
+                        }
                         topActionHeader
                         if appState.isImportingMedia {
                             importProgressBanner
@@ -105,6 +108,9 @@ struct MainView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 16) {
+                        if appState.isActive {
+                            liveBackgroundBanner
+                        }
                         if appState.isImportingMedia {
                             importProgressBanner
                         }
@@ -611,6 +617,43 @@ struct MainView: View {
     }
 
     // MARK: - Transcript
+
+    private var liveBackgroundBanner: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(appState.isRecording ? Theme.recordRed : Color.orange)
+                .frame(width: 8, height: 8)
+            Text(l.tf("recording.banner", appState.elapsedLabel))
+                .font(.subheadline.monospacedDigit().weight(.semibold))
+            Spacer()
+            Button(l.t("recording.returnToLive")) {
+                appState.returnToLiveSession()
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.accent)
+            .controlSize(.small)
+
+            Button {
+                appState.togglePause()
+            } label: {
+                Image(systemName: appState.isPaused ? "play.fill" : "pause.fill")
+            }
+            .buttonStyle(SoftButtonStyle())
+            .controlSize(.small)
+
+            Button {
+                appState.stop()
+            } label: {
+                Image(systemName: "stop.fill")
+            }
+            .buttonStyle(SoftButtonStyle(destructive: true))
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(Theme.subtleAccentGradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.accentBorder, lineWidth: 1))
+    }
 
     private var importProgressBanner: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1164,9 +1207,56 @@ struct StatusCard: View {
                         }
                     }
 
-                    Text(appState.translationStatus)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Text(appState.translationStatus)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if appState.insightConfigured && (!appState.isActive || appState.currentKind == .meeting) {
+                            Button {
+                                appState.sessionTranslateEnabled.toggle()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: appState.sessionTranslateEnabled
+                                          ? "character.bubble.fill" : "character.bubble")
+                                        .font(.system(size: 10, weight: .semibold))
+                                    Text(l.t("session.liveTranslate"))
+                                        .font(.caption2.weight(.semibold))
+                                }
+                                .foregroundStyle(appState.sessionTranslateEnabled ? Theme.accent : .secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(
+                                    appState.sessionTranslateEnabled ? Theme.accentTint : Theme.subtleFill,
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule().stroke(
+                                        appState.sessionTranslateEnabled ? Theme.accentBorder : Theme.hairline,
+                                        lineWidth: 1
+                                    )
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .focusEffectDisabled()
+
+                            if appState.sessionTranslateEnabled {
+                                Picker("", selection: $settings.translationTargetLanguage) {
+                                    Text(l.t("lang.auto")).tag("auto")
+                                    Text("简体中文").tag("zh")
+                                    Text("English").tag("en")
+                                    Text("日本語").tag("ja")
+                                    Text("한국어").tag("ko")
+                                    Text("Español").tag("es")
+                                    Text("ภาษาไทย").tag("th")
+                                    Text("Français").tag("fr")
+                                    Text("Deutsch").tag("de")
+                                }
+                                .labelsHidden()
+                                .controlSize(.small)
+                                .frame(maxWidth: 145)
+                            }
+                        }
+                    }
                 }
 
                 Spacer()
@@ -2656,6 +2746,23 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section(l.t("settings.aiAutomation")) {
+                Toggle(l.t("settings.autoTranslateMeeting"), isOn: $settings.autoTranslateMeeting)
+                    .onChange(of: settings.autoTranslateMeeting) { _, newValue in
+                        if !appState.isActive {
+                            appState.sessionTranslateEnabled = newValue
+                        }
+                    }
+                Picker(l.t("settings.targetLanguage"), selection: $settings.translationTargetLanguage) {
+                    Text(l.t("lang.auto")).tag("auto")
+                    Text("简体中文").tag("zh")
+                    Text("English").tag("en")
+                    Text("日本語").tag("ja")
+                    Text("한국어").tag("ko")
+                    Text("Español").tag("es")
+                    Text("ภาษาไทย").tag("th")
+                    Text("Français").tag("fr")
+                    Text("Deutsch").tag("de")
+                }
                 Toggle(l.t("settings.autoTitle"), isOn: $settings.autoTitleOnStop)
                 Toggle(l.t("settings.autoSummary"), isOn: $settings.autoSummaryOnStop)
                 Toggle(l.t("settings.autoMinutes"), isOn: $settings.autoMinutesOnStop)
@@ -2691,6 +2798,39 @@ struct SettingsView: View {
                 .disabled(appState.setupRunning)
             }
             Section(l.t("settings.engine")) {
+                Picker(l.t("settings.asrModelFamily"), selection: $settings.asrModelFamily) {
+                    Text(l.t("settings.modelSenseVoice")).tag("sensevoice")
+                    Text(l.t("settings.modelWhisper")).tag("whisper")
+                }
+                .onChange(of: settings.asrModelFamily) { _, _ in
+                    appState.refreshEngineReady()
+                }
+                if settings.asrModelFamily == "whisper" {
+                    Picker(l.t("settings.asrLanguageHint"), selection: $settings.asrLanguageHint) {
+                        Text(l.t("settings.asrLangAuto")).tag("auto")
+                        Text("中文").tag("zh")
+                        Text("English").tag("en")
+                        Text("Español").tag("es")
+                        Text("ภาษาไทย").tag("th")
+                        Text("日本語").tag("ja")
+                        Text("한국어").tag("ko")
+                        Text("Français").tag("fr")
+                        Text("Deutsch").tag("de")
+                    }
+                    HStack {
+                        if appState.isWhisperInstalled {
+                            Label(l.t("settings.whisperInstalled"), systemImage: "checkmark.circle.fill")
+                                .font(.callout)
+                                .foregroundStyle(.green)
+                        } else {
+                            Button(l.t("settings.whisperDownload")) {
+                                appState.runWhisperSetup()
+                            }
+                            .disabled(appState.setupRunning)
+                        }
+                        Spacer()
+                    }
+                }
                 Picker(l.t("settings.enginePicker"), selection: $settings.asrEngineMode) {
                     Text(l.t("settings.engineAuto")).tag("auto")
                     Text(l.t("settings.engineNative")).tag("native")
