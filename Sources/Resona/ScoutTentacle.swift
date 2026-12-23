@@ -101,7 +101,11 @@ final class ProactiveScoutTentacle: ResonaTentacle {
             if !Task.isCancelled { context.onFailure("\(error)") }
             return
         }
-        guard let parsed = Self.parseJSON(reply),
+        // Cancelled during extraction: do not claim the query in a
+        // (possibly new) session's dedup set, and do not send the
+        // keyword to external sources.
+        guard !Task.isCancelled,
+              let parsed = Self.parseJSON(reply),
               (parsed["needed"] as? Bool) == true,
               let query = parsed["query"] as? String, !query.isEmpty
         else { return }

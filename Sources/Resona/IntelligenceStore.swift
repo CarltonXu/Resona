@@ -294,8 +294,11 @@ final class IntelligenceStore: ObservableObject {
 
     private func runMinutes(recording: Recording, segments: [Segment],
                             directory: URL, isFinal: Bool, live: Bool,
-                            manual: Bool = false) {
-        let generation = sessionGeneration
+                            manual: Bool = false, generation: Int? = nil) {
+        // Callers that enqueue after an await (post-session final)
+        // must pass the generation captured at their entry, or a
+        // late enqueue would adopt the new session's generation.
+        let generation = generation ?? sessionGeneration
         let previous = minutesChain
         minutesChain = Task { @MainActor [weak self] in
             await previous?.value
@@ -324,6 +327,13 @@ final class IntelligenceStore: ObservableObject {
             existingDraft: live && !sameSession ? "" : existing,
             cursorID: live && sameSession ? minutesCursorID : nil)
         guard plan.mode != .upToDate else {
+            if isFinal {
+                // Live pass already folded everything and saved to
+                // disk but never applied; land it on the detail page.
+                library.applyMinutes(
+                    store.loadMinutesMarkdown(in: directory),
+                    for: recording.id)
+            }
             if manual {
                 onError?(settings.l10n.t("minutes.upToDate"))
             }
@@ -350,7 +360,9 @@ final class IntelligenceStore: ObservableObject {
             // over while the LLM was thinking. The file/apply below
             // are recording-addressed and always safe; the live
             // draft/cursor are not.
-            if live, generation == sessionGeneration {
+            if live, generation == sessionGeneration,
+               liveRecordingIDProvider() == nil
+                || liveRecordingIDProvider() == recording.id {
                 liveMinutesMarkdown = md
                 minutesCursorID = plan.newCursorID
             }
@@ -442,6 +454,7 @@ final class IntelligenceStore: ObservableObject {
               settings.autoTitleOnStop || settings.autoSummaryOnStop
                 || settings.autoMinutesOnStop
         else { return }
+        let generation = sessionGeneration
         let wantTitle = settings.autoTitleOnStop
         let wantSummary = settings.autoSummaryOnStop
         let wantMinutes = settings.autoMinutesOnStop
@@ -478,7 +491,8 @@ final class IntelligenceStore: ObservableObject {
             }
             if wantMinutes {
                 self.runMinutes(recording: recording, segments: segments,
-                                directory: directory, isFinal: true, live: live)
+                                directory: directory, isFinal: true, live: live,
+                                generation: generation)
             }
         }
     }
