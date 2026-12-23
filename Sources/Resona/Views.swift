@@ -2626,6 +2626,10 @@ struct SettingsView: View {
             }
             Section(l.t("settings.general")) {
                 Toggle(l.t("settings.autoScroll"), isOn: $settings.autoScroll)
+                Toggle(l.t("pet.show"), isOn: $settings.showOctopusPet)
+                if settings.showOctopusPet {
+                    Toggle(l.t("pet.autoPeek"), isOn: $settings.petAutoPeek)
+                }
                 Button(l.t("settings.rerunOnboarding")) {
                     appState.onboardingStep = 0
                     appState.showOnboarding = true

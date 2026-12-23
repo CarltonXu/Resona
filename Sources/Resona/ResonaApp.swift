@@ -10,6 +10,15 @@ struct ResonaApp: App {
             MainView()
                 .environmentObject(appState)
                 .preferredColorScheme(colorScheme)
+                .onAppear {
+                    OctopusPetController.shared.updateVisibility(appState: appState)
+                }
+                .onChange(of: appState.settings.showOctopusPet) {
+                    OctopusPetController.shared.updateVisibility(appState: appState)
+                }
+                .onChange(of: appState.settings.hasCompletedOnboarding) {
+                    OctopusPetController.shared.updateVisibility(appState: appState)
+                }
                 .onChange(of: appState.isActive) {
                     updateFloatingPanel()
                 }

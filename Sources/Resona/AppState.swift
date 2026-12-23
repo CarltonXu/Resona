@@ -134,6 +134,7 @@ final class AppState: ObservableObject {
 
     let settings = AppSettings()
     let store = RecordingStore()
+    let eventBus = ResonaEventBus()
     private var llm: LLMClient
     private var translation: TranslationService
     private var insightService: InsightService
@@ -680,6 +681,7 @@ final class AppState: ObservableObject {
             startedAt = Date()
             viewingLiveSession = true
             state = .recording
+            eventBus.publish(.sessionStarted(recordingID: recording.id, kind: kind))
             timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
                 Task { @MainActor in
                     guard let self else { return }
@@ -735,6 +737,7 @@ final class AppState: ObservableObject {
         if let rec = finishedRecording {
             selectRecording(id: rec.id)
             if let dir = finishedDirectory {
+                eventBus.publish(.sessionFinished(recording: rec, segments: finishedSegments, directory: dir))
                 autoTitleAndSummarizeIfNeeded(
                     recording: rec, segments: finishedSegments, directory: dir
                 )
@@ -829,6 +832,9 @@ final class AppState: ObservableObject {
         segments.sort { $0.start < $1.start }
         schedulePersist()
         maybeUpdateLiveMinutes()
+        if let recID = currentRecording?.id {
+            eventBus.publish(.transcriptCommitted(segments: incoming, recordingID: recID))
+        }
         // Live translation is a meeting feature; memos go through the
         // insight layer after capture instead.
         guard currentKind == .meeting, sessionTranslateEnabled, translation.isConfigured else { return }

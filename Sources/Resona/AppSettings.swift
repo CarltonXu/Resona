@@ -135,6 +135,12 @@ final class AppSettings: ObservableObject {
     @Published var overlaySplitLeftWidth: Double {
         didSet { UserDefaults.standard.set(overlaySplitLeftWidth, forKey: "overlaySplitLeftWidth") }
     }
+    @Published var showOctopusPet: Bool {
+        didSet { UserDefaults.standard.set(showOctopusPet, forKey: "showOctopusPet") }
+    }
+    @Published var petAutoPeek: Bool {
+        didSet { UserDefaults.standard.set(petAutoPeek, forKey: "petAutoPeek") }
+    }
 
     var l10n: L10n { L10n(mode: languageMode) }
 
@@ -199,6 +205,8 @@ final class AppSettings: ObservableObject {
         overlayWidth = defaults.object(forKey: "overlayWidth") as? Double ?? 720
         overlayMaxHeight = defaults.object(forKey: "overlayMaxHeight") as? Double ?? 240
         overlaySplitLeftWidth = defaults.object(forKey: "overlaySplitLeftWidth") as? Double ?? 380
+        showOctopusPet = defaults.object(forKey: "showOctopusPet") as? Bool ?? true
+        petAutoPeek = defaults.object(forKey: "petAutoPeek") as? Bool ?? false
         apiKeyInput = loadAPIKey()
     }
 
