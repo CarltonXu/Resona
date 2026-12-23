@@ -4,7 +4,8 @@
 # These cover pure Foundation logic only (transcript commit cursor,
 # session lifecycle rules, update/setup version/checksum logic,
 # library search/grouping/markdown, recording-store legacy compat,
-# presentation geometry/scroll/pet physics+behaviour)
+# presentation geometry/scroll/pet physics+behaviour,
+# session state-machine/device-change decisions, imported kind)
 # and deliberately avoid a SwiftPM test target:
 # the app executable target carries linker unsafeFlags (embedded
 # Info.plist), which makes a test bundle an unnecessary build risk.
@@ -20,6 +21,7 @@ swiftc -Onone \
   "$ROOT/Sources/Resona/L10n.swift" \
   "$ROOT/Sources/Resona/TranscriptHelper.swift" \
   "$ROOT/Sources/Resona/SessionLifecycle.swift" \
+  "$ROOT/Sources/Resona/SessionCore.swift" \
   "$ROOT/Sources/Resona/UpdateCore.swift" \
   "$ROOT/Sources/Resona/SetupCore.swift" \
   "$ROOT/Sources/Resona/LibraryCore.swift" \

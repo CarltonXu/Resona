@@ -105,15 +105,29 @@ struct SpeakerProfile: Identifiable, Codable, Equatable {
 enum RecordingKind: String, Codable, CaseIterable {
     case meeting
     case memo
+    /// Imported audio/video file (blueprint §2.1): a session with no
+    /// live capture. Imports used to masquerade as `.meeting`;
+    /// records written before this case existed keep their stored
+    /// kind — there is no migration.
+    case imported
+
+    /// Kinds that run the live capture pipeline. `.imported` never
+    /// starts a capture session.
+    var isLiveCaptureKind: Bool { self != .imported }
 
     func displayName(_ l: L10n) -> String {
-        l.t(self == .meeting ? "library.meeting" : "library.memo")
+        switch self {
+        case .meeting: return l.t("library.meeting")
+        case .memo: return l.t("library.memo")
+        case .imported: return l.t("library.imported")
+        }
     }
 
     var systemImage: String {
         switch self {
         case .meeting: return "person.2.wave.2.fill"
         case .memo: return "waveform.badge.mic"
+        case .imported: return "tray.and.arrow.down.fill"
         }
     }
 }
@@ -146,7 +160,10 @@ struct Recording: Identifiable, Codable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
-        kind = try container.decodeIfPresent(RecordingKind.self, forKey: .kind) ?? .meeting
+        // Unknown/future kind values fall back to .meeting instead of
+        // failing the whole record decode (blueprint §6 compat).
+        let kindRaw = try container.decodeIfPresent(String.self, forKey: .kind)
+        kind = kindRaw.flatMap(RecordingKind.init(rawValue:)) ?? .meeting
         title = try container.decode(String.self, forKey: .title)
         startedAt = try container.decode(Date.self, forKey: .startedAt)
         endedAt = try container.decodeIfPresent(Date.self, forKey: .endedAt)
@@ -195,11 +212,12 @@ struct Insight: Codable, Equatable {
     var model: String
 }
 
-/// Library list filter (全部 / 会议 / 速记).
+/// Library list filter (全部 / 会议 / 速记 / 导入).
 enum LibraryFilter: String, CaseIterable, Identifiable {
     case all
     case meeting
     case memo
+    case imported
 
     var id: String { rawValue }
 
@@ -208,6 +226,7 @@ enum LibraryFilter: String, CaseIterable, Identifiable {
         case .all: return l.t("library.all")
         case .meeting: return l.t("library.meeting")
         case .memo: return l.t("library.memo")
+        case .imported: return l.t("library.imported")
         }
     }
 
@@ -216,6 +235,7 @@ enum LibraryFilter: String, CaseIterable, Identifiable {
         case .all: return true
         case .meeting: return kind == .meeting
         case .memo: return kind == .memo
+        case .imported: return kind == .imported
         }
     }
 }

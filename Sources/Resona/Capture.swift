@@ -39,6 +39,10 @@ final class MicrophoneRecorder {
         self.handler = handler
     }
 
+    /// Start capturing the current default input device into a
+    /// fresh file. Device recovery writes a new part file
+    /// (mic-partN.m4a) merged at finalize — AVAudioFile cannot
+    /// append to an existing AAC file.
     func start(outputURL: URL) throws {
         guard Self.hasValidDefaultInputDevice() else {
             throw CaptureError.message("No valid microphone input device available")
@@ -64,6 +68,36 @@ final class MicrophoneRecorder {
         }
         engine.prepare()
         try engine.start()
+    }
+
+    /// UID of the current default input device, nil when there is
+    /// none. SessionStore compares UIDs to tell a real device
+    /// switch from unrelated connect/disconnect noise.
+    static func defaultInputDeviceUID() -> String? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var deviceID = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address, 0, nil, &size, &deviceID) == noErr,
+            deviceID != kAudioObjectUnknown
+        else { return nil }
+        var uidAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceUID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var uidRef: Unmanaged<CFString>?
+        var uidSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(
+            deviceID, &uidAddress, 0, nil, &uidSize, &uidRef) == noErr,
+            let uid = uidRef?.takeRetainedValue()
+        else { return nil }
+        return uid as String
     }
 
     static func hasValidDefaultInputDevice() -> Bool {
@@ -619,5 +653,33 @@ final class MonoAudioChunkReader {
               let ch = outBuffer.floatChannelData?[0]
         else { return [] }
         return Array(UnsafeBufferPointer(start: ch, count: Int(outBuffer.frameLength)))
+    }
+}
+
+/// Merges mic part files (device recovery segments) into one
+/// mic.m4a by decoding and re-encoding once. Parts may differ in
+/// sample rate / channel count (headset vs built-in mic); the
+/// writer's converter absorbs that. Synchronous and CPU-bound —
+/// call off the main actor for long recordings.
+enum MicPartMerger {
+    static func merge(parts: [URL], into outputURL: URL) throws {
+        guard let first = parts.first else { return }
+        let firstFile = try AVAudioFile(forReading: first)
+        let writer = try M4AAudioWriter(
+            outputURL: outputURL,
+            inputFormat: firstFile.processingFormat,
+            bitRate: firstFile.processingFormat.channelCount > 1 ? 96_000 : 64_000)
+        for part in parts {
+            let file = try AVAudioFile(forReading: part)
+            let format = file.processingFormat
+            let chunkFrames = AVAudioFrameCount(format.sampleRate)
+            while file.framePosition < file.length {
+                guard let buffer = AVAudioPCMBuffer(
+                    pcmFormat: format, frameCapacity: chunkFrames) else { break }
+                try file.read(into: buffer, frameCount: chunkFrames)
+                guard buffer.frameLength > 0 else { break }
+                try writer.write(buffer)
+            }
+        }
     }
 }

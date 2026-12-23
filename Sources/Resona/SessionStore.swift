@@ -1,0 +1,897 @@
+import AVFoundation
+import Combine
+import CoreAudio
+import AppKit
+import Foundation
+
+/// Session store (blueprint §2.1/§4, §5.3 slice 6 — last slice).
+///
+/// Sole owner of the live-session domain: the session state machine,
+/// dual-track capture orchestration, ASR callback attribution
+/// (SessionID + drain gate), the partial-commit cursor, whisper
+/// routing, stop-finalization, and media-import sessions (the
+/// import pipeline lives in MediaImportService.swift as an extension
+/// of this store). Pure decisions live in SessionCore.swift /
+/// SessionLifecycle.swift; this store executes them.
+///
+/// Cross-domain work is NOT done here: the composition root
+/// (AppState) wires the hooks below to the library/intelligence
+/// stores (blueprint §2.8). Views, the floating panel and the pet
+/// observe this store directly; AppState no longer forwards or
+/// mirrors any of this state.
+
+/// Isolated high-frequency meter & timer state so 10 Hz audio level updates
+/// and 2 Hz elapsed timer ticks only redraw tiny wave/timer views instead of
+/// triggering full-tree SwiftUI diffs on sidebar and Smart Minutes views.
+@MainActor
+final class LiveMeterState: ObservableObject {
+    @Published var systemLevel: Double = 0
+    @Published var micLevel: Double = 0
+    @Published var elapsed: TimeInterval = 0
+
+    var elapsedLabel: String {
+        let total = Int(elapsed)
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+}
+
+@MainActor
+final class SessionStore: ObservableObject {
+    // MARK: - Published session state (sole owner)
+    @Published var state: SessionState = .idle
+    @Published var currentKind: RecordingKind = .meeting
+    @Published var segments: [Segment] = []
+    /// Streaming previews of the in-progress utterance, one per track.
+    /// Display-only: never persisted, replaced by the final segment.
+    @Published var partialSegments: [Track: Segment] = [:]
+    @Published var viewingLiveSession: Bool = false
+    @Published var sessionTranslateEnabled: Bool = true
+    @Published var isWhisperListening: Bool = false
+    /// Mic device-change notice shown in the UI (recovered / lost).
+    /// Device failures are never silent (blueprint §2.1 P1-6).
+    @Published var deviceNotice: String?
+    /// Mic track is down (device lost, recovery pending/failed)
+    /// while the session itself continues.
+    @Published var micTrackInterrupted: Bool = false
+    /// Media-import session state (import pipeline: MediaImportService).
+    @Published var isImportingMedia: Bool = false
+    @Published var importProgress: Double = 0
+    @Published var importMediaTitle: String = ""
+    @Published var importStatusText: String = ""
+    /// High-frequency levels & elapsed timer isolated from the store.
+    let meter = LiveMeterState()
+
+    // MARK: - Composition-root hooks (blueprint §2.8)
+    /// Error banner surface (nil clears). AppState owns the banner
+    /// because library/intelligence errors share it.
+    var onError: ((String?) -> Void)?
+    var onSessionBegan: (() -> Void)?
+    /// (committed, recording, directory, allSegments)
+    var onSegmentsCommitted: (([Segment], Recording, URL, [Segment]) -> Void)?
+    /// (recording, segments, directory, whisperQuestion, selectedIDAtStop)
+    var onSessionFinished: ((Recording, [Segment], URL, String?, String?) -> Void)?
+    /// (question, contextSegments, recordingID)
+    var onWhisperQuestion: ((String, [Segment], String?) -> Void)?
+    var selectedRecordingIDProvider: (() -> String?)?
+    // Media-import hooks into the library / intelligence stores.
+    var onImportRecordingCreated: ((Recording) -> Void)?
+    var onImportSegments: ((String, [Segment]) -> Void)?
+    var onImportFinished: ((Recording, [Segment], URL) -> Void)?
+    var onImportAborted: ((String?) -> Void)?
+
+    // MARK: - Dependencies (injected by the composition root)
+    let settings: AppSettings
+    let setup: SetupStore
+    let store: RecordingStore
+    let eventBus: ResonaEventBus
+    let voiceprints: VoiceprintStore
+
+    private(set) var currentRecording: Recording?
+    private(set) var currentDirectory: URL?
+    var importTask: Task<Void, Never>?
+
+    private var whisperBuffer: [String] = []
+    private var whisperLatestPartial: String = ""
+    private var systemRecorder: SystemTapRecorder?
+    private var micRecorder: MicrophoneRecorder?
+    private var asrEngine: ASREngine?
+    private var converters: [Track: PCM16Converter] = [.system: PCM16Converter(), .mic: PCM16Converter()]
+    /// Identity of the live (or finalizing) capture session. ASR callbacks
+    /// are tagged with it so late segments cannot leak into the next
+    /// session; cleared only after stop-finalization has persisted.
+    private var activeSessionID: UUID?
+    /// Tracks emitted-but-not-yet-applied ASR callbacks plus the engine's
+    /// flush-complete signal, so stop can wait for the tail utterance.
+    private var callbackGate = CallbackDrainGate()
+    private var finalizeTask: Task<Void, Never>?
+    private var timer: Timer?
+    private var persistTask: Task<Void, Never>?
+    private var startedAt: Date?
+    private var accumulatedElapsed: TimeInterval = 0
+    private let levelThrottler = LevelThrottler()
+    private let partialTracker = PartialCommitTracker()
+    private let speakerTracker = SessionSpeakerTracker()
+    private var sessionEmbeddings: [UUID: [Float]] = [:]
+    // Mic device-change recovery (P1-6): what the session wanted,
+    // which device the mic track is on, and how to rebuild it.
+    private var micDesired = false
+    private var systemDesired = false
+    private var activeMicDeviceID: String?
+    private var pcmHandler: PCMHandler?
+    private var micOutputURL: URL?
+    /// Recovery segment files (mic-part2.m4a, ...) merged into
+    /// mic.m4a during stop-finalization.
+    private var micPartURLs: [URL] = []
+    private var deviceEventTask: Task<Void, Never>?
+    private var micRestartInFlight = false
+    private var deviceCancellables: Set<AnyCancellable> = []
+    private var defaultInputListener: AudioObjectPropertyListenerBlock?
+
+    init(settings: AppSettings, setup: SetupStore, store: RecordingStore,
+         eventBus: ResonaEventBus, voiceprints: VoiceprintStore) {
+        self.settings = settings
+        self.setup = setup
+        self.store = store
+        self.eventBus = eventBus
+        self.voiceprints = voiceprints
+        sessionTranslateEnabled = settings.autoTranslateMeeting
+    }
+
+    func returnToLiveSession() {
+        guard isActive else { return }
+        viewingLiveSession = true
+    }
+
+    func toggleWhisperCopilot() {
+        guard isActive, setup.hasMicrophoneDevice else { return }
+        if !isWhisperListening {
+            whisperBuffer.removeAll()
+            whisperLatestPartial = ""
+            isWhisperListening = true
+        } else {
+            isWhisperListening = false
+            var parts = whisperBuffer
+            let tail = whisperLatestPartial.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tail.isEmpty { parts.append(tail) }
+            whisperBuffer.removeAll()
+            whisperLatestPartial = ""
+            let question = parts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !question.isEmpty else { return }
+            onWhisperQuestion?(question, segments, currentRecording?.id)
+        }
+    }
+
+    /// Minutes for the live session or the selected recording —
+    /// composition root resolves the target, intelligence executes.
+
+    // MARK: - Session control
+
+    var isRecording: Bool { state == .recording }
+    var isPaused: Bool { state == .paused }
+    var isActive: Bool { SessionPolicy.isActive(state) }
+    /// Stop-finalization in progress: capture has ended but the tail is
+    /// still draining. Entry points that assume no live session (media
+    /// import, batch translation) must stay closed until this clears.
+    var isFinalizing: Bool { SessionPolicy.isFinalizing(state) }
+
+    /// Main record button / menu item: toggles a meeting session.
+    func toggle() {
+        toggle(kind: .meeting)
+    }
+
+    /// Hot key / memo button: toggles a memo session. Never interrupts a
+    /// running meeting — a stray Option+Space must not kill a recording.
+    func toggleMemo() {
+        applyToggle(SessionPolicy.decideToggle(
+            state: state, currentKind: currentKind, requestedKind: .memo,
+            memoOnly: true, isImportingMedia: isImportingMedia))
+    }
+
+    func toggle(kind: RecordingKind) {
+        applyToggle(SessionPolicy.decideToggle(
+            state: state, currentKind: currentKind, requestedKind: kind,
+            memoOnly: false, isImportingMedia: isImportingMedia))
+    }
+
+    private func applyToggle(_ decision: SessionPolicy.ToggleDecision) {
+        switch decision {
+        case .start(let kind): start(kind: kind)
+        case .stop: stop()
+        case .ignore: break
+        }
+    }
+
+    func pause() {
+        guard SessionPolicy.canPause(state) else { return }
+        if let startedAt {
+            accumulatedElapsed += Date().timeIntervalSince(startedAt)
+        }
+        startedAt = nil
+        systemRecorder?.isPaused = true
+        micRecorder?.isPaused = true
+        meter.systemLevel = 0
+        meter.micLevel = 0
+        state = .paused
+    }
+
+    func resume() {
+        guard SessionPolicy.canResume(state) else { return }
+        startedAt = Date()
+        systemRecorder?.isPaused = false
+        micRecorder?.isPaused = false
+        state = .recording
+        if micDesired && micRecorder == nil {
+            handleMicDeviceEvent(.deviceConnected)
+        }
+    }
+
+    func togglePause() {
+        if isRecording { pause() } else if isPaused { resume() }
+    }
+
+    func start(kind: RecordingKind) {
+        guard SessionPolicy.canStart(state: state, kind: kind,
+                                     isImportingMedia: isImportingMedia) else { return }
+        setup.refreshEngineReady()
+        if !setup.engineReady {
+            onError?(settings.l10n.t("error.engineNotReady"))
+            return
+        }
+        setup.refreshPermissions()
+        if kind == .memo && !setup.hasMicrophoneDevice {
+            onError?(settings.l10n.t("error.noMicDevice"))
+            return
+        }
+        state = .starting
+        currentKind = kind
+        onError?(nil)
+        segments = []
+        partialSegments = [:]
+        onSessionBegan?()
+        meter.elapsed = 0
+        accumulatedElapsed = 0
+        partialTracker.reset()
+        speakerTracker.reset()
+        sessionEmbeddings.removeAll()
+        isWhisperListening = false
+        whisperBuffer.removeAll()
+        whisperLatestPartial = ""
+        deviceNotice = nil
+        micTrackInterrupted = false
+
+        let tracks = captureTracks(for: kind)
+        guard tracks.mic else {
+            beginCapture(kind: kind)
+            return
+        }
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        switch status {
+        case .authorized:
+            beginCapture(kind: kind)
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.setup.refreshPermissions()
+                    guard granted else {
+                        self.state = .idle
+                        self.onError?(self.settings.l10n.t("error.micDenied"))
+                        return
+                    }
+                    self.beginCapture(kind: kind)
+                }
+            }
+        case .denied, .restricted:
+            setup.refreshPermissions()
+            state = .idle
+            onError?(settings.l10n.t("error.micDenied"))
+        @unknown default:
+            state = .idle
+            onError?(settings.l10n.t("error.micDenied"))
+        }
+    }
+
+    /// Tracks for a kind (pure plan in SessionCore).
+    private func captureTracks(for kind: RecordingKind) -> CaptureTrackPlan {
+        CaptureTrackPlan.plan(kind: kind, captureSystem: settings.captureSystem,
+                              captureMic: settings.captureMic,
+                              hasMicrophoneDevice: setup.hasMicrophoneDevice)
+    }
+
+    private func beginCapture(kind: RecordingKind) {
+        do {
+            let tracks = captureTracks(for: kind)
+            guard tracks.system || tracks.mic else {
+                throw CaptureError.message(settings.l10n.t("error.noTrack"))
+            }
+            let (recording, directory) = try store.create(kind: kind)
+            currentRecording = recording
+            currentDirectory = directory
+
+            let sessionID = UUID()
+            activeSessionID = sessionID
+            // Fresh gate per session: a stale callback's leave() must
+            // never decrement the next session's in-flight count.
+            callbackGate = CallbackDrainGate()
+            let gate = callbackGate
+            let engine = try ASREngineFactory.make(settings: settings)
+            engine.onSegment = { [weak self] segment in
+                gate.enter()
+                Task { @MainActor in
+                    self?.append(segment, sessionID: sessionID)
+                    gate.leave()
+                }
+            }
+            engine.onPartial = { [weak self] segment in
+                gate.enter()
+                Task { @MainActor in
+                    self?.appendPartial(segment, sessionID: sessionID)
+                    gate.leave()
+                }
+            }
+            engine.onFlushComplete = {
+                gate.markFlushComplete()
+            }
+            engine.onError = { [weak self] message in
+                Task { @MainActor in
+                    guard let self, self.activeSessionID == sessionID else { return }
+                    self.onError?(message)
+                }
+            }
+            try engine.start(settings: settings)
+            self.asrEngine = engine
+            setup.currentEngineLabel = engine.displayName
+
+            let handler: PCMHandler = { [weak self] track, buffer in
+                guard let self else { return }
+                if self.levelThrottler.shouldReport(track) {
+                    let level = Self.rmsLevel(buffer)
+                    Task { @MainActor in
+                        if track == .system {
+                            self.meter.systemLevel = level
+                        } else {
+                            self.meter.micLevel = level
+                        }
+                    }
+                }
+                guard let converter = self.converters[track],
+                      let pcm = converter.convert(buffer)
+                else { return }
+                engine.feed(track: track, pcm16: pcm)
+            }
+
+            converters = [.system: PCM16Converter(), .mic: PCM16Converter()]
+
+            micDesired = tracks.mic
+            systemDesired = tracks.system
+            pcmHandler = handler
+            micOutputURL = directory.appendingPathComponent("mic.m4a")
+
+            // Start microphone first so Bluetooth headsets settle into HFP
+            // before SystemTapRecorder queries the active output format.
+            if tracks.mic {
+                let micRecorder = MicrophoneRecorder(handler: handler)
+                try micRecorder.start(outputURL: micOutputURL!)
+                self.micRecorder = micRecorder
+                activeMicDeviceID = MicrophoneRecorder.defaultInputDeviceUID()
+            }
+            if tracks.system {
+                let systemRecorder = SystemTapRecorder(handler: handler)
+                try systemRecorder.start(
+                    outputURL: directory.appendingPathComponent("system.m4a")
+                )
+                self.systemRecorder = systemRecorder
+            }
+
+            startedAt = Date()
+            viewingLiveSession = true
+            state = .recording
+            startDeviceMonitoring()
+            eventBus.publish(.sessionStarted(recordingID: recording.id, kind: kind))
+            timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if let startedAt = self.startedAt {
+                        self.meter.elapsed = self.accumulatedElapsed
+                            + Date().timeIntervalSince(startedAt)
+                    } else {
+                        self.meter.elapsed = self.accumulatedElapsed
+                    }
+                }
+            }
+        } catch {
+            cleanupAfterFailure()
+            state = .error("\(error)")
+            onError?("\(error)")
+        }
+    }
+
+    /// Stop capture and finalize asynchronously: recorders stop at once,
+    /// but persistence/publication wait until the ASR engine has flushed
+    /// its tail segment and every emitted callback has been applied.
+    /// `state` stays `.stopping` meanwhile, which blocks starting a new
+    /// session (see `start`) and hides the floating panel (not `isActive`).
+    func stop() {
+        guard SessionPolicy.canStop(state) else { return }
+        // beginCapture always mints an identity; the fallback only guards
+        // against ever wedging in a recording state that cannot stop.
+        let sessionID = activeSessionID ?? UUID()
+        activeSessionID = sessionID
+        state = .stopping
+        deviceEventTask?.cancel()
+        deviceEventTask = nil
+        timer?.invalidate()
+        timer = nil
+        persistTask?.cancel()
+        persistTask = nil
+        micRecorder?.stop()
+        systemRecorder?.stop()
+        micRecorder = nil
+        systemRecorder = nil
+        let engine = asrEngine
+        asrEngine = nil
+        let gate = callbackGate
+        let selectedIDAtStop = selectedRecordingIDProvider?()
+        // Whisper listening stays on during the drain so the tail of the
+        // question is collected too; finalize composes and asks it.
+        finalizeTask = Task { @MainActor [weak self] in
+            await self?.finalizeStop(
+                sessionID: sessionID, engine: engine, gate: gate,
+                selectedIDAtStop: selectedIDAtStop)
+        }
+    }
+
+    private func finalizeStop(
+        sessionID: UUID, engine: ASREngine?, gate: CallbackDrainGate,
+        selectedIDAtStop: String?
+    ) async {
+        // The drain timeout runs from stop initiation and races engine
+        // stop itself: a hung engine must not wedge the app in
+        // `.stopping` before the wait loop is even reached.
+        let waitStart = Date()
+        if let engine {
+            // Native stop flushes synchronously on its queue; Python stop
+            // closes stdin and the worker flushes before emitting `done`.
+            Task.detached(priority: .userInitiated) {
+                engine.stop()
+            }
+        } else {
+            gate.markFlushComplete()
+        }
+        while !SessionLifecycle.shouldFinishFinalizing(
+            flushCompleted: gate.snapshot.flushCompleted,
+            inFlight: gate.snapshot.inFlight,
+            elapsed: Date().timeIntervalSince(waitStart),
+            timeout: 4.0
+        ) {
+            try? await Task.sleep(for: .milliseconds(20))
+            guard activeSessionID == sessionID else { return }
+        }
+        guard activeSessionID == sessionID else { return }
+        activeSessionID = nil
+        finalizeTask = nil
+
+        var finishedRecording: Recording?
+        var finishedDirectory: URL?
+        let finishedSegments = segments
+        if var recording = currentRecording, let directory = currentDirectory {
+            recording.endedAt = Date()
+            currentRecording = recording
+            try? store.save(recording: recording, segments: segments, in: directory)
+            voiceprints.saveRecordingEmbeddings(sessionEmbeddings, in: directory)
+            finishedRecording = recording
+            finishedDirectory = directory
+        }
+        // Compose any whisper question now that the drain has collected
+        // its tail; it is asked below against this recording explicitly.
+        var whisperQuestion: String?
+        if isWhisperListening {
+            var parts = whisperBuffer
+            let tail = whisperLatestPartial.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tail.isEmpty { parts.append(tail) }
+            let question = parts.joined(separator: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !question.isEmpty { whisperQuestion = question }
+        }
+        // Merge mic recovery parts back into mic.m4a before the
+        // record is published. Failure keeps the part files in the
+        // folder and says so; the transcript is unaffected.
+        if !micPartURLs.isEmpty, let micURL = micOutputURL {
+            let parts = [micURL] + micPartURLs
+            let mergedURL = micURL.deletingLastPathComponent()
+                .appendingPathComponent("mic-merged.m4a")
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try MicPartMerger.merge(parts: parts, into: mergedURL)
+                }.value
+                let fm = FileManager.default
+                try fm.removeItem(at: micURL)
+                try fm.moveItem(at: mergedURL, to: micURL)
+                for part in micPartURLs { try? fm.removeItem(at: part) }
+            } catch {
+                try? FileManager.default.removeItem(at: mergedURL)
+                onError?(settings.l10n.t("session.micMergeFailed"))
+            }
+            micPartURLs = []
+        }
+        sessionEmbeddings.removeAll()
+        systemLevelReset()
+        partialSegments = [:]
+        partialTracker.reset()
+        viewingLiveSession = false
+        isWhisperListening = false
+        whisperBuffer.removeAll()
+        whisperLatestPartial = ""
+        resetDeviceRecoveryState()
+        sessionTranslateEnabled = settings.autoTranslateMeeting
+        state = .idle
+        // Composition root lands on the finished recording, publishes
+        // sessionFinished, runs stop-time automation and asks any
+        // whisper question against this recording (blueprint §2.8).
+        if let rec = finishedRecording, let dir = finishedDirectory {
+            onSessionFinished?(rec, finishedSegments, dir,
+                               whisperQuestion, selectedIDAtStop)
+        }
+    }
+
+    private func cleanupAfterFailure() {
+        resetDeviceRecoveryState()
+        micRecorder?.stop()
+        systemRecorder?.stop()
+        asrEngine?.stop()
+        micRecorder = nil
+        systemRecorder = nil
+        asrEngine = nil
+        activeSessionID = nil
+        if let dir = currentDirectory, segments.isEmpty {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        currentRecording = nil
+        currentDirectory = nil
+    }
+
+
+    // MARK: - Mic device-change recovery (P1-6)
+
+    /// Watch for the mic hardware changing under a live session:
+    /// Core Audio default-input changes (headset unplugged,
+    /// Bluetooth mic switch), AVCaptureDevice connect/disconnect,
+    /// and AVAudioEngine reconfigurations. Events are debounced —
+    /// a Bluetooth switch fires several at once while the device
+    /// is still settling — then MicDeviceChangePolicy decides.
+    private func startDeviceMonitoring() {
+        guard micDesired, deviceCancellables.isEmpty else { return }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            Task { @MainActor in self?.scheduleMicDeviceEvent(.defaultInputChanged) }
+        }
+        defaultInputListener = listener
+        AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject), &address,
+            DispatchQueue.main, listener)
+        NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.scheduleMicDeviceEvent(.deviceConnected) }
+            }
+            .store(in: &deviceCancellables)
+        NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.scheduleMicDeviceEvent(.deviceDisconnected) }
+            }
+            .store(in: &deviceCancellables)
+        NotificationCenter.default.publisher(
+            for: .AVAudioEngineConfigurationChange)
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.scheduleMicDeviceEvent(.engineConfigurationChanged) }
+            }
+            .store(in: &deviceCancellables)
+    }
+
+    private func stopDeviceMonitoring() {
+        if let listener = defaultInputListener {
+            var address = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject), &address,
+                DispatchQueue.main, listener)
+            defaultInputListener = nil
+        }
+        deviceCancellables.removeAll()
+        deviceEventTask?.cancel()
+        deviceEventTask = nil
+    }
+
+    private func resetDeviceRecoveryState() {
+        stopDeviceMonitoring()
+        micDesired = false
+        systemDesired = false
+        activeMicDeviceID = nil
+        pcmHandler = nil
+        micOutputURL = nil
+        micPartURLs = []
+        micRestartInFlight = false
+        micTrackInterrupted = false
+        deviceNotice = nil
+    }
+
+    private func scheduleMicDeviceEvent(_ event: MicDeviceEvent) {
+        deviceEventTask?.cancel()
+        deviceEventTask = Task { @MainActor [weak self] in
+            // Let Bluetooth HFP / USB enumeration settle before
+            // reading the new default device.
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            self?.handleMicDeviceEvent(event)
+        }
+    }
+
+    private func handleMicDeviceEvent(_ event: MicDeviceEvent, attempt: Int = 0) {
+        let context = MicTrackContext(
+            state: state,
+            micDesired: micDesired,
+            micRunning: micRecorder != nil,
+            systemRunning: systemRecorder != nil,
+            activeDeviceID: activeMicDeviceID,
+            newDefaultDeviceID: MicrophoneRecorder.defaultInputDeviceUID(),
+            newDefaultAvailable: MicrophoneRecorder.hasValidDefaultInputDevice())
+        switch MicDeviceChangePolicy.decide(event: event, context: context) {
+        case .ignore:
+            break
+        case .markMicUnavailable:
+            micRecorder?.stop()
+            micRecorder = nil
+            activeMicDeviceID = nil
+            meter.micLevel = 0
+            micTrackInterrupted = true
+            deviceNotice = settings.l10n.t(context.systemRunning
+                ? "session.micDeviceLostSystem" : "session.micDeviceLost")
+        case .restartMicTrack:
+            restartMicTrack(attempt: attempt)
+        }
+    }
+
+    /// Rebuild the mic track on the current default device into a
+    /// new part file (merged into mic.m4a at finalize), so
+    /// already-recorded audio and the transcript survive. The
+    /// system track is untouched.
+    /// Failure is explicit (notice + interrupted flag) and retried
+    /// once after a settle delay, then on the next device event;
+    /// the session and its record are never discarded.
+    private func restartMicTrack(attempt: Int) {
+        guard !micRestartInFlight, let handler = pcmHandler,
+              let outputURL = micOutputURL else { return }
+        micRestartInFlight = true
+        micRecorder?.stop()
+        micRecorder = nil
+        let partURL = outputURL.deletingLastPathComponent()
+            .appendingPathComponent("mic-part\(micPartURLs.count + 2).m4a")
+        let recorder = MicrophoneRecorder(handler: handler)
+        do {
+            try recorder.start(outputURL: partURL)
+            micPartURLs.append(partURL)
+            recorder.isPaused = state == .paused
+            micRecorder = recorder
+            activeMicDeviceID = MicrophoneRecorder.defaultInputDeviceUID()
+            micRestartInFlight = false
+            micTrackInterrupted = false
+            deviceNotice = settings.l10n.t("session.micDeviceRecovered")
+        } catch {
+            micRestartInFlight = false
+            activeMicDeviceID = nil
+            meter.micLevel = 0
+            micTrackInterrupted = true
+            switch MicDeviceChangePolicy.outcome(
+                restartSucceeded: false, systemRunning: systemRecorder != nil) {
+            case .recovered:
+                break
+            case .micUnavailableSystemContinues:
+                deviceNotice = settings.l10n.t("session.micDeviceLostSystem")
+            case .micUnavailableNoTrack:
+                deviceNotice = settings.l10n.t("session.micDeviceLost")
+            }
+            if attempt == 0, isActive {
+                deviceEventTask?.cancel()
+                deviceEventTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(900))
+                    guard !Task.isCancelled, let self, self.isActive,
+                          self.micRecorder == nil else { return }
+                    self.handleMicDeviceEvent(.deviceConnected, attempt: 1)
+                }
+            }
+        }
+    }
+
+    func dismissDeviceNotice() {
+        deviceNotice = nil
+    }
+
+    private func appendPartial(_ segment: Segment, sessionID: UUID) {
+        guard SessionLifecycle.acceptsCallback(
+            sessionID: sessionID, activeSessionID: activeSessionID, state: state
+        ), isActive || state == .stopping else { return }
+        if isWhisperListening && segment.track == .mic {
+            // Whisper is an annotation on the live transcript, not a
+            // diversion: the same speech must still reach the record.
+            whisperLatestPartial = segment.text
+        }
+        let (newlyCommitted, remaining) = partialTracker.processPartial(segment)
+        if !newlyCommitted.isEmpty {
+            commitFinalSegments(newlyCommitted)
+        }
+        partialSegments[segment.track] = remaining
+    }
+
+    private func append(_ segment: Segment, sessionID: UUID) {
+        // Accept the owning session's tail during `.stopping`; reject
+        // stale callbacks from a previous session outright.
+        guard SessionLifecycle.acceptsCallback(
+            sessionID: sessionID, activeSessionID: activeSessionID, state: state
+        ) else { return }
+        if isWhisperListening && segment.track == .mic {
+            let clean = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty { whisperBuffer.append(clean) }
+            whisperLatestPartial = ""
+            // Fall through: whisper speech is also transcript speech.
+        }
+        partialSegments[segment.track] = nil
+        let finalSentences = partialTracker.processFinal(segment)
+        guard !finalSentences.isEmpty else { return }
+        commitFinalSegments(finalSentences)
+    }
+
+    private func commitFinalSegments(_ incoming: [Segment]) {
+        var resolved = incoming
+        if settings.voiceprintEnabled {
+            let isChinese = settings.l10n.isChinese
+            var sharedSpeaker: (id: String?, name: String?, role: String?)?
+            for idx in resolved.indices {
+                if resolved[idx].tempEmbedding != nil {
+                    speakerTracker.resolve(
+                        segment: &resolved[idx],
+                        store: voiceprints,
+                        isChinese: isChinese
+                    )
+                    if let emb = resolved[idx].tempEmbedding {
+                        sessionEmbeddings[resolved[idx].id] = emb
+                        resolved[idx].tempEmbedding = nil
+                    }
+                    sharedSpeaker = (resolved[idx].speakerID, resolved[idx].speakerName, resolved[idx].speakerRole)
+                } else if let shared = sharedSpeaker {
+                    resolved[idx].speakerID = shared.id
+                    resolved[idx].speakerName = shared.name
+                    resolved[idx].speakerRole = shared.role
+                }
+            }
+        }
+        segments.append(contentsOf: resolved)
+        segments.sort { $0.start < $1.start }
+        schedulePersist()
+        if let recID = currentRecording?.id {
+            eventBus.publish(.transcriptCommitted(segments: resolved, recordingID: recID))
+        }
+        // Live minutes + live translation are intelligence-domain
+        // subscribers, wired by the composition root. Backfill comes
+        // back through applyTranslation(segmentID:...) by segment id.
+        if let recording = currentRecording, let directory = currentDirectory {
+            onSegmentsCommitted?(resolved, recording, directory, segments)
+        }
+    }
+
+    /// Translation backfill from the intelligence store, addressed
+    /// by segment id so a late result can never land on the wrong
+    /// utterance; unknown ids (session already replaced) drop.
+    func applyTranslation(segmentID: UUID, translation: String?, error: String?) {
+        guard let index = segments.firstIndex(where: { $0.id == segmentID })
+        else { return }
+        if let translation {
+            segments[index].translation = translation
+            schedulePersist()
+        } else if let error {
+            segments[index].translationError = error
+        }
+    }
+
+    /// Embeddings collected this session for the given segments
+    /// (speaker tagging reads them via the composition root).
+    func embeddings(forSegmentIDs ids: [UUID]) -> [[Float]] {
+        ids.compactMap { sessionEmbeddings[$0] }
+    }
+
+    /// Apply a speaker identity to matching live segments.
+    /// Returns false when no live segment matched.
+    @discardableResult
+    func applySpeakerTag(segmentID: UUID, speakerID: String?,
+                         profileID: String, name: String, role: String?) -> Bool {
+        var matched = false
+        for i in segments.indices
+        where (speakerID != nil && segments[i].speakerID == speakerID)
+            || segments[i].id == segmentID {
+            segments[i].speakerID = profileID
+            segments[i].speakerName = name
+            segments[i].speakerRole = role
+            matched = true
+        }
+        if matched { schedulePersist() }
+        return matched
+    }
+
+    /// Debounce disk writes during live capture so long meetings do not
+    /// rewrite segments.json + recording.md on every single utterance.
+    /// `stop()` flushes immediately.
+    private func schedulePersist() {
+        persistTask?.cancel()
+        persistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.persist()
+        }
+    }
+
+    private func persist() {
+        guard let recording = currentRecording, let directory = currentDirectory else { return }
+        try? store.save(recording: recording, segments: segments, in: directory)
+    }
+
+    private func systemLevelReset() {
+        meter.systemLevel = 0
+        meter.micLevel = 0
+    }
+
+    var elapsedLabel: String {
+        meter.elapsedLabel
+    }
+
+    /// Last lines for the floating panel, including live previews.
+    /// Live segments for the active recording session (always reflects the
+    /// ongoing session even when browsing history in the main window).
+    var liveSegments: [Segment] {
+        (segments + partialSegments.values).sorted { $0.start < $1.start }
+    }
+
+    var recentSegments: [Segment] {
+        Array(liveSegments.suffix(4))
+    }
+
+
+    // MARK: - Levels
+
+    private static func rmsLevel(_ buffer: AVAudioPCMBuffer) -> Double {
+        guard let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return 0 }
+        let frames = Int(buffer.frameLength)
+        var sum: Float = 0
+        let channelCount = Int(buffer.format.channelCount)
+        for channel in 0..<channelCount {
+            for frame in stride(from: 0, to: frames, by: 16) {
+                let sample = channels[channel][frame]
+                sum += sample * sample
+            }
+        }
+        let count = Float(max(frames / 16, 1) * channelCount)
+        let rms = sqrt(sum / count)
+        return min(Double(rms) * 4.0, 1.0)
+    }
+}
+
+/// Throttles level callbacks from audio threads to about 10 per second.
+final class LevelThrottler {
+    private var lastReport: [Track: Date] = [:]
+    private let lock = NSLock()
+
+    func shouldReport(_ track: Track) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = Date()
+        if let last = lastReport[track], now.timeIntervalSince(last) < 0.1 {
+            return false
+        }
+        lastReport[track] = now
+        return true
+    }
+}

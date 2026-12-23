@@ -1,8 +1,21 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension RecordingKind {
+    /// Row/badge accent per kind (imported media gets its own tone
+    /// instead of borrowing the memo color).
+    var accentColor: Color {
+        switch self {
+        case .meeting: return Theme.accent
+        case .memo: return Theme.memoAccent
+        case .imported: return Theme.accent.opacity(0.65)
+        }
+    }
+}
+
 struct MainView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
@@ -15,6 +28,7 @@ struct MainView: View {
             if setup.showOnboarding {
                 OnboardingView(settings: settings, setup: setup)
                     .environmentObject(appState)
+                    .environmentObject(session)
                     .preferredColorScheme(colorScheme)
             } else {
                 mainWorkspace
@@ -32,15 +46,17 @@ struct MainView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-            appState.handleDroppedMediaProviders(providers)
+            session.handleDroppedMediaProviders(providers)
         }
         .sheet(isPresented: $appState.showUpdateSheet) {
             UpdateSheetView(updater: appState.updater)
                 .environmentObject(appState)
+                .environmentObject(session)
         }
         .sheet(item: $appState.taggingSegment) { seg in
             SpeakerTagSheet(segment: seg)
                 .environmentObject(appState)
+                .environmentObject(session)
         }
         .alert(l.t("action.rename"), isPresented: renamePresented) {
             TextField(l.t("action.rename"), text: $library.renameDraft)
@@ -69,11 +85,14 @@ struct MainView: View {
 
     private var detailContent: some View {
         Group {
-            if appState.isActive && appState.viewingLiveSession {
+            if session.isActive && session.viewingLiveSession {
                 HStack(spacing: 14) {
                     VStack(spacing: 14) {
                         StatusCard(settings: settings, setup: setup)
                         transcriptCard
+                        if let notice = session.deviceNotice {
+                            deviceNoticeBanner(notice)
+                        }
                         if let error = appState.lastError {
                             errorBanner(error)
                         }
@@ -98,7 +117,7 @@ struct MainView: View {
                 HStack(spacing: 14) {
                     VStack(spacing: 14) {
                         topActionHeader
-                        if appState.isImportingMedia {
+                        if session.isImportingMedia {
                             importProgressBanner
                         } else {
                             PlaybackBar(recording: recording, player: library.playback)
@@ -125,7 +144,7 @@ struct MainView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 16) {
-                        if appState.isImportingMedia {
+                        if session.isImportingMedia {
                             importProgressBanner
                         }
                         StatusCard(settings: settings, setup: setup)
@@ -143,16 +162,16 @@ struct MainView: View {
         }
         .navigationTitle(detailTitle)
         .toolbar {
-            if appState.isActive && !appState.viewingLiveSession {
+            if session.isActive && !session.viewingLiveSession {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        appState.returnToLiveSession()
+                        session.returnToLiveSession()
                     } label: {
                         HStack(spacing: 6) {
                             Circle()
-                                .fill(appState.isRecording ? Theme.recordRed : Color.orange)
+                                .fill(session.isRecording ? Theme.recordRed : Color.orange)
                                 .frame(width: 7, height: 7)
-                            LiveElapsedText(meter: appState.meter)
+                            LiveElapsedText(meter: session.meter)
                                 .font(.caption2.monospacedDigit().weight(.semibold))
                             Text(l.t("recording.returnToLive"))
                                 .font(.caption2.weight(.semibold))
@@ -174,7 +193,7 @@ struct MainView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {
-                    appState.chooseAndImportMedia()
+                    session.chooseAndImportMedia()
                 } label: {
                     Image(systemName: "square.and.arrow.down")
                         .font(.system(size: 12, weight: .semibold))
@@ -185,7 +204,7 @@ struct MainView: View {
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
-                .disabled(appState.isActive || appState.isFinalizing || appState.isImportingMedia || !setup.engineReady)
+                .disabled(session.isActive || session.isFinalizing || session.isImportingMedia || !setup.engineReady)
                 .help(l.t("import.help"))
             }
             ToolbarItem(placement: .primaryAction) {
@@ -232,14 +251,14 @@ struct MainView: View {
 
     private var topActionHeader: some View {
         HStack(spacing: 12) {
-            if appState.isActive && appState.viewingLiveSession {
+            if session.isActive && session.viewingLiveSession {
                 HStack(spacing: 8) {
                     Circle()
-                        .fill(appState.isRecording ? Theme.recordRed : Color.orange)
+                        .fill(session.isRecording ? Theme.recordRed : Color.orange)
                         .frame(width: 9, height: 9)
-                    Text(appState.currentKind.displayName(l))
+                    Text(session.currentKind.displayName(l))
                         .font(.subheadline.weight(.semibold))
-                    LiveElapsedText(meter: appState.meter)
+                    LiveElapsedText(meter: session.meter)
                         .font(.callout.monospacedDigit().weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
@@ -270,18 +289,18 @@ struct MainView: View {
 
             Spacer()
 
-            if appState.isActive && appState.viewingLiveSession {
+            if session.isActive && session.viewingLiveSession {
                 HStack(spacing: 8) {
                     Button {
-                        appState.togglePause()
+                        session.togglePause()
                     } label: {
-                        Label(appState.isPaused ? l.t("session.resume") : l.t("session.pause"),
-                              systemImage: appState.isPaused ? "play.fill" : "pause.fill")
+                        Label(session.isPaused ? l.t("session.resume") : l.t("session.pause"),
+                              systemImage: session.isPaused ? "play.fill" : "pause.fill")
                     }
                     .buttonStyle(SoftButtonStyle())
 
                     Button {
-                        appState.stop()
+                        session.stop()
                     } label: {
                         Label(l.t("session.stop"), systemImage: "stop.fill")
                     }
@@ -294,9 +313,9 @@ struct MainView: View {
                         systemImage: "square.and.arrow.down",
                         isPrimary: false,
                         accentColor: Theme.accent,
-                        isDisabled: appState.isImportingMedia || appState.isFinalizing || !setup.engineReady
+                        isDisabled: session.isImportingMedia || session.isFinalizing || !setup.engineReady
                     ) {
-                        appState.chooseAndImportMedia()
+                        session.chooseAndImportMedia()
                     }
                     .help(l.t("import.help"))
 
@@ -305,9 +324,9 @@ struct MainView: View {
                         systemImage: "waveform.badge.mic",
                         isPrimary: false,
                         accentColor: Theme.memoAccent,
-                        isDisabled: !setup.hasMicrophoneDevice || appState.isFinalizing
+                        isDisabled: !setup.hasMicrophoneDevice || session.isFinalizing
                     ) {
-                        appState.toggleMemo()
+                        session.toggleMemo()
                     }
                     .help(setup.hasMicrophoneDevice
                           ? l.t("session.startMemo")
@@ -317,9 +336,9 @@ struct MainView: View {
                         title: l.t("session.startMeeting"),
                         systemImage: "mic.fill",
                         isPrimary: true,
-                        isDisabled: appState.isFinalizing
+                        isDisabled: session.isFinalizing
                     ) {
-                        appState.toggle()
+                        session.toggle()
                     }
                 }
             }
@@ -327,8 +346,8 @@ struct MainView: View {
     }
 
     private var detailTitle: String {
-        if appState.isActive {
-            return appState.currentKind.displayName(l)
+        if session.isActive {
+            return session.currentKind.displayName(l)
         }
         return library.selectedRecording == nil ? "Resona" : ""
     }
@@ -365,7 +384,7 @@ struct MainView: View {
                         .fill(Theme.accentGradient)
                         .frame(width: 34, height: 34)
                         .shadow(color: Theme.accent.opacity(0.28), radius: 6, y: 2)
-                    ResonanceWave(level: 0.55, active: appState.isRecording, color: .white)
+                    ResonanceWave(level: 0.55, active: session.isRecording, color: .white)
                         .frame(width: 22, height: 14)
                 }
                 VStack(alignment: .leading, spacing: 1) {
@@ -527,7 +546,7 @@ struct MainView: View {
     }
 
     private func recordingRow(_ recording: Recording) -> some View {
-        let iconColor = recording.kind == .meeting ? Theme.accent : Theme.memoAccent
+        let iconColor = recording.kind.accentColor
         return HStack(spacing: 10) {
             ZStack {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -603,28 +622,28 @@ struct MainView: View {
     private var liveBackgroundBanner: some View {
         HStack(spacing: 10) {
             Circle()
-                .fill(appState.isRecording ? Theme.recordRed : Color.orange)
+                .fill(session.isRecording ? Theme.recordRed : Color.orange)
                 .frame(width: 8, height: 8)
-            LiveElapsedText(meter: appState.meter, format: l.t("recording.banner"))
+            LiveElapsedText(meter: session.meter, format: l.t("recording.banner"))
                 .font(.subheadline.monospacedDigit().weight(.semibold))
             Spacer()
             Button(l.t("recording.returnToLive")) {
-                appState.returnToLiveSession()
+                session.returnToLiveSession()
             }
             .buttonStyle(.borderedProminent)
             .tint(Theme.accent)
             .controlSize(.small)
 
             Button {
-                appState.togglePause()
+                session.togglePause()
             } label: {
-                Image(systemName: appState.isPaused ? "play.fill" : "pause.fill")
+                Image(systemName: session.isPaused ? "play.fill" : "pause.fill")
             }
             .buttonStyle(SoftButtonStyle())
             .controlSize(.small)
 
             Button {
-                appState.stop()
+                session.stop()
             } label: {
                 Image(systemName: "stop.fill")
             }
@@ -641,24 +660,47 @@ struct MainView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
-                Text(l.tf("import.title", appState.importMediaTitle))
+                Text(l.tf("import.title", session.importMediaTitle))
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                 Spacer()
-                Text(appState.importStatusText)
+                Text(session.importStatusText)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                 Button(l.t("update.cancel")) {
-                    appState.cancelMediaImport()
+                    session.cancelMediaImport()
                 }
                 .buttonStyle(SoftButtonStyle())
                 .controlSize(.small)
             }
-            ProgressView(value: appState.importProgress)
+            ProgressView(value: session.importProgress)
                 .tint(Theme.accent)
         }
         .padding(14)
         .modifier(CardBackground())
+    }
+
+    /// Mic device-change notice (recovered / lost): amber when the
+    /// mic track is down, neutral once recovered; dismissible.
+    private func deviceNoticeBanner(_ notice: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: session.micTrackInterrupted
+                  ? "mic.slash.fill" : "mic.fill")
+            Text(notice).font(.callout)
+            Spacer()
+            Button {
+                session.dismissDeviceNotice()
+            } label: {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.plain)
+        }
+        .foregroundStyle(session.micTrackInterrupted ? Color.orange : Theme.accent)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background((session.micTrackInterrupted ? Color.orange : Theme.accent)
+            .opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func errorBanner(_ error: String) -> some View {
@@ -736,7 +778,7 @@ struct MainView: View {
                         .focusEffectDisabled()
                     }
                 } else {
-                    if !appState.isActive
+                    if !session.isActive
                         && intelligence.isConfigured
                         && library.selectedSegments.contains(where: {
                             ($0.translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -766,7 +808,7 @@ struct MainView: View {
                         .disabled(intelligence.state(for: .batchTranslation).isRunning)
                     }
 
-                    if appState.isActive || appState.displayedSegments.contains(where: {
+                    if session.isActive || appState.displayedSegments.contains(where: {
                         !($0.translation ?? "").isEmpty || $0.translationError != nil
                     }) {
                         Button {
@@ -828,13 +870,13 @@ struct MainView: View {
                         .padding(.vertical, 14)
                     }
                     .onChange(of: appState.displayedSegments.count) {
-                        if appState.isActive { scrollToBottom(proxy) }
+                        if session.isActive { scrollToBottom(proxy) }
                     }
-                    .onChange(of: appState.partialSegments.values.first?.text) {
-                        if appState.isActive { scrollToBottom(proxy) }
+                    .onChange(of: session.partialSegments.values.first?.text) {
+                        if session.isActive { scrollToBottom(proxy) }
                     }
                     .onChange(of: library.activePlaybackSegmentID) {
-                        guard !appState.isActive,
+                        guard !session.isActive,
                               library.playback.isPlaying,
                               let id = library.activePlaybackSegmentID
                         else { return }
@@ -881,10 +923,10 @@ struct MainView: View {
 
     private var emptyState: some View {
         VStack(spacing: 14) {
-            ResonanceWave(level: appState.isActive ? 0.65 : 0.22,
-                          active: appState.isActive)
+            ResonanceWave(level: session.isActive ? 0.65 : 0.22,
+                          active: session.isActive)
                 .frame(width: 180, height: 42)
-            Text(appState.isActive
+            Text(session.isActive
                  ? l.t("transcript.emptyLive")
                  : l.t("transcript.emptyIdle"))
                 .font(.callout)
@@ -901,6 +943,7 @@ struct MainView: View {
 /// and no session is active, replacing an empty "0 segments" transcript box.
 struct HomeOverviewCard: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
@@ -960,7 +1003,7 @@ struct HomeOverviewCard: View {
                     detail: l.t("home.tipMemo")
                 )
                 Button {
-                    appState.chooseAndImportMedia()
+                    session.chooseAndImportMedia()
                 } label: {
                     tipTile(
                         icon: "square.and.arrow.down.fill",
@@ -971,7 +1014,7 @@ struct HomeOverviewCard: View {
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
-                .disabled(appState.isActive || appState.isFinalizing || appState.isImportingMedia || !setup.engineReady)
+                .disabled(session.isActive || session.isFinalizing || session.isImportingMedia || !setup.engineReady)
             }
             .fixedSize(horizontal: false, vertical: true)
 
@@ -1043,7 +1086,7 @@ struct HomeOverviewCard: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.secondary)
                     ForEach(library.recordings.prefix(3)) { rec in
-                        let color = rec.kind == .meeting ? Theme.accent : Theme.memoAccent
+                        let color = rec.kind.accentColor
                         Button {
                             library.select(id: rec.id)
                         } label: {
@@ -1109,6 +1152,7 @@ struct HomeOverviewCard: View {
 /// and restrained preference chips.
 struct StatusCard: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
     @EnvironmentObject var intelligence: IntelligenceStore
     @ObservedObject var settings: AppSettings
     @ObservedObject var setup: SetupStore
@@ -1123,13 +1167,13 @@ struct StatusCard: View {
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 8) {
                         Circle()
-                            .fill(appState.isRecording ? Theme.recordRed
-                                  : (appState.isPaused ? Color.orange
+                            .fill(session.isRecording ? Theme.recordRed
+                                  : (session.isPaused ? Color.orange
                                      : (setup.engineReady ? Color.green : Color.orange)))
                             .frame(width: 8, height: 8)
                         Text(statusTitle)
                             .font(.title3.weight(.semibold))
-                        if !appState.isActive {
+                        if !session.isActive {
                             HStack(spacing: 2) {
                                 modeIconButton(
                                     kind: .meeting,
@@ -1152,8 +1196,8 @@ struct StatusCard: View {
                             .background(Theme.subtleFill, in: Capsule())
                             .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
                         }
-                        if appState.isActive {
-                            LiveElapsedText(meter: appState.meter)
+                        if session.isActive {
+                            LiveElapsedText(meter: session.meter)
                                 .font(.callout.monospacedDigit().weight(.semibold))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 2)
@@ -1163,8 +1207,8 @@ struct StatusCard: View {
 
                     HStack(spacing: 12) {
                         LiveResonanceWave(
-                            meter: appState.meter,
-                            active: appState.isRecording
+                            meter: session.meter,
+                            active: session.isRecording
                         )
                         .frame(minWidth: 68, maxWidth: 120, minHeight: 24, maxHeight: 24)
 
@@ -1174,10 +1218,10 @@ struct StatusCard: View {
                                 iconOn: "speaker.wave.2.fill",
                                 iconOff: "speaker.slash.fill",
                                 color: Theme.accent,
-                                meter: appState.meter,
+                                meter: session.meter,
                                 isSystem: true,
                                 isOn: settings.captureSystem,
-                                disabled: appState.isActive
+                                disabled: session.isActive
                             ) {
                                 settings.captureSystem.toggle()
                             }
@@ -1187,10 +1231,10 @@ struct StatusCard: View {
                                 iconOn: "mic.fill",
                                 iconOff: "mic.slash.fill",
                                 color: Theme.memoAccent,
-                                meter: appState.meter,
+                                meter: session.meter,
                                 isSystem: false,
                                 isOn: settings.captureMic && setup.hasMicrophoneDevice,
-                                disabled: appState.isActive || !setup.hasMicrophoneDevice
+                                disabled: session.isActive || !setup.hasMicrophoneDevice
                             ) {
                                 settings.captureMic.toggle()
                             }
@@ -1201,27 +1245,27 @@ struct StatusCard: View {
                         Text(appState.translationStatus)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        if intelligence.isConfigured && (!appState.isActive || appState.currentKind == .meeting) {
+                        if intelligence.isConfigured && (!session.isActive || session.currentKind == .meeting) {
                             Button {
-                                appState.sessionTranslateEnabled.toggle()
+                                session.sessionTranslateEnabled.toggle()
                             } label: {
                                 HStack(spacing: 4) {
-                                    Image(systemName: appState.sessionTranslateEnabled
+                                    Image(systemName: session.sessionTranslateEnabled
                                           ? "character.bubble.fill" : "character.bubble")
                                         .font(.system(size: 10, weight: .semibold))
                                     Text(l.t("session.liveTranslate"))
                                         .font(.caption2.weight(.semibold))
                                 }
-                                .foregroundStyle(appState.sessionTranslateEnabled ? Theme.accent : .secondary)
+                                .foregroundStyle(session.sessionTranslateEnabled ? Theme.accent : .secondary)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
                                 .background(
-                                    appState.sessionTranslateEnabled ? Theme.accentTint : Theme.subtleFill,
+                                    session.sessionTranslateEnabled ? Theme.accentTint : Theme.subtleFill,
                                     in: Capsule()
                                 )
                                 .overlay(
                                     Capsule().stroke(
-                                        appState.sessionTranslateEnabled ? Theme.accentBorder : Theme.hairline,
+                                        session.sessionTranslateEnabled ? Theme.accentBorder : Theme.hairline,
                                         lineWidth: 1
                                     )
                                 )
@@ -1229,7 +1273,7 @@ struct StatusCard: View {
                             .buttonStyle(.plain)
                             .focusEffectDisabled()
 
-                            if appState.sessionTranslateEnabled {
+                            if session.sessionTranslateEnabled {
                                 Picker("", selection: $settings.translationTargetLanguage) {
                                     Text(l.t("lang.auto")).tag("auto")
                                     Text("简体中文").tag("zh")
@@ -1251,35 +1295,35 @@ struct StatusCard: View {
 
                 Spacer()
 
-                if appState.isActive {
+                if session.isActive {
                     HStack(spacing: 8) {
                         if setup.hasMicrophoneDevice && intelligence.isConfigured {
                             Button {
-                                appState.toggleWhisperCopilot()
+                                session.toggleWhisperCopilot()
                             } label: {
                                 Label(
-                                    appState.isWhisperListening
+                                    session.isWhisperListening
                                         ? l.t("copilot.listening")
                                         : l.t("copilot.whisper"),
-                                    systemImage: appState.isWhisperListening
+                                    systemImage: session.isWhisperListening
                                         ? "waveform.circle.fill" : "sparkles"
                                 )
                             }
                             .buttonStyle(.borderedProminent)
-                            .tint(appState.isWhisperListening ? Theme.memoAccent : Theme.accent)
+                            .tint(session.isWhisperListening ? Theme.memoAccent : Theme.accent)
                         }
 
                         Button {
-                            appState.togglePause()
+                            session.togglePause()
                         } label: {
-                            Label(appState.isPaused ? l.t("session.resume")
+                            Label(session.isPaused ? l.t("session.resume")
                                                      : l.t("session.pause"),
-                                  systemImage: appState.isPaused ? "play.fill" : "pause.fill")
+                                  systemImage: session.isPaused ? "play.fill" : "pause.fill")
                         }
                         .buttonStyle(SoftButtonStyle())
 
                         Button {
-                            appState.stop()
+                            session.stop()
                         } label: {
                             Label(l.t("session.stop"), systemImage: "stop.fill")
                         }
@@ -1351,23 +1395,23 @@ struct StatusCard: View {
         }
         .padding(18)
         .background(
-            appState.isActive ? AnyShapeStyle(Theme.subtleAccentGradient)
+            session.isActive ? AnyShapeStyle(Theme.subtleAccentGradient)
                               : AnyShapeStyle(Theme.surface),
             in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
         )
         .overlay(
             RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                .stroke(appState.isActive ? Theme.accentBorder : Theme.hairline, lineWidth: 1)
+                .stroke(session.isActive ? Theme.accentBorder : Theme.hairline, lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.045), radius: 8, y: 2)
     }
 
     private var statusTitle: String {
-        if appState.isActive {
-            return "\(appState.currentKind.displayName(l)) · \(appState.state.label(l))"
+        if session.isActive {
+            return "\(session.currentKind.displayName(l)) · \(session.state.label(l))"
         }
-        if case .error = appState.state {
-            return appState.state.label(l)
+        if case .error = session.state {
+            return session.state.label(l)
         }
         return setup.engineReady ? l.t("status.readyTitle") : l.t("status.engineNotReady")
     }
@@ -1416,10 +1460,10 @@ struct StatusCard: View {
         helpText: String,
         disabled: Bool
     ) -> some View {
-        let selected = appState.currentKind == kind
+        let selected = session.currentKind == kind
         return Button {
             withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
-                appState.currentKind = kind
+                session.currentKind = kind
             }
         } label: {
             Image(systemName: systemImage)
@@ -1438,10 +1482,10 @@ struct StatusCard: View {
     }
 
     private var recordButton: some View {
-        let isMemo = appState.currentKind == .memo
+        let isMemo = session.currentKind == .memo
         return RecordTriggerButton(
-            isActive: appState.isActive,
-            isRecording: appState.isRecording,
+            isActive: session.isActive,
+            isRecording: session.isRecording,
             iconName: isMemo ? "waveform.badge.mic" : "mic.fill",
             baseColor: isMemo ? Theme.memoAccent : Theme.accent,
             gradient: isMemo
@@ -1451,11 +1495,11 @@ struct StatusCard: View {
                     endPoint: .bottomTrailing
                 )
                 : Theme.accentGradient,
-            helpText: appState.isActive
+            helpText: session.isActive
                 ? l.t("session.stop")
                 : (isMemo ? l.t("session.startMemo") : l.t("session.startMeeting"))
         ) {
-            appState.toggle(kind: appState.currentKind)
+            session.toggle(kind: session.currentKind)
         }
     }
 }
@@ -1464,6 +1508,7 @@ struct StatusCard: View {
 /// historical recording.
 struct PlaybackBar: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var library: LibraryStore
     let recording: Recording
@@ -1471,7 +1516,7 @@ struct PlaybackBar: View {
 
     private var l: L10n { settings.l10n }
     private var kindColor: Color {
-        recording.kind == .meeting ? Theme.accent : Theme.memoAccent
+        recording.kind.accentColor
     }
 
     var body: some View {
@@ -1812,6 +1857,7 @@ struct PlaybackBar: View {
 /// at full vertical height alongside the transcript.
 struct AIInspectorPanel: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
     @EnvironmentObject var settings: AppSettings
 
     private var l: L10n { settings.l10n }
@@ -1908,6 +1954,7 @@ struct AIInspectorPanel: View {
 /// Insight ("发芽") content inside the right AI inspector panel.
 struct InsightCard: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
@@ -2132,6 +2179,7 @@ struct InsightCard: View {
 /// Dedicated Q&A card for asking questions grounded in the selected recording.
 struct QACard: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
@@ -2239,6 +2287,7 @@ struct QACard: View {
 
 struct SegmentRow: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var library: LibraryStore
     let segment: Segment
@@ -2306,7 +2355,7 @@ struct SegmentRow: View {
                             RoundedRectangle(cornerRadius: 1.5)
                                 .fill(trackColor.opacity(0.65))
                                 .frame(width: 3)
-                            if !appState.isActive && library.playback.hasAudio {
+                            if !session.isActive && library.playback.hasAudio {
                                 if isActiveLine {
                                     KaraokeTextLine(
                                         text: translation,
@@ -2362,7 +2411,7 @@ struct SegmentRow: View {
         )
         .contentShape(Rectangle())
         .onTapGesture {
-            guard !appState.isActive, !segment.isPartial,
+            guard !session.isActive, !segment.isPartial,
                   library.playback.hasAudio else { return }
             library.playback.seek(to: segment.start)
             library.playback.play()
@@ -2378,7 +2427,7 @@ struct SegmentRow: View {
                     .foregroundStyle(.secondary)
                 Text("…").foregroundStyle(.secondary)
             }
-        } else if !appState.isActive && library.playback.hasAudio {
+        } else if !session.isActive && library.playback.hasAudio {
             if isActiveLine {
                 KaraokeTextLine(
                     text: segment.text,
@@ -2451,6 +2500,7 @@ private struct KaraokeTextLine: View {
 
 struct SettingsView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
     @EnvironmentObject var voiceprints: VoiceprintStore
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
@@ -2525,14 +2575,14 @@ struct SettingsView: View {
 
     private var topActionHeader: some View {
         HStack(spacing: 12) {
-            if appState.isActive && appState.viewingLiveSession {
+            if session.isActive && session.viewingLiveSession {
                 HStack(spacing: 8) {
                     Circle()
-                        .fill(appState.isRecording ? Theme.recordRed : Color.orange)
+                        .fill(session.isRecording ? Theme.recordRed : Color.orange)
                         .frame(width: 9, height: 9)
-                    Text(appState.currentKind.displayName(l))
+                    Text(session.currentKind.displayName(l))
                         .font(.subheadline.weight(.semibold))
-                    LiveElapsedText(meter: appState.meter)
+                    LiveElapsedText(meter: session.meter)
                         .font(.callout.monospacedDigit().weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
@@ -2563,18 +2613,18 @@ struct SettingsView: View {
 
             Spacer()
 
-            if appState.isActive && appState.viewingLiveSession {
+            if session.isActive && session.viewingLiveSession {
                 HStack(spacing: 8) {
                     Button {
-                        appState.togglePause()
+                        session.togglePause()
                     } label: {
-                        Label(appState.isPaused ? l.t("session.resume") : l.t("session.pause"),
-                              systemImage: appState.isPaused ? "play.fill" : "pause.fill")
+                        Label(session.isPaused ? l.t("session.resume") : l.t("session.pause"),
+                              systemImage: session.isPaused ? "play.fill" : "pause.fill")
                     }
                     .buttonStyle(SoftButtonStyle())
 
                     Button {
-                        appState.stop()
+                        session.stop()
                     } label: {
                         Label(l.t("session.stop"), systemImage: "stop.fill")
                     }
@@ -2587,9 +2637,9 @@ struct SettingsView: View {
                         systemImage: "square.and.arrow.down",
                         isPrimary: false,
                         accentColor: Theme.accent,
-                        isDisabled: appState.isImportingMedia || appState.isFinalizing || !setup.engineReady
+                        isDisabled: session.isImportingMedia || session.isFinalizing || !setup.engineReady
                     ) {
-                        appState.chooseAndImportMedia()
+                        session.chooseAndImportMedia()
                     }
                     .help(l.t("import.help"))
 
@@ -2598,9 +2648,9 @@ struct SettingsView: View {
                         systemImage: "waveform.badge.mic",
                         isPrimary: false,
                         accentColor: Theme.memoAccent,
-                        isDisabled: !setup.hasMicrophoneDevice || appState.isFinalizing
+                        isDisabled: !setup.hasMicrophoneDevice || session.isFinalizing
                     ) {
-                        appState.toggleMemo()
+                        session.toggleMemo()
                     }
                     .help(setup.hasMicrophoneDevice
                           ? l.t("session.startMemo")
@@ -2610,9 +2660,9 @@ struct SettingsView: View {
                         title: l.t("session.startMeeting"),
                         systemImage: "mic.fill",
                         isPrimary: true,
-                        isDisabled: appState.isFinalizing
+                        isDisabled: session.isFinalizing
                     ) {
-                        appState.toggle()
+                        session.toggle()
                     }
                 }
             }
@@ -2620,8 +2670,8 @@ struct SettingsView: View {
     }
 
     private var detailTitle: String {
-        if appState.isActive {
-            return appState.currentKind.displayName(l)
+        if session.isActive {
+            return session.currentKind.displayName(l)
         }
         return library.selectedRecording == nil ? "Resona" : ""
     }
@@ -2820,8 +2870,8 @@ struct SettingsView: View {
             Section(l.t("settings.aiAutomation")) {
                 Toggle(l.t("settings.autoTranslateMeeting"), isOn: $settings.autoTranslateMeeting)
                     .onChange(of: settings.autoTranslateMeeting) { _, newValue in
-                        if !appState.isActive {
-                            appState.sessionTranslateEnabled = newValue
+                        if !session.isActive {
+                            session.sessionTranslateEnabled = newValue
                         }
                     }
                 Picker(l.t("settings.targetLanguage"), selection: $settings.translationTargetLanguage) {
@@ -3249,6 +3299,7 @@ private func updateFailureText(_ failure: UpdateFailure, _ l: L10n) -> String {
 
 private struct UpdateSheetView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
     @EnvironmentObject var settings: AppSettings
     @ObservedObject var updater: UpdateService
     @Environment(\.dismiss) private var dismiss
@@ -3441,6 +3492,7 @@ private struct UpdateSheetView: View {
 
 private struct LiveSproutPanel: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var intelligence: IntelligenceStore
 
@@ -3561,6 +3613,7 @@ private struct FlowLayoutSources: View {
 
 private struct SpeakerTagSheet: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
     @EnvironmentObject var voiceprints: VoiceprintStore
     @EnvironmentObject var settings: AppSettings
     @Environment(\.dismiss) private var dismiss
@@ -3850,6 +3903,7 @@ private struct InteractiveTranscriptText: NSViewRepresentable {
 /// tables, callouts, checklists, and visual Mermaid flowchart cards.
 private struct SmartMinutesView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
