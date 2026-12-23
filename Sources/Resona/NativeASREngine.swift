@@ -9,6 +9,7 @@ final class NativeASREngine: ASREngine {
     var onSegment: ((Segment) -> Void)?
     var onPartial: ((Segment) -> Void)?
     var onError: ((String) -> Void)?
+    var onFlushComplete: (() -> Void)?
     let displayName = "sherpa-onnx"
 
     private var handle: OpaquePointer?
@@ -106,14 +107,17 @@ final class NativeASREngine: ASREngine {
 
     func stop() {
         queue.sync {
-            guard let handle else { return }
-            for track in Track.allCases {
-                resona_asr_flush(handle, Int32(track.frameID))
-                drain(track: track)
+            if let handle {
+                for track in Track.allCases {
+                    resona_asr_flush(handle, Int32(track.frameID))
+                    drain(track: track)
+                }
+                resona_asr_destroy(handle)
+                self.handle = nil
             }
-            resona_asr_destroy(handle)
-            self.handle = nil
         }
+        // Every tail segment has been emitted synchronously above.
+        onFlushComplete?()
     }
 
     private func drain(track: Track) {

@@ -200,7 +200,7 @@ struct MainView: View {
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
-                .disabled(appState.isActive || appState.isImportingMedia || !appState.engineReady)
+                .disabled(appState.isActive || appState.isFinalizing || appState.isImportingMedia || !appState.engineReady)
                 .help(l.t("import.help"))
             }
             ToolbarItem(placement: .primaryAction) {
@@ -309,7 +309,7 @@ struct MainView: View {
                         systemImage: "square.and.arrow.down",
                         isPrimary: false,
                         accentColor: Theme.accent,
-                        isDisabled: appState.isImportingMedia || !appState.engineReady
+                        isDisabled: appState.isImportingMedia || appState.isFinalizing || !appState.engineReady
                     ) {
                         appState.chooseAndImportMedia()
                     }
@@ -320,7 +320,7 @@ struct MainView: View {
                         systemImage: "waveform.badge.mic",
                         isPrimary: false,
                         accentColor: Theme.memoAccent,
-                        isDisabled: !appState.hasMicrophoneDevice
+                        isDisabled: !appState.hasMicrophoneDevice || appState.isFinalizing
                     ) {
                         appState.toggleMemo()
                     }
@@ -332,7 +332,7 @@ struct MainView: View {
                         title: l.t("session.startMeeting"),
                         systemImage: "mic.fill",
                         isPrimary: true,
-                        isDisabled: false
+                        isDisabled: appState.isFinalizing
                     ) {
                         appState.toggle()
                     }
@@ -1017,7 +1017,7 @@ struct HomeOverviewCard: View {
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
-                .disabled(appState.isActive || appState.isImportingMedia || !appState.engineReady)
+                .disabled(appState.isActive || appState.isFinalizing || appState.isImportingMedia || !appState.engineReady)
             }
             .fixedSize(horizontal: false, vertical: true)
 
@@ -2613,7 +2613,7 @@ struct SettingsView: View {
                         systemImage: "square.and.arrow.down",
                         isPrimary: false,
                         accentColor: Theme.accent,
-                        isDisabled: appState.isImportingMedia || !appState.engineReady
+                        isDisabled: appState.isImportingMedia || appState.isFinalizing || !appState.engineReady
                     ) {
                         appState.chooseAndImportMedia()
                     }
@@ -2624,7 +2624,7 @@ struct SettingsView: View {
                         systemImage: "waveform.badge.mic",
                         isPrimary: false,
                         accentColor: Theme.memoAccent,
-                        isDisabled: !appState.hasMicrophoneDevice
+                        isDisabled: !appState.hasMicrophoneDevice || appState.isFinalizing
                     ) {
                         appState.toggleMemo()
                     }
@@ -2636,7 +2636,7 @@ struct SettingsView: View {
                         title: l.t("session.startMeeting"),
                         systemImage: "mic.fill",
                         isPrimary: true,
-                        isDisabled: false
+                        isDisabled: appState.isFinalizing
                     ) {
                         appState.toggle()
                     }

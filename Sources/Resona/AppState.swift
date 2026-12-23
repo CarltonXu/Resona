@@ -80,7 +80,7 @@ final class AppState: ObservableObject {
     private var lastMinutesUpdateAt: Date = .distantPast
 
     var displayedMinutesMarkdown: String {
-        (isActive && viewingLiveSession) ? liveMinutesMarkdown : selectedMinutesMarkdown
+        ((isActive || isFinalizing) && viewingLiveSession) ? liveMinutesMarkdown : selectedMinutesMarkdown
     }
 
     var selectedInsight: Insight? {
@@ -158,6 +158,14 @@ final class AppState: ObservableObject {
     private var converters: [Track: PCM16Converter] = [.system: PCM16Converter(), .mic: PCM16Converter()]
     private var currentRecording: Recording?
     private var currentDirectory: URL?
+    /// Identity of the live (or finalizing) capture session. ASR callbacks
+    /// are tagged with it so late segments cannot leak into the next
+    /// session; cleared only after stop-finalization has persisted.
+    private var activeSessionID: UUID?
+    /// Tracks emitted-but-not-yet-applied ASR callbacks plus the engine's
+    /// flush-complete signal, so stop can wait for the tail utterance.
+    private var callbackGate = CallbackDrainGate()
+    private var finalizeTask: Task<Void, Never>?
     private var timer: Timer?
     private var persistTask: Task<Void, Never>?
     private var libraryIndexTask: Task<Void, Never>?
@@ -312,15 +320,23 @@ final class AppState: ObservableObject {
     }
 
     func askCopilot(_ question: String) {
+        askCopilot(
+            question,
+            contextSegments: isActive ? segments : selectedSegments,
+            recordingID: isActive ? currentRecording?.id : selectedRecordingID)
+    }
+
+    /// Explicit-context variant: stop-finalization asks against the
+    /// just-finished recording even if the user reselected another one
+    /// while the tail was draining.
+    func askCopilot(_ question: String, contextSegments: [Segment], recordingID: String?) {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let contextSegs = isActive ? segments : selectedSegments
-        let recID = isActive ? currentRecording?.id : selectedRecordingID
         Task { @MainActor [weak self] in
             await self?.scoutTentacle?.answerCopilot(
                 question: trimmed,
-                recentSegments: contextSegs,
-                recordingID: recID
+                recentSegments: contextSegments,
+                recordingID: recordingID
             )
         }
     }
@@ -460,7 +476,7 @@ final class AppState: ObservableObject {
     }
 
     func translateSelectedRecording() {
-        guard !isActive, !batchTranslating, let rec = selectedRecording else { return }
+        guard !isActive, !isFinalizing, !batchTranslating, let rec = selectedRecording else { return }
         let service = TranslationService(client: LLMClient(settings: settings))
         guard service.isConfigured else { return }
         let dir = store.directory(for: rec)
@@ -682,6 +698,10 @@ final class AppState: ObservableObject {
     var isRecording: Bool { state == .recording }
     var isPaused: Bool { state == .paused }
     var isActive: Bool { isRecording || isPaused }
+    /// Stop-finalization in progress: capture has ended but the tail is
+    /// still draining. Entry points that assume no live session (media
+    /// import, batch translation) must stay closed until this clears.
+    var isFinalizing: Bool { state == .stopping }
 
     /// Main record button / menu item: toggles a meeting session.
     func toggle() {
@@ -828,15 +848,35 @@ final class AppState: ObservableObject {
             currentRecording = recording
             currentDirectory = directory
 
+            let sessionID = UUID()
+            activeSessionID = sessionID
+            // Fresh gate per session: a stale callback's leave() must
+            // never decrement the next session's in-flight count.
+            callbackGate = CallbackDrainGate()
+            let gate = callbackGate
             let engine = try ASREngineFactory.make(settings: settings)
             engine.onSegment = { [weak self] segment in
-                Task { @MainActor in self?.append(segment) }
+                gate.enter()
+                Task { @MainActor in
+                    self?.append(segment, sessionID: sessionID)
+                    gate.leave()
+                }
             }
             engine.onPartial = { [weak self] segment in
-                Task { @MainActor in self?.appendPartial(segment) }
+                gate.enter()
+                Task { @MainActor in
+                    self?.appendPartial(segment, sessionID: sessionID)
+                    gate.leave()
+                }
+            }
+            engine.onFlushComplete = {
+                gate.markFlushComplete()
             }
             engine.onError = { [weak self] message in
-                Task { @MainActor in self?.lastError = message }
+                Task { @MainActor in
+                    guard let self, self.activeSessionID == sessionID else { return }
+                    self.lastError = message
+                }
             }
             try engine.start(settings: settings)
             self.asrEngine = engine
@@ -901,8 +941,17 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Stop capture and finalize asynchronously: recorders stop at once,
+    /// but persistence/publication wait until the ASR engine has flushed
+    /// its tail segment and every emitted callback has been applied.
+    /// `state` stays `.stopping` meanwhile, which blocks starting a new
+    /// session (see `start`) and hides the floating panel (not `isActive`).
     func stop() {
         guard isActive else { return }
+        // beginCapture always mints an identity; the fallback only guards
+        // against ever wedging in a recording state that cannot stop.
+        let sessionID = activeSessionID ?? UUID()
+        activeSessionID = sessionID
         state = .stopping
         timer?.invalidate()
         timer = nil
@@ -912,8 +961,48 @@ final class AppState: ObservableObject {
         systemRecorder?.stop()
         micRecorder = nil
         systemRecorder = nil
-        asrEngine?.stop()
+        let engine = asrEngine
         asrEngine = nil
+        let gate = callbackGate
+        let selectedIDAtStop = selectedRecordingID
+        // Whisper listening stays on during the drain so the tail of the
+        // question is collected too; finalize composes and asks it.
+        finalizeTask = Task { @MainActor [weak self] in
+            await self?.finalizeStop(
+                sessionID: sessionID, engine: engine, gate: gate,
+                selectedIDAtStop: selectedIDAtStop)
+        }
+    }
+
+    private func finalizeStop(
+        sessionID: UUID, engine: ASREngine?, gate: CallbackDrainGate,
+        selectedIDAtStop: String?
+    ) async {
+        // The drain timeout runs from stop initiation and races engine
+        // stop itself: a hung engine must not wedge the app in
+        // `.stopping` before the wait loop is even reached.
+        let waitStart = Date()
+        if let engine {
+            // Native stop flushes synchronously on its queue; Python stop
+            // closes stdin and the worker flushes before emitting `done`.
+            Task.detached(priority: .userInitiated) {
+                engine.stop()
+            }
+        } else {
+            gate.markFlushComplete()
+        }
+        while !SessionLifecycle.shouldFinishFinalizing(
+            flushCompleted: gate.snapshot.flushCompleted,
+            inFlight: gate.snapshot.inFlight,
+            elapsed: Date().timeIntervalSince(waitStart),
+            timeout: 4.0
+        ) {
+            try? await Task.sleep(for: .milliseconds(20))
+            guard activeSessionID == sessionID else { return }
+        }
+        guard activeSessionID == sessionID else { return }
+        activeSessionID = nil
+        finalizeTask = nil
 
         var finishedRecording: Recording?
         var finishedDirectory: URL?
@@ -925,6 +1014,17 @@ final class AppState: ObservableObject {
             voiceprints.saveRecordingEmbeddings(sessionEmbeddings, in: directory)
             finishedRecording = recording
             finishedDirectory = directory
+        }
+        // Compose any whisper question now that the drain has collected
+        // its tail; it is asked below against this recording explicitly.
+        var whisperQuestion: String?
+        if isWhisperListening {
+            var parts = whisperBuffer
+            let tail = whisperLatestPartial.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tail.isEmpty { parts.append(tail) }
+            let question = parts.joined(separator: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !question.isEmpty { whisperQuestion = question }
         }
         sessionEmbeddings.removeAll()
         systemLevelReset()
@@ -941,12 +1041,22 @@ final class AppState: ObservableObject {
         // Land on the just-finished recording so insight generation is
         // one click away.
         if let rec = finishedRecording {
-            selectRecording(id: rec.id)
+            // Land on the finished recording unless the user deliberately
+            // selected another one while finalization was draining.
+            if selectedRecordingID == selectedIDAtStop {
+                selectRecording(id: rec.id)
+            }
             if let dir = finishedDirectory {
                 eventBus.publish(.sessionFinished(recording: rec, segments: finishedSegments, directory: dir))
                 autoTitleAndSummarizeIfNeeded(
                     recording: rec, segments: finishedSegments, directory: dir
                 )
+                if let whisperQuestion {
+                    askCopilot(
+                        whisperQuestion,
+                        contextSegments: finishedSegments,
+                        recordingID: rec.id)
+                }
             }
         }
     }
@@ -1010,6 +1120,7 @@ final class AppState: ObservableObject {
         micRecorder = nil
         systemRecorder = nil
         asrEngine = nil
+        activeSessionID = nil
         if let dir = currentDirectory, segments.isEmpty {
             try? FileManager.default.removeItem(at: dir)
         }
@@ -1017,11 +1128,14 @@ final class AppState: ObservableObject {
         currentDirectory = nil
     }
 
-    private func appendPartial(_ segment: Segment) {
-        guard isActive else { return }
+    private func appendPartial(_ segment: Segment, sessionID: UUID) {
+        guard SessionLifecycle.acceptsCallback(
+            sessionID: sessionID, activeSessionID: activeSessionID, state: state
+        ), isActive || state == .stopping else { return }
         if isWhisperListening && segment.track == .mic {
+            // Whisper is an annotation on the live transcript, not a
+            // diversion: the same speech must still reach the record.
             whisperLatestPartial = segment.text
-            return
         }
         let (newlyCommitted, remaining) = partialTracker.processPartial(segment)
         if !newlyCommitted.isEmpty {
@@ -1030,12 +1144,17 @@ final class AppState: ObservableObject {
         partialSegments[segment.track] = remaining
     }
 
-    private func append(_ segment: Segment) {
+    private func append(_ segment: Segment, sessionID: UUID) {
+        // Accept the owning session's tail during `.stopping`; reject
+        // stale callbacks from a previous session outright.
+        guard SessionLifecycle.acceptsCallback(
+            sessionID: sessionID, activeSessionID: activeSessionID, state: state
+        ) else { return }
         if isWhisperListening && segment.track == .mic {
             let clean = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !clean.isEmpty { whisperBuffer.append(clean) }
             whisperLatestPartial = ""
-            return
+            // Fall through: whisper speech is also transcript speech.
         }
         partialSegments[segment.track] = nil
         let finalSentences = partialTracker.processFinal(segment)
@@ -1157,7 +1276,7 @@ final class AppState: ObservableObject {
     /// Segments shown in the detail pane: live session while capturing,
     /// otherwise the selected library recording.
     var displayedSegments: [Segment] {
-        guard isActive && viewingLiveSession else { return selectedSegments }
+        guard (isActive || isFinalizing) && viewingLiveSession else { return selectedSegments }
         return liveSegments
     }
 

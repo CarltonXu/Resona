@@ -101,17 +101,115 @@ enum TranscriptSplitter {
 /// Tracks per-track streaming partial previews and promotes stable completed
 /// sentences before the VAD segment ends, preventing duplicates when the final
 /// segment later arrives.
+///
+/// The commit cursor is the list of sentences already promoted for the
+/// current utterance — not a joined prefix string. Matching a new partial
+/// against the cursor ignores whitespace, so Chinese text (no spaces
+/// between sentences) and English text (spaces) follow the same rule, and
+/// no separator is ever invented. Alignment also ignores sentence-ending
+/// punctuation, so split/merge revisions of committed text still align;
+/// a sentence inserted before the committed text is dropped rather than
+/// duplicating it. Only when ASR rewrites the committed wording itself
+/// does the tracker fall back to skipping by sentence count and suppress
+/// further early commits for this utterance.
 final class PartialCommitTracker {
-    private var previousPartialText: [Track: String] = [:]
-    private var committedPrefix: [Track: String] = [:]
-    private var committedCount: [Track: Int] = [:]
+    private var previousUncommittedText: [Track: String] = [:]
+    private var committedSentences: [Track: [String]] = [:]
     private var committedEnd: [Track: Double] = [:]
+    private var earlyCommitSuppressed: [Track: Bool] = [:]
 
     func reset() {
-        previousPartialText.removeAll()
-        committedPrefix.removeAll()
-        committedCount.removeAll()
+        previousUncommittedText.removeAll()
+        committedSentences.removeAll()
         committedEnd.removeAll()
+        earlyCommitSuppressed.removeAll()
+    }
+
+    private func resetTrack(_ track: Track) {
+        previousUncommittedText[track] = nil
+        committedSentences[track] = nil
+        committedEnd[track] = nil
+        earlyCommitSuppressed[track] = nil
+    }
+
+    /// Alignment form for cursor matching: whitespace and sentence-ending
+    /// punctuation are ignored, so ASR inserting/removing a sentence
+    /// boundary inside already-committed text (split/merge revision)
+    /// still aligns instead of duplicating or swallowing content.
+    private static func normalized(_ text: String) -> String {
+        String(text.filter { !$0.isWhitespace && !"。？！.?!".contains($0) })
+    }
+
+    /// The part of `fullText` after the committed sentences, or nil when
+    /// the committed cursor cannot be located at all (ASR rewrote the
+    /// committed wording). If ASR inserted a sentence before the
+    /// committed text, the cursor is located inside the full text and
+    /// only what follows it is returned: the inserted sentence is
+    /// dropped rather than duplicating the committed one.
+    private static func remainder(of fullText: String, after committed: [String]) -> String? {
+        let target = committed.map { normalized($0) }.joined()
+        guard !target.isEmpty else { return fullText }
+        // Kept (alignment-relevant) characters with their original index,
+        // so a normalized offset can be mapped back into `fullText`.
+        var kept: [(character: Character, index: String.Index)] = []
+        var index = fullText.startIndex
+        while index < fullText.endIndex {
+            let character = fullText[index]
+            if !character.isWhitespace && !"。？！.?!".contains(character) {
+                kept.append((character, index))
+            }
+            index = fullText.index(after: index)
+        }
+        let normalizedFull = String(kept.map { $0.character })
+        // Locate the cursor only at a sentence boundary: a match starting
+        // mid-sentence (inserted sentence containing the committed text)
+        // would produce fragments and duplicates, so keep searching.
+        var searchStart = normalizedFull.startIndex
+        var matchRange: Range<String.Index>?
+        while let range = normalizedFull.range(
+            of: target, range: searchStart..<normalizedFull.endIndex) {
+            let offset = normalizedFull.distance(
+                from: normalizedFull.startIndex, to: range.lowerBound)
+            if offset == 0 {
+                matchRange = range
+                break
+            }
+            // Character before the match in the original text must be a
+            // sentence ending or whitespace for this to be a boundary.
+            let beforeIndex = kept[offset - 1].index
+            let afterBefore = fullText.index(after: beforeIndex)
+            if afterBefore < fullText.endIndex,
+               fullText[afterBefore].isWhitespace
+                || "。？！.?!".contains(fullText[afterBefore]) {
+                matchRange = range
+                break
+            }
+            searchStart = normalizedFull.index(after: range.lowerBound)
+        }
+        guard let range = matchRange else { return nil }
+        let consumed = normalizedFull.distance(
+            from: normalizedFull.startIndex, to: range.upperBound)
+        guard consumed < kept.count else { return "" }
+        // Skip the committed sentence's own trailing punctuation/space,
+        // which alignment ignored, so it does not leak into the remainder.
+        var remainderStart = fullText.index(after: kept[consumed - 1].index)
+        while remainderStart < fullText.endIndex,
+              fullText[remainderStart].isWhitespace
+                || "。？！.?!".contains(fullText[remainderStart]) {
+            remainderStart = fullText.index(after: remainderStart)
+        }
+        return String(fullText[remainderStart...])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Display/fallback remainder when the cursor no longer matches:
+    /// skip the first `count` sentences by position.
+    private static func remainderBySentenceCount(of fullText: String, skipping count: Int) -> String {
+        let (complete, remainder) = TranscriptSplitter.extractCompletePrefix(from: fullText)
+        var parts = complete
+        if !remainder.isEmpty { parts.append(remainder) }
+        guard count < parts.count else { return "" }
+        return parts.dropFirst(count).joined(separator: " ")
     }
 
     /// Process a streaming `partial` segment.
@@ -122,36 +220,31 @@ final class PartialCommitTracker {
         let fullText = partial.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !fullText.isEmpty else { return ([], nil) }
 
-        let prevFull = previousPartialText[track] ?? ""
-        previousPartialText[track] = fullText
-
-        let alreadyCommitted = committedPrefix[track] ?? ""
-        let uncommitedText: String
-        if !alreadyCommitted.isEmpty, fullText.hasPrefix(alreadyCommitted) {
-            uncommitedText = String(fullText.dropFirst(alreadyCommitted.count))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+        let committed = committedSentences[track] ?? []
+        let uncommittedText: String
+        if let remainder = Self.remainder(of: fullText, after: committed) {
+            uncommittedText = remainder
         } else {
-            uncommitedText = fullText
+            // ASR revised text we already committed. Never commit again
+            // for this utterance; show only what follows by sentence count.
+            earlyCommitSuppressed[track] = true
+            uncommittedText = Self.remainderBySentenceCount(
+                of: fullText, skipping: committed.count)
         }
 
-        let (completeNow, remainder) = TranscriptSplitter.extractCompletePrefix(from: uncommitedText)
-        let prevUncommitted: String
-        if !alreadyCommitted.isEmpty, prevFull.hasPrefix(alreadyCommitted) {
-            prevUncommitted = String(prevFull.dropFirst(alreadyCommitted.count))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        } else {
-            prevUncommitted = prevFull
-        }
+        let (completeNow, remainder) = TranscriptSplitter.extractCompletePrefix(from: uncommittedText)
+        let prevUncommitted = previousUncommittedText[track] ?? ""
 
         var committedNow: [Segment] = []
-        if let firstSentence = completeNow.first,
+        if earlyCommitSuppressed[track] != true,
+           let firstSentence = completeNow.first,
            firstSentence.count >= 4,
-           prevUncommitted.hasPrefix(firstSentence),
+           Self.normalized(prevUncommitted).hasPrefix(Self.normalized(firstSentence)),
            (!remainder.isEmpty || completeNow.count > 1) {
             // Sentence has been stable across two consecutive partials and the
             // speaker has already moved past it -> commit early!
             let baseStart = max(partial.start, committedEnd[track] ?? partial.start)
-            let ratio = Double(firstSentence.count) / Double(max(uncommitedText.count, 1))
+            let ratio = Double(firstSentence.count) / Double(max(uncommittedText.count, 1))
             let estEnd = min(partial.end, baseStart + max(partial.end - baseStart, 0.3) * ratio)
             let seg = Segment(
                 track: track,
@@ -163,27 +256,14 @@ final class PartialCommitTracker {
                 isPartial: false
             )
             committedNow.append(seg)
-            let newPrefix = alreadyCommitted.isEmpty
-                ? firstSentence
-                : (alreadyCommitted + " " + firstSentence)
-            committedPrefix[track] = newPrefix
-            committedCount[track, default: 0] += 1
+            committedSentences[track, default: []].append(firstSentence)
             committedEnd[track] = estEnd
         }
 
-        let updatedPrefix = committedPrefix[track] ?? ""
-        let displayText: String
-        if !updatedPrefix.isEmpty, fullText.hasPrefix(updatedPrefix) {
-            displayText = String(fullText.dropFirst(updatedPrefix.count))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        } else if !updatedPrefix.isEmpty {
-            // Fallback: strip by sentence count if prefix slightly shifted.
-            let all = TranscriptSplitter.splitSentences(from: partial)
-            let skip = min(committedCount[track] ?? 0, all.count)
-            displayText = all.dropFirst(skip).map { $0.text }.joined(separator: " ")
-        } else {
-            displayText = fullText
-        }
+        let updatedCommitted = committedSentences[track] ?? []
+        let displayText = Self.remainder(of: fullText, after: updatedCommitted)
+            ?? Self.remainderBySentenceCount(of: fullText, skipping: updatedCommitted.count)
+        previousUncommittedText[track] = displayText
 
         let remaining: Segment? = displayText.isEmpty ? nil : Segment(
             track: track,
@@ -201,45 +281,41 @@ final class PartialCommitTracker {
     /// during this utterance and splitting the remainder into clean short sentences.
     func processFinal(_ segment: Segment) -> [Segment] {
         let track = segment.track
-        let alreadyCommitted = committedPrefix[track] ?? ""
-        let alreadyCount = committedCount[track] ?? 0
+        let committed = committedSentences[track] ?? []
         let lastEnd = committedEnd[track] ?? segment.start
 
         // Reset tracker for the next utterance.
-        previousPartialText[track] = nil
-        committedPrefix[track] = nil
-        committedCount[track] = nil
-        committedEnd[track] = nil
+        resetTrack(track)
 
         let fullText = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !fullText.isEmpty else { return [] }
-
-        if !alreadyCommitted.isEmpty {
-            if fullText.hasPrefix(alreadyCommitted) {
-                let tail = String(fullText.dropFirst(alreadyCommitted.count))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !tail.isEmpty else { return [] }
-                let tailSeg = Segment(
-                    track: track,
-                    start: min(max(lastEnd, segment.start), segment.end),
-                    end: segment.end,
-                    language: segment.language,
-                    rawText: tail,
-                    text: tail,
-                    isPartial: false,
-                    speakerID: segment.speakerID,
-                    speakerName: segment.speakerName,
-                    speakerRole: segment.speakerRole,
-                    tempEmbedding: segment.tempEmbedding
-                )
-                return TranscriptSplitter.splitSentences(from: tailSeg)
-            } else {
-                let split = TranscriptSplitter.splitSentences(from: segment)
-                guard alreadyCount < split.count else { return [] }
-                return Array(split.dropFirst(alreadyCount))
-            }
+        guard !committed.isEmpty else {
+            return TranscriptSplitter.splitSentences(from: segment)
         }
 
-        return TranscriptSplitter.splitSentences(from: segment)
+        if let tail = Self.remainder(of: fullText, after: committed) {
+            guard !tail.isEmpty else { return [] }
+            let tailSeg = Segment(
+                track: track,
+                start: min(max(lastEnd, segment.start), segment.end),
+                end: segment.end,
+                language: segment.language,
+                rawText: tail,
+                text: tail,
+                isPartial: false,
+                speakerID: segment.speakerID,
+                speakerName: segment.speakerName,
+                speakerRole: segment.speakerRole,
+                tempEmbedding: segment.tempEmbedding
+            )
+            return TranscriptSplitter.splitSentences(from: tailSeg)
+        }
+
+        // ASR revised committed text: dedupe by sentence position. If the
+        // final has no sentences beyond the committed count, returning
+        // nothing avoids duplicates (the committed text stands).
+        let split = TranscriptSplitter.splitSentences(from: segment)
+        guard committed.count < split.count else { return [] }
+        return Array(split.dropFirst(committed.count))
     }
 }
