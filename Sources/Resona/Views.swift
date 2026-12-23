@@ -3,13 +3,14 @@ import UniformTypeIdentifiers
 
 struct MainView: View {
     @EnvironmentObject var appState: AppState
+    @ObservedObject var setup: SetupStore
 
     private var l: L10n { appState.settings.l10n }
 
     var body: some View {
         Group {
-            if appState.showOnboarding {
-                OnboardingView(settings: appState.settings)
+            if setup.showOnboarding {
+                OnboardingView(settings: appState.settings, setup: setup)
                     .environmentObject(appState)
                     .preferredColorScheme(colorScheme)
             } else {
@@ -68,7 +69,7 @@ struct MainView: View {
             if appState.isActive && appState.viewingLiveSession {
                 HStack(spacing: 14) {
                     VStack(spacing: 14) {
-                        StatusCard(settings: appState.settings)
+                        StatusCard(settings: appState.settings, setup: setup)
                         transcriptCard
                         if let error = appState.lastError {
                             errorBanner(error)
@@ -122,8 +123,8 @@ struct MainView: View {
                         if appState.isImportingMedia {
                             importProgressBanner
                         }
-                        StatusCard(settings: appState.settings)
-                        HomeOverviewCard()
+                        StatusCard(settings: appState.settings, setup: setup)
+                        HomeOverviewCard(setup: setup)
                         if let error = appState.lastError {
                             errorBanner(error)
                         }
@@ -179,24 +180,24 @@ struct MainView: View {
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
-                .disabled(appState.isActive || appState.isFinalizing || appState.isImportingMedia || !appState.engineReady)
+                .disabled(appState.isActive || appState.isFinalizing || appState.isImportingMedia || !setup.engineReady)
                 .help(l.t("import.help"))
             }
             ToolbarItem(placement: .primaryAction) {
-                Image(systemName: appState.hasMicrophoneDevice
+                Image(systemName: setup.hasMicrophoneDevice
                       ? "mic.fill" : "mic.slash.fill")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(appState.hasMicrophoneDevice
+                    .foregroundStyle(setup.hasMicrophoneDevice
                                      ? Theme.memoAccent : Color.orange)
                     .frame(width: 26, height: 26, alignment: .center)
                     .background(
-                        (appState.hasMicrophoneDevice
+                        (setup.hasMicrophoneDevice
                          ? Theme.memoAccent : Color.orange).opacity(0.14),
                         in: Circle()
                     )
-                    .help(appState.hasMicrophoneDevice
-                          ? (appState.micDeviceName.isEmpty
-                             ? l.t("session.mic") : appState.micDeviceName)
+                    .help(setup.hasMicrophoneDevice
+                          ? (setup.micDeviceName.isEmpty
+                             ? l.t("session.mic") : setup.micDeviceName)
                           : l.t("status.noMicBanner"))
             }
             ToolbarItem(placement: .primaryAction) {
@@ -288,7 +289,7 @@ struct MainView: View {
                         systemImage: "square.and.arrow.down",
                         isPrimary: false,
                         accentColor: Theme.accent,
-                        isDisabled: appState.isImportingMedia || appState.isFinalizing || !appState.engineReady
+                        isDisabled: appState.isImportingMedia || appState.isFinalizing || !setup.engineReady
                     ) {
                         appState.chooseAndImportMedia()
                     }
@@ -299,11 +300,11 @@ struct MainView: View {
                         systemImage: "waveform.badge.mic",
                         isPrimary: false,
                         accentColor: Theme.memoAccent,
-                        isDisabled: !appState.hasMicrophoneDevice || appState.isFinalizing
+                        isDisabled: !setup.hasMicrophoneDevice || appState.isFinalizing
                     ) {
                         appState.toggleMemo()
                     }
-                    .help(appState.hasMicrophoneDevice
+                    .help(setup.hasMicrophoneDevice
                           ? l.t("session.startMemo")
                           : l.t("error.noMicDevice"))
 
@@ -695,9 +696,9 @@ struct MainView: View {
             Image(systemName: "exclamationmark.triangle.fill")
             Text(error).font(.callout)
             Spacer()
-            if appState.micPermissionDenied {
+            if setup.micPermissionDenied {
                 Button(l.t("mic.openSettings")) {
-                    appState.openMicrophonePrivacySettings()
+                    setup.openMicrophonePrivacySettings()
                 }
                 .buttonStyle(SoftButtonStyle())
                 .controlSize(.small)
@@ -930,6 +931,7 @@ struct MainView: View {
 /// and no session is active, replacing an empty "0 segments" transcript box.
 struct HomeOverviewCard: View {
     @EnvironmentObject var appState: AppState
+    @ObservedObject var setup: SetupStore
 
     private var l: L10n { appState.settings.l10n }
 
@@ -996,7 +998,7 @@ struct HomeOverviewCard: View {
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
-                .disabled(appState.isActive || appState.isFinalizing || appState.isImportingMedia || !appState.engineReady)
+                .disabled(appState.isActive || appState.isFinalizing || appState.isImportingMedia || !setup.engineReady)
             }
             .fixedSize(horizontal: false, vertical: true)
 
@@ -1135,6 +1137,7 @@ struct HomeOverviewCard: View {
 struct StatusCard: View {
     @EnvironmentObject var appState: AppState
     @ObservedObject var settings: AppSettings
+    @ObservedObject var setup: SetupStore
 
     private var l: L10n { settings.l10n }
 
@@ -1148,7 +1151,7 @@ struct StatusCard: View {
                         Circle()
                             .fill(appState.isRecording ? Theme.recordRed
                                   : (appState.isPaused ? Color.orange
-                                     : (appState.engineReady ? Color.green : Color.orange)))
+                                     : (setup.engineReady ? Color.green : Color.orange)))
                             .frame(width: 8, height: 8)
                         Text(statusTitle)
                             .font(.title3.weight(.semibold))
@@ -1165,10 +1168,10 @@ struct StatusCard: View {
                                     kind: .memo,
                                     systemImage: "waveform.badge.mic",
                                     color: Theme.memoAccent,
-                                    helpText: appState.hasMicrophoneDevice
+                                    helpText: setup.hasMicrophoneDevice
                                         ? l.t("library.memo")
                                         : l.t("error.noMicDevice"),
-                                    disabled: !appState.hasMicrophoneDevice
+                                    disabled: !setup.hasMicrophoneDevice
                                 )
                             }
                             .padding(2.5)
@@ -1212,8 +1215,8 @@ struct StatusCard: View {
                                 color: Theme.memoAccent,
                                 meter: appState.meter,
                                 isSystem: false,
-                                isOn: settings.captureMic && appState.hasMicrophoneDevice,
-                                disabled: appState.isActive || !appState.hasMicrophoneDevice
+                                isOn: settings.captureMic && setup.hasMicrophoneDevice,
+                                disabled: appState.isActive || !setup.hasMicrophoneDevice
                             ) {
                                 settings.captureMic.toggle()
                             }
@@ -1276,7 +1279,7 @@ struct StatusCard: View {
 
                 if appState.isActive {
                     HStack(spacing: 8) {
-                        if appState.hasMicrophoneDevice && appState.insightConfigured {
+                        if setup.hasMicrophoneDevice && appState.insightConfigured {
                             Button {
                                 appState.toggleWhisperCopilot()
                             } label: {
@@ -1311,7 +1314,7 @@ struct StatusCard: View {
                 }
             }
 
-            if !appState.engineReady {
+            if !setup.engineReady {
                 HStack(spacing: 8) {
                     Image(systemName: "cpu.fill")
                         .foregroundStyle(.orange)
@@ -1320,13 +1323,13 @@ struct StatusCard: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button(l.t("status.chooseModelDir")) {
-                        appState.chooseLocalModelDirectory()
+                        setup.chooseLocalModelDirectory()
                     }
                     .buttonStyle(SoftButtonStyle())
                     .controlSize(.small)
 
                     Button(l.t("status.downloadModel")) {
-                        appState.openEngineSetup()
+                        setup.openEngineSetup()
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Theme.accent)
@@ -1338,7 +1341,7 @@ struct StatusCard: View {
                             in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             }
 
-            if !appState.hasMicrophoneDevice {
+            if !setup.hasMicrophoneDevice {
                 HStack(spacing: 8) {
                     Image(systemName: "mic.slash.fill")
                         .foregroundStyle(.orange)
@@ -1351,7 +1354,7 @@ struct StatusCard: View {
                 .padding(.vertical, 8)
                 .background(Color.orange.opacity(0.1),
                             in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            } else if appState.micPermissionDenied {
+            } else if setup.micPermissionDenied {
                 HStack(spacing: 8) {
                     Image(systemName: "lock.shield.fill")
                         .foregroundStyle(.orange)
@@ -1360,7 +1363,7 @@ struct StatusCard: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button(l.t("mic.openSettings")) {
-                        appState.openMicrophonePrivacySettings()
+                        setup.openMicrophonePrivacySettings()
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Theme.accent)
@@ -1392,7 +1395,7 @@ struct StatusCard: View {
         if case .error = appState.state {
             return appState.state.label(l)
         }
-        return appState.engineReady ? l.t("status.readyTitle") : l.t("status.engineNotReady")
+        return setup.engineReady ? l.t("status.readyTitle") : l.t("status.engineNotReady")
     }
 
     private func sourcePill(
@@ -2463,6 +2466,7 @@ struct SettingsView: View {
     @EnvironmentObject var appState: AppState
     @ObservedObject var settings: AppSettings
     @ObservedObject var updater: UpdateService
+    @ObservedObject var setup: SetupStore
 
     private var l: L10n { settings.l10n }
 
@@ -2593,7 +2597,7 @@ struct SettingsView: View {
                         systemImage: "square.and.arrow.down",
                         isPrimary: false,
                         accentColor: Theme.accent,
-                        isDisabled: appState.isImportingMedia || appState.isFinalizing || !appState.engineReady
+                        isDisabled: appState.isImportingMedia || appState.isFinalizing || !setup.engineReady
                     ) {
                         appState.chooseAndImportMedia()
                     }
@@ -2604,11 +2608,11 @@ struct SettingsView: View {
                         systemImage: "waveform.badge.mic",
                         isPrimary: false,
                         accentColor: Theme.memoAccent,
-                        isDisabled: !appState.hasMicrophoneDevice || appState.isFinalizing
+                        isDisabled: !setup.hasMicrophoneDevice || appState.isFinalizing
                     ) {
                         appState.toggleMemo()
                     }
-                    .help(appState.hasMicrophoneDevice
+                    .help(setup.hasMicrophoneDevice
                           ? l.t("session.startMemo")
                           : l.t("error.noMicDevice"))
 
@@ -2662,8 +2666,7 @@ struct SettingsView: View {
                     Toggle(l.t("pet.autoPeek"), isOn: $settings.petAutoPeek)
                 }
                 Button(l.t("settings.rerunOnboarding")) {
-                    appState.onboardingStep = 0
-                    appState.showOnboarding = true
+                    setup.rerunOnboarding()
                 }
             }
             Section(l.t("settings.memoSection")) {
@@ -2911,7 +2914,7 @@ struct SettingsView: View {
     private var engineTab: some View {
         Form {
             Section(l.t("settings.engineStatus")) {
-                if appState.engineReady {
+                if setup.engineReady {
                     Label(l.t("settings.engineReady"),
                           systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
@@ -2920,17 +2923,17 @@ struct SettingsView: View {
                           systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                 }
-                if appState.setupRunning || appState.setupProgress > 0 {
-                    ProgressView(value: appState.setupProgress)
-                    Text(appState.setupStatus)
+                if setup.setupRunning || setup.setupProgress > 0 {
+                    ProgressView(value: setup.setupProgress)
+                    Text(setup.setupStatus)
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                Button(appState.engineReady
+                Button(setup.engineReady
                        ? l.t("settings.engineRepair")
                        : l.t("settings.engineInstall")) {
-                    appState.runEngineSetup()
+                    setup.runEngineSetup()
                 }
-                .disabled(appState.setupRunning)
+                .disabled(setup.setupRunning)
             }
             Section(l.t("settings.engine")) {
                 Picker(l.t("settings.asrModelFamily"), selection: $settings.asrModelFamily) {
@@ -2938,7 +2941,7 @@ struct SettingsView: View {
                     Text(l.t("settings.modelWhisper")).tag("whisper")
                 }
                 .onChange(of: settings.asrModelFamily) { _, _ in
-                    appState.refreshEngineReady()
+                    setup.refreshEngineReady()
                 }
                 if settings.asrModelFamily == "whisper" {
                     Picker(l.t("settings.asrLanguageHint"), selection: $settings.asrLanguageHint) {
@@ -2953,15 +2956,15 @@ struct SettingsView: View {
                         Text("Deutsch").tag("de")
                     }
                     HStack {
-                        if appState.isWhisperInstalled {
+                        if setup.isWhisperInstalled {
                             Label(l.t("settings.whisperInstalled"), systemImage: "checkmark.circle.fill")
                                 .font(.callout)
                                 .foregroundStyle(.green)
                         } else {
                             Button(l.t("settings.whisperDownload")) {
-                                appState.runWhisperSetup()
+                                setup.runWhisperSetup()
                             }
-                            .disabled(appState.setupRunning)
+                            .disabled(setup.setupRunning)
                         }
                         Spacer()
                     }
@@ -2971,21 +2974,21 @@ struct SettingsView: View {
                     Text(l.t("settings.engineNative")).tag("native")
                     Text(l.t("settings.enginePython")).tag("python")
                 }
-                Text(l.tf("settings.engineCurrent", appState.currentEngineLabel))
+                Text(l.tf("settings.engineCurrent", setup.currentEngineLabel))
                     .font(.callout).foregroundStyle(.secondary)
             }
             Section(l.t("voiceprint.section")) {
                 Toggle(l.t("voiceprint.enable"), isOn: $settings.voiceprintEnabled)
                 HStack {
-                    if appState.isVoiceprintModelInstalled {
+                    if setup.isVoiceprintModelInstalled {
                         Label(l.t("voiceprint.installed"), systemImage: "checkmark.circle.fill")
                             .font(.callout)
                             .foregroundStyle(.green)
                     } else {
                         Button(l.t("voiceprint.download")) {
-                            appState.runVoiceprintSetup()
+                            setup.runVoiceprintSetup()
                         }
-                        .disabled(appState.setupRunning)
+                        .disabled(setup.setupRunning)
                     }
                     Spacer()
                 }
@@ -3024,7 +3027,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear { appState.refreshEngineReady() }
+        .onAppear { setup.refreshEngineReady() }
     }
 
     private var aboutTab: some View {
@@ -3121,8 +3124,7 @@ struct SettingsView: View {
                 .modifier(CardBackground())
 
                 Button(l.t("settings.rerunOnboarding")) {
-                    appState.onboardingStep = 0
-                    appState.showOnboarding = true
+                    setup.rerunOnboarding()
                 }
                 .buttonStyle(SoftButtonStyle())
             }

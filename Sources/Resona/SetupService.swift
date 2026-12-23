@@ -1,12 +1,71 @@
 import AppKit
+import AVFoundation
 import Foundation
 
-/// One-click engine setup for first launch:
-/// downloads the native sherpa-onnx library (unless bundled with the
-/// app) plus the SenseVoice + Silero VAD models into Application
-/// Support, with real-time byte/speed progress, optional mirror
-/// acceleration, cancellation, and local model import.
-extension AppState {
+/// Setup / onboarding store (platform layer, blueprint §2.7/§5.3 slice 2).
+///
+/// Sole owner of onboarding + engine-install state: wizard step and
+/// visibility, permission status, download progress/status/log, engine
+/// readiness. Views observe this store directly; `AppState` (the
+/// composition root) only holds it and reads readiness/permission facts
+/// when orchestrating a session. Pure decisions (state machine, asset
+/// pins, verification, readiness, wizard flow) live in `SetupCore.swift`.
+///
+/// Downloads are fail-closed (P1-9): every asset is verified against
+/// its pinned SHA-256 + size in `SetupAssets` before it is moved into
+/// place, extracted, or loaded — mirror downloads included. A mismatch
+/// deletes the file, aborts the install, and is explained to the user.
+@MainActor
+final class SetupStore: ObservableObject {
+    // MARK: - Onboarding wizard
+    @Published var onboardingStep: Int = 0 {
+        didSet {
+            let clamped = SetupOnboardingFlow.clampedStep(onboardingStep)
+            if clamped != onboardingStep { onboardingStep = clamped }
+        }
+    }
+    @Published var showOnboarding: Bool = false
+
+    // MARK: - Permissions
+    @Published var micPermissionGranted: Bool = false
+    @Published var micPermissionDenied: Bool = false
+    @Published var hasMicrophoneDevice: Bool = true
+    @Published var micDeviceName: String = ""
+    @Published var systemAudioAuthorized: Bool = false
+    @Published var systemAudioCheckError: String?
+
+    // MARK: - Install progress
+    @Published private(set) var phase: SetupPhase = .idle
+    @Published var setupProgress: Double = 0
+    @Published var setupStatus: String = ""
+    @Published var setupDetail: String = ""
+    @Published var setupUseMirror: Bool = false
+    @Published var setupLog: String = ""
+
+    // MARK: - Engine readiness
+    @Published var engineReady: Bool = false
+    @Published var currentEngineLabel: String = ""
+
+    var setupRunning: Bool { phase.isRunning }
+
+    /// Composition-root hook: fired when mic permission is (re)granted
+    /// so AppState can clear its session-level mic error.
+    var onMicPermissionGranted: (() -> Void)?
+
+    private let settings: AppSettings
+    private var setupTask: Task<Void, Never>?
+    /// Bumped on every start/cancel so a superseded job's late
+    /// completions, progress and log callbacks cannot clobber the
+    /// current job's state.
+    private var jobGeneration = 0
+
+    init(settings: AppSettings) {
+        self.settings = settings
+        // Same gate as before the slice: completed onboarding (the
+        // persisted flag) never re-shows the wizard on launch.
+        showOnboarding = !settings.hasCompletedOnboarding
+    }
+
     var engineRoot: URL {
         let support = FileManager.default.urls(
             for: .applicationSupportDirectory, in: .userDomainMask
@@ -14,125 +73,139 @@ extension AppState {
         return support.appendingPathComponent("Resona/engine", isDirectory: true)
     }
 
-    func runEngineSetup() {
-        guard !setupRunning else { return }
-        setupRunning = true
-        setupProgress = 0
-        setupDetail = ""
-        setupLog = ""
-        setupTask = Task { @MainActor in
-            do {
-                try await performEngineSetup()
-                setupStatus = settings.l10n.t("setup.ready")
-                setupDetail = ""
-                setupProgress = 1
-                refreshEngineReady()
-            } catch is CancellationError {
-                setupStatus = settings.l10n.t("setup.cancelled")
-                setupDetail = ""
-            } catch {
-                setupStatus = settings.l10n.tf("setup.failed", "\(error)")
-                setupDetail = ""
-                appendSetupLog("ERROR: \(error)")
+    // MARK: - Onboarding commands
+
+    func openEngineSetup() {
+        onboardingStep = SetupOnboardingFlow.engineStep
+        showOnboarding = true
+    }
+
+    func rerunOnboarding() {
+        onboardingStep = 0
+        showOnboarding = true
+    }
+
+    func finishOnboarding() {
+        settings.hasCompletedOnboarding = true
+        showOnboarding = false
+        onboardingStep = 0
+    }
+
+    // MARK: - Permissions
+
+    func refreshPermissions() {
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.microphone, .external],
+            mediaType: .audio,
+            position: .unspecified
+        )
+        let hasCoreAudioInput = MicrophoneRecorder.hasValidDefaultInputDevice()
+        hasMicrophoneDevice = hasCoreAudioInput && !discovery.devices.isEmpty
+        micDeviceName = hasMicrophoneDevice ? (discovery.devices.first?.localizedName ?? "") : ""
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        micPermissionGranted = hasMicrophoneDevice && status == .authorized
+        micPermissionDenied = hasMicrophoneDevice && (status == .denied || status == .restricted)
+        if micPermissionGranted {
+            onMicPermissionGranted?()
+        }
+    }
+
+    func openMicrophonePrivacySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func requestMicPermission() {
+        refreshPermissions()
+        guard hasMicrophoneDevice else { return }
+        AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+            Task { @MainActor in
+                self?.refreshPermissions()
+                self?.micPermissionGranted = granted
             }
-            setupRunning = false
-            setupTask = nil
         }
     }
 
-    func runWhisperSetup() {
-        guard !setupRunning else { return }
-        setupRunning = true
-        setupProgress = 0
-        setupDetail = ""
-        setupLog = ""
-        setupTask = Task { @MainActor in
-            do {
-                try await performWhisperSetup()
-                setupStatus = settings.l10n.t("setup.whisperReady")
-                setupDetail = ""
-                setupProgress = 1
-                settings.asrModelFamily = "whisper"
-                refreshEngineReady()
-            } catch is CancellationError {
-                setupStatus = settings.l10n.t("setup.cancelled")
-                setupDetail = ""
-            } catch {
-                setupStatus = settings.l10n.tf("setup.failed", "\(error)")
-                setupDetail = ""
-                appendSetupLog("ERROR: \(error)")
+    /// Briefly initializes a silent SystemTapRecorder to trigger macOS's
+    /// System Audio Recording TCC prompt during onboarding.
+    func requestSystemAudioPermission() {
+        systemAudioCheckError = nil
+        let tmpURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("resona-perm-probe.wav")
+        let probe = SystemTapRecorder { _, _ in }
+        do {
+            try probe.start(outputURL: tmpURL)
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(250))
+                probe.stop()
+                try? FileManager.default.removeItem(at: tmpURL)
+                self.systemAudioAuthorized = true
             }
-            setupRunning = false
-            setupTask = nil
+        } catch {
+            probe.stop()
+            try? FileManager.default.removeItem(at: tmpURL)
+            systemAudioAuthorized = false
+            systemAudioCheckError = "\(error)"
         }
     }
 
-    func runVoiceprintSetup() {
-        guard !setupRunning else { return }
-        setupRunning = true
-        setupProgress = 0
-        setupDetail = ""
-        setupLog = ""
-        setupTask = Task { @MainActor in
-            do {
-                try await performVoiceprintSetup()
-                setupStatus = settings.l10n.t("setup.voiceprintReady")
-                setupDetail = ""
-                setupProgress = 1
-                settings.voiceprintEnabled = true
-                refreshEngineReady()
-            } catch is CancellationError {
-                setupStatus = settings.l10n.t("setup.cancelled")
-                setupDetail = ""
-            } catch {
-                setupStatus = settings.l10n.tf("setup.failed", "\(error)")
-                setupDetail = ""
-                appendSetupLog("ERROR: \(error)")
-            }
-            setupRunning = false
-            setupTask = nil
+    func openSystemAudioPrivacySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture") {
+            NSWorkspace.shared.open(url)
         }
     }
 
-    func cancelEngineSetup() {
-        setupTask?.cancel()
-        setupTask = nil
-    }
+    // MARK: - Engine readiness
 
-    /// Allow users who already downloaded models (e.g. via browser/mirror)
-    /// to pick the SenseVoice model folder directly.
-    func chooseLocalModelDirectory() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let dir = panel.url else { return }
-        guard Self.isValidSenseVoiceDir(dir) else {
-            setupStatus = settings.l10n.t("setup.invalidModelDir")
-            return
-        }
-        settings.modelDir = dir.path
+    func refreshEngineReady() {
+        autoRecoverEnginePaths()
         let fm = FileManager.default
-        let parentVad = dir.deletingLastPathComponent().appendingPathComponent("silero_vad.onnx")
-        let insideVad = dir.appendingPathComponent("silero_vad.onnx")
-        if fm.fileExists(atPath: insideVad.path) {
-            settings.vadModelPath = insideVad.path
-        } else if fm.fileExists(atPath: parentVad.path) {
-            settings.vadModelPath = parentVad.path
-        }
-        refreshEngineReady()
-        if engineReady {
-            setupStatus = settings.l10n.t("setup.ready")
-            setupProgress = 1
-        }
+        let vadReady = !settings.vadModelPath.isEmpty
+            && fm.fileExists(atPath: settings.vadModelPath)
+        let senseVoiceReady = !settings.modelDir.isEmpty
+            && Self.isValidSenseVoiceDir(URL(fileURLWithPath: settings.modelDir))
+        let whisperReady = !settings.whisperModelDir.isEmpty
+            && Self.whisperModelFiles(in: URL(fileURLWithPath: settings.whisperModelDir)) != nil
+        engineReady = SetupReadiness.isEngineReady(
+            modelFamily: settings.asrModelFamily,
+            vadReady: vadReady,
+            senseVoiceReady: senseVoiceReady,
+            whisperReady: whisperReady,
+            nativeLibraryAvailable: NativeASRLibrary.isAvailable,
+            pythonAvailable: !settings.pythonPath.isEmpty
+                && fm.fileExists(atPath: settings.pythonPath)
+        )
+        currentEngineLabel = ASREngineFactory.currentLabel(settings: settings)
+    }
+
+    var isVoiceprintModelInstalled: Bool {
+        guard !settings.speakerModelPath.isEmpty,
+              FileManager.default.fileExists(atPath: settings.speakerModelPath)
+        else { return false }
+        // Same marker rule as Whisper: a pre-pin or damaged managed
+        // copy shows the download/repair button instead of "installed".
+        let dir = URL(fileURLWithPath: settings.speakerModelPath).deletingLastPathComponent()
+        return hasValidMarker(in: dir, asset: SetupAssets.voiceprint)
+    }
+
+    var isWhisperInstalled: Bool {
+        guard !settings.whisperModelDir.isEmpty else { return false }
+        let dir = URL(fileURLWithPath: settings.whisperModelDir)
+        return Self.whisperModelFiles(in: dir) != nil
+            && hasValidMarker(in: dir, asset: SetupAssets.whisperSmall)
     }
 
     static func isValidSenseVoiceDir(_ dir: URL) -> Bool {
         let fm = FileManager.default
-        let hasModel = fm.fileExists(atPath: dir.appendingPathComponent("model.int8.onnx").path)
-            || fm.fileExists(atPath: dir.appendingPathComponent("model.onnx").path)
-        let hasTokens = fm.fileExists(atPath: dir.appendingPathComponent("tokens.txt").path)
-        return hasModel && hasTokens
+        var sizes: [String: Int64] = [:]
+        for name in ["model.int8.onnx", "model.onnx", "tokens.txt"] {
+            let path = dir.appendingPathComponent(name).path
+            if let size = (try? fm.attributesOfItem(atPath: path))?[.size] as? NSNumber {
+                sizes[name] = size.int64Value
+            }
+        }
+        return SetupModelValidation.isValidSenseVoiceDir(fileSizes: sizes)
     }
 
     nonisolated static func whisperModelFiles(in dir: URL) -> (encoder: String, decoder: String, tokens: String)? {
@@ -140,17 +213,13 @@ extension AppState {
         guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
             return nil
         }
-        let names = items.map { $0.lastPathComponent }
-        let encoder = names.first(where: { $0.hasSuffix("-encoder.int8.onnx") || $0 == "encoder.int8.onnx" })
-            ?? names.first(where: { $0.hasSuffix("-encoder.onnx") || $0 == "encoder.onnx" })
-        let decoder = names.first(where: { $0.hasSuffix("-decoder.int8.onnx") || $0 == "decoder.int8.onnx" })
-            ?? names.first(where: { $0.hasSuffix("-decoder.onnx") || $0 == "decoder.onnx" })
-        let tokens = names.first(where: { $0.hasSuffix("-tokens.txt") || $0 == "tokens.txt" })
-        guard let encoder, let decoder, let tokens else { return nil }
+        guard let names = SetupModelValidation.whisperModelFileNames(
+            in: items.map { $0.lastPathComponent }
+        ) else { return nil }
         return (
-            dir.appendingPathComponent(encoder).path,
-            dir.appendingPathComponent(decoder).path,
-            dir.appendingPathComponent(tokens).path
+            dir.appendingPathComponent(names.encoder).path,
+            dir.appendingPathComponent(names.decoder).path,
+            dir.appendingPathComponent(names.tokens).path
         )
     }
 
@@ -209,7 +278,7 @@ extension AppState {
                 candidates.append(modelURL.appendingPathComponent("silero_vad.onnx"))
                 candidates.append(modelURL.deletingLastPathComponent().appendingPathComponent("silero_vad.onnx"))
             }
-            if let validVad = candidates.first(where: { fm.fileExists(atPath: $0.path) }) {
+            if let validVad = candidates.first(where: { isAdoptableVAD($0) }) {
                 settings.vadModelPath = validVad.path
             }
         }
@@ -226,23 +295,126 @@ extension AppState {
                 modelsSubdir.appendingPathComponent("3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"),
                 modelsSubdir.appendingPathComponent("3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"),
             ]
-            if let validSpk = spkCandidates.first(where: { fm.fileExists(atPath: $0.path) }) {
+            if let validSpk = spkCandidates.first(where: {
+                SetupAssetVerifier.verify(fileAt: $0, asset: SetupAssets.voiceprint) == .ok
+            }) {
+                writeMarker(in: modelsSubdir, asset: SetupAssets.voiceprint)
                 settings.speakerModelPath = validSpk.path
             }
         }
     }
 
-    private func resolvedURL(_ raw: String) -> String {
-        guard setupUseMirror else { return raw }
-        return "https://gh-proxy.com/\(raw)"
+    // MARK: - Install commands
+
+    func runEngineSetup() {
+        run(.engine, readyKey: "setup.ready") { try await self.performEngineSetup() }
     }
 
-    private func appendSetupLog(_ line: String) {
-        setupLog += line + "\n"
-        if setupLog.count > 12000 {
-            setupLog = String(setupLog.suffix(12000))
+    func runWhisperSetup() {
+        run(.whisper, readyKey: "setup.whisperReady") {
+            try await self.performWhisperSetup()
+            self.settings.asrModelFamily = "whisper"
         }
     }
+
+    func runVoiceprintSetup() {
+        run(.voiceprint, readyKey: "setup.voiceprintReady") {
+            try await self.performVoiceprintSetup()
+            self.settings.voiceprintEnabled = true
+        }
+    }
+
+    func cancelEngineSetup() {
+        jobGeneration += 1
+        if phase.cancel() {
+            setupStatus = settings.l10n.t("setup.cancelled")
+            setupDetail = ""
+        }
+        setupTask?.cancel()
+        setupTask = nil
+    }
+
+    private func run(
+        _ job: SetupJob,
+        readyKey: String,
+        perform: @escaping () async throws -> Void
+    ) {
+        guard phase.begin(job) else { return }
+        jobGeneration += 1
+        let generation = jobGeneration
+        setupProgress = 0
+        setupDetail = ""
+        setupLog = ""
+        setupTask = Task { @MainActor in
+            do {
+                try await perform()
+                try Task.checkCancellation()
+                guard generation == jobGeneration else { return }
+                if phase.succeed(job) {
+                    setupStatus = settings.l10n.t(readyKey)
+                    setupDetail = ""
+                    setupProgress = 1
+                }
+                refreshEngineReady()
+            } catch {
+                guard generation == jobGeneration else { return }
+                if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                    if phase.cancel() {
+                        setupStatus = settings.l10n.t("setup.cancelled")
+                        setupDetail = ""
+                    }
+                } else if let installError = error as? SetupInstallError,
+                          installError == .integrityCheckFailed {
+                    if phase.fail(job, integrity: true) {
+                        setupStatus = settings.l10n.t("setup.integrityFailed")
+                        setupDetail = ""
+                    }
+                    appendSetupLog("ERROR: integrity check failed; download discarded")
+                } else {
+                    if phase.fail(job, integrity: false) {
+                        setupStatus = settings.l10n.tf("setup.failed", "\(error)")
+                        setupDetail = ""
+                    }
+                    appendSetupLog("ERROR: \(error)")
+                }
+            }
+            if generation == jobGeneration {
+                setupTask = nil
+            }
+        }
+    }
+
+    /// Allow users who already downloaded models (e.g. via browser/mirror)
+    /// to pick the SenseVoice model folder directly. A user-picked folder
+    /// is explicit trust (no pinned hash — variants differ), but it must
+    /// pass the format/size sanity check in `SetupModelValidation`.
+    func chooseLocalModelDirectory() {
+        guard !setupRunning else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let dir = panel.url else { return }
+        guard Self.isValidSenseVoiceDir(dir) else {
+            setupStatus = settings.l10n.t("setup.invalidModelDir")
+            return
+        }
+        settings.modelDir = dir.path
+        let parentVad = dir.deletingLastPathComponent().appendingPathComponent("silero_vad.onnx")
+        let insideVad = dir.appendingPathComponent("silero_vad.onnx")
+        if isAdoptableVAD(insideVad) {
+            settings.vadModelPath = insideVad.path
+        } else if isAdoptableVAD(parentVad) {
+            settings.vadModelPath = parentVad.path
+        }
+        refreshEngineReady()
+        if engineReady {
+            setupStatus = settings.l10n.t("setup.ready")
+            setupProgress = 1
+        }
+    }
+
+    // MARK: - Install steps
 
     private func performVoiceprintSetup() async throws {
         let fm = FileManager.default
@@ -251,11 +423,11 @@ extension AppState {
         let target = modelsDir.appendingPathComponent(
             "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
         )
-        if !fm.fileExists(atPath: target.path) {
+        if !isVerifiedManagedFile(target, asset: SetupAssets.voiceprint) {
             setupStatus = settings.l10n.t("setup.downloadingVoiceprint")
             setupProgress = 0.08
             try await download(
-                from: resolvedURL("https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"),
+                asset: SetupAssets.voiceprint,
                 to: target,
                 progressRange: 0.08...0.98
             )
@@ -263,6 +435,8 @@ extension AppState {
         guard fm.fileExists(atPath: target.path) else {
             throw CaptureError.message("Voiceprint model missing after download")
         }
+        writeMarker(in: modelsDir, asset: SetupAssets.voiceprint)
+        try Task.checkCancellation()
         settings.speakerModelPath = target.path
     }
 
@@ -273,12 +447,13 @@ extension AppState {
         try fm.createDirectory(at: modelsDir, withIntermediateDirectories: true)
 
         let whisperDir = modelsDir.appendingPathComponent("sherpa-onnx-whisper-small", isDirectory: true)
-        if Self.whisperModelFiles(in: whisperDir) == nil {
+        if Self.whisperModelFiles(in: whisperDir) == nil
+            || !hasValidMarker(in: whisperDir, asset: SetupAssets.whisperSmall) {
             setupStatus = settings.l10n.t("setup.downloadingWhisper")
             setupProgress = 0.08
             let archive = modelsDir.appendingPathComponent("whisper-small.tar.bz2")
             try await download(
-                from: resolvedURL("https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-small.tar.bz2"),
+                asset: SetupAssets.whisperSmall,
                 to: archive,
                 progressRange: 0.08...0.90
             )
@@ -286,10 +461,12 @@ extension AppState {
             setupDetail = ""
             try await runCommand("/usr/bin/tar", ["-xjf", archive.path, "-C", modelsDir.path])
             try? fm.removeItem(at: archive)
+            guard Self.whisperModelFiles(in: whisperDir) != nil else {
+                throw CaptureError.message("Whisper model files incomplete after extraction")
+            }
+            writeMarker(in: whisperDir, asset: SetupAssets.whisperSmall)
         }
-        guard Self.whisperModelFiles(in: whisperDir) != nil else {
-            throw CaptureError.message("Whisper model files incomplete after extraction")
-        }
+        try Task.checkCancellation()
         settings.whisperModelDir = whisperDir.path
     }
 
@@ -301,13 +478,20 @@ extension AppState {
 
         // 1. Native sherpa-onnx library (universal2: arm64 + x86_64).
         let nativeLibDir = root.appendingPathComponent("native/lib", isDirectory: true)
-        if !NativeASRLibrary.isAvailable {
+        // A library bundled with the app (signed) or pointed to by the
+        // dev env/cwd overrides is outside the managed trust boundary;
+        // the copy we downloaded into Application Support must carry
+        // the verified-archive marker or it is reinstalled.
+        let managedLibUnverified = NativeASRLibrary.directory == nativeLibDir.path
+            && !hasValidMarker(in: root.appendingPathComponent("native"),
+                               asset: SetupAssets.nativeLibrary)
+        if !NativeASRLibrary.isAvailable || managedLibUnverified {
             setupStatus = settings.l10n.t("setup.downloadingLib")
             setupProgress = 0.05
             try fm.createDirectory(at: nativeLibDir, withIntermediateDirectories: true)
             let archive = root.appendingPathComponent("sherpa-onnx-native.tar.bz2")
             try await download(
-                from: resolvedURL("https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-osx-universal2-shared-lib.tar.bz2"),
+                asset: SetupAssets.nativeLibrary,
                 to: archive,
                 progressRange: 0.05...0.25
             )
@@ -319,6 +503,8 @@ extension AppState {
             guard NativeASRLibrary.isAvailable else {
                 throw CaptureError.message(settings.l10n.t("setup.libUnavailable"))
             }
+            writeMarker(in: root.appendingPathComponent("native"),
+                        asset: SetupAssets.nativeLibrary)
             appendSetupLog("Native library: \(nativeLibDir.path)")
         } else {
             appendSetupLog("Native library already available")
@@ -330,11 +516,12 @@ extension AppState {
         let senseVoiceDir = modelsDir.appendingPathComponent(
             "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17", isDirectory: true
         )
-        if !fm.fileExists(atPath: senseVoiceDir.appendingPathComponent("model.int8.onnx").path) {
+        if !Self.isValidSenseVoiceDir(senseVoiceDir)
+            || !hasValidMarker(in: senseVoiceDir, asset: SetupAssets.senseVoice) {
             setupStatus = settings.l10n.t("setup.downloadingModel")
             let archive = modelsDir.appendingPathComponent("sense-voice.tar.bz2")
             try await download(
-                from: resolvedURL("https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2"),
+                asset: SetupAssets.senseVoice,
                 to: archive,
                 progressRange: 0.3...0.85
             )
@@ -344,19 +531,25 @@ extension AppState {
             try await runCommand("/usr/bin/tar", ["-xjf", archive.path, "-C", modelsDir.path])
             try? fm.removeItem(at: archive)
             try? fm.removeItem(at: senseVoiceDir.appendingPathComponent("model.onnx"))
+            guard Self.isValidSenseVoiceDir(senseVoiceDir) else {
+                throw CaptureError.message("SenseVoice model files incomplete after extraction")
+            }
+            writeMarker(in: senseVoiceDir, asset: SetupAssets.senseVoice)
         }
 
         try Task.checkCancellation()
 
         let vadPath = modelsDir.appendingPathComponent("silero_vad.onnx")
-        if !fm.fileExists(atPath: vadPath.path) {
+        if !isVerifiedManagedFile(vadPath, asset: SetupAssets.sileroVAD) {
             setupStatus = settings.l10n.t("setup.downloadingVad")
             try await download(
-                from: resolvedURL("https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"),
+                asset: SetupAssets.sileroVAD,
                 to: vadPath,
                 progressRange: 0.9...0.96
             )
         }
+
+        try Task.checkCancellation()
 
         // 3. Persist model paths.
         setupStatus = settings.l10n.t("setup.finishing")
@@ -366,7 +559,59 @@ extension AppState {
         appendSetupLog("Engine ready: \(root.path)")
     }
 
+    /// A file already sitting in the managed engine directory is only
+    /// reused if it still matches its pin. A mismatch is NOT deleted
+    /// here: `download` verifies the replacement before swapping it
+    /// in, so a failed re-download leaves the old file in place.
+    private func isVerifiedManagedFile(_ url: URL, asset: SetupAsset) -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path) else { return false }
+        let verdict = SetupAssetVerifier.verify(fileAt: url, asset: asset)
+        if verdict == .ok { return true }
+        appendSetupLog("Existing \(asset.id) failed verification (\(verdict)); re-downloading")
+        return false
+    }
+
+    private func hasValidMarker(in dir: URL, asset: SetupAsset) -> Bool {
+        let marker = dir.appendingPathComponent(SetupInstallMarker.fileName(for: asset))
+        let contents = try? String(contentsOf: marker, encoding: .utf8)
+        return SetupInstallMarker.isValid(contents: contents, for: asset)
+    }
+
+    private func writeMarker(in dir: URL, asset: SetupAsset) {
+        let marker = dir.appendingPathComponent(SetupInstallMarker.fileName(for: asset))
+        do {
+            try SetupInstallMarker.contents(for: asset)
+                .write(to: marker, atomically: true, encoding: .utf8)
+        } catch {
+            appendSetupLog("Warning: could not write verified marker for \(asset.id): \(error)")
+        }
+    }
+
+    /// VAD adoption: the managed copy must match its pin; a copy next
+    /// to a user-picked model folder is explicit trust but must pass
+    /// the size sanity check.
+    private func isAdoptableVAD(_ url: URL) -> Bool {
+        let fm = FileManager.default
+        guard let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? NSNumber
+        else { return false }
+        let managed = url.deletingLastPathComponent().path
+            == engineRoot.appendingPathComponent("models").path
+            || url.deletingLastPathComponent().path == engineRoot.path
+        if managed {
+            return SetupAssetVerifier.verify(fileAt: url, asset: SetupAssets.sileroVAD) == .ok
+        }
+        return SetupModelValidation.isPlausibleVADFile(sizeBytes: size.int64Value)
+    }
+
+    private func appendSetupLog(_ line: String) {
+        setupLog += line + "\n"
+        if setupLog.count > 12000 {
+            setupLog = String(setupLog.suffix(12000))
+        }
+    }
+
     private func runCommand(_ executable: String, _ arguments: [String]) async throws {
+        let generation = jobGeneration
         appendSetupLog("$ \(executable) \(arguments.joined(separator: " "))")
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
@@ -380,16 +625,22 @@ extension AppState {
                   let text = String(data: data, encoding: .utf8)
             else { return }
             Task { @MainActor in
+                guard let self, generation == self.jobGeneration else { return }
                 for line in text.split(separator: "\n") {
-                    self?.appendSetupLog(String(line))
+                    self.appendSetupLog(String(line))
                 }
             }
         }
         try process.run()
-        await withCheckedContinuation { continuation in
-            process.terminationHandler = { _ in continuation.resume() }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                process.terminationHandler = { _ in continuation.resume() }
+            }
+        } onCancel: {
+            process.terminate()
         }
         pipe.fileHandleForReading.readabilityHandler = nil
+        try Task.checkCancellation()
         guard process.terminationStatus == 0 else {
             throw CaptureError.message(
                 "\(URL(fileURLWithPath: executable).lastPathComponent) 退出码 \(process.terminationStatus)，详见安装日志"
@@ -397,15 +648,21 @@ extension AppState {
         }
     }
 
+    /// Download `asset` and verify it against its pin before moving it
+    /// into place. Verification failure deletes the downloaded bytes and
+    /// throws `.integrityCheckFailed` — nothing unverified is ever
+    /// extracted, loaded, or dlopen'ed.
     private func download(
-        from urlString: String,
+        asset: SetupAsset,
         to destination: URL,
         progressRange: ClosedRange<Double>
     ) async throws {
+        let urlString = asset.resolvedURLString(useMirror: setupUseMirror)
         guard let url = URL(string: urlString) else {
             throw CaptureError.message(settings.l10n.t("setup.badURL"))
         }
         appendSetupLog("Downloading \(url.absoluteString)…")
+        let generation = jobGeneration
         let startedAt = Date()
         let delegate = DownloadProgressDelegate { [weak self] fraction, written, total in
             let elapsed = max(Date().timeIntervalSince(startedAt), 0.2)
@@ -416,23 +673,49 @@ extension AppState {
                 : "?"
             let detail = String(format: "%.1f MB / %@ · %.2f MB/s", writtenMB, totalText, speedMB)
             Task { @MainActor in
-                self?.setupProgress = progressRange.lowerBound
+                guard let self, generation == self.jobGeneration else { return }
+                self.setupProgress = progressRange.lowerBound
                     + fraction * (progressRange.upperBound - progressRange.lowerBound)
-                self?.setupDetail = detail
+                self.setupDetail = detail
             }
         }
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 1800
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
         let (tempURL, response) = try await session.download(from: url)
-        try Task.checkCancellation()
-        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-            throw CaptureError.message(settings.l10n.tf("setup.downloadHTTP", http.statusCode))
+        do {
+            try Task.checkCancellation()
+            if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                throw CaptureError.message(settings.l10n.tf("setup.downloadHTTP", http.statusCode))
+            }
+            setupStatus = settings.l10n.t("setup.verifying")
+            setupDetail = ""
+            // Hashing up to ~1 GB must not freeze the UI.
+            let verdict = await Task.detached(priority: .userInitiated) {
+                SetupAssetVerifier.verify(fileAt: tempURL, asset: asset)
+            }.value
+            try Task.checkCancellation()
+            guard verdict == .ok else {
+                appendSetupLog("Integrity check failed for \(asset.id): \(verdict)")
+                throw SetupInstallError.integrityCheckFailed
+            }
+            appendSetupLog("Verified \(asset.id) sha256 \(asset.sha256.prefix(12))…")
+            if FileManager.default.fileExists(atPath: destination.path) {
+                _ = try FileManager.default.replaceItemAt(destination, withItemAt: tempURL)
+            } else {
+                try FileManager.default.moveItem(at: tempURL, to: destination)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: tempURL)
+            throw error
         }
-        try? FileManager.default.removeItem(at: destination)
-        try FileManager.default.moveItem(at: tempURL, to: destination)
     }
+}
+
+enum SetupInstallError: Error, Equatable {
+    case integrityCheckFailed
 }
 
 private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelegate {

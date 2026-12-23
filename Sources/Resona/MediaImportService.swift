@@ -18,8 +18,8 @@ extension AppState {
 
     func chooseAndImportMedia() {
         guard !isActive, !isFinalizing, !isImportingMedia else { return }
-        refreshEngineReady()
-        guard engineReady else {
+        setup.refreshEngineReady()
+        guard setup.engineReady else {
             lastError = settings.l10n.t("error.engineNotReady")
             return
         }
@@ -54,8 +54,8 @@ extension AppState {
 
     func importMedia(from sourceURL: URL) {
         guard !isActive, !isFinalizing, !isImportingMedia else { return }
-        refreshEngineReady()
-        guard engineReady else {
+        setup.refreshEngineReady()
+        guard setup.engineReady else {
             lastError = settings.l10n.t("error.engineNotReady")
             return
         }

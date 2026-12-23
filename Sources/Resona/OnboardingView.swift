@@ -6,6 +6,7 @@ import SwiftUI
 struct OnboardingView: View {
     @EnvironmentObject var appState: AppState
     @ObservedObject var settings: AppSettings
+    @ObservedObject var setup: SetupStore
 
     private var l: L10n { settings.l10n }
 
@@ -42,7 +43,7 @@ struct OnboardingView: View {
             .background(Theme.window)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear { appState.refreshPermissions() }
+        .onAppear { setup.refreshPermissions() }
     }
 
     // MARK: - Left Connected Stepper Rail
@@ -69,8 +70,8 @@ struct OnboardingView: View {
 
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
-                    let isCurrent = index == appState.onboardingStep
-                    let isDone = index < appState.onboardingStep
+                    let isCurrent = index == setup.onboardingStep
+                    let isDone = index < setup.onboardingStep
                     let isLast = index == steps.count - 1
 
                     VStack(alignment: .leading, spacing: 0) {
@@ -147,7 +148,7 @@ struct OnboardingView: View {
 
     @ViewBuilder
     private var content: some View {
-        switch appState.onboardingStep {
+        switch setup.onboardingStep {
         case 0: welcomeStep
         case 1: preferencesStep
         case 2: permissionStep
@@ -267,46 +268,46 @@ struct OnboardingView: View {
             HStack(alignment: .top, spacing: 16) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill((!appState.hasMicrophoneDevice ? Color.orange
-                               : (appState.micPermissionGranted ? Color.green : Theme.accent))
+                        .fill((!setup.hasMicrophoneDevice ? Color.orange
+                               : (setup.micPermissionGranted ? Color.green : Theme.accent))
                               .opacity(0.14))
                         .frame(width: 44, height: 44)
-                    Image(systemName: !appState.hasMicrophoneDevice
+                    Image(systemName: !setup.hasMicrophoneDevice
                           ? "mic.slash.fill"
-                          : (appState.micPermissionGranted ? "mic.fill" : "mic"))
+                          : (setup.micPermissionGranted ? "mic.fill" : "mic"))
                         .font(.title3.weight(.semibold))
-                        .foregroundStyle(!appState.hasMicrophoneDevice ? .orange
-                                         : (appState.micPermissionGranted ? .green : Theme.accent))
+                        .foregroundStyle(!setup.hasMicrophoneDevice ? .orange
+                                         : (setup.micPermissionGranted ? .green : Theme.accent))
                 }
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(!appState.hasMicrophoneDevice
+                    Text(!setup.hasMicrophoneDevice
                          ? l.t("onboard.micMissing")
                          : l.t("onboard.permMic"))
                         .font(.headline)
-                    Text(!appState.hasMicrophoneDevice
+                    Text(!setup.hasMicrophoneDevice
                          ? l.t("onboard.micMissingBody")
-                         : (appState.micPermissionGranted && !appState.micDeviceName.isEmpty
-                            ? l.tf("onboard.micGranted", appState.micDeviceName)
+                         : (setup.micPermissionGranted && !setup.micDeviceName.isEmpty
+                            ? l.tf("onboard.micGranted", setup.micDeviceName)
                             : l.t("onboard.permMicBody")))
                         .font(.callout)
                         .lineSpacing(3)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if appState.hasMicrophoneDevice {
-                    if appState.micPermissionGranted {
+                if setup.hasMicrophoneDevice {
+                    if setup.micPermissionGranted {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.title2)
                             .foregroundStyle(.green)
                     } else {
                         Button(l.t("onboard.grant")) {
-                            appState.requestMicPermission()
+                            setup.requestMicPermission()
                         }
                         .buttonStyle(PrimaryPillButtonStyle())
                     }
                 } else {
                     Button {
-                        appState.refreshPermissions()
+                        setup.refreshPermissions()
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -320,41 +321,41 @@ struct OnboardingView: View {
             HStack(alignment: .top, spacing: 16) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill((appState.systemAudioAuthorized ? Color.green : Theme.accent)
+                        .fill((setup.systemAudioAuthorized ? Color.green : Theme.accent)
                               .opacity(0.14))
                         .frame(width: 44, height: 44)
                     Image(systemName: "speaker.wave.2.fill")
                         .font(.title3.weight(.semibold))
-                        .foregroundStyle(appState.systemAudioAuthorized ? .green : Theme.accent)
+                        .foregroundStyle(setup.systemAudioAuthorized ? .green : Theme.accent)
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Text(l.t("onboard.permSystem"))
                         .font(.headline)
-                    Text(appState.systemAudioAuthorized
+                    Text(setup.systemAudioAuthorized
                          ? l.t("onboard.permSystemGranted")
                          : l.t("onboard.permSystemBody"))
                         .font(.callout)
                         .lineSpacing(3)
                         .foregroundStyle(.secondary)
-                    if let err = appState.systemAudioCheckError {
+                    if let err = setup.systemAudioCheckError {
                         Text(err)
                             .font(.caption)
                             .foregroundStyle(Theme.recordRed)
                     }
                 }
                 Spacer()
-                if appState.systemAudioAuthorized {
+                if setup.systemAudioAuthorized {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.title2)
                         .foregroundStyle(.green)
                 } else {
                     VStack(alignment: .trailing, spacing: 8) {
                         Button(l.t("onboard.permSystemTrigger")) {
-                            appState.requestSystemAudioPermission()
+                            setup.requestSystemAudioPermission()
                         }
                         .buttonStyle(PrimaryPillButtonStyle())
                         Button(l.t("onboard.permOpenSettings")) {
-                            appState.openSystemAudioPrivacySettings()
+                            setup.openSystemAudioPrivacySettings()
                         }
                         .buttonStyle(SoftButtonStyle())
                     }
@@ -382,52 +383,52 @@ struct OnboardingView: View {
                 HStack(spacing: 12) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill((appState.engineReady ? Color.green : Theme.accent).opacity(0.14))
+                            .fill((setup.engineReady ? Color.green : Theme.accent).opacity(0.14))
                             .frame(width: 42, height: 42)
-                        Image(systemName: appState.engineReady ? "checkmark.circle.fill" : "cpu.fill")
+                        Image(systemName: setup.engineReady ? "checkmark.circle.fill" : "cpu.fill")
                             .font(.title3.weight(.semibold))
-                            .foregroundStyle(appState.engineReady ? .green : Theme.accent)
+                            .foregroundStyle(setup.engineReady ? .green : Theme.accent)
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(appState.engineReady
+                        Text(setup.engineReady
                              ? l.t("settings.engineReady")
                              : l.t("settings.engine"))
                             .font(.headline)
-                        Text(appState.currentEngineLabel)
+                        Text(setup.currentEngineLabel)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if appState.setupRunning {
+                    if setup.setupRunning {
                         Button(l.t("setup.cancel")) {
-                            appState.cancelEngineSetup()
+                            setup.cancelEngineSetup()
                         }
                         .buttonStyle(SoftButtonStyle(destructive: true))
                     } else {
-                        Button(appState.engineReady
+                        Button(setup.engineReady
                                ? l.t("settings.engineRepair")
                                : l.t("settings.engineInstall")) {
-                            appState.runEngineSetup()
+                            setup.runEngineSetup()
                         }
                         .buttonStyle(PrimaryPillButtonStyle())
                     }
                 }
 
-                Toggle(l.t("setup.mirror"), isOn: $appState.setupUseMirror)
+                Toggle(l.t("setup.mirror"), isOn: $setup.setupUseMirror)
                     .font(.callout)
-                    .disabled(appState.setupRunning)
+                    .disabled(setup.setupRunning)
 
-                if appState.setupRunning || appState.setupProgress > 0 {
+                if setup.setupRunning || setup.setupProgress > 0 {
                     VStack(alignment: .leading, spacing: 6) {
-                        ProgressView(value: appState.setupProgress)
+                        ProgressView(value: setup.setupProgress)
                             .tint(Theme.accent)
                         HStack {
-                            Text(appState.setupStatus)
+                            Text(setup.setupStatus)
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            if !appState.setupDetail.isEmpty {
-                                Text(appState.setupDetail)
+                            if !setup.setupDetail.isEmpty {
+                                Text(setup.setupDetail)
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
@@ -435,9 +436,9 @@ struct OnboardingView: View {
                     }
                 }
 
-                if !appState.setupLog.isEmpty {
+                if !setup.setupLog.isEmpty {
                     ScrollView {
-                        Text(appState.setupLog)
+                        Text(setup.setupLog)
                             .font(.system(.caption2, design: .monospaced))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
@@ -452,12 +453,12 @@ struct OnboardingView: View {
 
                 HStack {
                     Button(l.t("setup.importLocal")) {
-                        appState.chooseLocalModelDirectory()
+                        setup.chooseLocalModelDirectory()
                     }
                     .buttonStyle(SoftButtonStyle())
-                    .disabled(appState.setupRunning)
+                    .disabled(setup.setupRunning)
                     Spacer()
-                    if !appState.engineReady {
+                    if !setup.engineReady {
                         Text(l.t("onboard.engineRequired"))
                             .font(.caption)
                             .foregroundStyle(.orange)
@@ -711,29 +712,30 @@ struct OnboardingView: View {
 
     private var footer: some View {
         HStack {
-            if appState.onboardingStep > 0 {
-                Button(l.t("onboard.back")) { appState.onboardingStep -= 1 }
+            if setup.onboardingStep > 0 {
+                Button(l.t("onboard.back")) { setup.onboardingStep -= 1 }
                     .buttonStyle(SoftButtonStyle())
             }
             Spacer()
-            if appState.onboardingStep == 4 {
+            if setup.onboardingStep == 4 {
                 Button(l.t("onboard.skip")) {
                     settings.applyTranslationPreset("none")
-                    appState.onboardingStep += 1
+                    setup.onboardingStep += 1
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .padding(.trailing, 12)
             }
-            if appState.onboardingStep < steps.count - 1 {
-                let blockEngine = appState.onboardingStep == 3 && !appState.engineReady
-                Button(l.t("onboard.next")) { appState.onboardingStep += 1 }
+            if setup.onboardingStep < steps.count - 1 {
+                let blockEngine = !SetupOnboardingFlow.canAdvance(
+                    from: setup.onboardingStep, engineReady: setup.engineReady)
+                Button(l.t("onboard.next")) { setup.onboardingStep += 1 }
                     .buttonStyle(PrimaryPillButtonStyle())
                     .disabled(blockEngine)
                     .opacity(blockEngine ? 0.45 : 1.0)
                     .keyboardShortcut(.return, modifiers: [])
             } else {
-                Button(l.t("onboard.start")) { appState.finishOnboarding() }
+                Button(l.t("onboard.start")) { setup.finishOnboarding() }
                     .buttonStyle(PrimaryPillButtonStyle())
                     .keyboardShortcut(.return, modifiers: [])
             }
