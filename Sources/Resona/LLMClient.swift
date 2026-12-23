@@ -7,6 +7,12 @@ import Foundation
 /// feature services own prompts, this type owns transport.
 final class LLMClient {
     private let settings: AppSettings
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 120
+        config.timeoutIntervalForResource = 180
+        return URLSession(configuration: config)
+    }()
 
     init(settings: AppSettings) {
         self.settings = settings
@@ -70,7 +76,23 @@ final class LLMClient {
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         request.timeoutInterval = 120
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await Self.session.data(for: request)
+        } catch let err as URLError {
+            switch err.code {
+            case .timedOut:
+                throw CaptureError.message(settings.l10n.t("error.aiTimeout"))
+            case .notConnectedToInternet, .networkConnectionLost,
+                 .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
+                throw CaptureError.message(settings.l10n.t("error.aiOffline"))
+            default:
+                throw CaptureError.message(err.localizedDescription)
+            }
+        } catch {
+            throw CaptureError.message(error.localizedDescription)
+        }
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
             if let errObj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
