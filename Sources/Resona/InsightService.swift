@@ -5,9 +5,9 @@ import Foundation
 /// first sprout of "AI understands you from your voice"; weekly reviews,
 /// memory profiles and exports build on the same Insight records.
 final class InsightService {
-    private let client: LLMClient
+    private let client: LLMChatClient
 
-    init(client: LLMClient) {
+    init(client: LLMChatClient) {
         self.client = client
     }
 
@@ -70,16 +70,29 @@ final class InsightService {
 
     /// Live / final Smart Minutes in rich Markdown (headings, callouts,
     /// checklists, tables, and mermaid flowcharts when applicable).
+    ///
+    /// Incremental contract (P1-8): when `existingMarkdown` is a prior
+    /// draft, `segments` must be only the delta since that draft (the
+    /// store's `MinutesPlanner` cursor decides); the draft is capped
+    /// head+tail so the prompt stays bounded in long meetings. With
+    /// no draft, `segments` is the full transcript, capped to a
+    /// character budget with an explicit omission marker.
     func generateMinutesMarkdown(
         recording: Recording,
         segments: [Segment],
         existingMarkdown: String = "",
         isFinal: Bool = true
     ) async throws -> String {
-        let transcript = Self.formatTranscript(segments)
-        guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        let rawTranscript = Self.formatTranscript(segments)
+        guard !rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw CaptureError.message("insight.noTranscript")
         }
+        let hasDraft = !existingMarkdown
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // Delta is capped too: a manual/final pass after a long
+        // gap must stay bounded like a full pass.
+        let transcript = MinutesPlanner.cap(
+            rawTranscript, budget: MinutesPlanner.transcriptCharBudget)
         let phaseNote = isFinal
             ? "录音已结束，请输出完整、精炼的最终版智能纪要。"
             : "录音仍在进行中，请基于目前为止的逐字稿实时滚动更新智能纪要，保留已有正确结构并补充新进展。"
@@ -94,10 +107,14 @@ final class InsightService {
         不要编造逐字稿里没有的内容；用逐字稿的主要语言输出。
         """
         var user = "记录类型：\(recording.kind.displayName(L10n(mode: "zh")))\n标题：\(recording.title)"
-        if !existingMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            user += "\n\n上一版纪要（请在此基础上滚动更新）：\n\(existingMarkdown)"
+        if hasDraft {
+            let draft = MinutesPlanner.cap(
+                existingMarkdown, budget: MinutesPlanner.draftCharBudget)
+            user += "\n\n上一版纪要（请在此基础上滚动更新，保留已有正确内容）：\n\(draft)"
+            user += "\n\n自上一版以来的新增逐字稿：\n\(transcript)"
+        } else {
+            user += "\n\n最新逐字稿：\n\(transcript)"
         }
-        user += "\n\n最新逐字稿：\n\(transcript)"
         var reply = try await client.chat(system: system, user: user, temperature: 0.25)
         reply = reply.trimmingCharacters(in: .whitespacesAndNewlines)
         if reply.hasPrefix("```markdown") {

@@ -51,6 +51,18 @@ final class LibraryStore: ObservableObject {
     /// Normalized title + transcript per recording id, for search.
     /// Rebuilt off-main on every refresh — the invalidation point.
     private var searchIndex: [String: LibrarySearch.IndexEntry] = [:]
+    /// History-connector index (title + summary + minutes + transcript),
+    /// rebuilt in the same off-main pass as the search index. The
+    /// history connector queries this in-memory index — it used to
+    /// re-read every recording folder from disk per query (P1-6/7).
+    private var historyIndex: [String: HistoryIndexEntry] = [:]
+
+    struct HistoryIndexEntry {
+        let title: String
+        let entry: LibrarySearch.IndexEntry
+        /// Original-case text the snippet is cut from.
+        let snippetSource: String
+    }
     private var cancellables: Set<AnyCancellable> = []
 
     init(store: RecordingStore, settings: AppSettings) {
@@ -103,11 +115,14 @@ final class LibraryStore: ObservableObject {
     /// store or the selection.
     func snapshot(for recording: Recording) -> RecordingSnapshot {
         let directory = store.directory(for: recording)
+        // Prefer the loaded selection (it may carry just-applied
+        // speaker tags / translations) over a fresh disk read.
+        let isSelected = recording.id == selectedRecordingID
         return RecordingSnapshot(
             recording: recording,
             directory: directory,
-            segments: store.loadSegments(in: directory),
-            insight: store.loadInsight(in: directory)
+            segments: isSelected ? selectedSegments : store.loadSegments(in: directory),
+            insight: isSelected ? selectedInsight : store.loadInsight(in: directory)
         )
     }
 
@@ -130,15 +145,28 @@ final class LibraryStore: ObservableObject {
         let store = self.store
         indexTask?.cancel()
         indexTask = Task { [weak self] in
-            let (bytes, index, sprouts) = await Task.detached(priority: .utility) {
+            let (bytes, index, history, sprouts) = await Task.detached(priority: .utility) {
                 var built: [String: LibrarySearch.IndexEntry] = [:]
+                var builtHistory: [String: HistoryIndexEntry] = [:]
                 var collectedSprouts: [(recordingID: String, text: String, isTodo: Bool)] = []
                 for recording in snapshot {
                     if Task.isCancelled { break }
                     let directory = store.directory(for: recording)
+                    let segmentTexts = store.loadSegments(in: directory).map(\.text)
                     built[recording.id] = LibrarySearch.IndexEntry(
                         title: recording.title,
-                        segmentTexts: store.loadSegments(in: directory).map(\.text))
+                        segmentTexts: segmentTexts)
+                    let minutes = store.loadMinutesMarkdown(in: directory)
+                    let transcriptText = segmentTexts.joined(separator: " ")
+                    let historyText = "\(recording.title)\n\(recording.summary ?? "")\n\(minutes)\n\(transcriptText)"
+                    builtHistory[recording.id] = HistoryIndexEntry(
+                        title: recording.title,
+                        entry: LibrarySearch.IndexEntry(
+                            text: LibrarySearch.normalize(historyText)),
+                        snippetSource: !minutes.isEmpty
+                            ? minutes
+                            : (!(recording.summary ?? "").isEmpty
+                                ? recording.summary! : transcriptText))
                     if collectedSprouts.count < 4,
                        let insight = store.loadInsight(in: directory) {
                         for todo in insight.todos where collectedSprouts.count < 4 {
@@ -149,11 +177,12 @@ final class LibraryStore: ObservableObject {
                         }
                     }
                 }
-                return (store.totalBytes(), built, sprouts: collectedSprouts)
+                return (store.totalBytes(), built, builtHistory, sprouts: collectedSprouts)
             }.value
             guard !Task.isCancelled, let self else { return }
             self.storageBytes = bytes
             self.searchIndex = index
+            self.historyIndex = history
             self.recentSprouts = sprouts
         }
     }
@@ -211,6 +240,33 @@ final class LibraryStore: ObservableObject {
         guard selectedRecordingID == recordingID else { return false }
         mutate(&selectedSegments)
         return true
+    }
+
+    // MARK: - History connector index query
+
+    /// Bounded in-memory history search for the connector layer:
+    /// scans the prebuilt index (never the disk), scores by matched
+    /// term count, returns at most `limit` hits. Before the first
+    /// index build lands this simply returns no hits.
+    func historyHits(
+        query: String,
+        excludeRecordingID: String?,
+        limit: Int
+    ) -> [(title: String, snippet: String)] {
+        let terms = LibrarySearch.terms(from: query)
+        guard !terms.isEmpty, limit > 0 else { return [] }
+        var scored: [(score: Int, title: String, snippet: String)] = []
+        for (id, item) in historyIndex where id != excludeRecordingID {
+            let score = LibrarySearch.matchCount(index: item.entry, terms: terms)
+            guard score > 0 else { continue }
+            scored.append((
+                score, item.title,
+                LibrarySearch.snippet(from: item.snippetSource, terms: terms)))
+        }
+        return scored
+            .sorted { $0.score > $1.score }
+            .prefix(limit)
+            .map { (title: $0.title, snippet: $0.snippet) }
     }
 
     // MARK: - Manage

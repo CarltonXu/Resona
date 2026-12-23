@@ -7,54 +7,75 @@ struct LiveSproutItem: Identifiable, Equatable {
     let title: String
     let answer: String
     let sources: [SourceHit]
+    /// Localized note naming connector sources that failed during
+    /// retrieval, so a partial answer is visibly partial (P1-6).
+    var failureNote: String? = nil
     let createdAt: Date = Date()
     let isCopilotAnswer: Bool
+}
+
+/// Narrow context the Scout tentacle is allowed to see (blueprint
+/// §3.4): settings/session *facts* as values and closures, connector
+/// search, the LLM transport, and product callbacks. It never holds
+/// `AppState`, never writes store state directly, and never persists
+/// on its own — sprouts go back through `onSprout`.
+struct ScoutContext {
+    var isEnabled: () -> Bool
+    var isConfigured: () -> Bool
+    var isMeeting: () -> Bool
+    var recentSegments: () -> [Segment]
+    var search: (String, String?, Int) async -> ConnectorSearchReport<SourceHit>
+    var makeClient: () -> LLMChatClient
+    var failureNote: (ConnectorSearchReport<SourceHit>) -> String?
+    var onSprout: (LiveSproutItem, String?) -> Void
+    var onFailure: (String) -> Void
 }
 
 /// Background tentacle that watches incoming finalized sentences during a
 /// meeting, spots questions/actionable topics, queries connected data sources,
 /// and surfaces concise "sprout" answers without interrupting the user.
+/// One instance for the app's lifetime, owned by `IntelligenceStore`
+/// and registered once on the event bus (weakly held there).
 @MainActor
 final class ProactiveScoutTentacle: ResonaTentacle {
     let id = "proactive-scout"
 
-    private weak var appState: AppState?
-    private var segmentsSinceLastCheck = 0
-    private var lastAnalyzedAt: Date = .distantPast
-    private var isAnalyzing = false
+    private let context: ScoutContext
+    private var policy = ScoutTriggerPolicy()
+    private var analysisTask: Task<Void, Never>?
+    /// Identity of the in-flight analysis; a cancelled task's
+    /// unwind must not clear a newer analysis's state.
+    private var analysisToken = 0
 
-    init(appState: AppState) {
-        self.appState = appState
+    init(context: ScoutContext) {
+        self.context = context
+    }
+
+    /// Stop in-flight analysis (feature disabled / store teardown).
+    func cancelAnalysis() {
+        analysisToken += 1
+        analysisTask?.cancel()
+        analysisTask = nil
+        policy.analysisFinished()
     }
 
     func handle(event: ResonaEvent) {
-        guard let appState,
-              appState.settings.proactiveScoutEnabled,
-              appState.insightConfigured,
-              appState.currentKind == .meeting
-        else { return }
-
         switch event {
         case .sessionStarted:
-            segmentsSinceLastCheck = 0
-            lastAnalyzedAt = Date()
+            policy.sessionStarted(at: Date())
         case .transcriptCommitted(let newSegments, let recordingID):
-            segmentsSinceLastCheck += newSegments.count
-            let elapsed = Date().timeIntervalSince(lastAnalyzedAt)
-            let hasSignal = newSegments.contains { seg in
-                let t = seg.text
-                return t.contains("？") || t.contains("?") || t.contains("查一下")
-                    || t.contains("之前") || t.contains("需求") || t.contains("方案")
-            }
-            let ready = !isAnalyzing && ((hasSignal && elapsed >= 15) || (segmentsSinceLastCheck >= 5 && elapsed >= 30))
-            guard ready else { return }
-            segmentsSinceLastCheck = 0
-            lastAnalyzedAt = Date()
-            isAnalyzing = true
-            let recent = Array(appState.segments.suffix(8))
-            Task { @MainActor [weak self] in
+            guard context.isEnabled(), context.isConfigured(), context.isMeeting()
+            else { return }
+            guard policy.committed(texts: newSegments.map(\.text), at: Date())
+            else { return }
+            let recent = Array(context.recentSegments().suffix(8))
+            analysisToken += 1
+            let token = analysisToken
+            analysisTask = Task { @MainActor [weak self] in
                 await self?.runScout(recentSegments: recent, recordingID: recordingID)
-                self?.isAnalyzing = false
+                guard let self, self.analysisToken == token else { return }
+                self.analysisTask = nil
+                self.policy.analysisFinished()
             }
         default:
             break
@@ -62,9 +83,9 @@ final class ProactiveScoutTentacle: ResonaTentacle {
     }
 
     private func runScout(recentSegments: [Segment], recordingID: String) async {
-        guard let appState, !recentSegments.isEmpty else { return }
+        guard !recentSegments.isEmpty else { return }
         let contextText = InsightService.formatTranscript(recentSegments)
-        let client = LLMClient(settings: appState.settings)
+        let client = context.makeClient()
 
         // Step 1: Detect if there is a concrete question/topic worth researching.
         let extractSystem = """
@@ -73,20 +94,27 @@ final class ProactiveScoutTentacle: ResonaTentacle {
         如果有，只输出 JSON：{"needed": true, "title": "不超过14字的主题", "query": "2-4个核心检索关键词"}
         如果只是寒暄或普通陈述，只输出：{"needed": false}
         """
-        guard let reply = try? await client.chat(system: extractSystem, user: contextText, temperature: 0.1),
-              let parsed = Self.parseJSON(reply),
+        let reply: String
+        do {
+            reply = try await client.chat(system: extractSystem, user: contextText, temperature: 0.1)
+        } catch {
+            if !Task.isCancelled { context.onFailure("\(error)") }
+            return
+        }
+        guard let parsed = Self.parseJSON(reply),
               (parsed["needed"] as? Bool) == true,
               let query = parsed["query"] as? String, !query.isEmpty
         else { return }
+        // Same topic already researched this session: do not spend
+        // another retrieval + synthesis round on it.
+        guard policy.claimQuery(query) else { return }
 
         let title = (parsed["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? query
-        let hits = await appState.connectors.searchAll(
-            query: query,
-            settings: appState.settings,
-            store: appState.store,
-            currentRecordingID: recordingID,
-            perSourceLimit: 3
-        )
+        let report = await context.search(query, recordingID, 3)
+        // Disabled/cancelled during retrieval: no second LLM call,
+        // no further transcript leaves the machine.
+        guard !Task.isCancelled else { return }
+        let hits = report.hits
 
         let hitsText = hits.isEmpty
             ? "（外部数据源暂无直接匹配结果，请结合当前会议上下文直接给出简明思路或行动建议雏形）"
@@ -97,34 +125,31 @@ final class ProactiveScoutTentacle: ResonaTentacle {
         用 2–4 句话精炼给出答案或方案雏形，直接供参会者参考，不要废话。
         """
         let synthUser = "主题：\(title)\n\n当前对话：\n\(contextText)\n\n关联数据源：\n\(hitsText)"
-        guard let answer = try? await client.chat(system: synthSystem, user: synthUser, temperature: 0.2),
-              !answer.isEmpty
-        else { return }
+        let answer: String
+        do {
+            answer = try await client.chat(system: synthSystem, user: synthUser, temperature: 0.2)
+        } catch {
+            if !Task.isCancelled { context.onFailure("\(error)") }
+            return
+        }
+        guard !answer.isEmpty, !Task.isCancelled else { return }
 
-        let item = LiveSproutItem(title: title, answer: answer, sources: hits, isCopilotAnswer: false)
-        appState.liveSprouts.insert(item, at: 0)
-        appState.persistSproutAsQA(item, recordingID: recordingID)
-        appState.eventBus.publish(.tentacleInsightReady(title: title, body: answer, recordingID: recordingID))
+        let item = LiveSproutItem(
+            title: title, answer: answer, sources: hits,
+            failureNote: context.failureNote(report),
+            isCopilotAnswer: false)
+        context.onSprout(item, recordingID)
     }
 
     /// Answer a direct user question (from Whisper voice mode or text input)
     /// using live meeting context + all configured connectors.
-    func answerCopilot(question: String, recentSegments: [Segment], recordingID: String?) async {
-        guard let appState, !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        guard appState.insightConfigured else {
-            appState.lastError = appState.settings.l10n.t("error.aiNotConfigured")
-            return
-        }
-        appState.copilotThinking = true
-        defer { appState.copilotThinking = false }
-
-        let hits = await appState.connectors.searchAll(
-            query: question,
-            settings: appState.settings,
-            store: appState.store,
-            currentRecordingID: recordingID,
-            perSourceLimit: 4
-        )
+    /// Returns the item on success; throws on LLM failure so the
+    /// store can surface it in the Copilot card.
+    func answerCopilot(
+        question: String, recentSegments: [Segment], recordingID: String?
+    ) async throws -> LiveSproutItem {
+        let report = await context.search(question, recordingID, 4)
+        let hits = report.hits
         let contextText = recentSegments.isEmpty
             ? "（当前无正在进行的会议上下文）"
             : InsightService.formatTranscript(Array(recentSegments.suffix(15)))
@@ -132,31 +157,17 @@ final class ProactiveScoutTentacle: ResonaTentacle {
             ? "（未从历史记录/Notion/飞书检索到额外文档）"
             : hits.map { "[\($0.sourceName)] \($0.title)：\($0.snippet)" }.joined(separator: "\n")
 
-        let client = LLMClient(settings: appState.settings)
+        let client = context.makeClient()
         let system = """
         你是 Resona 桌面智能助手（八爪鱼中枢）。用户在开会或工作时向你私密提问或下达指令。\
         请结合「当前会议上下文」与「多数据源检索结果」，简洁、结构化、直接地回答用户的问题或生成方案雏形。
         """
         let user = "用户问题/指令：\(question)\n\n会议上下文：\n\(contextText)\n\n多数据源检索：\n\(hitsText)"
-
-        do {
-            let answer = try await client.chat(system: system, user: user, temperature: 0.2)
-            let item = LiveSproutItem(
-                title: question,
-                answer: answer,
-                sources: hits,
-                isCopilotAnswer: true
-            )
-            appState.liveSprouts.insert(item, at: 0)
-            if let recordingID {
-                appState.persistSproutAsQA(item, recordingID: recordingID)
-            }
-            appState.eventBus.publish(.tentacleInsightReady(
-                title: question, body: answer, recordingID: recordingID ?? ""
-            ))
-        } catch {
-            appState.lastError = "\(error)"
-        }
+        let answer = try await client.chat(system: system, user: user, temperature: 0.2)
+        return LiveSproutItem(
+            title: question, answer: answer, sources: hits,
+            failureNote: context.failureNote(report),
+            isCopilotAnswer: true)
     }
 
     private static func parseJSON(_ raw: String) -> [String: Any]? {

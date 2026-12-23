@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct MainView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
     @ObservedObject var setup: SetupStore
 
@@ -78,7 +79,9 @@ struct MainView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
-                    if !appState.liveSprouts.isEmpty || appState.copilotThinking {
+                    if !intelligence.liveSprouts.isEmpty
+                        || intelligence.state(for: .copilot).isRunning
+                        || intelligence.scoutFailureNotice != nil {
                         LiveSproutPanel()
                             .frame(width: 330)
                             .frame(maxHeight: .infinity)
@@ -204,7 +207,7 @@ struct MainView: View {
             ToolbarItem(placement: .primaryAction) {
                 Image(systemName: "sparkles")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(appState.insightConfigured
+                    .foregroundStyle(intelligence.isConfigured
                                      ? Theme.accent : Theme.accent.opacity(0.45))
                     .frame(width: 26, height: 26, alignment: .center)
                     .background(Theme.accentTint, in: Circle())
@@ -458,7 +461,7 @@ struct MainView: View {
             VStack(spacing: 8) {
                 HStack(spacing: 8) {
                     Button {
-                        appState.generateDigest(weekly: false)
+                        intelligence.generateDigest(weekly: false)
                     } label: {
                         Label(l.t("digest.daily"), systemImage: "calendar")
                             .lineLimit(1)
@@ -467,10 +470,10 @@ struct MainView: View {
                     }
                     .buttonStyle(SoftButtonStyle())
                     .focusEffectDisabled()
-                    .disabled(appState.digestRunning)
+                    .disabled(intelligence.state(for: .digest).isRunning)
 
                     Button {
-                        appState.generateDigest(weekly: true)
+                        intelligence.generateDigest(weekly: true)
                     } label: {
                         Label(l.t("digest.weekly"), systemImage: "calendar.badge.clock")
                             .lineLimit(1)
@@ -479,13 +482,13 @@ struct MainView: View {
                     }
                     .buttonStyle(SoftButtonStyle())
                     .focusEffectDisabled()
-                    .disabled(appState.digestRunning)
+                    .disabled(intelligence.state(for: .digest).isRunning)
 
-                    if appState.digestRunning {
+                    if intelligence.state(for: .digest).isRunning {
                         ProgressView().controlSize(.small)
                     }
                 }
-                if let status = appState.digestStatus {
+                if let status = intelligence.digestStatus {
                     Text(status)
                         .font(.caption2).foregroundStyle(.secondary)
                         .lineLimit(2)
@@ -712,7 +715,7 @@ struct MainView: View {
                         .buttonStyle(SoftButtonStyle())
                         .focusEffectDisabled()
                     }
-                    if appState.minutesRunning {
+                    if intelligence.state(for: .minutes).isRunning {
                         ProgressView().controlSize(.small)
                     } else if appState.displayedMinutesMarkdown.isEmpty {
                         Button {
@@ -733,18 +736,18 @@ struct MainView: View {
                     }
                 } else {
                     if !appState.isActive
-                        && appState.insightConfigured
+                        && intelligence.isConfigured
                         && library.selectedSegments.contains(where: {
                             ($0.translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         }) {
                         Button {
-                            appState.translateSelectedRecording()
+                            intelligence.translateSelectedRecording()
                         } label: {
                             HStack(spacing: 5) {
-                                if appState.batchTranslating {
+                                if intelligence.state(for: .batchTranslation).isRunning {
                                     ProgressView().controlSize(.mini)
                                     Text(l.tf("transcript.translating",
-                                              Int(appState.batchTranslateProgress * 100)))
+                                              Int(intelligence.batchTranslateProgress * 100)))
                                 } else {
                                     Image(systemName: "translate")
                                     Text(l.t("transcript.translateAll"))
@@ -759,7 +762,7 @@ struct MainView: View {
                         }
                         .buttonStyle(.plain)
                         .focusEffectDisabled()
-                        .disabled(appState.batchTranslating)
+                        .disabled(intelligence.state(for: .batchTranslation).isRunning)
                     }
 
                     if appState.isActive || appState.displayedSegments.contains(where: {
@@ -897,6 +900,7 @@ struct MainView: View {
 /// and no session is active, replacing an empty "0 segments" transcript box.
 struct HomeOverviewCard: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
     @ObservedObject var setup: SetupStore
 
@@ -1005,7 +1009,7 @@ struct HomeOverviewCard: View {
                 }
             }
 
-            if !appState.insightConfigured {
+            if !intelligence.isConfigured {
                 SettingsLink {
                     HStack(spacing: 8) {
                         Image(systemName: "sparkles")
@@ -1103,6 +1107,7 @@ struct HomeOverviewCard: View {
 /// and restrained preference chips.
 struct StatusCard: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var intelligence: IntelligenceStore
     @ObservedObject var settings: AppSettings
     @ObservedObject var setup: SetupStore
 
@@ -1194,7 +1199,7 @@ struct StatusCard: View {
                         Text(appState.translationStatus)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        if appState.insightConfigured && (!appState.isActive || appState.currentKind == .meeting) {
+                        if intelligence.isConfigured && (!appState.isActive || appState.currentKind == .meeting) {
                             Button {
                                 appState.sessionTranslateEnabled.toggle()
                             } label: {
@@ -1246,7 +1251,7 @@ struct StatusCard: View {
 
                 if appState.isActive {
                     HStack(spacing: 8) {
-                        if setup.hasMicrophoneDevice && appState.insightConfigured {
+                        if setup.hasMicrophoneDevice && intelligence.isConfigured {
                             Button {
                                 appState.toggleWhisperCopilot()
                             } label: {
@@ -1899,6 +1904,7 @@ struct AIInspectorPanel: View {
 /// Insight ("发芽") content inside the right AI inspector panel.
 struct InsightCard: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
 
     private var l: L10n { appState.settings.l10n }
@@ -1969,11 +1975,11 @@ struct InsightCard: View {
                 }
 
                 HStack(spacing: 8) {
-                    if appState.insightRunning {
+                    if intelligence.state(for: .insight).isRunning {
                         ProgressView().controlSize(.small)
                     } else if library.selectedInsight == nil {
                         Button {
-                            appState.generateInsight()
+                            intelligence.generateInsight()
                         } label: {
                             Label(l.t("insight.generate"), systemImage: "wand.and.stars")
                                 .lineLimit(1)
@@ -1983,7 +1989,7 @@ struct InsightCard: View {
                         .fixedSize()
                     } else {
                         Button {
-                            appState.generateInsight()
+                            intelligence.generateInsight()
                         } label: {
                             Label(l.t("insight.regenerate"), systemImage: "arrow.clockwise")
                                 .lineLimit(1)
@@ -1995,7 +2001,7 @@ struct InsightCard: View {
 
                     if let insight = library.selectedInsight, !insight.todos.isEmpty {
                         Button {
-                            appState.copyTodos()
+                            intelligence.copyTodos()
                         } label: {
                             Label(l.t("action.copyTodos"), systemImage: "checklist")
                                 .lineLimit(1)
@@ -2060,7 +2066,7 @@ struct InsightCard: View {
                         }
                     }
                 }
-            } else if appState.insightConfigured {
+            } else if intelligence.isConfigured {
                 HStack(spacing: 10) {
                     Image(systemName: "wand.and.stars.inverse")
                         .foregroundStyle(Theme.accent)
@@ -2077,7 +2083,7 @@ struct InsightCard: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            if let error = appState.insightError {
+            if let error = intelligence.state(for: .insight).errorMessage {
                 Text(error).font(.callout).foregroundStyle(Theme.recordRed)
             }
         }
@@ -2121,6 +2127,7 @@ struct InsightCard: View {
 /// Dedicated Q&A card for asking questions grounded in the selected recording.
 struct QACard: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
 
     private var l: L10n { appState.settings.l10n }
@@ -2132,9 +2139,9 @@ struct QACard: View {
                     Image(systemName: "sparkles")
                         .font(.caption)
                         .foregroundStyle(Theme.memoAccent)
-                    TextField(l.t("qa.placeholder"), text: $appState.qaQuestion)
+                    TextField(l.t("qa.placeholder"), text: $intelligence.qaQuestion)
                         .textFieldStyle(.plain)
-                        .onSubmit { appState.askQuestion() }
+                        .onSubmit { intelligence.askQuestion() }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
@@ -2145,11 +2152,11 @@ struct QACard: View {
                         .stroke(Theme.hairline, lineWidth: 1)
                 )
 
-                if appState.qaRunning {
+                if intelligence.state(for: .questionAnswer).isRunning {
                     ProgressView().controlSize(.small)
                 } else {
                     Button {
-                        appState.askQuestion()
+                        intelligence.askQuestion()
                     } label: {
                         Image(systemName: "paperplane.fill")
                             .font(.callout.weight(.semibold))
@@ -2164,7 +2171,7 @@ struct QACard: View {
                 }
             }
 
-            if let err = appState.qaError {
+            if let err = intelligence.state(for: .questionAnswer).errorMessage {
                 Text(err)
                     .font(.caption)
                     .foregroundStyle(Theme.recordRed)
@@ -2437,6 +2444,7 @@ private struct KaraokeTextLine: View {
 
 struct SettingsView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
     @ObservedObject var settings: AppSettings
     @ObservedObject var updater: UpdateService
@@ -2774,16 +2782,16 @@ struct SettingsView: View {
                           prompt: Text("qwen-plus"))
                 SecureField(l.t("settings.apiKey"), text: $settings.apiKeyInput)
                 HStack(spacing: 10) {
-                    Button(appState.aiTestRunning
+                    Button(intelligence.aiTestRunning
                            ? l.t("ai.testing")
                            : l.t("ai.testButton")) {
-                        appState.testAIConnection()
+                        intelligence.testAIConnection()
                     }
-                    .disabled(appState.aiTestRunning || !settings.translationConfigured)
-                    if appState.aiTestRunning {
+                    .disabled(intelligence.aiTestRunning || !settings.translationConfigured)
+                    if intelligence.aiTestRunning {
                         ProgressView().controlSize(.small)
-                    } else if let ok = appState.aiTestSuccess {
-                        Label(appState.aiTestMessage,
+                    } else if let ok = intelligence.aiTestSuccess {
+                        Label(intelligence.aiTestMessage,
                               systemImage: ok ? "checkmark.circle.fill"
                                               : "xmark.circle.fill")
                             .font(.caption)
@@ -2826,18 +2834,23 @@ struct SettingsView: View {
         Form {
             Section(l.t("connectors.scoutSection")) {
                 Toggle(l.t("connectors.proactiveScout"), isOn: $settings.proactiveScoutEnabled)
+                    .onChange(of: settings.proactiveScoutEnabled) {
+                        intelligence.scoutSettingChanged()
+                    }
                 Toggle(l.t("connectors.historySource"), isOn: $settings.historySourceEnabled)
+                Text(l.t("connectors.privacyNote"))
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section(l.t("connectors.notionSection")) {
                 Toggle(l.t("connectors.notionEnable"), isOn: $settings.notionEnabled)
                 SecureField(l.t("connectors.notionToken"), text: $settings.notionToken)
                 HStack {
                     Button(l.t("connectors.test")) {
-                        appState.testNotionConnector()
+                        intelligence.testConnector(id: "notion")
                     }
                     .disabled(settings.notionToken.isEmpty)
-                    if let ok = appState.connectorTestSuccess, appState.connectorTestMessage.contains("Notion") || !ok {
-                        Text(appState.connectorTestMessage)
+                    if let ok = intelligence.connectorTestSuccess, intelligence.connectorTestMessage.contains("Notion") || !ok {
+                        Text(intelligence.connectorTestMessage)
                             .font(.caption)
                             .foregroundStyle(ok ? .green : Theme.recordRed)
                     }
@@ -2851,11 +2864,11 @@ struct SettingsView: View {
                 SecureField(l.t("connectors.feishuAppSecret"), text: $settings.feishuAppSecret)
                 HStack {
                     Button(l.t("connectors.test")) {
-                        appState.testFeishuConnector()
+                        intelligence.testConnector(id: "feishu")
                     }
                     .disabled(settings.feishuAppID.isEmpty || settings.feishuAppSecret.isEmpty)
-                    if let ok = appState.connectorTestSuccess, appState.connectorTestMessage.contains("Feishu") || !ok {
-                        Text(appState.connectorTestMessage)
+                    if let ok = intelligence.connectorTestSuccess, intelligence.connectorTestMessage.contains("Feishu") || !ok {
+                        Text(intelligence.connectorTestMessage)
                             .font(.caption)
                             .foregroundStyle(ok ? .green : Theme.recordRed)
                     }
@@ -2869,13 +2882,15 @@ struct SettingsView: View {
                 TextField(l.t("connectors.customURL"), text: $settings.customConnectorURL,
                           prompt: Text("http://127.0.0.1:8787/search"))
                 SecureField(l.t("connectors.customToken"), text: $settings.customConnectorToken)
+                Text(l.t("connectors.customHint"))
+                    .font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Button(l.t("connectors.test")) {
-                        appState.testCustomConnector()
+                        intelligence.testConnector(id: "custom-http")
                     }
                     .disabled(settings.customConnectorURL.isEmpty)
-                    if let ok = appState.connectorTestSuccess, appState.connectorTestMessage.contains("Custom") || !ok {
-                        Text(appState.connectorTestMessage)
+                    if let ok = intelligence.connectorTestSuccess, intelligence.connectorTestMessage.contains("Custom") || !ok {
+                        Text(intelligence.connectorTestMessage)
                             .font(.caption)
                             .foregroundStyle(ok ? .green : Theme.recordRed)
                     }
@@ -3410,6 +3425,7 @@ private struct UpdateSheetView: View {
 
 private struct LiveSproutPanel: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var intelligence: IntelligenceStore
 
     private var l: L10n { appState.settings.l10n }
 
@@ -3421,20 +3437,26 @@ private struct LiveSproutPanel: View {
                 Text(l.t("copilot.sproutsTitle"))
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                if appState.copilotThinking {
+                if intelligence.state(for: .copilot).isRunning {
                     ProgressView().controlSize(.small)
                 }
             }
 
-            if appState.copilotThinking {
+            if intelligence.state(for: .copilot).isRunning {
                 Text(l.t("copilot.thinking"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
+            if let notice = intelligence.scoutFailureNotice {
+                Label(notice, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(appState.liveSprouts) { item in
+                    ForEach(Array(intelligence.liveSprouts)) { item in
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 6) {
                                 Image(systemName: item.isCopilotAnswer ? "sparkles" : "lightbulb.fill")
@@ -3445,6 +3467,12 @@ private struct LiveSproutPanel: View {
                                     .lineLimit(2)
                             }
                             RichMarkdownView(markdown: item.answer)
+
+                            if let failureNote = item.failureNote {
+                                Label(failureNote, systemImage: "exclamationmark.triangle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                            }
 
                             if !item.sources.isEmpty {
                                 FlowLayoutSources(hits: item.sources)
@@ -3458,23 +3486,23 @@ private struct LiveSproutPanel: View {
             }
 
             HStack(spacing: 6) {
-                TextField(l.t("copilot.askPlaceholder"), text: $appState.copilotInput)
+                TextField(l.t("copilot.askPlaceholder"), text: $intelligence.copilotInput)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit {
-                        let q = appState.copilotInput
-                        appState.copilotInput = ""
+                        let q = intelligence.copilotInput
+                        intelligence.copilotInput = ""
                         appState.askCopilot(q)
                     }
                 Button {
-                    let q = appState.copilotInput
-                    appState.copilotInput = ""
+                    let q = intelligence.copilotInput
+                    intelligence.copilotInput = ""
                     appState.askCopilot(q)
                 } label: {
                     Image(systemName: "paperplane.fill")
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.accent)
-                .disabled(appState.copilotInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || appState.copilotThinking)
+                .disabled(intelligence.copilotInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || intelligence.state(for: .copilot).isRunning)
             }
         }
         .padding(14)
@@ -3803,6 +3831,7 @@ private struct InteractiveTranscriptText: NSViewRepresentable {
 /// tables, callouts, checklists, and visual Mermaid flowchart cards.
 private struct SmartMinutesView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
 
     private var l: L10n { appState.settings.l10n }
@@ -3823,7 +3852,7 @@ private struct SmartMinutesView: View {
                                 .font(.title2)
                                 .foregroundStyle(Theme.accent)
                         }
-                        Text(appState.insightConfigured
+                        Text(intelligence.isConfigured
                              ? l.t("minutes.prompt")
                              : l.t("insight.notConfigured"))
                             .font(.callout)
@@ -3835,7 +3864,7 @@ private struct SmartMinutesView: View {
                     .padding(.vertical, 48)
                 }
 
-                if let err = appState.minutesError {
+                if let err = intelligence.state(for: .minutes).errorMessage {
                     Text(err)
                         .font(.callout)
                         .foregroundStyle(Theme.recordRed)

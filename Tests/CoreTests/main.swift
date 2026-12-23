@@ -735,6 +735,154 @@ do {
     check(store.totalBytes() > 0, "compat: storage bytes counted across both roots")
 }
 
+// MARK: - Intelligence slice: task state machine
+
+do {
+    var state = AITaskState.idle
+    state = state.applying(.succeed)
+    checkEqual(state, .idle, "task: succeed while idle is ignored (late completion)")
+    state = state.applying(.start)
+    checkEqual(state, .running, "task: start from idle runs")
+    state = state.applying(.start)
+    checkEqual(state, .running, "task: double start stays running")
+    state = state.applying(.fail("boom"))
+    checkEqual(state, .failed("boom"), "task: fail while running records error")
+    checkEqual(state.errorMessage, "boom", "task: error message surfaces")
+    state = state.applying(.start)
+    checkEqual(state, .running, "task: retry from failed runs")
+    state = state.applying(.succeed)
+    checkEqual(state, .done, "task: succeed while running completes")
+    state = state.applying(.reset)
+    checkEqual(state, .idle, "task: reset idles")
+    checkEqual(Set(AITaskRegistry.all.map(\.id)).count, AITaskRegistry.all.count,
+               "task: registry ids are unique")
+}
+
+// MARK: - Intelligence slice: translation queue policy (P1-8)
+
+do {
+    var queue = TranslationQueuePolicy(maxConcurrent: 2, maxQueued: 2)
+    let a = UUID(), b = UUID(), c = UUID(), d = UUID(), e = UUID()
+    checkEqual(queue.submit(a), .startNow, "tq: first starts now")
+    checkEqual(queue.submit(b), .startNow, "tq: second fills concurrency")
+    checkEqual(queue.submit(c), .queued, "tq: third queues")
+    checkEqual(queue.submit(d), .queued, "tq: fourth queues")
+    checkEqual(queue.submit(e), .queuedDropping(c),
+               "tq: full queue drops oldest queued, keeps newest")
+    checkEqual(queue.submit(e), .duplicate, "tq: duplicate submission ignored")
+    checkEqual(queue.finish(a), d, "tq: finish promotes FIFO head")
+    checkEqual(queue.finish(UUID()), nil, "tq: unknown finish is a no-op")
+    checkEqual(queue.finish(b), e, "tq: finish promotes next")
+    checkEqual(queue.finish(d), nil, "tq: drain leaves nothing to promote")
+    _ = queue.submit(c) // starts immediately after drain
+    _ = queue.submit(d) // queued behind c
+    checkEqual(queue.reset(), [d], "tq: reset returns queued ids for marking")
+    check(queue.running.isEmpty && queue.queued.isEmpty, "tq: reset clears policy")
+
+    var noQueue = TranslationQueuePolicy(maxConcurrent: 1, maxQueued: 0)
+    _ = noQueue.submit(a)
+    checkEqual(noQueue.submit(b), .dropped, "tq: zero queue room drops explicitly")
+}
+
+// MARK: - Intelligence slice: minutes incremental planning (P1-8)
+
+do {
+    func seg(_ start: Double, _ text: String) -> Segment {
+        Segment(track: .mic, start: start, end: start + 1, language: "zh",
+                rawText: text, text: text)
+    }
+    let s1 = seg(0, "一"), s2 = seg(1, "二"), s3 = seg(2, "三"), s4 = seg(3, "四")
+
+    let full = MinutesPlanner.plan(segments: [s2, s1], existingDraft: "", cursorID: nil)
+    checkEqual(full.mode, .full, "minutes: no draft plans a full pass")
+    checkEqual(full.segmentIDs, [s1.id, s2.id], "minutes: full pass sorted by start")
+    checkEqual(full.newCursorID, s2.id, "minutes: full pass cursor is last segment")
+
+    let incremental = MinutesPlanner.plan(
+        segments: [s1, s2, s3, s4], existingDraft: "## 草稿", cursorID: s2.id)
+    checkEqual(incremental.mode, .incremental, "minutes: draft+cursor plans incremental")
+    checkEqual(incremental.segmentIDs, [s3.id, s4.id],
+               "minutes: incremental sends only the delta, not the whole transcript")
+    checkEqual(incremental.newCursorID, s4.id, "minutes: incremental advances cursor")
+
+    let upToDate = MinutesPlanner.plan(
+        segments: [s1, s2], existingDraft: "## 草稿", cursorID: s2.id)
+    checkEqual(upToDate.mode, .upToDate, "minutes: no delta means no LLM call")
+
+    let lostCursor = MinutesPlanner.plan(
+        segments: [s1, s2], existingDraft: "## 草稿", cursorID: UUID())
+    checkEqual(lostCursor.mode, .full, "minutes: unknown cursor falls back to full")
+
+    let longDraft = String(repeating: "甲", count: 500) + "TAIL"
+    let capped = MinutesPlanner.cap(longDraft, budget: 100)
+    check(capped.count <= 100, "minutes: draft cap respects budget")
+    check(capped.hasSuffix("TAIL"), "minutes: draft cap keeps the tail")
+    check(capped.contains("省略"), "minutes: draft cap marks the omission")
+    checkEqual(MinutesPlanner.cap("short", budget: 100), "short",
+               "minutes: short draft passes through uncapped")
+}
+
+// MARK: - Intelligence slice: connector outcomes (P1-6)
+
+do {
+    let report = ConnectorAggregation.report([
+        (sourceID: "history", sourceName: "History",
+         outcome: SourceSearchOutcome<String>.hits(["h1", "h2"])),
+        (sourceID: "notion", sourceName: "Notion",
+         outcome: SourceSearchOutcome<String>.empty),
+        (sourceID: "feishu", sourceName: "Feishu",
+         outcome: SourceSearchOutcome<String>.failed(.http(403))),
+        (sourceID: "custom-http", sourceName: "Custom",
+         outcome: SourceSearchOutcome<String>.failed(.timeout)),
+    ])
+    checkEqual(report.hits, ["h1", "h2"], "connector: hits merge across sources")
+    checkEqual(report.failures.count, 2, "connector: failures are kept, not swallowed")
+    checkEqual(report.failures.first?.sourceID, "feishu",
+               "connector: failure names its source")
+    checkEqual(report.failures.first?.failure.tag, "http:403",
+               "connector: failure reason is distinguishable")
+    check(SourceSearchOutcome<String>.empty.failure == nil
+          && SourceSearchOutcome<String>.empty.isEmptyResult,
+          "connector: empty is distinct from failed")
+}
+
+// MARK: - Intelligence slice: Scout trigger + dedup
+
+do {
+    var policy = ScoutTriggerPolicy()
+    let t0 = Date(timeIntervalSince1970: 1_000_000)
+    policy.sessionStarted(at: t0)
+    check(!policy.committed(texts: ["大家好"], at: t0.addingTimeInterval(20)),
+          "scout: plain statement below threshold does not fire")
+    check(policy.committed(texts: ["之前的方案定了没有？"], at: t0.addingTimeInterval(20)),
+          "scout: signal after 15s fires")
+    check(!policy.committed(texts: ["还有一个问题？"], at: t0.addingTimeInterval(60)),
+          "scout: no second analysis while one is in flight")
+    policy.analysisFinished()
+    check(!policy.committed(texts: ["继续讨论"], at: t0.addingTimeInterval(40)),
+          "scout: interval gate holds after analysis")
+    check(policy.claimQuery("容灾 演练"), "scout: first claim of a query succeeds")
+    check(!policy.claimQuery("容灾  演练"), "scout: same normalized query deduped")
+    check(!policy.claimQuery("  "), "scout: blank query never claimed")
+    policy.sessionStarted(at: t0.addingTimeInterval(3600))
+    check(policy.claimQuery("容灾 演练"), "scout: dedup resets per session")
+}
+
+// MARK: - Intelligence slice: tentacle registry semantics
+
+do {
+    var registry = TentacleRegistryState()
+    checkEqual(registry.register(id: "proactive-scout"), .registered,
+               "tentacle: first registration registers")
+    checkEqual(registry.register(id: "proactive-scout"), .replaced,
+               "tentacle: same-id registration replaces instead of keeping stale")
+    checkEqual(registry.ids.count, 1, "tentacle: replace does not accumulate")
+    check(registry.unregister(id: "proactive-scout"), "tentacle: unregister works")
+    check(!registry.unregister(id: "proactive-scout"),
+          "tentacle: double unregister is a no-op")
+    check(!registry.contains(id: "proactive-scout"), "tentacle: id gone after unregister")
+}
+
 // MARK: - Result
 
 if failures.isEmpty {

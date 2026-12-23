@@ -325,35 +325,9 @@ extension AppState {
         segments: [Segment],
         in directory: URL
     ) {
-        guard !segments.isEmpty, insightConfigured else { return }
-        let client = LLMClient(settings: settings)
-        let service = InsightService(client: client)
-        let wantSummary = settings.autoSummaryOnStop
-        let wantMinutes = settings.autoMinutesOnStop
-
-        guard wantSummary || wantMinutes else { return }
-
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            var current = recording
-            if wantSummary,
-               let result = try? await service.summarizeTitleAndDescription(
-                   recording: current, segments: segments
-               ),
-               let summary = result.summary, !summary.isEmpty {
-                current.summary = summary
-                try? self.store.save(recording: current, segments: segments, in: directory)
-                self.library.refresh()
-            }
-            if wantMinutes,
-               let md = try? await service.generateMinutesMarkdown(
-                   recording: current, segments: segments, existingMarkdown: "", isFinal: true
-               ),
-               !md.isEmpty {
-                try? self.store.saveMinutesMarkdown(md, in: directory)
-                self.library.applyMinutes(md, for: current.id)
-            }
-        }
+        intelligence.autoTitleAndSummarizeIfNeeded(
+            recording: recording, segments: segments, directory: directory,
+            live: false)
     }
 
     nonisolated private static func pcmBuffer(from sampleBuffer: CMSampleBuffer) -> AVAudioPCMBuffer? {

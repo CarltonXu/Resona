@@ -136,12 +136,41 @@ enum LibrarySearch {
         terms.reduce(0) { $0 + (termMatches($1, in: indexText) ? 1 : 0) }
     }
 
+    /// Pre-segmented variant: no grapheme re-segmentation per term.
+    static func matchCount(index: IndexEntry, terms: [String]) -> Int {
+        terms.reduce(0) { count, term in
+            if index.text.contains(term) { return count + 1 }
+            let chars = Array(term)
+            guard chars.count >= 3, chars.allSatisfy(isCJK) else { return count }
+            return count + (subsequenceMatch(chars, in: index.characters) ? 1 : 0)
+        }
+    }
+
     static func termMatches(_ term: String, in normalizedText: String) -> Bool {
         guard !term.isEmpty else { return true }
         if normalizedText.contains(term) { return true }
         let chars = Array(term)
         guard chars.count >= 3, chars.allSatisfy(isCJK) else { return false }
         return subsequenceMatch(chars, in: Array(normalizedText))
+    }
+
+    /// Snippet around the first matching term, for history-connector
+    /// hits. Falls back to the first character of a subsequence-only
+    /// Chinese term, then to the head of the text.
+    static func snippet(from text: String, terms: [String], maxLength: Int = 260) -> String {
+        let lower = text.lowercased()
+        for term in terms {
+            let needle = lower.contains(term) ? term : String(term.prefix(1))
+            guard !needle.isEmpty, let range = lower.range(of: needle) else { continue }
+            let idx = text.distance(from: text.startIndex, to: range.lowerBound)
+            let startOffset = max(0, idx - 60)
+            let start = text.index(text.startIndex, offsetBy: startOffset)
+            let end = text.index(
+                start,
+                offsetBy: min(maxLength, text.distance(from: start, to: text.endIndex)))
+            return String(text[start..<end]).replacingOccurrences(of: "\n", with: " ")
+        }
+        return String(text.prefix(maxLength)).replacingOccurrences(of: "\n", with: " ")
     }
 
     static func isCJK(_ character: Character) -> Bool {
