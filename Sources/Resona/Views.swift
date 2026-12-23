@@ -31,7 +31,7 @@ struct MainView: View {
             appState.handleDroppedMediaProviders(providers)
         }
         .sheet(isPresented: $appState.showUpdateSheet) {
-            UpdateSheetView()
+            UpdateSheetView(updater: appState.updater)
                 .environmentObject(appState)
         }
         .sheet(item: $appState.taggingSegment) { seg in
@@ -161,30 +161,9 @@ struct MainView: View {
                     .focusEffectDisabled()
                 }
             }
-            if let release = appState.updater.availableRelease {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        appState.showUpdateSheet = true
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.down.circle.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                            if case .downloading(_, let progress, _, _) = appState.updater.state {
-                                Text("\(Int(progress * 100))%")
-                                    .font(.caption2.weight(.semibold).monospacedDigit())
-                            } else {
-                                Text(l.tf("update.badge", release.tagName))
-                                    .font(.caption2.weight(.semibold))
-                            }
-                        }
-                        .foregroundStyle(Theme.accent)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(Theme.accentTint, in: Capsule())
-                        .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.3), lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .focusEffectDisabled()
+            ToolbarItem(placement: .primaryAction) {
+                UpdateToolbarBadge(updater: appState.updater, l: l) {
+                    appState.showUpdateSheet = true
                 }
             }
             ToolbarItem(placement: .primaryAction) {
@@ -2483,6 +2462,7 @@ private struct KaraokeTextLine: View {
 struct SettingsView: View {
     @EnvironmentObject var appState: AppState
     @ObservedObject var settings: AppSettings
+    @ObservedObject var updater: UpdateService
 
     private var l: L10n { settings.l10n }
 
@@ -3087,7 +3067,7 @@ struct SettingsView: View {
                             appState.checkForUpdates(manual: true)
                         } label: {
                             HStack(spacing: 6) {
-                                if case .checking = appState.updater.state {
+                                if case .checking = updater.state {
                                     ProgressView().controlSize(.small)
                                 }
                                 Text(l.t("update.checkNow"))
@@ -3095,11 +3075,11 @@ struct SettingsView: View {
                         }
                         .buttonStyle(SoftButtonStyle())
                         .disabled({
-                            if case .checking = appState.updater.state { return true }
+                            if case .checking = updater.state { return true }
                             return false
                         }())
 
-                        if appState.updater.availableRelease != nil {
+                        if updater.availableRelease != nil {
                             Button(l.t("update.downloadAndUpdate")) {
                                 appState.showUpdateSheet = true
                             }
@@ -3153,7 +3133,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var updateStatusBadge: some View {
-        switch appState.updater.state {
+        switch updater.state {
         case .idle:
             EmptyView()
         case .checking:
@@ -3185,8 +3165,8 @@ struct SettingsView: View {
         case .installing:
             Text(l.t("update.installing"))
                 .font(.caption).foregroundStyle(.secondary)
-        case .failed(let msg):
-            Text(msg)
+        case .failed(let failure):
+            Text(updateFailureText(failure, l))
                 .font(.caption)
                 .foregroundStyle(.red)
                 .lineLimit(1)
@@ -3216,15 +3196,61 @@ struct SettingsView: View {
     }
 }
 
+/// Toolbar update badge. Observes the update store directly so download
+/// progress re-renders only this badge, not the whole main window
+/// (blueprint §5.3 sample slice).
+private struct UpdateToolbarBadge: View {
+    @ObservedObject var updater: UpdateService
+    let l: L10n
+    let onTap: () -> Void
+
+    var body: some View {
+        if let release = updater.availableRelease {
+            Button(action: onTap) {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                    if case .downloading(_, let progress, _, _) = updater.state {
+                        Text("\(Int(progress * 100))%")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                    } else {
+                        Text(l.tf("update.badge", release.tagName))
+                            .font(.caption2.weight(.semibold))
+                    }
+                }
+                .foregroundStyle(Theme.accent)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Theme.accentTint, in: Capsule())
+                .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.3), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+        }
+    }
+}
+
+/// User-facing text for an update failure; integrity failures are
+/// explained in the UI language, other errors keep their message.
+private func updateFailureText(_ failure: UpdateFailure, _ l: L10n) -> String {
+    switch failure {
+    case .message(let msg):
+        return msg
+    case .integrityCheckFailed:
+        return l.t("update.integrityFailed")
+    }
+}
+
 private struct UpdateSheetView: View {
     @EnvironmentObject var appState: AppState
+    @ObservedObject var updater: UpdateService
     @Environment(\.dismiss) private var dismiss
 
     private var l: L10n { appState.settings.l10n }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            if let release = appState.updater.availableRelease {
+            if let release = updater.availableRelease {
                 HStack(spacing: 12) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -3270,9 +3296,9 @@ private struct UpdateSheetView: View {
                 .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                 updateFooter(release: release)
-            } else if case .failed(let msg) = appState.updater.state {
+            } else if case .failed(let failure) = updater.state {
                 VStack(alignment: .leading, spacing: 12) {
-                    Label(msg, systemImage: "exclamationmark.triangle.fill")
+                    Label(updateFailureText(failure, l), systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.red)
                     HStack {
                         Spacer()
@@ -3291,7 +3317,7 @@ private struct UpdateSheetView: View {
 
     @ViewBuilder
     private func updateFooter(release: AppReleaseInfo) -> some View {
-        switch appState.updater.state {
+        switch updater.state {
         case .downloading(_, let progress, let received, let total):
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -3310,7 +3336,7 @@ private struct UpdateSheetView: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button(l.t("update.cancel")) {
-                        appState.updater.cancelDownload()
+                        updater.cancelDownload()
                     }
                     .buttonStyle(SoftButtonStyle())
                 }
@@ -3335,7 +3361,7 @@ private struct UpdateSheetView: View {
                     .buttonStyle(SoftButtonStyle())
                     Spacer()
                     Button(l.t("update.restartNow")) {
-                        appState.updater.confirmRestartAndApply()
+                        updater.confirmRestartAndApply()
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Theme.accent)
@@ -3348,12 +3374,12 @@ private struct UpdateSheetView: View {
                     .foregroundStyle(.green)
                 HStack {
                     Button(l.t("update.openInstaller")) {
-                        appState.updater.openDownloadedInstaller()
+                        updater.openDownloadedInstaller()
                     }
                     .buttonStyle(SoftButtonStyle())
                     Spacer()
                     Button(l.t("update.installAndRestart")) {
-                        appState.updater.installDownloadedUpdate()
+                        updater.installDownloadedUpdate()
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Theme.accent)
@@ -3387,7 +3413,7 @@ private struct UpdateSheetView: View {
                     Spacer()
 
                     Button(l.t("update.downloadAndUpdate")) {
-                        appState.updater.downloadUpdate(release)
+                        updater.downloadUpdate(release)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Theme.accent)

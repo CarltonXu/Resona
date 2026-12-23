@@ -222,6 +222,171 @@ do {
     check(!gate.snapshot.flushCompleted && gate.snapshot.inFlight == 0, "gate reset")
 }
 
+
+// MARK: - Update domain (sample slice characterization + P1-9)
+
+do {
+    checkEqual(UpdateVersion.normalize("v0.13.2"), "0.13.2", "version normalize strips v")
+    checkEqual(UpdateVersion.normalize(" V1.2.3-beta.1 "), "1.2.3", "version normalize strips suffix")
+    check(UpdateVersion.compare("0.13.2", "0.13.1") == .orderedDescending, "version newer patch")
+    check(UpdateVersion.compare("v0.14.0", "0.13.9") == .orderedDescending, "version newer minor")
+    check(UpdateVersion.compare("1.0", "1.0.0") == .orderedSame, "version missing component = 0")
+    check(UpdateVersion.compare("0.9.9", "1.0.0") == .orderedAscending, "version older major")
+    check(UpdateVersion.compare("0.13.2", "0.13.2") == .orderedSame, "version equal")
+
+    checkEqual(UpdateCheckDecision.decide(releaseVersion: "0.14.0", currentVersion: "0.13.2",
+                                         manual: false, skippedVersion: ""),
+               .available, "decision: newer available")
+    checkEqual(UpdateCheckDecision.decide(releaseVersion: "0.14.0", currentVersion: "0.13.2",
+                                         manual: false, skippedVersion: "0.14.0"),
+               .skipped, "decision: skipped version stays silent on auto check")
+    checkEqual(UpdateCheckDecision.decide(releaseVersion: "0.14.0", currentVersion: "0.13.2",
+                                         manual: true, skippedVersion: "0.14.0"),
+               .available, "decision: manual check ignores skip")
+    checkEqual(UpdateCheckDecision.decide(releaseVersion: "0.13.2", currentVersion: "0.13.2",
+                                         manual: true, skippedVersion: ""),
+               .upToDate, "decision: same version up to date")
+    checkEqual(UpdateCheckDecision.decide(releaseVersion: "0.13.1", currentVersion: "0.13.2",
+                                         manual: false, skippedVersion: ""),
+               .upToDate, "decision: older release up to date")
+}
+
+do {
+    // State machine surface the views rely on.
+    let info = AppReleaseInfo(
+        tagName: "v0.14.0", version: "0.14.0", title: "v0.14.0", notes: "",
+        publishedAt: nil,
+        htmlURL: URL(string: "https://example.com/release")!,
+        downloadURL: URL(string: "https://example.com/Resona.dmg")!,
+        assetName: "Resona.dmg", assetSize: 123,
+        checksumURL: URL(string: "https://example.com/Resona.dmg.sha256")!
+    )
+    check(UpdateState.idle.availableRelease == nil, "state: idle has no release")
+    check(UpdateState.checking.availableRelease == nil, "state: checking has no release")
+    checkEqual(UpdateState.available(info).availableRelease, info, "state: available carries release")
+    checkEqual(UpdateState.downloading(info: info, progress: 0.5, received: 1, total: 2).availableRelease,
+               info, "state: downloading carries release")
+    check(UpdateState.failed(.integrityCheckFailed).availableRelease == nil,
+          "state: failure clears release")
+    check(UpdateState.idle.canStartCheck, "state: idle can check")
+    check(!UpdateState.checking.canStartCheck, "state: checking cannot re-check")
+    check(!UpdateState.downloading(info: info, progress: 0, received: 0, total: 1).canStartCheck,
+          "state: downloading cannot check")
+    check(!UpdateState.installing(info).canStartCheck, "state: installing cannot check")
+    check(UpdateState.available(info).canStartCheck, "state: available can re-check")
+    check(UpdateState.failed(.message("x")).canStartCheck, "state: failed can retry check")
+    // Remaining states: check may start (it supersedes any in-flight
+    // verify/mount round via the service's generation token).
+    let fileURL = URL(fileURLWithPath: "/tmp/Resona.dmg")
+    check(UpdateState.upToDate(checkedAt: Date()).canStartCheck, "state: upToDate can check")
+    check(UpdateState.downloaded(info: info, fileURL: fileURL).canStartCheck,
+          "state: downloaded can check")
+    check(UpdateState.preparing(info).canStartCheck, "state: preparing can check")
+    check(UpdateState.readyToRestart(info: info, appInDMG: fileURL,
+                                     mountPoint: fileURL, dmgURL: fileURL).canStartCheck,
+          "state: readyToRestart can check")
+    checkEqual(UpdateState.downloaded(info: info, fileURL: fileURL).availableRelease, info,
+               "state: downloaded carries release")
+    checkEqual(UpdateState.preparing(info).availableRelease, info,
+               "state: preparing carries release")
+    checkEqual(UpdateState.installing(info).availableRelease, info,
+               "state: installing carries release")
+    check(UpdateState.upToDate(checkedAt: Date()).availableRelease == nil,
+          "state: upToDate has no release")
+}
+
+do {
+    // Release payload parsing, including the checksum asset (P1-9).
+    let json = """
+    {"tag_name":"v0.14.0","name":"Resona 0.14.0","body":"notes",
+     "published_at":"2026-12-23T00:00:00Z",
+     "html_url":"https://github.com/CarltonXu/Resona/releases/tag/v0.14.0",
+     "assets":[
+       {"name":"Resona-0.14.0.dmg.sha256","size":90,
+        "browser_download_url":"https://example.com/Resona-0.14.0.dmg.sha256"},
+       {"name":"Resona-0.14.0.dmg","size":456,
+        "browser_download_url":"https://example.com/Resona-0.14.0.dmg"}
+     ]}
+    """
+    let parsed = UpdateReleaseParser.parse(Data(json.utf8))
+    checkEqual(parsed?.version, "0.14.0", "parse: version")
+    checkEqual(parsed?.assetName, "Resona-0.14.0.dmg", "parse: dmg asset chosen")
+    checkEqual(parsed?.assetSize, 456, "parse: asset size")
+    checkEqual(parsed?.checksumURL?.absoluteString,
+               "https://example.com/Resona-0.14.0.dmg.sha256", "parse: checksum asset paired")
+
+    // No checksum asset -> nil, verification must fail closed.
+    let noChecksum = """
+    {"tag_name":"v0.14.0","html_url":"https://example.com/r",
+     "assets":[{"name":"Resona.dmg","size":1,
+        "browser_download_url":"https://example.com/Resona.dmg"}]}
+    """
+    check(UpdateReleaseParser.parse(Data(noChecksum.utf8))?.checksumURL == nil,
+          "parse: missing checksum asset is nil")
+    check(UpdateReleaseParser.parse(Data("{}".utf8)) == nil, "parse: invalid payload nil")
+
+    // Lone checksum asset is used; ambiguous sets fail closed (nil).
+    let lone = """
+    {"tag_name":"v1","html_url":"https://example.com/r",
+     "assets":[{"name":"Resona.dmg","size":1,
+        "browser_download_url":"https://example.com/Resona.dmg"},
+       {"name":"checksums.sha256","size":1,
+        "browser_download_url":"https://example.com/checksums.sha256"}]}
+    """
+    checkEqual(UpdateReleaseParser.parse(Data(lone.utf8))?.checksumURL?.absoluteString,
+               "https://example.com/checksums.sha256", "parse: lone checksum fallback")
+    let ambiguous = """
+    {"tag_name":"v1","html_url":"https://example.com/r",
+     "assets":[{"name":"Resona.dmg","size":1,
+        "browser_download_url":"https://example.com/Resona.dmg"},
+       {"name":"a.sha256","size":1,"browser_download_url":"https://example.com/a.sha256"},
+       {"name":"b.sha256","size":1,"browser_download_url":"https://example.com/b.sha256"}]}
+    """
+    check(UpdateReleaseParser.parse(Data(ambiguous.utf8))?.checksumURL == nil,
+          "parse: ambiguous checksums fail closed")
+    // Case-insensitive exact pairing wins over other checksum assets.
+    let cased = """
+    {"tag_name":"v1","html_url":"https://example.com/r",
+     "assets":[{"name":"Resona.DMG","size":1,
+        "browser_download_url":"https://example.com/Resona.DMG"},
+       {"name":"other.sha256","size":1,"browser_download_url":"https://example.com/other.sha256"},
+       {"name":"resona.dmg.SHA256","size":1,
+        "browser_download_url":"https://example.com/resona.dmg.SHA256"}]}
+    """
+    checkEqual(UpdateReleaseParser.parse(Data(cased.utf8))?.checksumURL?.absoluteString,
+               "https://example.com/resona.dmg.SHA256", "parse: case-insensitive exact pairing")
+}
+
+do {
+    // SHA-256 verification: correct hash passes, wrong hash aborts (P1-9).
+    let payload = Data("resona-update-package".utf8)
+    let hex = UpdateChecksum.sha256Hex(of: payload)
+    checkEqual(hex.count, 64, "checksum: hex length")
+    check(UpdateChecksum.verify(data: payload, expectedHex: hex), "checksum: correct hash passes")
+    check(UpdateChecksum.verify(data: payload, expectedHex: hex.uppercased()),
+          "checksum: uppercase hash passes")
+    check(!UpdateChecksum.verify(data: payload, expectedHex: String(repeating: "0", count: 64)),
+          "checksum: wrong hash fails")
+    check(!UpdateChecksum.verify(data: Data("tampered".utf8), expectedHex: hex),
+          "checksum: tampered payload fails")
+
+    checkEqual(UpdateChecksum.parse("\(hex)  Resona-0.14.0.dmg\n"), hex,
+               "checksum: shasum format parsed")
+    checkEqual(UpdateChecksum.parse(hex), hex, "checksum: bare hex parsed")
+    check(UpdateChecksum.parse("not a checksum") == nil, "checksum: garbage rejected")
+    check(UpdateChecksum.parse(String(repeating: "g", count: 64)) == nil,
+          "checksum: non-hex rejected")
+
+    let tmp = FileManager.default.temporaryDirectory
+        .appendingPathComponent("resona-checksum-test-\(UUID().uuidString)")
+    try! payload.write(to: tmp)
+    defer { try? FileManager.default.removeItem(at: tmp) }
+    checkEqual(try! UpdateChecksum.verifyFile(at: tmp, expectedHex: hex), true,
+               "checksum: file correct hash passes")
+    checkEqual(try! UpdateChecksum.verifyFile(at: tmp, expectedHex: String(repeating: "f", count: 64)),
+               false, "checksum: file wrong hash fails")
+}
+
 // MARK: - Result
 
 if failures.isEmpty {

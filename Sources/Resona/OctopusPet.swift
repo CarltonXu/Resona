@@ -56,7 +56,7 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
             panel.delegate = self
 
             let hosting = NSHostingView(
-                rootView: OctopusPetContainerView(controller: self, settings: appState.settings)
+                rootView: OctopusPetContainerView(controller: self, settings: appState.settings, updater: appState.updater)
                     .environmentObject(appState)
             )
             hosting.sizingOptions = []
@@ -236,6 +236,7 @@ private struct OctopusPetContainerView: View {
     @EnvironmentObject var appState: AppState
     @ObservedObject var controller: OctopusPetController
     @ObservedObject var settings: AppSettings
+    @ObservedObject var updater: UpdateService
 
     private var l: L10n { settings.l10n }
 
@@ -270,7 +271,7 @@ private struct OctopusPetContainerView: View {
                     isThinking: appState.isImportingMedia || appState.minutesRunning || appState.copilotThinking,
                     isHovered: controller.isHovered || controller.isDropTargeted,
                     isDragging: controller.isDragging,
-                    hasUpdate: appState.updater.availableRelease != nil || !appState.liveSprouts.isEmpty,
+                    hasUpdate: updater.availableRelease != nil || !appState.liveSprouts.isEmpty,
                     gazeOffset: controller.gazeOffset
                 )
                 .frame(width: 144, height: 128)

@@ -2,7 +2,7 @@
 # Run Resona's standalone core characterization tests.
 #
 # These cover pure Foundation logic only (transcript commit cursor,
-# session lifecycle rules) and deliberately avoid a SwiftPM test target:
+# session lifecycle rules, update version/checksum logic) and deliberately avoid a SwiftPM test target:
 # the app executable target carries linker unsafeFlags (embedded
 # Info.plist), which makes a test bundle an unnecessary build risk.
 # Requires a Swift toolchain (macOS Command Line Tools or Xcode).
@@ -17,6 +17,7 @@ swiftc -Onone \
   "$ROOT/Sources/Resona/L10n.swift" \
   "$ROOT/Sources/Resona/TranscriptHelper.swift" \
   "$ROOT/Sources/Resona/SessionLifecycle.swift" \
+  "$ROOT/Sources/Resona/UpdateCore.swift" \
   "$ROOT/Tests/CoreTests/main.swift" \
   -o "$OUT"
 

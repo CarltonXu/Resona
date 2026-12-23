@@ -1,34 +1,6 @@
 import AppKit
 import Foundation
 
-/// GitHub Release metadata parsed from `/repos/.../releases/latest`.
-struct AppReleaseInfo: Equatable, Identifiable {
-    let tagName: String
-    let version: String
-    let title: String
-    let notes: String
-    let publishedAt: Date?
-    let htmlURL: URL
-    let downloadURL: URL?
-    let assetName: String?
-    let assetSize: Int64
-
-    var id: String { tagName }
-}
-
-enum UpdateState: Equatable {
-    case idle
-    case checking
-    case upToDate(checkedAt: Date)
-    case available(AppReleaseInfo)
-    case downloading(info: AppReleaseInfo, progress: Double, received: Int64, total: Int64)
-    case downloaded(info: AppReleaseInfo, fileURL: URL)
-    case preparing(AppReleaseInfo)
-    case readyToRestart(info: AppReleaseInfo, appInDMG: URL, mountPoint: URL, dmgURL: URL)
-    case installing(AppReleaseInfo)
-    case failed(String)
-}
-
 /// Checks GitHub Releases for newer versions, downloads `.dmg`/`.zip` assets
 /// with live percentage progress, and performs in-place `.app` replacement.
 @MainActor
@@ -50,32 +22,25 @@ final class UpdateService: ObservableObject {
 
     @Published var state: UpdateState = .idle
 
+    /// Identifies the current verify/mount round. Starting a check, a
+    /// download, or a new verification supersedes earlier rounds; their
+    /// completions must not touch state (or another round's file).
+    private var operationGeneration = UUID()
+
     private var downloadSession: URLSession?
     private var downloadTask: URLSessionDownloadTask?
     private var downloadDelegate: DownloadDelegate?
 
-    var availableRelease: AppReleaseInfo? {
-        switch state {
-        case .available(let info),
-             .downloading(let info, _, _, _),
-             .downloaded(let info, _),
-             .preparing(let info),
-             .readyToRestart(let info, _, _, _),
-             .installing(let info):
-            return info
-        default:
-            return nil
-        }
-    }
+    var availableRelease: AppReleaseInfo? { state.availableRelease }
 
     /// Fetch `/releases/latest` from GitHub. When `manual == false`, returns
     /// silently if already up to date or if `skippedVersion` matches.
     @discardableResult
     func checkForUpdates(manual: Bool, skippedVersion: String = "") async -> AppReleaseInfo? {
-        if case .checking = state { return nil }
-        if case .downloading = state { return availableRelease }
-        if case .installing = state { return availableRelease }
-
+        guard state.canStartCheck else {
+            return availableRelease
+        }
+        operationGeneration = UUID()
         state = .checking
         var request = URLRequest(url: Self.latestReleaseAPI)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -85,7 +50,7 @@ final class UpdateService: ObservableObject {
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse else {
-                state = manual ? .failed("Invalid server response") : .idle
+                state = manual ? .failed(.message("Invalid server response")) : .idle
                 return nil
             }
             if http.statusCode == 404 {
@@ -93,29 +58,32 @@ final class UpdateService: ObservableObject {
                 return nil
             }
             guard (200..<300).contains(http.statusCode) else {
-                state = manual ? .failed("HTTP \(http.statusCode)") : .idle
+                state = manual ? .failed(.message("HTTP \(http.statusCode)")) : .idle
                 return nil
             }
-            guard let release = Self.parseRelease(data) else {
-                state = manual ? .failed("Failed to parse release metadata") : .idle
+            guard let release = UpdateReleaseParser.parse(data) else {
+                state = manual ? .failed(.message("Failed to parse release metadata")) : .idle
                 return nil
             }
 
-            let isNewer = Self.compareVersions(release.version, Self.currentVersion) == .orderedDescending
-            if isNewer {
-                if !manual && !skippedVersion.isEmpty
-                    && Self.normalizeVersion(skippedVersion) == Self.normalizeVersion(release.version) {
-                    state = .idle
-                    return nil
-                }
+            switch UpdateCheckDecision.decide(
+                releaseVersion: release.version,
+                currentVersion: Self.currentVersion,
+                manual: manual,
+                skippedVersion: skippedVersion
+            ) {
+            case .available:
                 state = .available(release)
                 return release
-            } else {
+            case .skipped:
+                state = .idle
+                return nil
+            case .upToDate:
                 state = manual ? .upToDate(checkedAt: Date()) : .idle
                 return nil
             }
         } catch {
-            state = manual ? .failed(error.localizedDescription) : .idle
+            state = manual ? .failed(.message(error.localizedDescription)) : .idle
             return nil
         }
     }
@@ -126,6 +94,7 @@ final class UpdateService: ObservableObject {
             return
         }
         cancelDownload(resetState: false)
+        operationGeneration = UUID()
 
         let expectedTotal = max(info.assetSize, 0)
         state = .downloading(info: info, progress: 0, received: 0, total: expectedTotal)
@@ -154,16 +123,16 @@ final class UpdateService: ObservableObject {
                     case .success(let tempURL):
                         do {
                             let destURL = try Self.persistDownloadedFile(tempURL, assetName: info.assetName ?? "Resona-Update.dmg")
-                            self.prepareUpdate(info: info, fileURL: destURL)
+                            self.verifyThenPrepare(info: info, fileURL: destURL)
                         } catch {
-                            self.state = .failed(error.localizedDescription)
+                            self.state = .failed(.message(error.localizedDescription))
                         }
                     case .failure(let error):
                         let nsError = error as NSError
                         if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
                             self.state = .available(info)
                         } else {
-                            self.state = .failed(error.localizedDescription)
+                            self.state = .failed(.message(error.localizedDescription))
                         }
                     }
                 }
@@ -188,7 +157,7 @@ final class UpdateService: ObservableObject {
         }
     }
 
-    private func prepareUpdate(info: AppReleaseInfo, fileURL: URL) {
+    private func prepareUpdate(info: AppReleaseInfo, fileURL: URL, generation: UUID) {
         let currentBundleURL = Bundle.main.bundleURL
         let canSelfReplace = fileURL.pathExtension.lowercased() == "dmg"
             && currentBundleURL.pathExtension == "app"
@@ -207,11 +176,16 @@ final class UpdateService: ObservableObject {
                 guard FileManager.default.fileExists(atPath: appInDMG.path) else {
                     Self.detachDMG(at: mountPoint)
                     await MainActor.run {
+                        guard self.operationGeneration == generation else { return }
                         self.state = .downloaded(info: info, fileURL: fileURL)
                     }
                     return
                 }
                 await MainActor.run {
+                    guard self.operationGeneration == generation else {
+                        Self.detachDMG(at: mountPoint)
+                        return
+                    }
                     self.state = .readyToRestart(
                         info: info,
                         appInDMG: appInDMG,
@@ -221,6 +195,7 @@ final class UpdateService: ObservableObject {
                 }
             } catch {
                 await MainActor.run {
+                    guard self.operationGeneration == generation else { return }
                     self.state = .downloaded(info: info, fileURL: fileURL)
                 }
             }
@@ -276,7 +251,69 @@ final class UpdateService: ObservableObject {
 
     func installDownloadedUpdate() {
         guard case .downloaded(let info, let fileURL) = state else { return }
-        prepareUpdate(info: info, fileURL: fileURL)
+        verifyThenPrepare(info: info, fileURL: fileURL)
+    }
+
+    /// Clear the available release (user skipped this version). The
+    /// skipped-version preference itself is written by the composition
+    /// root, which owns settings; update state stays owned here.
+    func dismissAvailable() {
+        guard case .available = state else { return }
+        operationGeneration = UUID()
+        state = .idle
+    }
+
+    // MARK: - Integrity verification (P1-9)
+
+    /// The downloaded package is mounted and swapped in only after its
+    /// SHA-256 matches the checksum asset published with the release.
+    /// Any failure — missing checksum asset, fetch/parse error, hash
+    /// mismatch — aborts before mounting, discards the file, and surfaces
+    /// `.integrityCheckFailed`. Fail closed: an unverifiable package is
+    /// treated exactly like a corrupted one.
+    private func verifyThenPrepare(info: AppReleaseInfo, fileURL: URL) {
+        let generation = UUID()
+        operationGeneration = generation
+        state = .preparing(info)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let verified = await Self.verifyPackage(info: info, fileURL: fileURL)
+            // A check/download/skip may have superseded this round while
+            // verification ran (the preparing window now spans a network
+            // fetch plus hashing). A superseded round never touches state
+            // and always discards its own package — verified or not, it
+            // must not linger as an installable file. Each round owns a
+            // unique download path, so this cannot delete a newer round's
+            // package.
+            guard self.operationGeneration == generation,
+                  case .preparing(let current) = self.state, current == info
+            else {
+                try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
+                return
+            }
+            if verified {
+                self.prepareUpdate(info: info, fileURL: fileURL, generation: generation)
+            } else {
+                try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
+                self.state = .failed(.integrityCheckFailed)
+            }
+        }
+    }
+
+    private static func verifyPackage(info: AppReleaseInfo, fileURL: URL) async -> Bool {
+        guard let checksumURL = info.checksumURL else { return false }
+        var request = URLRequest(url: checksumURL)
+        request.setValue("Resona/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        request.timeoutInterval = 15
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let text = String(data: data, encoding: .utf8),
+              let expected = UpdateChecksum.parse(text)
+        else { return false }
+        return await Task.detached(priority: .userInitiated) {
+            (try? UpdateChecksum.verifyFile(at: fileURL, expectedHex: expected)) ?? false
+        }.value
     }
 
     func openDownloadedInstaller() {
@@ -300,13 +337,12 @@ final class UpdateService: ObservableObject {
 
     private static func persistDownloadedFile(_ tempURL: URL, assetName: String) throws -> URL {
         let fm = FileManager.default
+        // One directory per download round: a superseded verification
+        // deleting its package can never remove a newer round's file.
         let cacheDir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Resona/Updates", isDirectory: true)
+            .appendingPathComponent("Resona/Updates/\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
         let dest = cacheDir.appendingPathComponent(assetName)
-        if fm.fileExists(atPath: dest.path) {
-            try fm.removeItem(at: dest)
-        }
         try fm.moveItem(at: tempURL, to: dest)
         return dest
     }
@@ -338,66 +374,6 @@ final class UpdateService: ObservableObject {
         proc.waitUntilExit()
     }
 
-    private static func parseRelease(_ data: Data) -> AppReleaseInfo? {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let tagName = json["tag_name"] as? String,
-              let htmlString = json["html_url"] as? String,
-              let htmlURL = URL(string: htmlString)
-        else { return nil }
-
-        let version = normalizeVersion(tagName)
-        let title = (json["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? tagName
-        let notes = (json["body"] as? String) ?? ""
-
-        var publishedAt: Date?
-        if let iso = json["published_at"] as? String {
-            publishedAt = ISO8601DateFormatter().date(from: iso)
-        }
-
-        let assets = (json["assets"] as? [[String: Any]]) ?? []
-        let chosen = assets.first(where: { ($0["name"] as? String)?.lowercased().hasSuffix(".dmg") == true })
-            ?? assets.first(where: { ($0["name"] as? String)?.lowercased().hasSuffix(".zip") == true })
-
-        let downloadURL = (chosen?["browser_download_url"] as? String).flatMap(URL.init(string:))
-        let assetName = chosen?["name"] as? String
-        let assetSize = (chosen?["size"] as? NSNumber)?.int64Value ?? 0
-
-        return AppReleaseInfo(
-            tagName: tagName,
-            version: version,
-            title: title,
-            notes: notes,
-            publishedAt: publishedAt,
-            htmlURL: htmlURL,
-            downloadURL: downloadURL,
-            assetName: assetName,
-            assetSize: assetSize
-        )
-    }
-
-    static func normalizeVersion(_ raw: String) -> String {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s.hasPrefix("v") || s.hasPrefix("V") {
-            s.removeFirst()
-        }
-        if let dash = s.firstIndex(of: "-") {
-            s = String(s[..<dash])
-        }
-        return s
-    }
-
-    static func compareVersions(_ lhs: String, _ rhs: String) -> ComparisonResult {
-        let a = normalizeVersion(lhs).split(separator: ".").map { Int($0) ?? 0 }
-        let b = normalizeVersion(rhs).split(separator: ".").map { Int($0) ?? 0 }
-        let count = max(a.count, b.count)
-        for idx in 0..<count {
-            let va = idx < a.count ? a[idx] : 0
-            let vb = idx < b.count ? b[idx] : 0
-            if va < vb { return .orderedAscending }
-            if va > vb { return .orderedDescending }
-        }
-        return .orderedSame
-    }
 }
 
 private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate {

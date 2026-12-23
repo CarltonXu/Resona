@@ -97,6 +97,8 @@ final class AppState: ObservableObject {
     @Published var weeklyRecordingCount: Int = 0
     @Published var recentSprouts: [(recordingID: String, text: String, isTodo: Bool)] = []
     let playback = PlaybackController()
+    /// Composition root holds the update store; views observe it directly
+    /// (blueprint §5.3 sample slice — no objectWillChange forwarding).
     let updater = UpdateService()
     @Published var showUpdateSheet: Bool = false
 
@@ -194,9 +196,6 @@ final class AppState: ObservableObject {
         settings.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
-        updater.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
         voiceprints.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -290,7 +289,7 @@ final class AppState: ObservableObject {
     func skipAvailableUpdate() {
         if let release = updater.availableRelease {
             settings.skippedUpdateVersion = release.version
-            updater.state = .idle
+            updater.dismissAvailable()
         }
         showUpdateSheet = false
     }
