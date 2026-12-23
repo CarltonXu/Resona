@@ -3,10 +3,10 @@ import Foundation
 /// Sentence translation for meeting captions. Prompt + glossary only;
 /// transport lives in LLMClient, shared with the insight layer.
 final class TranslationService {
-    private let client: LLMClient
+    private let client: LLMChatClient
     private let glossaryText: String
 
-    init(client: LLMClient) {
+    init(client: LLMChatClient) {
         self.client = client
         let path = (Bundle.main.resourcePath ?? "") + "/asr/glossary-translation.tsv"
         if let content = try? String(contentsOfFile: path, encoding: .utf8) {

@@ -96,6 +96,7 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
             let hosting = NSHostingView(
                 rootView: FloatingPanelView(settings: appState.settings)
                     .environmentObject(appState)
+                    .environmentObject(appState.intelligence)
             )
             // Prevent SwiftUI intrinsic size changes from shifting NSPanel origin/width.
             hosting.sizingOptions = []
@@ -345,6 +346,7 @@ struct WindowDragHandle: NSViewRepresentable {
 
 struct FloatingPanelView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var intelligence: IntelligenceStore
     @ObservedObject var settings: AppSettings
 
     private var l: L10n { settings.l10n }
@@ -468,7 +470,7 @@ struct FloatingPanelView: View {
 
                         if appState.currentKind == .meeting {
                             HStack(spacing: 8) {
-                                if appState.insightConfigured {
+                                if intelligence.isConfigured {
                                     Button {
                                         appState.sessionTranslateEnabled.toggle()
                                     } label: {
@@ -592,9 +594,9 @@ struct FloatingPanelView: View {
                                     .font(.headline.weight(.semibold))
                                     .foregroundStyle(.primary)
                             }
-                        if appState.minutesRunning {
+                        if intelligence.state(for: .minutes).isRunning {
                             ProgressView().controlSize(.small)
-                        } else if appState.insightConfigured && !appState.segments.isEmpty {
+                        } else if intelligence.isConfigured && !appState.segments.isEmpty {
                             Button {
                                 appState.generateMinutes()
                             } label: {
@@ -614,7 +616,7 @@ struct FloatingPanelView: View {
                     Divider().opacity(0.6)
 
                     ScrollView {
-                        if appState.liveMinutesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        if intelligence.liveMinutesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             VStack(spacing: 12) {
                                 ZStack {
                                     Circle()
@@ -633,7 +635,7 @@ struct FloatingPanelView: View {
                             .frame(maxWidth: .infinity, minHeight: 300)
                             .padding(24)
                         } else {
-                            RichMarkdownView(markdown: appState.liveMinutesMarkdown)
+                            RichMarkdownView(markdown: intelligence.liveMinutesMarkdown)
                                 .padding(20)
                         }
                     }

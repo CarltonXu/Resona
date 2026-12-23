@@ -36,10 +36,11 @@ final class AppState: ObservableObject {
     // Detail-page collapsible sections (history review stays uncluttered).
     @Published var insightExpanded: Bool = false
     @Published var qaExpanded: Bool = false
-    // AI connection test state (onboarding + settings).
-    @Published var aiTestRunning: Bool = false
-    @Published var aiTestSuccess: Bool?
-    @Published var aiTestMessage: String = ""
+    /// Floating panel collapsed/expanded + detail tab (presentation
+    /// state; moves with the presentation slice).
+    @Published var overlayCollapsed: Bool = false
+    @Published var overlayExpanded: Bool = false
+    @Published var detailTab: String = "transcript" // "minutes" | "transcript"
     /// Selected settings section (custom static sidebar navigation).
     @Published var settingsTab: String = "general"
     @Published var lastError: String?
@@ -50,30 +51,14 @@ final class AppState: ObservableObject {
     /// Composition root holds the library store; views observe it
     /// directly (blueprint §5.3 slice 3 — no objectWillChange forwarding).
     let library: LibraryStore
-    @Published var insightRunning: Bool = false
-    @Published var insightError: String?
-    /// Floating panel collapsed to a capsule (waveform + timer).
-    @Published var overlayCollapsed: Bool = false
-    /// Floating panel expanded to a split two-column live transcript + minutes window.
-    @Published var overlayExpanded: Bool = false
-    // Q&A over the selected recording.
-    @Published var qaQuestion: String = ""
-    @Published var qaError: String?
-    @Published var qaRunning: Bool = false
-    // Smart Minutes ("智能纪要") tab & live/saved Markdown state.
-    @Published var detailTab: String = "transcript" // "minutes" | "transcript"
-    @Published var liveMinutesMarkdown: String = ""
-    @Published var minutesRunning: Bool = false
-    @Published var minutesError: String?
-    private var lastMinutesSegmentCount: Int = 0
-    private var lastMinutesUpdateAt: Date = .distantPast
-
+    /// Composition root holds the intelligence store; views observe
+    /// it directly (blueprint §5.3 slice 4 — no forwarding).
+    let intelligence: IntelligenceStore
     var displayedMinutesMarkdown: String {
-        ((isActive || isFinalizing) && viewingLiveSession) ? liveMinutesMarkdown : library.selectedMinutesMarkdown
+        ((isActive || isFinalizing) && viewingLiveSession)
+            ? intelligence.liveMinutesMarkdown
+            : library.selectedMinutesMarkdown
     }
-    // Daily / weekly digest.
-    @Published var digestRunning: Bool = false
-    @Published var digestStatus: String?
     /// Composition root holds the update store; views observe it directly
     /// (blueprint §5.3 sample slice — no objectWillChange forwarding).
     let updater = UpdateService()
@@ -90,8 +75,6 @@ final class AppState: ObservableObject {
     @Published var importProgress: Double = 0
     @Published var importMediaTitle: String = ""
     @Published var importStatusText: String = ""
-    @Published var batchTranslating: Bool = false
-    @Published var batchTranslateProgress: Double = 0
     @Published var viewingLiveSession: Bool = false
     @Published var sessionTranslateEnabled: Bool = true
     var importTask: Task<Void, Never>?
@@ -100,20 +83,10 @@ final class AppState: ObservableObject {
     let store = RecordingStore()
     let eventBus = ResonaEventBus()
     let voiceprints = VoiceprintStore()
-    let connectors = ConnectorRegistry()
-    private var scoutTentacle: ProactiveScoutTentacle?
     @Published var taggingSegment: Segment?
-    @Published var liveSprouts: [LiveSproutItem] = []
     @Published var isWhisperListening: Bool = false
-    @Published var copilotThinking: Bool = false
-    @Published var copilotInput: String = ""
-    @Published var connectorTestMessage: String = ""
-    @Published var connectorTestSuccess: Bool?
     private var whisperBuffer: [String] = []
     private var whisperLatestPartial: String = ""
-    private var llm: LLMClient
-    private var translation: TranslationService
-    private var insightService: InsightService
     private let hotKey = HotKeyManager()
 
     private var systemRecorder: SystemTapRecorder?
@@ -145,12 +118,8 @@ final class AppState: ObservableObject {
     init() {
         setup = SetupStore(settings: settings)
         library = LibraryStore(store: store, settings: settings)
-        llm = LLMClient(settings: settings)
-        translation = TranslationService(client: llm)
-        insightService = InsightService(client: llm)
-        let scout = ProactiveScoutTentacle(appState: self)
-        self.scoutTentacle = scout
-        eventBus.register(scout)
+        intelligence = IntelligenceStore(
+            settings: settings, library: library, store: store, eventBus: eventBus)
         // Forward settings changes so views observing AppState refresh
         // when toggles/sliders change in Settings or the floating bar.
         settings.objectWillChange
@@ -162,9 +131,24 @@ final class AppState: ObservableObject {
         library.onSelectionChanged = { [weak self] in
             guard let self else { return }
             self.viewingLiveSession = false
-            self.insightError = nil
-            self.qaError = nil
-            self.minutesError = nil
+            self.intelligence.selectionChanged()
+        }
+        intelligence.onError = { [weak self] message in
+            self?.lastError = message
+        }
+        intelligence.liveDirectoryProvider = { [weak self] recordingID in
+            guard let self, self.currentRecording?.id == recordingID else { return nil }
+            return self.currentDirectory
+        }
+        intelligence.sessionIsMeeting = { [weak self] in
+            self?.currentKind == .meeting
+        }
+        intelligence.liveSegmentsProvider = { [weak self] in
+            self?.segments ?? []
+        }
+        intelligence.liveRecordingIDProvider = { [weak self] in
+            guard let self, self.isActive || self.isFinalizing else { return nil }
+            return self.currentRecording?.id
         }
         library.onError = { [weak self] message in
             self?.lastError = message
@@ -290,6 +274,23 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Minutes for the live session or the selected recording —
+    /// composition root resolves the target, intelligence executes.
+    func generateMinutes() {
+        let targetRecording = isActive ? currentRecording : library.selectedRecording
+        let targetSegments = isActive ? segments : library.selectedSegments
+        let targetDir = isActive ? currentDirectory
+            : targetRecording.map { store.directory(for: $0) }
+        guard let recording = targetRecording, let directory = targetDir else { return }
+        intelligence.generateMinutes(
+            recording: recording, segments: targetSegments,
+            directory: directory, isFinal: !isActive, live: isActive)
+    }
+
+    func copyMinutes() {
+        intelligence.copyMinutes(displayedMinutesMarkdown)
+    }
+
     func askCopilot(_ question: String) {
         askCopilot(
             question,
@@ -301,74 +302,8 @@ final class AppState: ObservableObject {
     /// just-finished recording even if the user reselected another one
     /// while the tail was draining.
     func askCopilot(_ question: String, contextSegments: [Segment], recordingID: String?) {
-        let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        Task { @MainActor [weak self] in
-            await self?.scoutTentacle?.answerCopilot(
-                question: trimmed,
-                recentSegments: contextSegments,
-                recordingID: recordingID
-            )
-        }
-    }
-
-    func testNotionConnector() {
-        let token = settings.notionToken
-        Task { @MainActor in
-            let (ok, msg) = await NotionKnowledgeSource.testConnection(token: token)
-            connectorTestSuccess = ok
-            connectorTestMessage = msg
-        }
-    }
-
-    func testFeishuConnector() {
-        let appID = settings.feishuAppID
-        let secret = settings.feishuAppSecret
-        Task { @MainActor in
-            let (ok, msg) = await FeishuKnowledgeSource.testConnection(appID: appID, appSecret: secret)
-            connectorTestSuccess = ok
-            connectorTestMessage = msg
-        }
-    }
-
-    func testCustomConnector() {
-        let url = settings.customConnectorURL
-        let token = settings.customConnectorToken
-        Task { @MainActor in
-            let (ok, msg) = await CustomHTTPKnowledgeSource.testConnection(endpoint: url, token: token)
-            connectorTestSuccess = ok
-            connectorTestMessage = msg
-        }
-    }
-
-    /// Persist a live sprout / Copilot answer into the recording's Q&A history
-    /// so insights surfaced during the meeting remain available afterward.
-    func persistSproutAsQA(_ item: LiveSproutItem, recordingID: String) {
-        let dir: URL?
-        if let rec = library.recordings.first(where: { $0.id == recordingID }) {
-            dir = store.directory(for: rec)
-        } else if currentRecording?.id == recordingID {
-            dir = currentDirectory
-        } else {
-            dir = nil
-        }
-        guard let dir else { return }
-        let prefix = item.isCopilotAnswer ? "[Copilot] " : "💡 "
-        var answerText = item.answer
-        if !item.sources.isEmpty {
-            let refs = item.sources.map { "[\($0.sourceName)] \($0.title)" }.joined(separator: " · ")
-            answerText += "\n\n> 来源：\(refs)"
-        }
-        let entry = QAEntry(
-            question: prefix + item.title,
-            answer: answerText,
-            createdAt: Date(),
-            model: llm.modelName
-        )
-        var existing = store.loadQAs(in: dir)
-        existing.insert(entry, at: 0)
-        try? store.saveQAs(existing, in: dir)
-        library.applyQAs(existing, for: recordingID)
+        intelligence.askCopilot(
+            question: question, contextSegments: contextSegments, recordingID: recordingID)
     }
 
     func tagSpeaker(
@@ -446,51 +381,6 @@ final class AppState: ObservableObject {
         taggingSegment = nil
     }
 
-    func translateSelectedRecording() {
-        guard !isActive, !isFinalizing, !batchTranslating, let rec = library.selectedRecording else { return }
-        let service = TranslationService(client: LLMClient(settings: settings))
-        guard service.isConfigured else { return }
-        let dir = store.directory(for: rec)
-        let pendingIndices = library.selectedSegments.indices.filter {
-            (library.selectedSegments[$0].translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-        guard !pendingIndices.isEmpty else {
-            settings.showTranslation = true
-            return
-        }
-
-        batchTranslating = true
-        batchTranslateProgress = 0
-        settings.showTranslation = true
-
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let total = Double(pendingIndices.count)
-            let targetLang = self.settings.translationTargetLanguage
-            for (step, idx) in pendingIndices.enumerated() {
-                guard self.library.selectedRecordingID == rec.id else { break }
-                let seg = self.library.selectedSegments[idx]
-                let contextStart = max(0, idx - 3)
-                let context = Array(self.library.selectedSegments[contextStart..<idx])
-                if let translated = try? await service.translate(
-                    seg, context: context, targetLanguage: targetLang
-                ),
-                   !translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    self.library.updateSelectedSegments(for: rec.id) { selected in
-                        if selected.indices.contains(idx) {
-                            selected[idx].translation = translated
-                        }
-                    }
-                }
-                self.batchTranslateProgress = Double(step + 1) / total
-            }
-            if self.library.selectedRecordingID == rec.id {
-                try? self.store.save(recording: rec, segments: self.library.selectedSegments, in: dir)
-            }
-            self.batchTranslating = false
-        }
-    }
-
     private func applyHotKeySetting() {
         if settings.memoHotKeyEnabled {
             hotKey.register(keyCode: settings.memoHotKeyCode,
@@ -531,31 +421,6 @@ final class AppState: ObservableObject {
             self.hotKeyMonitor = nil
         }
         applyHotKeySetting()
-    }
-
-    func testAIConnection() {
-        guard !aiTestRunning else { return }
-        guard settings.translationConfigured else {
-            aiTestSuccess = false
-            aiTestMessage = settings.l10n.t("error.aiNotConfigured")
-            return
-        }
-        aiTestRunning = true
-        aiTestSuccess = nil
-        aiTestMessage = ""
-        let client = LLMClient(settings: settings)
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                let ms = try await client.testConnection()
-                self.aiTestSuccess = true
-                self.aiTestMessage = self.settings.l10n.tf("ai.testSuccess", ms)
-            } catch {
-                self.aiTestSuccess = false
-                self.aiTestMessage = "\(error)"
-            }
-            self.aiTestRunning = false
-        }
     }
 
     // MARK: - Session control
@@ -633,26 +498,15 @@ final class AppState: ObservableObject {
         lastError = nil
         segments = []
         partialSegments = [:]
-        liveMinutesMarkdown = ""
-        minutesError = nil
-        lastMinutesSegmentCount = 0
-        lastMinutesUpdateAt = .distantPast
+        intelligence.beginSession()
         meter.elapsed = 0
         accumulatedElapsed = 0
         partialTracker.reset()
         speakerTracker.reset()
         sessionEmbeddings.removeAll()
-        liveSprouts.removeAll()
         isWhisperListening = false
         whisperBuffer.removeAll()
         whisperLatestPartial = ""
-        // Rebuild LLM services so fresh settings (provider/key) apply.
-        llm = LLMClient(settings: settings)
-        translation = TranslationService(client: llm)
-        insightService = InsightService(client: llm)
-        let scout = ProactiveScoutTentacle(appState: self)
-        self.scoutTentacle = scout
-        eventBus.register(scout)
 
         let tracks = captureTracks(for: kind)
         guard tracks.mic else {
@@ -927,53 +781,10 @@ final class AppState: ObservableObject {
     }
 
     private func autoTitleAndSummarizeIfNeeded(
-        recording: Recording,
-        segments: [Segment],
-        directory: URL
+        recording: Recording, segments: [Segment], directory: URL
     ) {
-        guard !segments.isEmpty, llm.isConfigured,
-              settings.autoTitleOnStop || settings.autoSummaryOnStop || settings.autoMinutesOnStop
-        else { return }
-        let service = insightService
-        let store = self.store
-        let wantTitle = settings.autoTitleOnStop
-        let wantSummary = settings.autoSummaryOnStop
-        let wantMinutes = settings.autoMinutesOnStop
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            if wantTitle || wantSummary {
-                if let result = try? await service.summarizeTitleAndDescription(
-                    recording: recording, segments: segments
-                ) {
-                    var updated = self.library.recordings.first { $0.id == recording.id } ?? recording
-                    var changed = false
-                    if wantTitle, let title = result.title, !title.isEmpty,
-                       updated.title.hasPrefix(String(updated.id.prefix(4))) {
-                        updated.title = title
-                        changed = true
-                    }
-                    if wantSummary, let summary = result.summary, !summary.isEmpty {
-                        updated.summary = summary
-                        changed = true
-                    }
-                    if changed {
-                        try? store.save(recording: updated, segments: segments, in: directory)
-                        self.library.refresh()
-                    }
-                }
-            }
-            if wantMinutes {
-                if let md = try? await service.generateMinutesMarkdown(
-                    recording: recording,
-                    segments: segments,
-                    existingMarkdown: self.liveMinutesMarkdown,
-                    isFinal: true
-                ) {
-                    try? store.saveMinutesMarkdown(md, in: directory)
-                    self.library.applyMinutes(md, for: recording.id)
-                }
-            }
-        }
+        intelligence.autoTitleAndSummarizeIfNeeded(
+            recording: recording, segments: segments, directory: directory)
     }
 
     private func cleanupAfterFailure() {
@@ -1052,30 +863,32 @@ final class AppState: ObservableObject {
         segments.append(contentsOf: resolved)
         segments.sort { $0.start < $1.start }
         schedulePersist()
-        maybeUpdateLiveMinutes()
+        if isActive, let recording = currentRecording, let directory = currentDirectory {
+            intelligence.maybeUpdateLiveMinutes(
+                recording: recording, segments: segments, directory: directory)
+        }
         if let recID = currentRecording?.id {
             eventBus.publish(.transcriptCommitted(segments: resolved, recordingID: recID))
         }
         // Live translation is a meeting feature; memos go through the
-        // insight layer after capture instead.
-        guard currentKind == .meeting, sessionTranslateEnabled, translation.isConfigured else { return }
-        let context = segments
+        // insight layer after capture instead. Bounded queue in the
+        // intelligence store (P1-8); backfill is segment-id addressed.
+        guard currentKind == .meeting, sessionTranslateEnabled,
+              intelligence.translationConfigured else { return }
+        let context = Array(segments.suffix(4))
         let targetLang = settings.translationTargetLanguage
         for seg in resolved {
-            Task { [weak self] in
-                guard let self else { return }
-                do {
-                    let translated = try await self.translation.translate(
-                        seg, context: context, targetLanguage: targetLang
-                    )
-                    if let index = self.segments.firstIndex(where: { $0.id == seg.id }) {
-                        self.segments[index].translation = translated
-                        self.schedulePersist()
-                    }
-                } catch {
-                    if let index = self.segments.firstIndex(where: { $0.id == seg.id }) {
-                        self.segments[index].translationError = "\(error)"
-                    }
+            intelligence.enqueueLiveTranslation(
+                segment: seg, context: context, targetLanguage: targetLang
+            ) { [weak self] translated, failure in
+                guard let self,
+                      let index = self.segments.firstIndex(where: { $0.id == seg.id })
+                else { return }
+                if let translated {
+                    self.segments[index].translation = translated
+                    self.schedulePersist()
+                } else if let failure {
+                    self.segments[index].translationError = failure
                 }
             }
         }
@@ -1127,248 +940,13 @@ final class AppState: ObservableObject {
         return liveSegments
     }
 
-    // MARK: - Smart Minutes (Live & On-Demand)
-
-    private func maybeUpdateLiveMinutes() {
-        guard isActive, settings.autoMinutesOnStop, llm.isConfigured, !minutesRunning else { return }
-        let newCount = segments.count - lastMinutesSegmentCount
-        let elapsedSince = Date().timeIntervalSince(lastMinutesUpdateAt)
-        // First pass after >= 4 segments, subsequent passes every >= 6 segments & >= 25s.
-        let shouldTrigger = lastMinutesSegmentCount == 0
-            ? newCount >= 4
-            : (newCount >= 6 && elapsedSince >= 25)
-        guard shouldTrigger,
-              let recording = currentRecording,
-              let directory = currentDirectory else { return }
-        lastMinutesSegmentCount = segments.count
-        lastMinutesUpdateAt = Date()
-        minutesRunning = true
-        minutesError = nil
-        let snapshot = segments
-        let existing = liveMinutesMarkdown
-        let service = insightService
-        let store = self.store
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                let md = try await service.generateMinutesMarkdown(
-                    recording: recording,
-                    segments: snapshot,
-                    existingMarkdown: existing,
-                    isFinal: false
-                )
-                self.liveMinutesMarkdown = md
-                try? store.saveMinutesMarkdown(md, in: directory)
-            } catch {
-                self.minutesError = "\(error)"
-            }
-            self.minutesRunning = false
-        }
-    }
-
-    func generateMinutes() {
-        let targetRecording = isActive ? currentRecording : library.selectedRecording
-        let targetSegments = isActive ? segments : library.selectedSegments
-        let targetDir = isActive ? currentDirectory : targetRecording.map { store.directory(for: $0) }
-        guard let recording = targetRecording, let directory = targetDir, !minutesRunning else { return }
-        guard llm.isConfigured else {
-            minutesError = settings.l10n.t("error.aiNotConfigured")
-            return
-        }
-        minutesRunning = true
-        minutesError = nil
-        let existing = displayedMinutesMarkdown
-        let isFinal = !isActive
-        let service = insightService
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                let md = try await service.generateMinutesMarkdown(
-                    recording: recording,
-                    segments: targetSegments,
-                    existingMarkdown: existing,
-                    isFinal: isFinal
-                )
-                try self.store.saveMinutesMarkdown(md, in: directory)
-                if self.isActive {
-                    self.liveMinutesMarkdown = md
-                } else {
-                    self.library.applyMinutes(md, for: recording.id)
-                }
-            } catch {
-                self.minutesError = "\(error)"
-            }
-            self.minutesRunning = false
-        }
-    }
-
-    func copyMinutes() {
-        let md = displayedMinutesMarkdown
-        guard !md.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        copyText(md)
-    }
-
-    // MARK: - Insight
-
-    var insightConfigured: Bool { llm.isConfigured }
-
-    func generateInsight() {
-        guard let recording = library.selectedRecording, !insightRunning else { return }
-        guard llm.isConfigured else {
-            insightError = settings.l10n.t("error.aiNotConfigured")
-            return
-        }
-        insightRunning = true
-        insightError = nil
-        let segments = library.selectedSegments
-        let directory = store.directory(for: recording)
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let insight = try await self.insightService.generate(
-                    recording: recording, segments: segments
-                )
-                let updatedList = try self.store.appendInsight(insight, in: directory)
-                self.library.applyInsights(updatedList, for: recording.id)
-                var updatedRec = recording
-                var changed = false
-                if self.settings.autoTitleOnStop,
-                   let title = insight.title, !title.isEmpty,
-                   recording.title.hasPrefix(String(recording.id.prefix(4))) {
-                    updatedRec.title = title
-                    changed = true
-                }
-                if self.settings.autoSummaryOnStop,
-                   (updatedRec.summary ?? "").isEmpty {
-                    updatedRec.summary = insight.summary
-                    changed = true
-                }
-                if changed {
-                    try? self.store.save(recording: updatedRec,
-                                         segments: segments, in: directory)
-                    self.library.refresh()
-                }
-            } catch {
-                self.insightError = "\(error)"
-            }
-            self.insightRunning = false
-        }
-    }
-
-    func copyTodos() {
-        guard let insight = library.selectedInsight, !insight.todos.isEmpty else { return }
-        let text = insight.todos.map { "- [ ] \($0)" }.joined(separator: "\n")
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
-
     func openDataFolder() {
         NSWorkspace.shared.open(store.rootURL.deletingLastPathComponent())
-    }
-
-    /// Segment under the playback clock, for highlight + auto-scroll.
-
-    // MARK: - Q&A and digests
-
-    func askQuestion() {
-        guard let recording = library.selectedRecording, !qaRunning else { return }
-        let question = qaQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !question.isEmpty else { return }
-        guard llm.isConfigured else {
-            qaError = settings.l10n.t("qa.notConfigured")
-            return
-        }
-        qaRunning = true
-        qaError = nil
-        let segments = library.selectedSegments
-        let directory = store.directory(for: recording)
-        let model = llm.modelName
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let answer = try await self.insightService.ask(
-                    question: question, recording: recording, segments: segments
-                )
-                let entry = QAEntry(
-                    question: question,
-                    answer: answer,
-                    createdAt: Date(),
-                    model: model
-                )
-                var updated = self.store.loadQAs(in: directory)
-                updated.insert(entry, at: 0)
-                try? self.store.saveQAs(updated, in: directory)
-                if self.library.selectedRecordingID == recording.id {
-                    self.library.applyQAs(updated, for: recording.id)
-                    self.qaQuestion = ""
-                }
-            } catch {
-                self.qaError = "\(error)"
-            }
-            self.qaRunning = false
-        }
     }
 
     func copyText(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
-    }
-
-    /// Generate a daily (today) or weekly (last 7 days) digest file
-    /// under Application Support/Resona/digests and reveal it.
-    func generateDigest(weekly: Bool) {
-        guard !digestRunning else { return }
-        guard llm.isConfigured else {
-            digestStatus = settings.l10n.t("error.aiNotConfigured")
-            return
-        }
-        let calendar = Calendar.current
-        let start = weekly
-            ? calendar.date(byAdding: .day, value: -7, to: Date())!
-            : calendar.startOfDay(for: Date())
-        let entries = library.recordings
-            .filter { $0.startedAt >= start }
-            .sorted { $0.startedAt < $1.startedAt }
-            .map { recording in
-                let directory = store.directory(for: recording)
-                return (recording: recording,
-                        segments: store.loadSegments(in: directory),
-                        insight: store.loadInsight(in: directory))
-            }
-        guard !entries.isEmpty else {
-            digestStatus = settings.l10n.t("digest.empty")
-            return
-        }
-        digestRunning = true
-        digestStatus = nil
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        let label = weekly
-            ? "\(formatter.string(from: start)) ~ \(formatter.string(from: Date()))"
-            : formatter.string(from: Date())
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let body = try await self.insightService.digest(
-                    periodLabel: label, entries: entries
-                )
-                let support = FileManager.default.urls(
-                    for: .applicationSupportDirectory, in: .userDomainMask
-                ).first!
-                let dir = support.appendingPathComponent("Resona/digests", isDirectory: true)
-                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                let name = "\(weekly ? "weekly" : "daily")-\(formatter.string(from: Date())).md"
-                let url = dir.appendingPathComponent(name)
-                try "# Resona \(label)\n\n\(body)".write(
-                    to: url, atomically: true, encoding: .utf8
-                )
-                self.digestStatus = self.settings.l10n.tf("digest.saved", url.path)
-                NSWorkspace.shared.activateFileViewerSelecting([url])
-            } catch {
-                self.digestStatus = "\(error)"
-            }
-            self.digestRunning = false
-        }
     }
 
     // MARK: - Levels

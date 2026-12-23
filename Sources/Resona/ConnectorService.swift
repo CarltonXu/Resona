@@ -9,73 +9,39 @@ struct SourceHit: Identifiable, Equatable {
     let url: URL?
 }
 
-/// Pluggable data-source protocol ("Tentacle" source): Resona History, Notion,
-/// Feishu, or future connectors (WeChat exports, local docs, MCP, etc.) all
-/// implement this interface.
+/// Pluggable data-source protocol: Resona History, Notion, Feishu, or
+/// a custom HTTP search endpoint all implement this interface.
+/// Search returns a distinguishable outcome — hits, empty, or
+/// failed(reason) — never a silent empty array (P1-6).
 protocol KnowledgeSource: Sendable {
     var id: String { get }
     var displayName: String { get }
-    func search(query: String, limit: Int) async -> [SourceHit]
+    func search(query: String, limit: Int) async -> SourceSearchOutcome<SourceHit>
 }
 
-/// Searches Resona's own recorded meetings, memos, summaries, and minutes.
+/// Searches Resona's own recorded meetings, memos, summaries, and
+/// minutes through the library's in-memory history index. Bounded:
+/// one index scan, at most `limit` hits, no per-query disk reads.
 struct ResonaHistorySource: KnowledgeSource, @unchecked Sendable {
     let id = "resona-history"
     let displayName = "Resona 历史记录"
-    private let store: RecordingStore
+    private let queryIndex: @MainActor (String, String?, Int) -> [(title: String, snippet: String)]
     private let excludeRecordingID: String?
 
-    init(store: RecordingStore, excludeRecordingID: String? = nil) {
-        self.store = store
+    init(
+        queryIndex: @escaping @MainActor (String, String?, Int) -> [(title: String, snippet: String)],
+        excludeRecordingID: String? = nil
+    ) {
+        self.queryIndex = queryIndex
         self.excludeRecordingID = excludeRecordingID
     }
 
-    func search(query: String, limit: Int) async -> [SourceHit] {
-        // Same tokenization as library search (P1-7): Chinese terms
-        // match by substring/subsequence, single CJK characters count.
-        let keywords = LibrarySearch.terms(from: query)
-        guard !keywords.isEmpty else { return [] }
-
-        let recordings = store.list()
-        var scored: [(score: Int, hit: SourceHit)] = []
-        for rec in recordings where rec.id != excludeRecordingID {
-            let dir = store.directory(for: rec)
-            let minutes = store.loadMinutesMarkdown(in: dir)
-            let segments = store.loadSegments(in: dir)
-            let transcriptText = segments.map { $0.text }.joined(separator: " ")
-            let haystack = "\(rec.title)\n\(rec.summary ?? "")\n\(minutes)\n\(transcriptText)".lowercased()
-
-            let hitsCount = LibrarySearch.matchCount(indexText: haystack, terms: keywords)
-            guard hitsCount > 0 else { continue }
-
-            let snippetSource = !minutes.isEmpty ? minutes : (!rec.summary.isNilOrEmpty ? rec.summary! : transcriptText)
-            let snippet = Self.extractSnippet(from: snippetSource, keywords: keywords, maxLength: 260)
-            scored.append((hitsCount, SourceHit(
-                sourceName: displayName,
-                title: rec.title,
-                snippet: snippet,
-                url: nil
-            )))
-        }
-        return scored
-            .sorted { $0.score > $1.score }
-            .prefix(limit)
-            .map(\.hit)
-    }
-
-    private static func extractSnippet(from text: String, keywords: [String], maxLength: Int) -> String {
-        let lower = text.lowercased()
-        for kw in keywords {
-            let needle = lower.contains(kw) ? kw : String(kw.prefix(1))
-            if let range = lower.range(of: needle) {
-                let idx = text.distance(from: text.startIndex, to: range.lowerBound)
-                let startOffset = max(0, idx - 60)
-                let start = text.index(text.startIndex, offsetBy: startOffset)
-                let end = text.index(start, offsetBy: min(maxLength, text.distance(from: start, to: text.endIndex)))
-                return String(text[start..<end]).replacingOccurrences(of: "\n", with: " ")
-            }
-        }
-        return String(text.prefix(maxLength)).replacingOccurrences(of: "\n", with: " ")
+    func search(query: String, limit: Int) async -> SourceSearchOutcome<SourceHit> {
+        let found = await queryIndex(query, excludeRecordingID, limit)
+        guard !found.isEmpty else { return .empty }
+        return .hits(found.map {
+            SourceHit(sourceName: displayName, title: $0.title, snippet: $0.snippet, url: nil)
+        })
     }
 }
 
@@ -85,9 +51,11 @@ struct NotionKnowledgeSource: KnowledgeSource {
     let displayName = "Notion"
     let token: String
 
-    func search(query: String, limit: Int) async -> [SourceHit] {
-        guard !token.isEmpty else { return [] }
-        guard let url = URL(string: "https://api.notion.com/v1/search") else { return [] }
+    func search(query: String, limit: Int) async -> SourceSearchOutcome<SourceHit> {
+        guard !token.isEmpty else { return .failed(.notConfigured) }
+        guard let url = URL(string: "https://api.notion.com/v1/search") else {
+            return .failed(.invalidResponse)
+        }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 12
@@ -97,15 +65,22 @@ struct NotionKnowledgeSource: KnowledgeSource {
         let body: [String: Any] = ["query": query, "page_size": max(1, min(limit, 10))]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              let http = resp as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let data: Data
+        do {
+            let (body, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            guard (200..<300).contains(code) else { return .failed(.http(code)) }
+            data = body
+        } catch {
+            return .failed(.network(error.localizedDescription))
+        }
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = obj["results"] as? [[String: Any]]
-        else { return [] }
+        else { return .failed(.invalidResponse) }
+        guard !results.isEmpty else { return .empty }
 
         let topItems = Array(results.prefix(limit))
-        return await withTaskGroup(of: (Int, SourceHit?).self) { group in
+        let hits = await withTaskGroup(of: (Int, SourceHit?).self) { group in
             for (idx, item) in topItems.enumerated() {
                 group.addTask {
                     let title = Self.extractTitle(from: item) ?? "Notion Page"
@@ -133,6 +108,7 @@ struct NotionKnowledgeSource: KnowledgeSource {
             }
             return collected.sorted { $0.0 < $1.0 }.map(\.1)
         }
+        return hits.isEmpty ? .empty : .hits(hits)
     }
 
     private static func fetchPageContent(pageID: String, token: String) async -> String {
@@ -204,10 +180,13 @@ struct FeishuKnowledgeSource: KnowledgeSource {
     let appID: String
     let appSecret: String
 
-    func search(query: String, limit: Int) async -> [SourceHit] {
-        guard let token = await Self.fetchTenantToken(appID: appID, appSecret: appSecret),
-              let url = URL(string: "https://open.feishu.cn/open-apis/suite/docs-api/search/object")
-        else { return [] }
+    func search(query: String, limit: Int) async -> SourceSearchOutcome<SourceHit> {
+        guard !appID.isEmpty, !appSecret.isEmpty else { return .failed(.notConfigured) }
+        guard let token = await Self.fetchTenantToken(appID: appID, appSecret: appSecret) else {
+            return .failed(.network("Feishu auth failed"))
+        }
+        guard let url = URL(string: "https://open.feishu.cn/open-apis/suite/docs-api/search/object")
+        else { return .failed(.invalidResponse) }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 12
@@ -216,16 +195,23 @@ struct FeishuKnowledgeSource: KnowledgeSource {
         let body: [String: Any] = ["search_key": query, "count": max(1, min(limit, 10)), "offset": 0]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              let http = resp as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let data: Data
+        do {
+            let (body, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            guard (200..<300).contains(code) else { return .failed(.http(code)) }
+            data = body
+        } catch {
+            return .failed(.network(error.localizedDescription))
+        }
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let dataObj = obj["data"] as? [String: Any],
               let docs = dataObj["docs_entities"] as? [[String: Any]]
-        else { return [] }
+        else { return .failed(.invalidResponse) }
+        guard !docs.isEmpty else { return .empty }
 
         let topDocs = Array(docs.prefix(limit))
-        return await withTaskGroup(of: (Int, SourceHit?).self) { group in
+        let hits = await withTaskGroup(of: (Int, SourceHit?).self) { group in
             for (idx, doc) in topDocs.enumerated() {
                 group.addTask {
                     let title = (doc["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "飞书文档"
@@ -251,6 +237,7 @@ struct FeishuKnowledgeSource: KnowledgeSource {
             }
             return collected.sorted { $0.0 < $1.0 }.map(\.1)
         }
+        return hits.isEmpty ? .empty : .hits(hits)
     }
 
     private static func fetchDocContent(docType: String, docToken: String, tenantToken: String) async -> String {
@@ -298,18 +285,20 @@ struct FeishuKnowledgeSource: KnowledgeSource {
     }
 }
 
-/// Generic HTTP / MCP-bridge / external Agent search connector.
+/// Generic custom HTTP search endpoint (webhook-style bridge; this
+/// is plain HTTP POST, *not* the MCP protocol — naming corrected in
+/// the intelligence slice, preference keys unchanged).
 /// POSTs `{"query": "...", "limit": N}` and reads `hits` or `results`.
 struct CustomHTTPKnowledgeSource: KnowledgeSource {
-    let id = "custom-mcp"
+    let id = "custom-http"
     let displayName: String
     let endpoint: String
     let token: String
 
-    func search(query: String, limit: Int) async -> [SourceHit] {
-        guard let url = URL(string: endpoint.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            return []
-        }
+    func search(query: String, limit: Int) async -> SourceSearchOutcome<SourceHit> {
+        guard let url = URL(string: endpoint.trimmingCharacters(in: .whitespacesAndNewlines)),
+              url.scheme == "http" || url.scheme == "https"
+        else { return .failed(.notConfigured) }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 12
@@ -319,16 +308,25 @@ struct CustomHTTPKnowledgeSource: KnowledgeSource {
         }
         req.httpBody = try? JSONSerialization.data(withJSONObject: ["query": query, "limit": limit])
 
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              let http = resp as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let data: Data
+        do {
+            let (body, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            guard (200..<300).contains(code) else { return .failed(.http(code)) }
+            data = body
+        } catch {
+            return .failed(.network(error.localizedDescription))
+        }
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let list = (obj["hits"] as? [[String: Any]]) ?? (obj["results"] as? [[String: Any]])
-        else { return [] }
+        else { return .failed(.invalidResponse) }
 
-        return list.prefix(limit).compactMap { item in
+        let hits = list.prefix(limit).compactMap { item -> SourceHit? in
             let title = (item["title"] as? String) ?? displayName
-            let snippet = (item["snippet"] as? String) ?? (item["content"] as? String) ?? ""
+            // Cap like Notion/Feishu snippets: an endpoint must not
+            // stuff unbounded content into the LLM prompt.
+            let snippet = String(((item["snippet"] as? String)
+                ?? (item["content"] as? String) ?? "").prefix(900))
             guard !snippet.isEmpty || !title.isEmpty else { return nil }
             let urlStr = item["url"] as? String
             return SourceHit(
@@ -338,6 +336,7 @@ struct CustomHTTPKnowledgeSource: KnowledgeSource {
                 url: urlStr.flatMap(URL.init(string:))
             )
         }
+        return hits.isEmpty ? .empty : .hits(hits)
     }
 
     static func testConnection(endpoint: String, token: String) async -> (Bool, String) {
@@ -361,51 +360,139 @@ struct CustomHTTPKnowledgeSource: KnowledgeSource {
     }
 }
 
-/// Aggregates all configured data sources and runs parallel queries.
+/// One registered connector (blueprint §3.1). Adding a connector =
+/// a `KnowledgeSource` implementation + one descriptor line here;
+/// assembly, timeout, and failure aggregation are registry concerns,
+/// and neither Scout/Copilot nor the store gain a branch. Settings
+/// fields are still hand-rendered per connector in the settings tab
+/// (generic field rendering is presentation-slice work).
+struct ConnectorDescriptor {
+    let id: String
+    /// Build the source when enabled + configured, nil otherwise.
+    let make: (AppSettings, ConnectorContext) -> KnowledgeSource?
+    /// Connection test for the settings tab, nil when not applicable.
+    var test: ((AppSettings) async -> (Bool, String))? = nil
+}
+
+/// Narrow context handed to connector factories: the library history
+/// index query. Connectors never see the store or the selection.
+struct ConnectorContext {
+    let historyQuery: @MainActor (String, String?, Int) -> [(title: String, snippet: String)]
+    let currentRecordingID: String?
+}
+
+enum ConnectorDescriptors {
+    static let all: [ConnectorDescriptor] = [
+        ConnectorDescriptor(
+            id: "resona-history",
+            make: { settings, context in
+                guard settings.historySourceEnabled else { return nil }
+                return ResonaHistorySource(
+                    queryIndex: context.historyQuery,
+                    excludeRecordingID: context.currentRecordingID)
+            }),
+        ConnectorDescriptor(
+            id: "notion",
+            make: { settings, _ in
+                guard settings.notionEnabled, !settings.notionToken.isEmpty else { return nil }
+                return NotionKnowledgeSource(token: settings.notionToken)
+            },
+            test: { settings in
+                await NotionKnowledgeSource.testConnection(token: settings.notionToken)
+            }),
+        ConnectorDescriptor(
+            id: "feishu",
+            make: { settings, _ in
+                guard settings.feishuEnabled,
+                      !settings.feishuAppID.isEmpty,
+                      !settings.feishuAppSecret.isEmpty else { return nil }
+                return FeishuKnowledgeSource(
+                    appID: settings.feishuAppID, appSecret: settings.feishuAppSecret)
+            },
+            test: { settings in
+                await FeishuKnowledgeSource.testConnection(
+                    appID: settings.feishuAppID, appSecret: settings.feishuAppSecret)
+            }),
+        ConnectorDescriptor(
+            id: "custom-http",
+            make: { settings, _ in
+                guard settings.customConnectorEnabled,
+                      !settings.customConnectorURL.isEmpty else { return nil }
+                let name = settings.customConnectorName
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return CustomHTTPKnowledgeSource(
+                    displayName: name.isEmpty ? "自定义 HTTP 接口" : name,
+                    endpoint: settings.customConnectorURL,
+                    token: settings.customConnectorToken)
+            },
+            test: { settings in
+                await CustomHTTPKnowledgeSource.testConnection(
+                    endpoint: settings.customConnectorURL,
+                    token: settings.customConnectorToken)
+            }),
+    ]
+
+    static func descriptor(id: String) -> ConnectorDescriptor? {
+        all.first { $0.id == id }
+    }
+}
+
+/// Aggregates all configured data sources and runs parallel queries
+/// with a uniform per-source timeout: one slow or failing source
+/// neither blocks nor silently empties the rest (failure isolation).
 @MainActor
 final class ConnectorRegistry {
-    func activeSources(settings: AppSettings, store: RecordingStore, currentRecordingID: String?) -> [KnowledgeSource] {
-        var sources: [KnowledgeSource] = []
-        if settings.historySourceEnabled {
-            sources.append(ResonaHistorySource(store: store, excludeRecordingID: currentRecordingID))
-        }
-        if settings.notionEnabled && !settings.notionToken.isEmpty {
-            sources.append(NotionKnowledgeSource(token: settings.notionToken))
-        }
-        if settings.feishuEnabled && !settings.feishuAppID.isEmpty && !settings.feishuAppSecret.isEmpty {
-            sources.append(FeishuKnowledgeSource(appID: settings.feishuAppID, appSecret: settings.feishuAppSecret))
-        }
-        if settings.customConnectorEnabled && !settings.customConnectorURL.isEmpty {
-            let name = settings.customConnectorName.trimmingCharacters(in: .whitespacesAndNewlines)
-            sources.append(CustomHTTPKnowledgeSource(
-                displayName: name.isEmpty ? "MCP / Agent" : name,
-                endpoint: settings.customConnectorURL,
-                token: settings.customConnectorToken
-            ))
-        }
-        return sources
+    /// Per-source ceiling; sources also set their own request
+    /// timeouts, this bounds the whole search incl. content fetches.
+    static let sourceTimeoutSeconds: Double = 15
+
+    func activeSources(settings: AppSettings, context: ConnectorContext) -> [KnowledgeSource] {
+        ConnectorDescriptors.all.compactMap { $0.make(settings, context) }
     }
 
     func searchAll(
         query: String,
         settings: AppSettings,
-        store: RecordingStore,
-        currentRecordingID: String?,
+        context: ConnectorContext,
         perSourceLimit: Int = 3
-    ) async -> [SourceHit] {
-        let sources = activeSources(settings: settings, store: store, currentRecordingID: currentRecordingID)
-        guard !sources.isEmpty else { return [] }
-        return await withTaskGroup(of: [SourceHit].self) { group in
-            for source in sources {
+    ) async -> ConnectorSearchReport<SourceHit> {
+        let sources = activeSources(settings: settings, context: context)
+        guard !sources.isEmpty else { return ConnectorSearchReport() }
+        let results = await withTaskGroup(
+            of: (Int, String, String, SourceSearchOutcome<SourceHit>).self
+        ) { group in
+            for (index, source) in sources.enumerated() {
                 group.addTask {
-                    await source.search(query: query, limit: perSourceLimit)
+                    let outcome = await Self.withTimeout(seconds: Self.sourceTimeoutSeconds) {
+                        await source.search(query: query, limit: perSourceLimit)
+                    }
+                    return (index, source.id, source.displayName, outcome)
                 }
             }
-            var all: [SourceHit] = []
-            for await batch in group {
-                all.append(contentsOf: batch)
+            var collected: [(Int, String, String, SourceSearchOutcome<SourceHit>)] = []
+            for await result in group { collected.append(result) }
+            return collected.sorted { $0.0 < $1.0 }
+        }
+        return ConnectorAggregation.report(results.map {
+            (sourceID: $0.1, sourceName: $0.2, outcome: $0.3)
+        })
+    }
+
+    /// Race the search against a deadline; on timeout the source is
+    /// reported failed(.timeout) and its task is cancelled.
+    private static func withTimeout(
+        seconds: Double,
+        _ operation: @escaping @Sendable () async -> SourceSearchOutcome<SourceHit>
+    ) async -> SourceSearchOutcome<SourceHit> {
+        await withTaskGroup(of: SourceSearchOutcome<SourceHit>?.self) { group in
+            group.addTask { await operation() }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(seconds))
+                return nil
             }
-            return all
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? .failed(.timeout)
         }
     }
 }

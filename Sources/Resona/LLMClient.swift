@@ -5,7 +5,18 @@ import Foundation
 /// (Qwen/DashScope compatible mode, OpenAI, OpenRouter, Ollama, ...).
 /// Provider choice is a settings decision, not an architecture decision;
 /// feature services own prompts, this type owns transport.
-final class LLMClient {
+/// Transport seam for the intelligence layer (blueprint §2.4):
+/// feature services depend on this protocol, so prompt assembly and
+/// parsing can be exercised with a fake in tests. `LLMClient` is the
+/// only production implementation; provider choice stays a settings
+/// decision inside it.
+protocol LLMChatClient: AnyObject {
+    var isConfigured: Bool { get }
+    var modelName: String { get }
+    func chat(system: String, user: String, temperature: Double) async throws -> String
+}
+
+final class LLMClient: LLMChatClient {
     private let settings: AppSettings
     private static let session: URLSession = {
         let config = URLSessionConfiguration.default

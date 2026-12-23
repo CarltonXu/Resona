@@ -5,6 +5,7 @@ import SwiftUI
 /// AI service (optional) → done with customizable hot key.
 struct OnboardingView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var intelligence: IntelligenceStore
     @ObservedObject var settings: AppSettings
     @ObservedObject var setup: SetupStore
 
@@ -500,8 +501,8 @@ struct OnboardingView: View {
                     ForEach(aiProviders, id: \.id) { item in
                         let selected = settings.translationProvider == item.id
                         Button {
-                            appState.aiTestSuccess = nil
-                            appState.aiTestMessage = ""
+                            intelligence.aiTestSuccess = nil
+                            intelligence.aiTestMessage = ""
                             settings.applyTranslationPreset(item.id)
                         } label: {
                             HStack(spacing: 10) {
@@ -627,20 +628,20 @@ struct OnboardingView: View {
 
                     HStack(spacing: 12) {
                         Button {
-                            appState.testAIConnection()
+                            intelligence.testAIConnection()
                         } label: {
-                            Label(appState.aiTestRunning
+                            Label(intelligence.aiTestRunning
                                   ? l.t("ai.testing")
                                   : l.t("ai.testButton"),
                                   systemImage: "bolt.horizontal.circle.fill")
                         }
                         .buttonStyle(SoftButtonStyle())
-                        .disabled(appState.aiTestRunning || !settings.translationConfigured)
+                        .disabled(intelligence.aiTestRunning || !settings.translationConfigured)
 
-                        if appState.aiTestRunning {
+                        if intelligence.aiTestRunning {
                             ProgressView().controlSize(.small)
-                        } else if let ok = appState.aiTestSuccess {
-                            Label(appState.aiTestMessage,
+                        } else if let ok = intelligence.aiTestSuccess {
+                            Label(intelligence.aiTestMessage,
                                   systemImage: ok ? "checkmark.circle.fill"
                                                   : "xmark.circle.fill")
                                 .font(.caption.weight(.medium))

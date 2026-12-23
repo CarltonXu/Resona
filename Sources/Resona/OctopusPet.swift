@@ -58,6 +58,7 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
             let hosting = NSHostingView(
                 rootView: OctopusPetContainerView(controller: self, settings: appState.settings, updater: appState.updater, setup: appState.setup)
                     .environmentObject(appState)
+                    .environmentObject(appState.intelligence)
             )
             hosting.sizingOptions = []
             panel.contentView = hosting
@@ -234,6 +235,7 @@ private struct PetMouseCatcher: NSViewRepresentable {
 
 private struct OctopusPetContainerView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var intelligence: IntelligenceStore
     @ObservedObject var controller: OctopusPetController
     @ObservedObject var settings: AppSettings
     @ObservedObject var updater: UpdateService
@@ -258,7 +260,7 @@ private struct OctopusPetContainerView: View {
             if controller.isMenuOpen {
                 quickMenu
                     .transition(.scale(scale: 0.92, anchor: .bottom).combined(with: .opacity))
-            } else if let latestSprout = appState.liveSprouts.first,
+            } else if let latestSprout = intelligence.liveSprouts.first,
                       controller.dismissedSproutID != latestSprout.id {
                 sproutBubble(latestSprout)
                     .transition(.scale(scale: 0.9, anchor: .bottom).combined(with: .opacity))
@@ -269,10 +271,10 @@ private struct OctopusPetContainerView: View {
                     meter: appState.meter,
                     isRecording: appState.isRecording,
                     isPaused: appState.isPaused,
-                    isThinking: appState.isImportingMedia || appState.minutesRunning || appState.copilotThinking,
+                    isThinking: appState.isImportingMedia || intelligence.state(for: .minutes).isRunning || intelligence.state(for: .copilot).isRunning,
                     isHovered: controller.isHovered || controller.isDropTargeted,
                     isDragging: controller.isDragging,
-                    hasUpdate: updater.availableRelease != nil || !appState.liveSprouts.isEmpty,
+                    hasUpdate: updater.availableRelease != nil || !intelligence.liveSprouts.isEmpty,
                     gazeOffset: controller.gazeOffset
                 )
                 .frame(width: 144, height: 128)
@@ -386,7 +388,7 @@ private struct OctopusPetContainerView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
 
-                if setup.hasMicrophoneDevice && appState.insightConfigured {
+                if setup.hasMicrophoneDevice && intelligence.isConfigured {
                     petMenuRow(
                         title: appState.isWhisperListening ? l.t("copilot.listening") : l.t("copilot.whisper"),
                         icon: appState.isWhisperListening ? "waveform.circle.fill" : "sparkles",

@@ -254,7 +254,12 @@ final class AppSettings: ObservableObject {
         feishuEnabled = defaults.object(forKey: "feishuEnabled") as? Bool ?? false
         feishuAppID = defaults.string(forKey: "feishuAppID") ?? ""
         customConnectorEnabled = defaults.object(forKey: "customConnectorEnabled") as? Bool ?? false
-        customConnectorName = defaults.string(forKey: "customConnectorName") ?? "MCP / Agent"
+        // Renamed from the old "MCP / Agent" default: the custom
+        // connector is a plain HTTP endpoint, not MCP. Preference
+        // key unchanged; only the untouched default label migrates.
+        let storedConnectorName = defaults.string(forKey: "customConnectorName")
+        customConnectorName = (storedConnectorName == nil || storedConnectorName == "MCP / Agent")
+            ? "自定义 HTTP 接口" : storedConnectorName!
         customConnectorURL = defaults.string(forKey: "customConnectorURL") ?? ""
         notionToken = loadSecret(account: "notion-token")
         feishuAppSecret = loadSecret(account: "feishu-app-secret")

@@ -22,6 +22,7 @@ swiftc -Onone \
   "$ROOT/Sources/Resona/UpdateCore.swift" \
   "$ROOT/Sources/Resona/SetupCore.swift" \
   "$ROOT/Sources/Resona/LibraryCore.swift" \
+  "$ROOT/Sources/Resona/IntelligenceCore.swift" \
   "$ROOT/Sources/Resona/RecordingStore.swift" \
   "$ROOT/Tests/CoreTests/main.swift" \
   -o "$OUT"
