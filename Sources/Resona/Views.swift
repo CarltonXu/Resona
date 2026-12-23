@@ -2709,6 +2709,22 @@ struct SettingsView: View {
                     Text("\(Int(settings.overlayOpacity * 100))%")
                         .monospacedDigit().frame(width: 40)
                 }
+                HStack {
+                    Text(l.t("settings.overlayWidth"))
+                    Slider(value: $settings.overlayWidth, in: 520...960, step: 10)
+                    Text("\(Int(settings.overlayWidth))")
+                        .monospacedDigit().frame(width: 36)
+                }
+                HStack {
+                    Text(l.t("settings.overlayHeight"))
+                    Slider(value: $settings.overlayMaxHeight, in: 160...420, step: 10)
+                    Text("\(Int(settings.overlayMaxHeight))")
+                        .monospacedDigit().frame(width: 36)
+                }
+            }
+            Section(l.t("settings.preview")) {
+                OverlayStylePreview(settings: settings)
+                    .padding(.vertical, 4)
             }
         }
         .formStyle(.grouped)

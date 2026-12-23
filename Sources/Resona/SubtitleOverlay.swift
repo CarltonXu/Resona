@@ -2,12 +2,10 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Floating subtitle panel for meetings and memos: draggable anywhere
-/// (grip strip + any empty area), collapsible to a capsule, remembers
-/// its position, optionally snaps to screen edges. The panel height is
-/// driven by the SwiftUI content's fitting size, so larger subtitle
-/// fonts grow the panel instead of clipping the control bar.
-/// Non-activating so it never steals focus from the meeting app.
+/// Floating subtitle panel for meetings and memos: draggable anywhere,
+/// collapsible to a capsule, expandable to a resizable two-column live
+/// transcript + Smart Minutes workspace, remembers its position & size,
+/// and optionally snaps to screen edges.
 @MainActor
 final class SubtitleOverlayController: NSObject, NSWindowDelegate {
     private var panel: NSPanel?
@@ -15,22 +13,23 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
     private weak var appState: AppState?
     private var snapWork: DispatchWorkItem?
     private var resizeCancellable: AnyCancellable?
+    private var settingsCancellable: AnyCancellable?
+    private var isProgrammaticFrameUpdate = false
+    private var wasExpanded = false
 
     private static let originKey = "overlayOrigin"
-    private static let compactWidth: CGFloat = 760
-    private static let expandedWidth: CGFloat = 960
-    private static let expandedHeight: CGFloat = 500
+    private static let expandedSizeKey = "overlayExpandedSize"
+    private static let defaultExpandedSize = NSSize(width: 960, height: 520)
 
-    private var targetWidth: CGFloat {
-        (appState?.overlayExpanded == true && appState?.overlayCollapsed == false)
-            ? Self.expandedWidth : Self.compactWidth
+    private var compactWidth: CGFloat {
+        CGFloat(appState?.settings.overlayWidth ?? 720) + 20
     }
 
     func show(appState: AppState) {
         self.appState = appState
         if panel == nil {
             let panel = NSPanel(
-                contentRect: NSRect(x: 0, y: 0, width: Self.compactWidth, height: 230),
+                contentRect: NSRect(x: 0, y: 0, width: compactWidth, height: 230),
                 styleMask: [.nonactivatingPanel, .fullSizeContentView],
                 backing: .buffered,
                 defer: false
@@ -43,20 +42,24 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
             panel.hasShadow = false
             panel.isMovable = true
             panel.isMovableByWindowBackground = true
+            panel.minSize = NSSize(width: 520, height: 64)
+            panel.maxSize = NSSize(width: 1600, height: 1100)
             panel.delegate = self
+
             let hosting = NSHostingView(
                 rootView: FloatingPanelView(settings: appState.settings)
                     .environmentObject(appState)
             )
             panel.contentView = hosting
             self.hosting = hosting
-            panel.setFrameOrigin(restoredOrigin(for: panel))
+            panel.setFrameOrigin(restoredOrigin(width: compactWidth))
             self.panel = panel
 
-            // Content-driven height: any state/settings change may alter
-            // the fitting size (font size, segment count, collapse).
-            // Debounce one runloop turn so SwiftUI has laid out first.
             resizeCancellable = appState.objectWillChange
+                .sink { [weak self] _ in
+                    DispatchQueue.main.async { self?.resizeToFit() }
+                }
+            settingsCancellable = appState.settings.objectWillChange
                 .sink { [weak self] _ in
                     DispatchQueue.main.async { self?.resizeToFit() }
                 }
@@ -72,30 +75,82 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
         panel?.orderOut(nil)
     }
 
-    /// Resize the panel to the content's fitting height, anchored at the
-    /// bottom edge and clamped inside the visible screen so expanding never clips.
+    /// Resize the panel cleanly without causing horizontal drift.
+    /// In expanded split mode, enable `.resizable` and let the user resize freely.
     private func resizeToFit() {
         guard let panel, let hosting else { return }
         let isExpanded = (appState?.overlayExpanded == true && appState?.overlayCollapsed == false)
-        let width = targetWidth
+
+        if isExpanded != wasExpanded {
+            wasExpanded = isExpanded
+            if isExpanded {
+                panel.styleMask.insert(.resizable)
+                panel.minSize = NSSize(width: 680, height: 380)
+                let saved = restoredExpandedSize()
+                var frame = panel.frame
+                frame.origin.x += (frame.width - saved.width) / 2
+                frame.origin.y += (frame.height - saved.height) / 2
+                frame.size = saved
+                applyFrame(clampToScreen(frame, on: panel.screen ?? NSScreen.main), to: panel)
+            } else {
+                saveExpandedSize(panel.frame.size)
+                panel.styleMask.remove(.resizable)
+                panel.minSize = NSSize(width: 520, height: 64)
+                hosting.layoutSubtreeIfNeeded()
+                let fitting = hosting.fittingSize
+                let width = compactWidth
+                let maxH = CGFloat(appState?.settings.overlayMaxHeight ?? 240) + 120
+                let height = max(min(fitting.height, maxH), 64)
+                var frame = panel.frame
+                frame.origin.x += (frame.width - width) / 2
+                frame.origin.y += frame.height - height
+                frame.size = NSSize(width: width, height: height)
+                applyFrame(clampToScreen(frame, on: panel.screen ?? NSScreen.main), to: panel)
+            }
+            return
+        }
+
+        // In expanded split mode, respect the user's manual window size.
+        if isExpanded { return }
+
         hosting.layoutSubtreeIfNeeded()
         let fitting = hosting.fittingSize
-        let height = isExpanded ? Self.expandedHeight : max(min(fitting.height, 420), 64)
-        guard abs(height - panel.frame.height) > 0.5 || abs(width - panel.frame.width) > 0.5 else { return }
+        let width = compactWidth
+        let maxH = CGFloat(appState?.settings.overlayMaxHeight ?? 240) + 120
+        let height = max(min(fitting.height, maxH), 64)
+
+        let heightDelta = abs(height - panel.frame.height)
+        let widthDelta = abs(width - panel.frame.width)
+        guard heightDelta > 0.5 || widthDelta > 0.5 else { return }
+
         var frame = panel.frame
-        frame.origin.y += frame.height - height
-        frame.origin.x += (frame.width - width) / 2
-        frame.size = NSSize(width: width, height: height)
-        if let visible = (panel.screen ?? NSScreen.main)?.visibleFrame {
-            frame.origin.x = min(max(frame.origin.x, visible.minX + 12), visible.maxX - width - 12)
-            frame.origin.y = min(max(frame.origin.y, visible.minY + 12), visible.maxY - height - 12)
+        if widthDelta > 0.5 {
+            frame.origin.x += (frame.width - width) / 2
         }
-        panel.setFrame(frame, display: true)
+        frame.origin.y += frame.height - height
+        frame.size = NSSize(width: width, height: height)
+        applyFrame(clampToScreen(frame, on: panel.screen ?? NSScreen.main), to: panel)
     }
 
-    // MARK: - Position memory + edge snap
+    private func applyFrame(_ frame: NSRect, to panel: NSPanel) {
+        isProgrammaticFrameUpdate = true
+        panel.setFrame(frame, display: true)
+        isProgrammaticFrameUpdate = false
+    }
 
-    private func restoredOrigin(for panel: NSPanel) -> NSPoint {
+    private func clampToScreen(_ frame: NSRect, on screen: NSScreen?) -> NSRect {
+        guard let visible = screen?.visibleFrame else { return frame }
+        var out = frame
+        out.origin.x = min(max(out.origin.x, visible.minX + 8),
+                           max(visible.minX + 8, visible.maxX - out.width - 8))
+        out.origin.y = min(max(out.origin.y, visible.minY + 8),
+                           max(visible.minY + 8, visible.maxY - out.height - 8))
+        return out
+    }
+
+    // MARK: - Position & size memory + edge snap
+
+    private func restoredOrigin(width: CGFloat) -> NSPoint {
         if let stored = UserDefaults.standard.string(forKey: Self.originKey) {
             let parts = stored.split(separator: ",").compactMap { Double($0) }
             if parts.count == 2 {
@@ -104,8 +159,7 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
         }
         if let screen = NSScreen.main {
             let frame = screen.visibleFrame
-            return NSPoint(x: frame.midX - Self.compactWidth / 2,
-                           y: frame.minY + 28)
+            return NSPoint(x: frame.midX - width / 2, y: frame.minY + 28)
         }
         return NSPoint(x: 100, y: 100)
     }
@@ -114,11 +168,34 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
         UserDefaults.standard.set("\(origin.x),\(origin.y)", forKey: Self.originKey)
     }
 
+    private func restoredExpandedSize() -> NSSize {
+        if let stored = UserDefaults.standard.string(forKey: Self.expandedSizeKey) {
+            let parts = stored.split(separator: ",").compactMap { Double($0) }
+            if parts.count == 2 {
+                return NSSize(
+                    width: max(parts[0], 680),
+                    height: max(parts[1], 380)
+                )
+            }
+        }
+        return Self.defaultExpandedSize
+    }
+
+    private func saveExpandedSize(_ size: NSSize) {
+        guard size.width >= 680, size.height >= 380 else { return }
+        UserDefaults.standard.set("\(size.width),\(size.height)", forKey: Self.expandedSizeKey)
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard !isProgrammaticFrameUpdate, let panel, wasExpanded else { return }
+        saveExpandedSize(panel.frame.size)
+        saveOrigin(panel.frame.origin)
+    }
+
     func windowDidMove(_ notification: Notification) {
-        guard let panel else { return }
+        guard !isProgrammaticFrameUpdate, let panel else { return }
         saveOrigin(panel.frame.origin)
         guard appState?.settings.overlayEdgeSnap == true else { return }
-        // Snap after the drag settles, not while the user is holding it.
         snapWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor in self?.snapToEdge() }
@@ -144,15 +221,16 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
             frame.origin.y = visible.maxY - frame.height - margin
         }
         if frame.origin != panel.frame.origin {
+            isProgrammaticFrameUpdate = true
             panel.setFrame(frame, display: true, animate: true)
+            isProgrammaticFrameUpdate = false
             saveOrigin(frame.origin)
         }
     }
 }
 
 /// Invisible AppKit drag surface: mouse-down anywhere on it drags the
-/// window. SwiftUI text/buttons otherwise swallow the drag, which made
-/// isMovableByWindowBackground unreliable.
+/// window.
 struct WindowDragHandle: NSViewRepresentable {
     func makeNSView(context: Context) -> DragView { DragView() }
     func updateNSView(_ nsView: DragView, context: Context) {}
@@ -175,20 +253,17 @@ struct FloatingPanelView: View {
         Group {
             if appState.overlayCollapsed {
                 collapsedCapsule
-                    .frame(width: 740)
+                    .frame(width: CGFloat(settings.overlayWidth))
             } else if appState.overlayExpanded {
                 expandedSplitOverlay
-                    .frame(width: 944, height: 484)
+                    .frame(minWidth: 680, maxWidth: .infinity,
+                           minHeight: 380, maxHeight: .infinity)
             } else {
                 unifiedCompactOverlay
-                    .frame(width: 740)
+                    .frame(width: CGFloat(settings.overlayWidth))
             }
         }
         .preferredColorScheme(colorScheme)
-        .animation(.spring(response: 0.32, dampingFraction: 0.86),
-                   value: appState.overlayCollapsed)
-        .animation(.spring(response: 0.32, dampingFraction: 0.86),
-                   value: appState.overlayExpanded)
     }
 
     private var colorScheme: ColorScheme? {
@@ -199,7 +274,6 @@ struct FloatingPanelView: View {
         }
     }
 
-    /// Always-visible drag grip: subtle pill at the top of the panel.
     private var gripStrip: some View {
         ZStack {
             WindowDragHandle()
@@ -217,7 +291,10 @@ struct FloatingPanelView: View {
         VStack(spacing: 0) {
             gripStrip
             if settings.showOverlay {
-                subtitleScrollList(maxHeight: 220, items: appState.recentSegments)
+                subtitleScrollList(
+                    maxHeight: CGFloat(settings.overlayMaxHeight),
+                    items: appState.recentSegments
+                )
                 if settings.showFloatingBar {
                     Divider().overlay(Color.white.opacity(0.12))
                 }
@@ -236,222 +313,243 @@ struct FloatingPanelView: View {
         .padding(8)
     }
 
-    /// Expanded two-column split overlay modeled after a clean native meeting
-    /// workspace: left column has title/controls + live transcript + bottom
-    /// waveform & pause/stop pills; right column shows Live Summary / Smart Minutes.
+    /// Expanded resizable two-column split overlay with draggable divider,
+    /// rounded outer corners, left transcript + bottom controls, right Live Summary.
     private var expandedSplitOverlay: some View {
-        HStack(spacing: 0) {
-            // Left column: header + live transcript + bottom transport
-            VStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 8) {
+        GeometryReader { geo in
+            let minLeft: CGFloat = 300
+            let minRight: CGFloat = 320
+            let totalWidth = max(geo.size.width, minLeft + minRight + 1)
+            let maxLeft = max(minLeft, totalWidth - minRight - 1)
+            let leftWidth = min(max(CGFloat(settings.overlaySplitLeftWidth), minLeft), maxLeft)
+
+            HStack(spacing: 0) {
+                // Left column: header + live transcript + bottom transport
+                VStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            WindowDragHandle()
+                                .frame(width: 14, height: 14)
+                                .overlay(
+                                    Image(systemName: "line.3.horizontal")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
+                                )
+                            Text(appState.currentKind.displayName(l))
+                                .font(.title3.weight(.bold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Spacer()
+                            Button {
+                                appState.overlayExpanded = false
+                            } label: {
+                                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 24, height: 24)
+                                    .background(Theme.subtleFill, in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(l.t("overlay.restoreSplit"))
+
+                            Button {
+                                appState.overlayExpanded = false
+                                appState.overlayCollapsed = true
+                            } label: {
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 24, height: 24)
+                                    .background(Theme.subtleFill, in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(l.t("overlay.collapse"))
+                        }
+
+                        if appState.currentKind == .meeting {
+                            HStack(spacing: 8) {
+                                if appState.insightConfigured {
+                                    Button {
+                                        appState.sessionTranslateEnabled.toggle()
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: appState.sessionTranslateEnabled
+                                                  ? "character.bubble.fill" : "character.bubble")
+                                                .font(.system(size: 10, weight: .semibold))
+                                            Text(l.t("session.liveTranslate"))
+                                                .font(.caption.weight(.medium))
+                                        }
+                                        .foregroundStyle(appState.sessionTranslateEnabled ? Theme.accent : .secondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(
+                                            appState.sessionTranslateEnabled ? Theme.accentTint : Theme.subtleFill,
+                                            in: Capsule()
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if appState.sessionTranslateEnabled {
+                                        Picker("", selection: $settings.translationTargetLanguage) {
+                                            Text(l.t("lang.auto")).tag("auto")
+                                            Text("简体中文").tag("zh")
+                                            Text("English").tag("en")
+                                            Text("日本語").tag("ja")
+                                            Text("한국어").tag("ko")
+                                            Text("Español").tag("es")
+                                            Text("ภาษาไทย").tag("th")
+                                        }
+                                        .labelsHidden()
+                                        .controlSize(.small)
+                                        .frame(maxWidth: 140)
+                                    }
+                                }
+                                Spacer()
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 16)
+                    .padding(.bottom, 10)
+
+                    Divider().opacity(0.6)
+
+                    splitTranscriptScrollList(items: appState.liveSegments)
+
+                    VStack(spacing: 12) {
+                        LiveResonanceWave(
+                            meter: appState.meter,
+                            active: appState.isRecording,
+                            color: appState.isRecording ? Theme.accent : .secondary
+                        )
+                        .frame(height: 22)
+                        .padding(.horizontal, 20)
+
+                        HStack(spacing: 10) {
+                            LiveElapsedText(meter: appState.meter)
+                                .font(.callout.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(.primary)
+
+                            Spacer()
+
+                            Button {
+                                appState.togglePause()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: appState.isPaused ? "play.fill" : "pause.fill")
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Text(appState.isPaused ? l.t("session.resume") : l.t("session.pause"))
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .foregroundStyle(Theme.accent)
+                                .padding(.horizontal, 14)
+                                .frame(height: 32)
+                                .background(Theme.accentTint, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                appState.stop()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "stop.fill")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text(l.t("session.stop"))
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .foregroundStyle(Theme.recordRed)
+                                .padding(.horizontal, 14)
+                                .frame(height: 32)
+                                .background(Theme.recordRed.opacity(0.12), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 18)
+                    }
+                    .padding(.vertical, 14)
+                    .background(Theme.surface.opacity(0.5))
+                }
+                .frame(width: leftWidth)
+                .frame(maxHeight: .infinity)
+                .background(Theme.window)
+
+                // Draggable split divider
+                SplitResizeDivider(
+                    currentWidth: leftWidth,
+                    minWidth: minLeft,
+                    maxWidth: maxLeft
+                ) { newWidth in
+                    settings.overlaySplitLeftWidth = Double(newWidth)
+                }
+
+                // Right column: Live Summary / Smart Minutes
+                VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 8) {
                         WindowDragHandle()
-                            .frame(width: 14, height: 14)
-                            .overlay(
-                                Image(systemName: "line.3.horizontal")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(.tertiary)
-                            )
-                        Text(appState.currentKind.displayName(l))
-                            .font(.title3.weight(.bold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Spacer()
-                        Button {
-                            appState.overlayExpanded = false
-                        } label: {
-                            Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 24, height: 24)
-                                .background(Theme.subtleFill, in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .help(l.t("overlay.restoreSplit"))
-
-                        Button {
-                            appState.overlayExpanded = false
-                            appState.overlayCollapsed = true
-                        } label: {
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 24, height: 24)
-                                .background(Theme.subtleFill, in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .help(l.t("overlay.collapse"))
-                    }
-
-                    if appState.currentKind == .meeting {
-                        HStack(spacing: 8) {
-                            if appState.insightConfigured {
-                                Button {
-                                    appState.sessionTranslateEnabled.toggle()
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: appState.sessionTranslateEnabled
-                                              ? "character.bubble.fill" : "character.bubble")
-                                            .font(.system(size: 10, weight: .semibold))
-                                        Text(l.t("session.liveTranslate"))
-                                            .font(.caption.weight(.medium))
-                                    }
-                                    .foregroundStyle(appState.sessionTranslateEnabled ? Theme.accent : .secondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(
-                                        appState.sessionTranslateEnabled ? Theme.accentTint : Theme.subtleFill,
-                                        in: Capsule()
-                                    )
-                                }
-                                .buttonStyle(.plain)
-
-                                if appState.sessionTranslateEnabled {
-                                    Picker("", selection: $settings.translationTargetLanguage) {
-                                        Text(l.t("lang.auto")).tag("auto")
-                                        Text("简体中文").tag("zh")
-                                        Text("English").tag("en")
-                                        Text("日本語").tag("ja")
-                                        Text("한국어").tag("ko")
-                                        Text("Español").tag("es")
-                                        Text("ภาษาไทย").tag("th")
-                                    }
-                                    .labelsHidden()
-                                    .controlSize(.small)
-                                    .frame(maxWidth: 140)
-                                }
+                            .frame(maxWidth: .infinity, maxHeight: 28)
+                            .overlay(alignment: .leading) {
+                                Text(l.t("tab.minutes"))
+                                    .font(.headline.weight(.semibold))
+                                    .foregroundStyle(.primary)
                             }
-                            Spacer()
+                        if appState.minutesRunning {
+                            ProgressView().controlSize(.small)
+                        } else if appState.insightConfigured && !appState.segments.isEmpty {
+                            Button {
+                                appState.generateMinutes()
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 26, height: 26)
+                                    .background(Theme.subtleFill, in: Circle())
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
-                }
-                .padding(.horizontal, 18)
-                .padding(.top, 16)
-                .padding(.bottom, 10)
-
-                Divider().opacity(0.6)
-
-                splitTranscriptScrollList(items: appState.liveSegments)
-
-                VStack(spacing: 12) {
-                    LiveResonanceWave(
-                        meter: appState.meter,
-                        active: appState.isRecording,
-                        color: appState.isRecording ? Theme.accent : .secondary
-                    )
-                    .frame(height: 24)
                     .padding(.horizontal, 20)
+                    .padding(.top, 14)
+                    .padding(.bottom, 10)
 
-                    HStack(spacing: 14) {
-                        LiveElapsedText(meter: appState.meter)
-                            .font(.callout.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .frame(minWidth: 52, alignment: .leading)
+                    Divider().opacity(0.6)
 
-                        Spacer()
-
-                        Button {
-                            appState.togglePause()
-                        } label: {
-                            Image(systemName: appState.isPaused ? "play.fill" : "pause.fill")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(Theme.accent)
-                                .frame(width: 62, height: 34)
-                                .background(Theme.accentTint, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .help(appState.isPaused ? l.t("session.resume") : l.t("session.pause"))
-
-                        Button {
-                            appState.stop()
-                        } label: {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .frame(width: 54, height: 34)
-                                .background(Theme.subtleFill, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .help(l.t("session.stopMeeting"))
-                    }
-                    .padding(.horizontal, 22)
-                }
-                .padding(.vertical, 14)
-                .background(Theme.surface.opacity(0.5))
-            }
-            .frame(width: 380)
-            .frame(maxHeight: .infinity)
-            .background(Theme.window)
-
-            Divider()
-
-            // Right column: Live Summary / Smart Minutes
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
-                    WindowDragHandle()
-                        .frame(maxWidth: .infinity, maxHeight: 28)
-                        .overlay(alignment: .leading) {
-                            Text(l.t("detail.tabMinutes"))
-                                .font(.headline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                        }
-                    if appState.minutesRunning {
-                        ProgressView().controlSize(.small)
-                    } else if appState.insightConfigured && !appState.segments.isEmpty {
-                        Button {
-                            appState.generateMinutes()
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 26, height: 26)
-                                .background(Theme.subtleFill, in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 14)
-                .padding(.bottom, 10)
-
-                Divider().opacity(0.6)
-
-                ScrollView {
-                    if appState.liveMinutesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        VStack(spacing: 12) {
-                            ZStack {
-                                Circle()
-                                    .fill(Theme.accentTint)
-                                    .frame(width: 64, height: 64)
-                                Image(systemName: "doc.text.magnifyingglass")
-                                    .font(.system(size: 26, weight: .semibold))
-                                    .foregroundStyle(Theme.accent)
+                    ScrollView {
+                        if appState.liveMinutesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            VStack(spacing: 12) {
+                                ZStack {
+                                    Circle()
+                                        .fill(Theme.accentTint)
+                                        .frame(width: 64, height: 64)
+                                    Image(systemName: "doc.text.magnifyingglass")
+                                        .font(.system(size: 26, weight: .semibold))
+                                        .foregroundStyle(Theme.accent)
+                                }
+                                Text(l.t("overlay.minutesEmpty"))
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                                    .frame(maxWidth: 300)
                             }
-                            Text(l.t("overlay.minutesEmpty"))
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
-                                .frame(maxWidth: 300)
+                            .frame(maxWidth: .infinity, minHeight: 300)
+                            .padding(24)
+                        } else {
+                            RichMarkdownView(markdown: appState.liveMinutesMarkdown)
+                                .padding(20)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 340)
-                        .padding(24)
-                    } else {
-                        RichMarkdownView(markdown: appState.liveMinutesMarkdown)
-                            .padding(20)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Theme.window)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.window)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Theme.hairline, lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
         }
-        .background(Theme.window)
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Theme.hairline, lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .shadow(color: .black.opacity(0.18), radius: 22, y: 10)
         .padding(8)
     }
 
@@ -517,7 +615,6 @@ struct FloatingPanelView: View {
         }
     }
 
-    /// Collapsed: living wave, timer, and quick expand/stop.
     private var collapsedCapsule: some View {
         HStack(spacing: 12) {
             Circle()
@@ -663,14 +760,12 @@ struct FloatingPanelView: View {
                 appState.stop()
             }
 
-            if !appState.overlayExpanded {
-                barButton(
-                    systemImage: settings.showOverlay
-                        ? "captions.bubble.fill" : "captions.bubble",
-                    active: settings.showOverlay,
-                    help: l.t("overlay.subtitleToggle")
-                ) { settings.showOverlay.toggle() }
-            }
+            barButton(
+                systemImage: settings.showOverlay
+                    ? "captions.bubble.fill" : "captions.bubble",
+                active: settings.showOverlay,
+                help: l.t("overlay.subtitleToggle")
+            ) { settings.showOverlay.toggle() }
 
             if appState.currentKind == .meeting {
                 barButton(
@@ -682,12 +777,9 @@ struct FloatingPanelView: View {
             }
 
             barButton(
-                systemImage: appState.overlayExpanded
-                    ? "arrow.down.right.and.arrow.up.left"
-                    : "arrow.up.left.and.arrow.down.right",
+                systemImage: "arrow.up.left.and.arrow.down.right",
                 active: appState.overlayExpanded,
-                help: appState.overlayExpanded
-                    ? l.t("overlay.restoreSplit") : l.t("overlay.expandSplit")
+                help: l.t("overlay.expandSplit")
             ) {
                 appState.overlayExpanded.toggle()
             }
@@ -722,5 +814,133 @@ struct FloatingPanelView: View {
         }
         .buttonStyle(.plain)
         .help(help)
+    }
+}
+
+private struct SplitResizeDivider: View {
+    let currentWidth: CGFloat
+    let minWidth: CGFloat
+    let maxWidth: CGFloat
+    let onChange: (CGFloat) -> Void
+
+    @State private var dragStartWidth: CGFloat?
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(Theme.hairline)
+                .frame(width: 1)
+            Rectangle()
+                .fill(Color.clear)
+                .frame(width: 8)
+                .contentShape(Rectangle())
+        }
+        .frame(width: 8)
+        .onHover { hovering in
+            if hovering {
+                NSCursor.resizeLeftRight.push()
+            } else {
+                NSCursor.pop()
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1)
+                .onChanged { value in
+                    let base = dragStartWidth ?? currentWidth
+                    if dragStartWidth == nil { dragStartWidth = currentWidth }
+                    let proposed = min(max(base + value.translation.width, minWidth), maxWidth)
+                    onChange(proposed)
+                }
+                .onEnded { _ in
+                    dragStartWidth = nil
+                }
+        )
+    }
+}
+
+/// Live style preview shown in Settings -> Subtitles & Overlay so users can
+/// tune font size, opacity, width, and toggles with immediate visual feedback.
+struct OverlayStylePreview: View {
+    @ObservedObject var settings: AppSettings
+
+    private var l: L10n { settings.l10n }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(spacing: 0) {
+                if settings.showOverlay {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(l.t("track.systemShort"))
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 18, height: 18)
+                                .background(Theme.accent.opacity(0.85),
+                                            in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                .padding(.top, 2)
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                if settings.showOriginal {
+                                    Text(l.t("overlay.previewSample"))
+                                        .font(.system(size: settings.subtitleFontSize,
+                                                      weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(2)
+                                }
+                                if settings.showTranslation {
+                                    Text(l.t("overlay.previewTrans"))
+                                        .font(.system(size: settings.subtitleFontSize - 2))
+                                        .foregroundStyle(Color(red: 0.85, green: 0.82, blue: 1.0))
+                                        .lineLimit(2)
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: min(CGFloat(settings.overlayMaxHeight) * 0.38, 110),
+                           alignment: .center)
+
+                    if settings.showFloatingBar {
+                        Divider().overlay(Color.white.opacity(0.12))
+                    }
+                }
+                if settings.showFloatingBar || !settings.showOverlay {
+                    HStack(spacing: 10) {
+                        Circle().fill(Theme.recordRed).frame(width: 7, height: 7)
+                        Text("01:24")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(.white)
+                        ResonanceWave(level: 0.55, active: false, color: .white)
+                            .frame(width: 50, height: 16)
+                        Spacer()
+                        Image(systemName: "pause.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 22, height: 22)
+                            .background(Color.white.opacity(0.15), in: Circle())
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.recordRed)
+                            .frame(width: 22, height: 22)
+                            .background(Theme.recordRed.opacity(0.22), in: Circle())
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                }
+            }
+            .frame(maxWidth: CGFloat(settings.overlayWidth) * 0.65)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.black.opacity(max(settings.overlayOpacity * 0.72, 0.45)))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Color.white.opacity(0.18), lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .frame(maxWidth: .infinity, alignment: .center)
+        }
     }
 }

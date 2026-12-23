@@ -126,6 +126,15 @@ final class AppSettings: ObservableObject {
     @Published var translationTargetLanguage: String {
         didSet { UserDefaults.standard.set(translationTargetLanguage, forKey: "translationTargetLanguage") }
     }
+    @Published var overlayWidth: Double {
+        didSet { UserDefaults.standard.set(overlayWidth, forKey: "overlayWidth") }
+    }
+    @Published var overlayMaxHeight: Double {
+        didSet { UserDefaults.standard.set(overlayMaxHeight, forKey: "overlayMaxHeight") }
+    }
+    @Published var overlaySplitLeftWidth: Double {
+        didSet { UserDefaults.standard.set(overlaySplitLeftWidth, forKey: "overlaySplitLeftWidth") }
+    }
 
     var l10n: L10n { L10n(mode: languageMode) }
 
@@ -187,6 +196,9 @@ final class AppSettings: ObservableObject {
         asrLanguageHint = defaults.string(forKey: "asrLanguageHint") ?? "auto"
         autoTranslateMeeting = defaults.object(forKey: "autoTranslateMeeting") as? Bool ?? true
         translationTargetLanguage = defaults.string(forKey: "translationTargetLanguage") ?? "auto"
+        overlayWidth = defaults.object(forKey: "overlayWidth") as? Double ?? 720
+        overlayMaxHeight = defaults.object(forKey: "overlayMaxHeight") as? Double ?? 240
+        overlaySplitLeftWidth = defaults.object(forKey: "overlaySplitLeftWidth") as? Double ?? 380
         apiKeyInput = loadAPIKey()
     }
 
