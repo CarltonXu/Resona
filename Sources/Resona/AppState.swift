@@ -135,6 +135,8 @@ final class AppState: ObservableObject {
     let settings = AppSettings()
     let store = RecordingStore()
     let eventBus = ResonaEventBus()
+    let voiceprints = VoiceprintStore()
+    @Published var taggingSegment: Segment?
     private var llm: LLMClient
     private var translation: TranslationService
     private var insightService: InsightService
@@ -155,6 +157,8 @@ final class AppState: ObservableObject {
     private var accumulatedElapsed: TimeInterval = 0
     private let levelThrottler = LevelThrottler()
     private let partialTracker = PartialCommitTracker()
+    private let speakerTracker = SessionSpeakerTracker()
+    private var sessionEmbeddings: [UUID: [Float]] = [:]
     /// Lowercased title + transcript per recording id, for library search.
     private var searchIndex: [String: String] = [:]
 
@@ -170,6 +174,9 @@ final class AppState: ObservableObject {
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
         updater.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        voiceprints.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
         playback.$activeSegmentID
@@ -270,6 +277,79 @@ final class AppState: ObservableObject {
     func returnToLiveSession() {
         guard isActive else { return }
         viewingLiveSession = true
+    }
+
+    func tagSpeaker(
+        for segment: Segment,
+        existingProfileID: String?,
+        name: String,
+        role: String,
+        relationship: String,
+        notes: String
+    ) {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty || existingProfileID != nil else { return }
+
+        let targetSpeakerID = segment.speakerID
+        let inLive = isActive && viewingLiveSession
+        let targetSegments = inLive ? segments : selectedSegments
+
+        var collectedEmbeddings: [[Float]] = []
+        if inLive {
+            for seg in targetSegments where (targetSpeakerID != nil && seg.speakerID == targetSpeakerID) || seg.id == segment.id {
+                if let emb = sessionEmbeddings[seg.id] {
+                    collectedEmbeddings.append(emb)
+                }
+            }
+        } else if let rec = selectedRecording {
+            let saved = voiceprints.loadRecordingEmbeddings(in: store.directory(for: rec))
+            for seg in targetSegments where (targetSpeakerID != nil && seg.speakerID == targetSpeakerID) || seg.id == segment.id {
+                if let emb = saved[seg.id] {
+                    collectedEmbeddings.append(emb)
+                }
+            }
+        }
+
+        let profile: SpeakerProfile
+        if let existingProfileID,
+           let existing = voiceprints.profiles.first(where: { $0.id == existingProfileID }) {
+            profile = voiceprints.upsertProfile(
+                existingID: existing.id,
+                name: trimmedName.isEmpty ? existing.name : trimmedName,
+                role: role.isEmpty ? existing.role : role,
+                relationship: relationship.isEmpty ? existing.relationship : relationship,
+                notes: notes,
+                embeddings: collectedEmbeddings
+            )
+        } else {
+            profile = voiceprints.upsertProfile(
+                name: trimmedName,
+                role: role,
+                relationship: relationship,
+                notes: notes,
+                embeddings: collectedEmbeddings
+            )
+        }
+
+        let roleVal = profile.role.isEmpty ? nil : profile.role
+        if inLive {
+            for i in segments.indices where (targetSpeakerID != nil && segments[i].speakerID == targetSpeakerID) || segments[i].id == segment.id {
+                segments[i].speakerID = profile.id
+                segments[i].speakerName = profile.name
+                segments[i].speakerRole = roleVal
+            }
+            schedulePersist()
+        } else if let rec = selectedRecording {
+            for i in selectedSegments.indices where (targetSpeakerID != nil && selectedSegments[i].speakerID == targetSpeakerID) || selectedSegments[i].id == segment.id {
+                selectedSegments[i].speakerID = profile.id
+                selectedSegments[i].speakerName = profile.name
+                selectedSegments[i].speakerRole = roleVal
+            }
+            try? store.save(recording: rec, segments: selectedSegments, in: store.directory(for: rec))
+        }
+
+        eventBus.publish(.speakerTagged(speakerID: profile.id, name: profile.name))
+        taggingSegment = nil
     }
 
     func translateSelectedRecording() {
@@ -379,6 +459,11 @@ final class AppState: ObservableObject {
                 && fm.fileExists(atPath: settings.pythonPath))
         engineReady = modelsReady && runtimeReady
         currentEngineLabel = ASREngineFactory.currentLabel(settings: settings)
+    }
+
+    var isVoiceprintModelInstalled: Bool {
+        !settings.speakerModelPath.isEmpty
+            && FileManager.default.fileExists(atPath: settings.speakerModelPath)
     }
 
     var isWhisperInstalled: Bool {
@@ -563,6 +648,8 @@ final class AppState: ObservableObject {
         meter.elapsed = 0
         accumulatedElapsed = 0
         partialTracker.reset()
+        speakerTracker.reset()
+        sessionEmbeddings.removeAll()
         // Rebuild LLM services so fresh settings (provider/key) apply.
         llm = LLMClient(settings: settings)
         translation = TranslationService(client: llm)
@@ -721,9 +808,11 @@ final class AppState: ObservableObject {
             recording.endedAt = Date()
             currentRecording = recording
             try? store.save(recording: recording, segments: segments, in: directory)
+            voiceprints.saveRecordingEmbeddings(sessionEmbeddings, in: directory)
             finishedRecording = recording
             finishedDirectory = directory
         }
+        sessionEmbeddings.removeAll()
         systemLevelReset()
         partialSegments = [:]
         partialTracker.reset()
@@ -828,19 +917,42 @@ final class AppState: ObservableObject {
     }
 
     private func commitFinalSegments(_ incoming: [Segment]) {
-        segments.append(contentsOf: incoming)
+        var resolved = incoming
+        if settings.voiceprintEnabled {
+            let isChinese = settings.l10n.isChinese
+            var sharedSpeaker: (id: String?, name: String?, role: String?)?
+            for idx in resolved.indices {
+                if resolved[idx].tempEmbedding != nil {
+                    speakerTracker.resolve(
+                        segment: &resolved[idx],
+                        store: voiceprints,
+                        isChinese: isChinese
+                    )
+                    if let emb = resolved[idx].tempEmbedding {
+                        sessionEmbeddings[resolved[idx].id] = emb
+                        resolved[idx].tempEmbedding = nil
+                    }
+                    sharedSpeaker = (resolved[idx].speakerID, resolved[idx].speakerName, resolved[idx].speakerRole)
+                } else if let shared = sharedSpeaker {
+                    resolved[idx].speakerID = shared.id
+                    resolved[idx].speakerName = shared.name
+                    resolved[idx].speakerRole = shared.role
+                }
+            }
+        }
+        segments.append(contentsOf: resolved)
         segments.sort { $0.start < $1.start }
         schedulePersist()
         maybeUpdateLiveMinutes()
         if let recID = currentRecording?.id {
-            eventBus.publish(.transcriptCommitted(segments: incoming, recordingID: recID))
+            eventBus.publish(.transcriptCommitted(segments: resolved, recordingID: recID))
         }
         // Live translation is a meeting feature; memos go through the
         // insight layer after capture instead.
         guard currentKind == .meeting, sessionTranslateEnabled, translation.isConfigured else { return }
         let context = segments
         let targetLang = settings.translationTargetLanguage
-        for seg in incoming {
+        for seg in resolved {
             Task { [weak self] in
                 guard let self else { return }
                 do {

@@ -77,6 +77,13 @@ final class NativeASREngine: ASREngine {
             throw CaptureError.message(
                 "原生 ASR 初始化失败：\(String(cString: err))")
         }
+        if settings.voiceprintEnabled,
+           !settings.speakerModelPath.isEmpty,
+           FileManager.default.fileExists(atPath: settings.speakerModelPath) {
+            _ = settings.speakerModelPath.withCString { spkPtr in
+                resona_asr_set_speaker_model(created, spkPtr, 1)
+            }
+        }
         handle = created
     }
 
@@ -118,6 +125,10 @@ final class NativeASREngine: ASREngine {
             let start = Double(segment.start_sample) / 16000.0
             let end = Double(segment.start_sample
                              + Int64(segment.num_samples)) / 16000.0
+            var embedding: [Float]? = nil
+            if let embPtr = segment.embedding, segment.embedding_dim > 0 {
+                embedding = Array(UnsafeBufferPointer(start: embPtr, count: Int(segment.embedding_dim)))
+            }
             resona_asr_free_segment(&segment)
             let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !Self.isHallucination(trimmed, duration: end - start) else { continue }
@@ -128,7 +139,8 @@ final class NativeASREngine: ASREngine {
                 language: language,
                 rawText: trimmed,
                 text: ASRGlossary.apply(glossary, to: trimmed),
-                isPartial: segment.is_partial != 0
+                isPartial: segment.is_partial != 0,
+                tempEmbedding: embedding
             )
             if decoded.isPartial {
                 onPartial?(decoded)

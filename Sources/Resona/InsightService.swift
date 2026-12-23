@@ -14,10 +14,7 @@ final class InsightService {
     var isConfigured: Bool { client.isConfigured }
 
     func generate(recording: Recording, segments: [Segment]) async throws -> Insight {
-        let transcript = segments
-            .sorted { $0.start < $1.start }
-            .map { "[\($0.timeLabel)] \($0.track.displayName(L10n(mode: "zh")))：\($0.text)" }
-            .joined(separator: "\n")
+        let transcript = Self.formatTranscript(segments)
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw CaptureError.message("这条记录还没有逐字稿，无法生成洞察")
         }
@@ -79,10 +76,7 @@ final class InsightService {
         existingMarkdown: String = "",
         isFinal: Bool = true
     ) async throws -> String {
-        let transcript = segments
-            .sorted { $0.start < $1.start }
-            .map { "[\($0.timeLabel)] \($0.track.displayName(L10n(mode: "zh")))：\($0.text)" }
-            .joined(separator: "\n")
+        let transcript = Self.formatTranscript(segments)
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw CaptureError.message("insight.noTranscript")
         }
@@ -116,10 +110,7 @@ final class InsightService {
 
     /// Answer a question grounded in one recording's transcript.
     func ask(question: String, recording: Recording, segments: [Segment]) async throws -> String {
-        let transcript = segments
-            .sorted { $0.start < $1.start }
-            .map { "[\($0.timeLabel)] \($0.track.displayName(L10n(mode: "zh")))：" + $0.text }
-            .joined(separator: "\n")
+        let transcript = Self.formatTranscript(segments)
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw CaptureError.message("insight.noTranscript")
         }
@@ -130,6 +121,22 @@ final class InsightService {
         """
         let user = "标题：\(recording.title)\n\n逐字稿：\n\(transcript)\n\n问题：\(question)"
         return try await client.chat(system: system, user: user, temperature: 0.2)
+    }
+
+    static func speakerLabel(for segment: Segment) -> String {
+        if let name = segment.speakerName, !name.isEmpty {
+            if let role = segment.speakerRole, !role.isEmpty {
+                return "\(name)（\(role)）"
+            }
+            return name
+        }
+        return segment.track.displayName(L10n(mode: "zh"))
+    }
+
+    static func formatTranscript(_ segments: [Segment]) -> String {
+        segments.sorted { $0.start < $1.start }
+            .map { "[\($0.timeLabel)] \(speakerLabel(for: $0))：\($0.text)" }
+            .joined(separator: "\n")
     }
 
     /// Cross-recording daily/weekly digest in Markdown.

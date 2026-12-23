@@ -22,6 +22,8 @@ typedef struct ResonaSegment {
   char *text;  // malloc'ed; free with resona_asr_free_segment
   char *lang;  // malloc'ed, may be empty; free with resona_asr_free_segment
   int32_t is_partial;  // 1 = streaming preview, replaced by the final segment
+  float *embedding;      // malloc'ed speaker embedding (or NULL)
+  int32_t embedding_dim; // length of embedding vector
 } ResonaSegment;
 
 // lib_dir contains libsherpa-onnx-c-api.dylib (+ libonnxruntime.dylib).
@@ -34,6 +36,11 @@ ResonaASR *resona_asr_create_whisper(
     const char *lib_dir, const char *encoder, const char *decoder,
     const char *tokens, const char *vad_model, const char *language,
     int32_t num_threads, char *err, int32_t err_len);
+
+// Optionally attach a speaker embedding ONNX model (e.g. 3D-Speaker CAM++).
+// Returns 1 on success, 0 on failure.
+int32_t resona_asr_set_speaker_model(ResonaASR *asr, const char *spk_model,
+                                     int32_t num_threads);
 
 // Feed PCM16 mono 16 kHz. track: 0 = system, 1 = microphone.
 // Decoded segments queue internally; drain with resona_asr_poll.

@@ -34,6 +34,10 @@ struct MainView: View {
             UpdateSheetView()
                 .environmentObject(appState)
         }
+        .sheet(item: $appState.taggingSegment) { seg in
+            SpeakerTagSheet(segment: seg)
+                .environmentObject(appState)
+        }
         .alert(l.t("action.rename"), isPresented: renamePresented) {
             TextField(l.t("action.rename"), text: $appState.renameDraft)
             Button(l.t("action.cancel"), role: .cancel) {
@@ -2267,9 +2271,28 @@ struct SegmentRow: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
-                    Text(segment.track.displayName(l))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(trackColor)
+                    Button {
+                        if !segment.isPartial {
+                            appState.taggingSegment = segment
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(segment.speakerName ?? segment.track.displayName(l))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(trackColor)
+                            if let role = segment.speakerRole, !role.isEmpty {
+                                Text("· \(role)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(trackColor.opacity(0.08), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(segment.isPartial)
+
                     Text(segment.timeLabel)
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.tertiary)
@@ -2880,6 +2903,48 @@ struct SettingsView: View {
                 Text(l.tf("settings.engineCurrent", appState.currentEngineLabel))
                     .font(.callout).foregroundStyle(.secondary)
             }
+            Section(l.t("voiceprint.section")) {
+                Toggle(l.t("voiceprint.enable"), isOn: $settings.voiceprintEnabled)
+                HStack {
+                    if appState.isVoiceprintModelInstalled {
+                        Label(l.t("voiceprint.installed"), systemImage: "checkmark.circle.fill")
+                            .font(.callout)
+                            .foregroundStyle(.green)
+                    } else {
+                        Button(l.t("voiceprint.download")) {
+                            appState.runVoiceprintSetup()
+                        }
+                        .disabled(appState.setupRunning)
+                    }
+                    Spacer()
+                }
+                if !appState.voiceprints.profiles.isEmpty {
+                    DisclosureGroup(l.tf("voiceprint.profiles", appState.voiceprints.profiles.count)) {
+                        ForEach(appState.voiceprints.profiles) { profile in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(profile.name).font(.callout.weight(.semibold))
+                                    if !profile.role.isEmpty || !profile.relationship.isEmpty {
+                                        Text([profile.role, profile.relationship]
+                                            .filter { !$0.isEmpty }.joined(separator: " · "))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                Button(role: .destructive) {
+                                    appState.voiceprints.deleteProfile(id: profile.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.caption)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+            }
             Section(l.t("settings.advanced")) {
                 TextField(l.t("settings.pythonPath"), text: $settings.pythonPath)
                 TextField(l.t("settings.modelDir"), text: $settings.modelDir)
@@ -3247,6 +3312,80 @@ private struct UpdateSheetView: View {
             return "\(got) / \(all)"
         }
         return got
+    }
+}
+
+private struct SpeakerTagSheet: View {
+    @EnvironmentObject var appState: AppState
+    @Environment(\.dismiss) private var dismiss
+    let segment: Segment
+
+    @State private var selectedProfileID: String = ""
+    @State private var name: String = ""
+    @State private var role: String = ""
+    @State private var relationship: String = ""
+    @State private var notes: String = ""
+
+    private var l: L10n { appState.settings.l10n }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(l.t("voiceprint.tagTitle"))
+                .font(.title3.weight(.bold))
+
+            Text("“\(segment.text)”")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+
+            if !appState.voiceprints.profiles.isEmpty {
+                Picker(l.t("voiceprint.selectExisting"), selection: $selectedProfileID) {
+                    Text(l.t("voiceprint.orCreate")).tag("")
+                    ForEach(appState.voiceprints.profiles) { p in
+                        let suffix = p.role.isEmpty ? "" : " (\(p.role))"
+                        Text("\(p.name)\(suffix)").tag(p.id)
+                    }
+                }
+                .onChange(of: selectedProfileID) { _, newID in
+                    if let p = appState.voiceprints.profiles.first(where: { $0.id == newID }) {
+                        name = p.name
+                        role = p.role
+                        relationship = p.relationship
+                        notes = p.notes
+                    }
+                }
+            }
+
+            TextField(l.t("voiceprint.name"), text: $name)
+                .textFieldStyle(.roundedBorder)
+            TextField(l.t("voiceprint.role"), text: $role)
+                .textFieldStyle(.roundedBorder)
+            TextField(l.t("voiceprint.relationship"), text: $relationship)
+                .textFieldStyle(.roundedBorder)
+            TextField(l.t("voiceprint.notes"), text: $notes)
+                .textFieldStyle(.roundedBorder)
+
+            HStack {
+                Spacer()
+                Button(l.t("action.cancel")) { dismiss() }
+                    .buttonStyle(SoftButtonStyle())
+                Button(l.t("voiceprint.saveTag")) {
+                    appState.tagSpeaker(
+                        for: segment,
+                        existingProfileID: selectedProfileID.isEmpty ? nil : selectedProfileID,
+                        name: name,
+                        role: role,
+                        relationship: relationship,
+                        notes: notes
+                    )
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.accent)
+                .disabled(selectedProfileID.isEmpty && name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
     }
 }
 

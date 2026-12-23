@@ -111,11 +111,36 @@ extension AppState {
             let asr = try ASREngineFactory.make(settings: settings)
             engine = asr
 
+            let importTracker = SessionSpeakerTracker()
+            var collectedEmbeddings: [UUID: [Float]] = [:]
+            let voiceprintOn = settings.voiceprintEnabled
+            let isChinese = settings.l10n.isChinese
             var collectedSegments: [Segment] = []
             asr.onSegment = { [weak self] segment in
-                let split = TranscriptSplitter.splitSentences(from: segment)
+                var split = TranscriptSplitter.splitSentences(from: segment)
                 Task { @MainActor in
                     guard let self else { return }
+                    if voiceprintOn {
+                        var shared: (id: String?, name: String?, role: String?)?
+                        for idx in split.indices {
+                            if split[idx].tempEmbedding != nil {
+                                importTracker.resolve(
+                                    segment: &split[idx],
+                                    store: self.voiceprints,
+                                    isChinese: isChinese
+                                )
+                                if let emb = split[idx].tempEmbedding {
+                                    collectedEmbeddings[split[idx].id] = emb
+                                    split[idx].tempEmbedding = nil
+                                }
+                                shared = (split[idx].speakerID, split[idx].speakerName, split[idx].speakerRole)
+                            } else if let s = shared {
+                                split[idx].speakerID = s.id
+                                split[idx].speakerName = s.name
+                                split[idx].speakerRole = s.role
+                            }
+                        }
+                    }
                     collectedSegments.append(contentsOf: split)
                     if self.selectedRecordingID == recording.id {
                         self.selectedSegments = collectedSegments
@@ -223,6 +248,7 @@ extension AppState {
             var finished = recording
             finished.endedAt = recording.startedAt.addingTimeInterval(totalDuration)
             try store.save(recording: finished, segments: collectedSegments, in: directory)
+            voiceprints.saveRecordingEmbeddings(collectedEmbeddings, in: directory)
 
             refreshLibrary()
             selectRecording(id: finished.id)

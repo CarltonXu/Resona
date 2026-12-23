@@ -67,6 +67,33 @@ extension AppState {
         }
     }
 
+    func runVoiceprintSetup() {
+        guard !setupRunning else { return }
+        setupRunning = true
+        setupProgress = 0
+        setupDetail = ""
+        setupLog = ""
+        setupTask = Task { @MainActor in
+            do {
+                try await performVoiceprintSetup()
+                setupStatus = settings.l10n.t("setup.voiceprintReady")
+                setupDetail = ""
+                setupProgress = 1
+                settings.voiceprintEnabled = true
+                refreshEngineReady()
+            } catch is CancellationError {
+                setupStatus = settings.l10n.t("setup.cancelled")
+                setupDetail = ""
+            } catch {
+                setupStatus = settings.l10n.tf("setup.failed", "\(error)")
+                setupDetail = ""
+                appendSetupLog("ERROR: \(error)")
+            }
+            setupRunning = false
+            setupTask = nil
+        }
+    }
+
     func cancelEngineSetup() {
         setupTask?.cancel()
         setupTask = nil
@@ -190,6 +217,19 @@ extension AppState {
         if !settings.pythonPath.isEmpty && !fm.fileExists(atPath: settings.pythonPath) {
             settings.pythonPath = ""
         }
+
+        if !settings.speakerModelPath.isEmpty && !fm.fileExists(atPath: settings.speakerModelPath) {
+            settings.speakerModelPath = ""
+        }
+        if settings.speakerModelPath.isEmpty {
+            let spkCandidates = [
+                modelsSubdir.appendingPathComponent("3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"),
+                modelsSubdir.appendingPathComponent("3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"),
+            ]
+            if let validSpk = spkCandidates.first(where: { fm.fileExists(atPath: $0.path) }) {
+                settings.speakerModelPath = validSpk.path
+            }
+        }
     }
 
     private func resolvedURL(_ raw: String) -> String {
@@ -202,6 +242,28 @@ extension AppState {
         if setupLog.count > 12000 {
             setupLog = String(setupLog.suffix(12000))
         }
+    }
+
+    private func performVoiceprintSetup() async throws {
+        let fm = FileManager.default
+        let modelsDir = engineRoot.appendingPathComponent("models", isDirectory: true)
+        try fm.createDirectory(at: modelsDir, withIntermediateDirectories: true)
+        let target = modelsDir.appendingPathComponent(
+            "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
+        )
+        if !fm.fileExists(atPath: target.path) {
+            setupStatus = settings.l10n.t("setup.downloadingVoiceprint")
+            setupProgress = 0.08
+            try await download(
+                from: resolvedURL("https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"),
+                to: target,
+                progressRange: 0.08...0.98
+            )
+        }
+        guard fm.fileExists(atPath: target.path) else {
+            throw CaptureError.message("Voiceprint model missing after download")
+        }
+        settings.speakerModelPath = target.path
     }
 
     private func performWhisperSetup() async throws {

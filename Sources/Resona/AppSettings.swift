@@ -141,6 +141,12 @@ final class AppSettings: ObservableObject {
     @Published var petAutoPeek: Bool {
         didSet { UserDefaults.standard.set(petAutoPeek, forKey: "petAutoPeek") }
     }
+    @Published var speakerModelPath: String {
+        didSet { UserDefaults.standard.set(speakerModelPath, forKey: "speakerModelPath") }
+    }
+    @Published var voiceprintEnabled: Bool {
+        didSet { UserDefaults.standard.set(voiceprintEnabled, forKey: "voiceprintEnabled") }
+    }
 
     var l10n: L10n { L10n(mode: languageMode) }
 
@@ -207,6 +213,8 @@ final class AppSettings: ObservableObject {
         overlaySplitLeftWidth = defaults.object(forKey: "overlaySplitLeftWidth") as? Double ?? 380
         showOctopusPet = defaults.object(forKey: "showOctopusPet") as? Bool ?? true
         petAutoPeek = defaults.object(forKey: "petAutoPeek") as? Bool ?? false
+        speakerModelPath = defaults.string(forKey: "speakerModelPath") ?? ""
+        voiceprintEnabled = defaults.object(forKey: "voiceprintEnabled") as? Bool ?? true
         apiKeyInput = loadAPIKey()
     }
 

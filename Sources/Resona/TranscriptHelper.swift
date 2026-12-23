@@ -32,7 +32,11 @@ enum TranscriptSplitter {
                 language: segment.language,
                 rawText: part,
                 text: part,
-                isPartial: segment.isPartial
+                isPartial: segment.isPartial,
+                speakerID: segment.speakerID,
+                speakerName: segment.speakerName,
+                speakerRole: segment.speakerRole,
+                tempEmbedding: index == 0 ? segment.tempEmbedding : nil
             ))
             cursor = partEnd
         }
@@ -222,7 +226,11 @@ final class PartialCommitTracker {
                     language: segment.language,
                     rawText: tail,
                     text: tail,
-                    isPartial: false
+                    isPartial: false,
+                    speakerID: segment.speakerID,
+                    speakerName: segment.speakerName,
+                    speakerRole: segment.speakerRole,
+                    tempEmbedding: segment.tempEmbedding
                 )
                 return TranscriptSplitter.splitSentences(from: tailSeg)
             } else {

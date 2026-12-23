@@ -29,11 +29,24 @@ struct Segment: Identifiable, Codable, Equatable {
     /// Streaming preview of the in-progress utterance. Never persisted;
     /// replaced in place as decoding progresses, then by the final segment.
     var isPartial: Bool = false
+    /// Speaker identity fields populated by voiceprint matching / clustering.
+    var speakerID: String?
+    var speakerName: String?
+    var speakerRole: String?
+    /// Transient voiceprint embedding extracted during ASR (not encoded to segments.json).
+    var tempEmbedding: [Float]? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case id, track, start, end, language, rawText, text, translation, translationError, isPartial
+        case speakerID, speakerName, speakerRole
+    }
 
     init(id: UUID = UUID(), track: Track, start: Double, end: Double,
          language: String, rawText: String, text: String,
          translation: String? = nil, translationError: String? = nil,
-         isPartial: Bool = false) {
+         isPartial: Bool = false,
+         speakerID: String? = nil, speakerName: String? = nil, speakerRole: String? = nil,
+         tempEmbedding: [Float]? = nil) {
         self.id = id
         self.track = track
         self.start = start
@@ -44,6 +57,10 @@ struct Segment: Identifiable, Codable, Equatable {
         self.translation = translation
         self.translationError = translationError
         self.isPartial = isPartial
+        self.speakerID = speakerID
+        self.speakerName = speakerName
+        self.speakerRole = speakerRole
+        self.tempEmbedding = tempEmbedding
     }
 
     init(from decoder: Decoder) throws {
@@ -58,6 +75,10 @@ struct Segment: Identifiable, Codable, Equatable {
         translation = try c.decodeIfPresent(String.self, forKey: .translation)
         translationError = try c.decodeIfPresent(String.self, forKey: .translationError)
         isPartial = try c.decodeIfPresent(Bool.self, forKey: .isPartial) ?? false
+        speakerID = try c.decodeIfPresent(String.self, forKey: .speakerID)
+        speakerName = try c.decodeIfPresent(String.self, forKey: .speakerName)
+        speakerRole = try c.decodeIfPresent(String.self, forKey: .speakerRole)
+        tempEmbedding = nil
     }
 
     var timeLabel: String {
@@ -69,6 +90,18 @@ struct Segment: Identifiable, Codable, Equatable {
 /// What a recording is for. Meeting and memo share one capture/ASR/storage
 /// pipeline; kind only changes which tracks are captured and which
 /// post-processing (translation vs. insight) runs.
+struct SpeakerProfile: Identifiable, Codable, Equatable {
+    var id: String = UUID().uuidString
+    var name: String
+    var role: String
+    var relationship: String
+    var notes: String
+    var centroid: [Float]
+    var sampleCount: Int
+    var createdAt: Date = Date()
+    var updatedAt: Date = Date()
+}
+
 enum RecordingKind: String, Codable, CaseIterable {
     case meeting
     case memo

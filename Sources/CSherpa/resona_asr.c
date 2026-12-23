@@ -40,6 +40,23 @@ typedef void (*VadPopFn)(const SherpaOnnxVoiceActivityDetector *);
 typedef void (*VadFlushFn)(const SherpaOnnxVoiceActivityDetector *);
 typedef void (*DestroySegmentFn)(const SherpaOnnxSpeechSegment *);
 typedef const char *(*VersionFn)(void);
+typedef const SherpaOnnxSpeakerEmbeddingExtractor *(*CreateSpkExtractorFn)(
+    const SherpaOnnxSpeakerEmbeddingExtractorConfig *);
+typedef void (*DestroySpkExtractorFn)(
+    const SherpaOnnxSpeakerEmbeddingExtractor *);
+typedef int32_t (*SpkDimFn)(const SherpaOnnxSpeakerEmbeddingExtractor *);
+typedef const SherpaOnnxOnlineStream *(*SpkCreateStreamFn)(
+    const SherpaOnnxSpeakerEmbeddingExtractor *);
+typedef void (*SpkDestroyOnlineStreamFn)(const SherpaOnnxOnlineStream *);
+typedef void (*SpkAcceptWaveFn)(const SherpaOnnxOnlineStream *, int32_t,
+                                const float *, int32_t);
+typedef void (*SpkInputFinishedFn)(const SherpaOnnxOnlineStream *);
+typedef int32_t (*SpkIsReadyFn)(const SherpaOnnxSpeakerEmbeddingExtractor *,
+                                const SherpaOnnxOnlineStream *);
+typedef const float *(*SpkComputeFn)(
+    const SherpaOnnxSpeakerEmbeddingExtractor *,
+    const SherpaOnnxOnlineStream *);
+typedef void (*SpkDestroyEmbeddingFn)(const float *);
 
 typedef struct SegmentNode {
   ResonaSegment segment;
@@ -87,6 +104,18 @@ struct ResonaASR {
   VadFlushFn vad_flush;
   DestroySegmentFn destroy_segment;
   VersionFn version;
+  const SherpaOnnxSpeakerEmbeddingExtractor *spk_extractor;
+  int32_t spk_dim;
+  CreateSpkExtractorFn spk_create_extractor;
+  DestroySpkExtractorFn spk_destroy_extractor;
+  SpkDimFn spk_get_dim;
+  SpkCreateStreamFn spk_create_stream;
+  SpkDestroyOnlineStreamFn spk_destroy_stream;
+  SpkAcceptWaveFn spk_accept_waveform;
+  SpkInputFinishedFn spk_input_finished;
+  SpkIsReadyFn spk_is_ready;
+  SpkComputeFn spk_compute;
+  SpkDestroyEmbeddingFn spk_destroy_embedding;
 };
 
 static void set_err(char *err, int32_t err_len, const char *message) {
@@ -144,6 +173,29 @@ static void decode_audio(ResonaASR *asr, TrackState *track,
     out.text = dup_or_empty(result->text);
     out.lang = dup_or_empty(result->lang);
     out.is_partial = is_partial;
+    out.embedding = NULL;
+    out.embedding_dim = 0;
+
+    if (!is_partial && n >= kSampleRate && asr->spk_extractor && asr->spk_dim > 0) {
+      const SherpaOnnxOnlineStream *spk_stream = asr->spk_create_stream(asr->spk_extractor);
+      if (spk_stream) {
+        asr->spk_accept_waveform(spk_stream, kSampleRate, samples, n);
+        asr->spk_input_finished(spk_stream);
+        if (asr->spk_is_ready(asr->spk_extractor, spk_stream)) {
+          const float *emb = asr->spk_compute(asr->spk_extractor, spk_stream);
+          if (emb) {
+            float *copy = (float *)malloc((size_t)asr->spk_dim * sizeof(float));
+            if (copy) {
+              memcpy(copy, emb, (size_t)asr->spk_dim * sizeof(float));
+              out.embedding = copy;
+              out.embedding_dim = asr->spk_dim;
+            }
+            asr->spk_destroy_embedding(emb);
+          }
+        }
+        asr->spk_destroy_stream(spk_stream);
+      }
+    }
     enqueue(track, out);
   }
   if (result) asr->destroy_result(result);
@@ -414,16 +466,71 @@ int32_t resona_asr_poll(ResonaASR *asr, int32_t track_id,
   return 1;
 }
 
+int32_t resona_asr_set_speaker_model(ResonaASR *asr, const char *spk_model,
+                                     int32_t num_threads) {
+  if (!asr || !asr->handle || !spk_model || !spk_model[0]) return 0;
+  if (asr->spk_extractor && asr->spk_destroy_extractor) {
+    asr->spk_destroy_extractor(asr->spk_extractor);
+    asr->spk_extractor = NULL;
+    asr->spk_dim = 0;
+  }
+  asr->spk_create_extractor = (CreateSpkExtractorFn)dlsym(
+      asr->handle, "SherpaOnnxCreateSpeakerEmbeddingExtractor");
+  asr->spk_destroy_extractor = (DestroySpkExtractorFn)dlsym(
+      asr->handle, "SherpaOnnxDestroySpeakerEmbeddingExtractor");
+  asr->spk_get_dim = (SpkDimFn)dlsym(
+      asr->handle, "SherpaOnnxSpeakerEmbeddingExtractorDim");
+  asr->spk_create_stream = (SpkCreateStreamFn)dlsym(
+      asr->handle, "SherpaOnnxSpeakerEmbeddingExtractorCreateStream");
+  asr->spk_destroy_stream = (SpkDestroyOnlineStreamFn)dlsym(
+      asr->handle, "SherpaOnnxDestroyOnlineStream");
+  asr->spk_accept_waveform = (SpkAcceptWaveFn)dlsym(
+      asr->handle, "SherpaOnnxOnlineStreamAcceptWaveform");
+  asr->spk_input_finished = (SpkInputFinishedFn)dlsym(
+      asr->handle, "SherpaOnnxOnlineStreamInputFinished");
+  asr->spk_is_ready = (SpkIsReadyFn)dlsym(
+      asr->handle, "SherpaOnnxSpeakerEmbeddingExtractorIsReady");
+  asr->spk_compute = (SpkComputeFn)dlsym(
+      asr->handle, "SherpaOnnxSpeakerEmbeddingExtractorComputeEmbedding");
+  asr->spk_destroy_embedding = (SpkDestroyEmbeddingFn)dlsym(
+      asr->handle, "SherpaOnnxSpeakerEmbeddingExtractorDestroyEmbedding");
+
+  if (!asr->spk_create_extractor || !asr->spk_destroy_extractor ||
+      !asr->spk_get_dim || !asr->spk_create_stream || !asr->spk_destroy_stream ||
+      !asr->spk_accept_waveform || !asr->spk_input_finished ||
+      !asr->spk_is_ready || !asr->spk_compute || !asr->spk_destroy_embedding) {
+    return 0;
+  }
+
+  SherpaOnnxSpeakerEmbeddingExtractorConfig cfg;
+  memset(&cfg, 0, sizeof(cfg));
+  cfg.model = spk_model;
+  cfg.num_threads = num_threads > 0 ? num_threads : 1;
+  cfg.debug = 0;
+  cfg.provider = "cpu";
+  asr->spk_extractor = asr->spk_create_extractor(&cfg);
+  if (!asr->spk_extractor) return 0;
+  asr->spk_dim = asr->spk_get_dim(asr->spk_extractor);
+  return asr->spk_dim > 0 ? 1 : 0;
+}
+
 void resona_asr_free_segment(ResonaSegment *segment) {
   if (!segment) return;
   free(segment->text);
   free(segment->lang);
+  free(segment->embedding);
   segment->text = NULL;
   segment->lang = NULL;
+  segment->embedding = NULL;
+  segment->embedding_dim = 0;
 }
 
 void resona_asr_destroy(ResonaASR *asr) {
   if (!asr) return;
+  if (asr->spk_extractor && asr->spk_destroy_extractor) {
+    asr->spk_destroy_extractor(asr->spk_extractor);
+    asr->spk_extractor = NULL;
+  }
   for (int i = 0; i < kTracks; i++) {
     TrackState *track = &asr->tracks[i];
     SegmentNode *node = track->head;
