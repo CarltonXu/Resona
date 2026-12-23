@@ -22,7 +22,7 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
     private static let defaultExpandedSize = NSSize(width: 960, height: 520)
 
     private var compactWidth: CGFloat {
-        CGFloat(appState?.settings.overlayWidth ?? 720) + 20
+        CGFloat(appState?.settings.overlayWidth ?? 720) + 16
     }
 
     func show(appState: AppState) {
@@ -42,6 +42,8 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
             panel.hasShadow = false
             panel.isMovable = true
             panel.isMovableByWindowBackground = true
+            panel.titleVisibility = .hidden
+            panel.titlebarAppearsTransparent = true
             panel.minSize = NSSize(width: 520, height: 64)
             panel.maxSize = NSSize(width: 1600, height: 1100)
             panel.delegate = self
@@ -50,6 +52,10 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
                 rootView: FloatingPanelView(settings: appState.settings)
                     .environmentObject(appState)
             )
+            // Prevent SwiftUI intrinsic size changes from shifting NSPanel origin/width.
+            hosting.sizingOptions = []
+            hosting.wantsLayer = true
+            hosting.layer?.masksToBounds = true
             panel.contentView = hosting
             self.hosting = hosting
             panel.setFrameOrigin(restoredOrigin(width: compactWidth))
@@ -76,7 +82,8 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
     }
 
     /// Resize the panel cleanly without causing horizontal drift.
-    /// In expanded split mode, enable `.resizable` and let the user resize freely.
+    /// In expanded split mode, enable `.titled + .resizable` (with hidden chrome)
+    /// so macOS natively allows dragging any corner or edge to resize.
     private func resizeToFit() {
         guard let panel, let hosting else { return }
         let isExpanded = (appState?.overlayExpanded == true && appState?.overlayCollapsed == false)
@@ -84,18 +91,30 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
         if isExpanded != wasExpanded {
             wasExpanded = isExpanded
             if isExpanded {
-                panel.styleMask.insert(.resizable)
+                isProgrammaticFrameUpdate = true
+                panel.styleMask.insert([.titled, .resizable])
+                panel.titleVisibility = .hidden
+                panel.titlebarAppearsTransparent = true
+                panel.standardWindowButton(.closeButton)?.isHidden = true
+                panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
+                panel.standardWindowButton(.zoomButton)?.isHidden = true
+                panel.hasShadow = true
                 panel.minSize = NSSize(width: 680, height: 380)
+                hosting.layer?.cornerRadius = 16
                 let saved = restoredExpandedSize()
                 var frame = panel.frame
                 frame.origin.x += (frame.width - saved.width) / 2
                 frame.origin.y += (frame.height - saved.height) / 2
                 frame.size = saved
-                applyFrame(clampToScreen(frame, on: panel.screen ?? NSScreen.main), to: panel)
+                panel.setFrame(clampToScreen(frame, on: panel.screen ?? NSScreen.main), display: true)
+                isProgrammaticFrameUpdate = false
             } else {
                 saveExpandedSize(panel.frame.size)
-                panel.styleMask.remove(.resizable)
+                isProgrammaticFrameUpdate = true
+                panel.styleMask.remove([.titled, .resizable])
+                panel.hasShadow = false
                 panel.minSize = NSSize(width: 520, height: 64)
+                hosting.layer?.cornerRadius = 0
                 hosting.layoutSubtreeIfNeeded()
                 let fitting = hosting.fittingSize
                 let width = compactWidth
@@ -105,7 +124,8 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
                 frame.origin.x += (frame.width - width) / 2
                 frame.origin.y += frame.height - height
                 frame.size = NSSize(width: width, height: height)
-                applyFrame(clampToScreen(frame, on: panel.screen ?? NSScreen.main), to: panel)
+                panel.setFrame(clampToScreen(frame, on: panel.screen ?? NSScreen.main), display: true)
+                isProgrammaticFrameUpdate = false
             }
             return
         }
@@ -548,9 +568,8 @@ struct FloatingPanelView: View {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .stroke(Theme.hairline, lineWidth: 1)
             )
-            .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
         }
-        .padding(8)
+        .ignoresSafeArea()
     }
 
     private func splitTranscriptScrollList(items: [Segment]) -> some View {
