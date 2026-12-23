@@ -28,12 +28,12 @@ struct ResonaApp: App {
                    ? l.t("session.stopMeeting") : l.t("session.startMeeting")) {
                 appState.toggle()
             }
-            .disabled(appState.isActive && appState.currentKind == .memo)
+            .disabled(appState.isFinalizing || (appState.isActive && appState.currentKind == .memo))
             Button(appState.isActive && appState.currentKind == .memo
                    ? l.t("session.stopMemo") : l.t("session.startMemo")) {
                 appState.toggleMemo()
             }
-            .disabled(appState.isActive && appState.currentKind == .meeting)
+            .disabled(appState.isFinalizing || (appState.isActive && appState.currentKind == .meeting))
             if appState.isActive {
                 Button(appState.isPaused ? l.t("menu.resume") : l.t("menu.pause")) {
                     appState.togglePause()

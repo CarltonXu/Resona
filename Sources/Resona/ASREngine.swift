@@ -9,6 +9,12 @@ protocol ASREngine: AnyObject {
     /// Streaming preview of the current utterance (isPartial == true).
     var onPartial: ((Segment) -> Void)? { get set }
     var onError: ((String) -> Void)? { get set }
+    /// Called once after `stop()` has flushed every tail segment through
+    /// `onSegment` (native: synchronously during stop; Python: when the
+    /// worker emits `done` after stdin EOF). Stop-finalization waits for
+    /// this — with a timeout — before persisting, so the last utterance
+    /// is neither lost nor attributed to the next session.
+    var onFlushComplete: (() -> Void)? { get set }
     /// Human-readable engine name for the settings UI.
     var displayName: String { get }
     func start(settings: AppSettings) throws

@@ -17,7 +17,7 @@ extension AppState {
     }
 
     func chooseAndImportMedia() {
-        guard !isActive, !isImportingMedia else { return }
+        guard !isActive, !isFinalizing, !isImportingMedia else { return }
         refreshEngineReady()
         guard engineReady else {
             lastError = settings.l10n.t("error.engineNotReady")
@@ -33,7 +33,7 @@ extension AppState {
     }
 
     func handleDroppedMediaProviders(_ providers: [NSItemProvider]) -> Bool {
-        guard !isActive, !isImportingMedia else { return false }
+        guard !isActive, !isFinalizing, !isImportingMedia else { return false }
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { [weak self] item, _ in
@@ -53,7 +53,7 @@ extension AppState {
     }
 
     func importMedia(from sourceURL: URL) {
-        guard !isActive, !isImportingMedia else { return }
+        guard !isActive, !isFinalizing, !isImportingMedia else { return }
         refreshEngineReady()
         guard engineReady else {
             lastError = settings.l10n.t("error.engineNotReady")
@@ -84,6 +84,7 @@ extension AppState {
         var createdDir: URL?
         var createdRecording: Recording?
         var engine: ASREngine?
+        var acceptsSegments = true
 
         do {
             let asset = AVURLAsset(url: sourceURL)
@@ -116,10 +117,19 @@ extension AppState {
             let voiceprintOn = settings.voiceprintEnabled
             let isChinese = settings.l10n.isChinese
             var collectedSegments: [Segment] = []
+            // acceptsSegments closes once import saves/cancels: late
+            // callbacks after a drain timeout must not mutate UI state
+            // that no longer matches what was persisted.
+            let callbackGate = CallbackDrainGate()
+            asr.onFlushComplete = {
+                callbackGate.markFlushComplete()
+            }
             asr.onSegment = { [weak self] segment in
                 var split = TranscriptSplitter.splitSentences(from: segment)
+                callbackGate.enter()
                 Task { @MainActor in
-                    guard let self else { return }
+                    defer { callbackGate.leave() }
+                    guard let self, acceptsSegments else { return }
                     if voiceprintOn {
                         var shared: (id: String?, name: String?, role: String?)?
                         for idx in split.indices {
@@ -149,7 +159,8 @@ extension AppState {
             }
             asr.onError = { [weak self] message in
                 Task { @MainActor in
-                    self?.lastError = message
+                    guard let self, acceptsSegments, self.isImportingMedia else { return }
+                    self.lastError = message
                 }
             }
             try asr.start(settings: settings)
@@ -238,12 +249,27 @@ extension AppState {
 
             try Task.checkCancellation()
 
-            await Task.detached(priority: .userInitiated) {
+            // Drain timeout races engine stop itself, as in live stop.
+            let waitStart = Date()
+            Task.detached(priority: .userInitiated) {
                 asr.stop()
-            }.value
+            }
             engine = nil
-            // Allow final flushed segments delivered via main queue to settle.
-            try? await Task.sleep(for: .milliseconds(150))
+            do {
+                while !SessionLifecycle.shouldFinishFinalizing(
+                    flushCompleted: callbackGate.snapshot.flushCompleted,
+                    inFlight: callbackGate.snapshot.inFlight,
+                    elapsed: Date().timeIntervalSince(waitStart),
+                    timeout: 4.0
+                ) {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+            } catch {
+                acceptsSegments = false
+                throw error
+            }
+            acceptsSegments = false
+            try Task.checkCancellation()
 
             var finished = recording
             finished.endedAt = recording.startedAt.addingTimeInterval(totalDuration)
@@ -259,8 +285,11 @@ extension AppState {
             importStatusText = ""
             importTask = nil
         } catch is CancellationError {
+            acceptsSegments = false
             if let engine {
-                await Task.detached(priority: .utility) { engine.stop() }.value
+                // Fire-and-forget: a hung engine stop must not block
+                // cleanup or wedge isImportingMedia.
+                Task.detached(priority: .utility) { engine.stop() }
             }
             if let createdDir {
                 try? fm.removeItem(at: createdDir)
@@ -274,8 +303,9 @@ extension AppState {
             importStatusText = ""
             importTask = nil
         } catch {
+            acceptsSegments = false
             if let engine {
-                await Task.detached(priority: .utility) { engine.stop() }.value
+                Task.detached(priority: .utility) { engine.stop() }
             }
             if let createdDir {
                 try? fm.removeItem(at: createdDir)

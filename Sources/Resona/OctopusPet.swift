@@ -397,7 +397,8 @@ private struct OctopusPetContainerView: View {
                 petMenuRow(
                     title: l.t("session.startMeeting"),
                     icon: "mic.fill",
-                    color: Theme.accent
+                    color: Theme.accent,
+                    disabled: appState.isFinalizing
                 ) {
                     controller.isMenuOpen = false
                     appState.toggle()
@@ -406,7 +407,7 @@ private struct OctopusPetContainerView: View {
                     title: l.t("session.startMemo"),
                     icon: "waveform.badge.mic",
                     color: Theme.memoAccent,
-                    disabled: !appState.hasMicrophoneDevice
+                    disabled: !appState.hasMicrophoneDevice || appState.isFinalizing
                 ) {
                     controller.isMenuOpen = false
                     appState.toggleMemo()
@@ -415,7 +416,7 @@ private struct OctopusPetContainerView: View {
                     title: l.t("import.button"),
                     icon: "square.and.arrow.down",
                     color: Theme.accentSecondary,
-                    disabled: !appState.engineReady || appState.isImportingMedia
+                    disabled: !appState.engineReady || appState.isImportingMedia || appState.isFinalizing
                 ) {
                     controller.isMenuOpen = false
                     controller.openMainWindow()

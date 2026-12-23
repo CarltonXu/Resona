@@ -8,6 +8,7 @@ final class ASRSidecar: ASREngine {
     var onSegment: ((Segment) -> Void)?
     var onPartial: ((Segment) -> Void)?
     var onError: ((String) -> Void)?
+    var onFlushComplete: (() -> Void)?
     var onReady: (() -> Void)?
 
     private var process: Process?
@@ -47,14 +48,27 @@ final class ASRSidecar: ASREngine {
 
         stdoutPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            guard !data.isEmpty else { return }
+            guard !data.isEmpty else {
+                handle.readabilityHandler = nil
+                // stdout EOF: queue the flush signal behind every chunk
+                // already read, so it can never overtake tail segments
+                // still sitting in the pipe or on the read queue.
+                self?.readQueue.async { [weak self] in
+                    self?.onFlushComplete?()
+                }
+                return
+            }
             self?.readQueue.async {
                 self?.consume(data)
             }
         }
         stderrPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            guard !data.isEmpty,
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            guard
                   let text = String(data: data, encoding: .utf8),
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else { return }
@@ -79,17 +93,22 @@ final class ASRSidecar: ASREngine {
     }
 
     func stop() {
-        writeQueue.sync {
-            try? stdinHandle?.close()
-            stdinHandle = nil
-        }
         let proc = process
         process = nil
-        // Give the worker a moment to flush final segments, then terminate.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 2.0) {
+        // Schedule termination first, independent of the write queue:
+        // if the worker hangs and stops reading stdin, a queued feed
+        // write can block writeQueue forever, and stdin close queued
+        // behind it would never run. The 6s delay must outlast
+        // stop-finalization's drain timeout (4s), otherwise a
+        // slow-but-healthy flush is killed before its tail segment.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 6.0) {
             if proc?.isRunning == true {
                 proc?.terminate()
             }
+        }
+        writeQueue.sync {
+            try? stdinHandle?.close()
+            stdinHandle = nil
         }
     }
 
@@ -129,6 +148,10 @@ final class ASRSidecar: ASREngine {
             }
         case "error":
             onError?(object["message"] as? String ?? "ASR worker error")
+        case "done":
+            // Worker flushed its tails after stdin EOF; every final
+            // segment line precedes this one on stdout.
+            onFlushComplete?()
         default:
             break
         }
