@@ -307,7 +307,7 @@ ResonaASR *resona_asr_create(const char *lib_dir, const char *model,
     SherpaOnnxVadModelConfig vad_config;
     memset(&vad_config, 0, sizeof(vad_config));
     vad_config.silero_vad.model = vad_model;
-    vad_config.silero_vad.threshold = 0.5f;
+    vad_config.silero_vad.threshold = 0.35f;
     vad_config.silero_vad.min_silence_duration = 0.45f;
     vad_config.silero_vad.min_speech_duration = 0.2f;
     vad_config.silero_vad.window_size = kWindow;

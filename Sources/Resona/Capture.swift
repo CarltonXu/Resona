@@ -124,6 +124,11 @@ final class SystemTapRecorder {
     private var writer: M4AAudioWriter?
     private let handler: PCMHandler
     private let writeQueue = DispatchQueue(label: "resona.system-write", qos: .userInitiated)
+    private let formatLock = NSLock()
+    private var currentSampleRate: Double = 48000
+    private var currentChannels: Int = 2
+    private var isFloat32Format: Bool = true
+    private var tapListenerBlock: AudioObjectPropertyListenerBlock?
 
     init(handler: @escaping PCMHandler) {
         self.handler = handler
@@ -160,6 +165,8 @@ final class SystemTapRecorder {
             inputFormat: inputFormat,
             bitRate: inputFormat.channelCount > 1 ? 96_000 : 64_000
         )
+        updateCurrentFormat(from: format)
+        installTapFormatListener()
 
         let outputUID = try Self.defaultOutputDeviceUID()
         let aggregate: [String: Any] = [
@@ -190,10 +197,12 @@ final class SystemTapRecorder {
                       let bufferList = UnsafeMutableAudioBufferListPointer(
                           UnsafeMutablePointer(mutating: inputData)
                       )
+                      let (sampleRate, channels, isFloat) = self.snapshotFormat(for: bufferList)
                       guard let buffer = Self.copyToPCMBuffer(
                           bufferList: bufferList,
-                          channels: Int(format.channelCount),
-                          sampleRate: format.sampleRate
+                          channels: channels,
+                          sampleRate: sampleRate,
+                          isFloat32: isFloat
                       ) else { return }
                       self.writeQueue.async {
                           try? self.writer?.write(buffer)
@@ -215,6 +224,15 @@ final class SystemTapRecorder {
             aggregateID = AudioObjectID(kAudioObjectUnknown)
         }
         if tapID != kAudioObjectUnknown {
+            if let listener = tapListenerBlock {
+                var address = AudioObjectPropertyAddress(
+                    mSelector: kAudioTapPropertyFormat,
+                    mScope: kAudioObjectPropertyScopeGlobal,
+                    mElement: kAudioObjectPropertyElementMain
+                )
+                AudioObjectRemovePropertyListenerBlock(tapID, &address, nil, listener)
+                tapListenerBlock = nil
+            }
             AudioHardwareDestroyProcessTap(tapID)
             tapID = AudioObjectID(kAudioObjectUnknown)
         }
@@ -223,16 +241,57 @@ final class SystemTapRecorder {
         }
     }
 
+    private func updateCurrentFormat(from format: AVAudioFormat) {
+        let asbd = format.streamDescription.pointee
+        let isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0
+        formatLock.lock()
+        if format.sampleRate > 0 { currentSampleRate = format.sampleRate }
+        if format.channelCount > 0 { currentChannels = Int(format.channelCount) }
+        isFloat32Format = isFloat
+        formatLock.unlock()
+    }
+
+    private func snapshotFormat(for bufferList: UnsafeMutableAudioBufferListPointer) -> (Double, Int, Bool) {
+        let actualChannels = bufferList.count == 1
+            ? max(Int(bufferList[0].mNumberChannels), 1)
+            : max(bufferList.count, 1)
+        formatLock.lock()
+        let changed = actualChannels != currentChannels
+        formatLock.unlock()
+        if changed, let refreshed = try? tapFormat() {
+            updateCurrentFormat(from: refreshed)
+        }
+        formatLock.lock()
+        let result = (currentSampleRate, actualChannels, isFloat32Format)
+        formatLock.unlock()
+        return result
+    }
+
+    private func installTapFormatListener() {
+        guard tapID != kAudioObjectUnknown else { return }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioTapPropertyFormat,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self, let refreshed = try? self.tapFormat() else { return }
+            self.updateCurrentFormat(from: refreshed)
+        }
+        tapListenerBlock = block
+        AudioObjectAddPropertyListenerBlock(tapID, &address, DispatchQueue.global(qos: .userInitiated), block)
+    }
+
     /// Copy raw IOProc buffers into a non-interleaved float32 PCM buffer.
-    /// Handles one interleaved buffer or N planar buffers. (The zero-copy
-    /// bufferListNoCopy path failed every write in the spike; do not revert.)
+    /// Handles one interleaved buffer or N planar buffers, Float32 or Int16.
     private static func copyToPCMBuffer(
         bufferList: UnsafeMutableAudioBufferListPointer,
         channels: Int,
-        sampleRate: Double
+        sampleRate: Double,
+        isFloat32: Bool
     ) -> AVAudioPCMBuffer? {
         guard channels > 0, bufferList.count > 0 else { return nil }
-        let bytesPerSample = MemoryLayout<Float>.size
+        let bytesPerSample = isFloat32 ? MemoryLayout<Float>.size : MemoryLayout<Int16>.size
         let frames: Int
         if bufferList.count == 1 {
             let buffer = bufferList[0]
@@ -259,22 +318,39 @@ final class SystemTapRecorder {
         if bufferList.count == 1 {
             let buffer = bufferList[0]
             guard let raw = buffer.mData else { return output }
-            let source = raw.assumingMemoryBound(to: Float.self)
             let sourceChannels = max(Int(buffer.mNumberChannels), 1)
-            for channel in 0..<channels {
-                let sourceChannel = min(channel, sourceChannels - 1)
-                for frame in 0..<frames {
-                    destination[channel][frame] = source[frame * sourceChannels + sourceChannel]
+            if isFloat32 {
+                let source = raw.assumingMemoryBound(to: Float.self)
+                for channel in 0..<channels {
+                    let sourceChannel = min(channel, sourceChannels - 1)
+                    for frame in 0..<frames {
+                        destination[channel][frame] = source[frame * sourceChannels + sourceChannel]
+                    }
+                }
+            } else {
+                let source = raw.assumingMemoryBound(to: Int16.self)
+                for channel in 0..<channels {
+                    let sourceChannel = min(channel, sourceChannels - 1)
+                    for frame in 0..<frames {
+                        destination[channel][frame] = Float(source[frame * sourceChannels + sourceChannel]) / 32768.0
+                    }
                 }
             }
         } else {
             for channel in 0..<channels {
                 let sourceBuffer = bufferList[min(channel, bufferList.count - 1)]
                 guard let raw = sourceBuffer.mData else { continue }
-                let source = raw.assumingMemoryBound(to: Float.self)
                 let available = Int(sourceBuffer.mDataByteSize) / bytesPerSample
-                for frame in 0..<min(frames, available) {
-                    destination[channel][frame] = source[frame]
+                if isFloat32 {
+                    let source = raw.assumingMemoryBound(to: Float.self)
+                    for frame in 0..<min(frames, available) {
+                        destination[channel][frame] = source[frame]
+                    }
+                } else {
+                    let source = raw.assumingMemoryBound(to: Int16.self)
+                    for frame in 0..<min(frames, available) {
+                        destination[channel][frame] = Float(source[frame]) / 32768.0
+                    }
                 }
             }
         }

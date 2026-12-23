@@ -593,19 +593,23 @@ final class AppState: ObservableObject {
                 engine.feed(track: track, pcm16: pcm)
             }
 
-            if tracks.system {
-                let systemRecorder = SystemTapRecorder(handler: handler)
-                try systemRecorder.start(
-                    outputURL: directory.appendingPathComponent("system.m4a")
-                )
-                self.systemRecorder = systemRecorder
-            }
+            converters = [.system: PCM16Converter(), .mic: PCM16Converter()]
+
+            // Start microphone first so Bluetooth headsets settle into HFP
+            // before SystemTapRecorder queries the active output format.
             if tracks.mic {
                 let micRecorder = MicrophoneRecorder(handler: handler)
                 try micRecorder.start(
                     outputURL: directory.appendingPathComponent("mic.m4a")
                 )
                 self.micRecorder = micRecorder
+            }
+            if tracks.system {
+                let systemRecorder = SystemTapRecorder(handler: handler)
+                try systemRecorder.start(
+                    outputURL: directory.appendingPathComponent("system.m4a")
+                )
+                self.systemRecorder = systemRecorder
             }
 
             startedAt = Date()
