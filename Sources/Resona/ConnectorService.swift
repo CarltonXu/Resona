@@ -108,18 +108,62 @@ struct NotionKnowledgeSource: KnowledgeSource {
               let results = obj["results"] as? [[String: Any]]
         else { return [] }
 
-        return results.compactMap { item -> SourceHit? in
-            let title = Self.extractTitle(from: item) ?? "Notion Page"
-            let urlStr = item["url"] as? String
-            let objectType = (item["object"] as? String) ?? "page"
-            let edited = (item["last_edited_time"] as? String)?.prefix(10) ?? ""
-            return SourceHit(
-                sourceName: "Notion",
-                title: title,
-                snippet: "[\(objectType)] \(edited)",
-                url: urlStr.flatMap(URL.init(string:))
-            )
+        let topItems = Array(results.prefix(limit))
+        return await withTaskGroup(of: (Int, SourceHit?).self) { group in
+            for (idx, item) in topItems.enumerated() {
+                group.addTask {
+                    let title = Self.extractTitle(from: item) ?? "Notion Page"
+                    let urlStr = item["url"] as? String
+                    let objectType = (item["object"] as? String) ?? "page"
+                    let edited = (item["last_edited_time"] as? String)?.prefix(10) ?? ""
+                    let pageID = item["id"] as? String
+
+                    var snippet = "[\(objectType)] \(edited)"
+                    if idx < 2, objectType == "page", let pageID {
+                        let body = await Self.fetchPageContent(pageID: pageID, token: token)
+                        if !body.isEmpty { snippet = body }
+                    }
+                    return (idx, SourceHit(
+                        sourceName: "Notion",
+                        title: title,
+                        snippet: snippet,
+                        url: urlStr.flatMap(URL.init(string:))
+                    ))
+                }
+            }
+            var collected: [(Int, SourceHit)] = []
+            for await (idx, hit) in group {
+                if let hit { collected.append((idx, hit)) }
+            }
+            return collected.sorted { $0.0 < $1.0 }.map(\.1)
         }
+    }
+
+    private static func fetchPageContent(pageID: String, token: String) async -> String {
+        guard let url = URL(string: "https://api.notion.com/v1/blocks/\(pageID)/children?page_size=25") else {
+            return ""
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("2022-06-28", forHTTPHeaderField: "Notion-Version")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let blocks = obj["results"] as? [[String: Any]]
+        else { return "" }
+
+        var lines: [String] = []
+        for block in blocks {
+            guard let type = block["type"] as? String,
+                  let inner = block[type] as? [String: Any],
+                  let rich = inner["rich_text"] as? [[String: Any]]
+            else { continue }
+            let text = rich.compactMap { $0["plain_text"] as? String }.joined()
+            if !text.isEmpty { lines.append(text) }
+        }
+        return String(lines.joined(separator: " ").prefix(900))
     }
 
     static func testConnection(token: String) async -> (Bool, String) {
@@ -184,18 +228,52 @@ struct FeishuKnowledgeSource: KnowledgeSource {
               let docs = dataObj["docs_entities"] as? [[String: Any]]
         else { return [] }
 
-        return docs.compactMap { doc -> SourceHit? in
-            let title = (doc["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "飞书文档"
-            let docType = (doc["docs_type"] as? String) ?? "doc"
-            let token = (doc["docs_token"] as? String) ?? ""
-            let docURL = token.isEmpty ? nil : URL(string: "https://feishu.cn/\(docType)/\(token)")
-            return SourceHit(
-                sourceName: "飞书",
-                title: title,
-                snippet: "[\(docType)] \(title)",
-                url: docURL
-            )
+        let topDocs = Array(docs.prefix(limit))
+        return await withTaskGroup(of: (Int, SourceHit?).self) { group in
+            for (idx, doc) in topDocs.enumerated() {
+                group.addTask {
+                    let title = (doc["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "飞书文档"
+                    let docType = (doc["docs_type"] as? String) ?? "doc"
+                    let docToken = (doc["docs_token"] as? String) ?? ""
+                    let docURL = docToken.isEmpty ? nil : URL(string: "https://feishu.cn/\(docType)/\(docToken)")
+                    var snippet = "[\(docType)] \(title)"
+                    if idx < 2, !docToken.isEmpty, (docType == "docx" || docType == "doc") {
+                        let body = await Self.fetchDocContent(docType: docType, docToken: docToken, tenantToken: token)
+                        if !body.isEmpty { snippet = body }
+                    }
+                    return (idx, SourceHit(
+                        sourceName: "飞书",
+                        title: title,
+                        snippet: snippet,
+                        url: docURL
+                    ))
+                }
+            }
+            var collected: [(Int, SourceHit)] = []
+            for await (idx, hit) in group {
+                if let hit { collected.append((idx, hit)) }
+            }
+            return collected.sorted { $0.0 < $1.0 }.map(\.1)
         }
+    }
+
+    private static func fetchDocContent(docType: String, docToken: String, tenantToken: String) async -> String {
+        let endpoint = docType == "docx"
+            ? "https://open.feishu.cn/open-apis/docx/v1/documents/\(docToken)/raw_content"
+            : "https://open.feishu.cn/open-apis/doc/v2/\(docToken)/raw_content"
+        guard let url = URL(string: endpoint) else { return "" }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        req.setValue("Bearer \(tenantToken)", forHTTPHeaderField: "Authorization")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              http.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (obj["code"] as? Int) == 0,
+              let dataObj = obj["data"] as? [String: Any],
+              let content = dataObj["content"] as? String
+        else { return "" }
+        return String(content.replacingOccurrences(of: "\n", with: " ").prefix(900))
     }
 
     static func testConnection(appID: String, appSecret: String) async -> (Bool, String) {
@@ -263,6 +341,26 @@ struct CustomHTTPKnowledgeSource: KnowledgeSource {
                 snippet: snippet,
                 url: urlStr.flatMap(URL.init(string:))
             )
+        }
+    }
+
+    static func testConnection(endpoint: String, token: String) async -> (Bool, String) {
+        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed) else { return (false, "Invalid URL") }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 10
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["query": "ping", "limit": 1])
+        do {
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            return (200..<300).contains(code) ? (true, "Custom Connected") : (false, "HTTP \(code)")
+        } catch {
+            return (false, error.localizedDescription)
         }
     }
 }

@@ -344,6 +344,48 @@ final class AppState: ObservableObject {
         }
     }
 
+    func testCustomConnector() {
+        let url = settings.customConnectorURL
+        let token = settings.customConnectorToken
+        Task { @MainActor in
+            let (ok, msg) = await CustomHTTPKnowledgeSource.testConnection(endpoint: url, token: token)
+            connectorTestSuccess = ok
+            connectorTestMessage = msg
+        }
+    }
+
+    /// Persist a live sprout / Copilot answer into the recording's Q&A history
+    /// so insights surfaced during the meeting remain available afterward.
+    func persistSproutAsQA(_ item: LiveSproutItem, recordingID: String) {
+        let dir: URL?
+        if let rec = recordings.first(where: { $0.id == recordingID }) {
+            dir = store.directory(for: rec)
+        } else if currentRecording?.id == recordingID {
+            dir = currentDirectory
+        } else {
+            dir = nil
+        }
+        guard let dir else { return }
+        let prefix = item.isCopilotAnswer ? "[Copilot] " : "💡 "
+        var answerText = item.answer
+        if !item.sources.isEmpty {
+            let refs = item.sources.map { "[\($0.sourceName)] \($0.title)" }.joined(separator: " · ")
+            answerText += "\n\n> 来源：\(refs)"
+        }
+        let entry = QAEntry(
+            question: prefix + item.title,
+            answer: answerText,
+            createdAt: Date(),
+            model: llm.modelName
+        )
+        var existing = store.loadQAs(in: dir)
+        existing.insert(entry, at: 0)
+        try? store.saveQAs(existing, in: dir)
+        if selectedRecordingID == recordingID {
+            selectedQAs = existing
+        }
+    }
+
     func tagSpeaker(
         for segment: Segment,
         existingProfileID: String?,

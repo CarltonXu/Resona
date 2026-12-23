@@ -35,6 +35,29 @@ enum Theme {
             endPoint: .bottomTrailing
         )
     }
+
+    private static let speakerPalette: [Color] = [
+        accent,
+        Color(red: 0.14, green: 0.62, blue: 0.85), // Sky Blue
+        Color(red: 0.88, green: 0.45, blue: 0.25), // Warm Amber
+        Color(red: 0.78, green: 0.30, blue: 0.65), // Rose Violet
+        Color(red: 0.22, green: 0.65, blue: 0.45), // Sage Green
+    ]
+
+    /// Deterministic speaker color based on speakerID (stable across launches).
+    static func speakerColor(for segment: Segment) -> Color {
+        if segment.track == .mic && (segment.speakerID == nil || segment.speakerID?.hasPrefix("mic-") == true) {
+            return memoAccent
+        }
+        guard let spk = segment.speakerID, !spk.isEmpty else {
+            return segment.track == .system ? accent : memoAccent
+        }
+        var hash: UInt64 = 5381
+        for byte in spk.utf8 {
+            hash = ((hash << 5) &+ hash) &+ UInt64(byte)
+        }
+        return speakerPalette[Int(hash % UInt64(speakerPalette.count))]
+    }
 }
 
 struct CardBackground: ViewModifier {

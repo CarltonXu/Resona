@@ -21,6 +21,7 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
     @Published var isMenuOpen = false
     @Published var isDropTargeted = false
     @Published var gazeOffset: CGSize = .zero
+    @Published var dismissedSproutID: UUID?
 
     private static let originKey = "octopusPetOriginV2"
     private static let panelWidth: CGFloat = 240
@@ -255,6 +256,10 @@ private struct OctopusPetContainerView: View {
             if controller.isMenuOpen {
                 quickMenu
                     .transition(.scale(scale: 0.92, anchor: .bottom).combined(with: .opacity))
+            } else if let latestSprout = appState.liveSprouts.first,
+                      controller.dismissedSproutID != latestSprout.id {
+                sproutBubble(latestSprout)
+                    .transition(.scale(scale: 0.9, anchor: .bottom).combined(with: .opacity))
             }
 
             ZStack {
@@ -301,6 +306,47 @@ private struct OctopusPetContainerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(.spring(response: 0.28, dampingFraction: 0.82), value: controller.isMenuOpen)
         .animation(.spring(response: 0.3, dampingFraction: 0.8), value: shouldPeek)
+    }
+
+    private func sproutBubble(_ item: LiveSproutItem) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: item.isCopilotAnswer ? "sparkles" : "leaf.fill")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(item.isCopilotAnswer ? Theme.accent : .green)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Text(item.answer)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            Button {
+                controller.dismissedSproutID = item.id
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(width: 210, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Theme.accentBorder, lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+        .onTapGesture {
+            controller.dismissedSproutID = item.id
+            controller.openMainWindow()
+            appState.returnToLiveSession()
+        }
     }
 
     private var quickMenu: some View {

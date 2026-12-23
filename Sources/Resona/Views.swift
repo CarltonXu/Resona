@@ -2278,8 +2278,8 @@ struct SegmentRow: View {
     private var isActiveLine: Bool {
         appState.activePlaybackSegmentID == segment.id
     }
-    private var trackColor: Color {
-        segment.track == .system ? Theme.accent : Theme.memoAccent
+        private var trackColor: Color {
+        Theme.speakerColor(for: segment)
     }
 
     var body: some View {
@@ -2885,6 +2885,8 @@ struct SettingsView: View {
                             .foregroundStyle(ok ? .green : Theme.recordRed)
                     }
                 }
+                Text(l.t("connectors.notionHint"))
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section(l.t("connectors.feishuSection")) {
                 Toggle(l.t("connectors.feishuEnable"), isOn: $settings.feishuEnabled)
@@ -2901,6 +2903,8 @@ struct SettingsView: View {
                             .foregroundStyle(ok ? .green : Theme.recordRed)
                     }
                 }
+                Text(l.t("connectors.feishuHint"))
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section(l.t("connectors.customSection")) {
                 Toggle(l.t("connectors.customEnable"), isOn: $settings.customConnectorEnabled)
@@ -2908,6 +2912,17 @@ struct SettingsView: View {
                 TextField(l.t("connectors.customURL"), text: $settings.customConnectorURL,
                           prompt: Text("http://127.0.0.1:8787/search"))
                 SecureField(l.t("connectors.customToken"), text: $settings.customConnectorToken)
+                HStack {
+                    Button(l.t("connectors.test")) {
+                        appState.testCustomConnector()
+                    }
+                    .disabled(settings.customConnectorURL.isEmpty)
+                    if let ok = appState.connectorTestSuccess, appState.connectorTestMessage.contains("Custom") || !ok {
+                        Text(appState.connectorTestMessage)
+                            .font(.caption)
+                            .foregroundStyle(ok ? .green : Theme.recordRed)
+                    }
+                }
             }
         }
         .formStyle(.grouped)
@@ -3427,10 +3442,7 @@ private struct LiveSproutPanel: View {
                                     .font(.callout.weight(.semibold))
                                     .lineLimit(2)
                             }
-                            Text(item.answer)
-                                .font(.caption)
-                                .foregroundStyle(.primary)
-                                .textSelection(.enabled)
+                            RichMarkdownView(markdown: item.answer)
 
                             if !item.sources.isEmpty {
                                 FlowLayoutSources(hits: item.sources)

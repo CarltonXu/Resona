@@ -103,6 +103,7 @@ final class ProactiveScoutTentacle: ResonaTentacle {
 
         let item = LiveSproutItem(title: title, answer: answer, sources: hits, isCopilotAnswer: false)
         appState.liveSprouts.insert(item, at: 0)
+        appState.persistSproutAsQA(item, recordingID: recordingID)
         appState.eventBus.publish(.tentacleInsightReady(title: title, body: answer, recordingID: recordingID))
     }
 
@@ -147,6 +148,9 @@ final class ProactiveScoutTentacle: ResonaTentacle {
                 isCopilotAnswer: true
             )
             appState.liveSprouts.insert(item, at: 0)
+            if let recordingID {
+                appState.persistSproutAsQA(item, recordingID: recordingID)
+            }
             appState.eventBus.publish(.tentacleInsightReady(
                 title: question, body: answer, recordingID: recordingID ?? ""
             ))
