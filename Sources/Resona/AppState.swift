@@ -47,56 +47,33 @@ final class AppState: ObservableObject {
     let meter = LiveMeterState()
 
     // MARK: - Library
-    @Published var recordings: [Recording] = []
-    @Published var libraryFilter: LibraryFilter = .all
-    @Published var searchQuery: String = ""
-    @Published var selectedRecordingID: String?
-    @Published var selectedSegments: [Segment] = []
-    @Published var selectedInsights: [Insight] = []
-    @Published var selectedInsightIndex: Int = 0
+    /// Composition root holds the library store; views observe it
+    /// directly (blueprint §5.3 slice 3 — no objectWillChange forwarding).
+    let library: LibraryStore
     @Published var insightRunning: Bool = false
     @Published var insightError: String?
-    @Published var storageBytes: Int64 = 0
     /// Floating panel collapsed to a capsule (waveform + timer).
     @Published var overlayCollapsed: Bool = false
     /// Floating panel expanded to a split two-column live transcript + minutes window.
     @Published var overlayExpanded: Bool = false
-    // Rename / delete confirmation state (no State wrapper available).
-    @Published var renamingRecordingID: String?
-    @Published var renameDraft: String = ""
-    @Published var deletingRecording: Recording?
     // Q&A over the selected recording.
     @Published var qaQuestion: String = ""
-    @Published var selectedQAs: [QAEntry] = []
     @Published var qaError: String?
     @Published var qaRunning: Bool = false
     // Smart Minutes ("智能纪要") tab & live/saved Markdown state.
     @Published var detailTab: String = "transcript" // "minutes" | "transcript"
     @Published var liveMinutesMarkdown: String = ""
-    @Published var selectedMinutesMarkdown: String = ""
     @Published var minutesRunning: Bool = false
     @Published var minutesError: String?
     private var lastMinutesSegmentCount: Int = 0
     private var lastMinutesUpdateAt: Date = .distantPast
 
     var displayedMinutesMarkdown: String {
-        ((isActive || isFinalizing) && viewingLiveSession) ? liveMinutesMarkdown : selectedMinutesMarkdown
-    }
-
-    var selectedInsight: Insight? {
-        guard selectedInsightIndex >= 0, selectedInsightIndex < selectedInsights.count else {
-            return selectedInsights.first
-        }
-        return selectedInsights[selectedInsightIndex]
+        ((isActive || isFinalizing) && viewingLiveSession) ? liveMinutesMarkdown : library.selectedMinutesMarkdown
     }
     // Daily / weekly digest.
     @Published var digestRunning: Bool = false
     @Published var digestStatus: String?
-    @Published var activePlaybackSegmentID: UUID?
-    /// Aggregated home overview items (computed off-main-thread in refreshLibrary).
-    @Published var weeklyRecordingCount: Int = 0
-    @Published var recentSprouts: [(recordingID: String, text: String, isTodo: Bool)] = []
-    let playback = PlaybackController()
     /// Composition root holds the update store; views observe it directly
     /// (blueprint §5.3 sample slice — no objectWillChange forwarding).
     let updater = UpdateService()
@@ -155,7 +132,6 @@ final class AppState: ObservableObject {
     private var finalizeTask: Task<Void, Never>?
     private var timer: Timer?
     private var persistTask: Task<Void, Never>?
-    private var libraryIndexTask: Task<Void, Never>?
     private var updateCheckTask: Task<Void, Never>?
     private var lastUpdateCheckAt: Date = .distantPast
     private var startedAt: Date?
@@ -164,13 +140,11 @@ final class AppState: ObservableObject {
     private let partialTracker = PartialCommitTracker()
     private let speakerTracker = SessionSpeakerTracker()
     private var sessionEmbeddings: [UUID: [Float]] = [:]
-    /// Lowercased title + transcript per recording id, for library search.
-    private var searchIndex: [String: String] = [:]
-
     private var cancellables: Set<AnyCancellable> = []
 
     init() {
         setup = SetupStore(settings: settings)
+        library = LibraryStore(store: store, settings: settings)
         llm = LLMClient(settings: settings)
         translation = TranslationService(client: llm)
         insightService = InsightService(client: llm)
@@ -185,9 +159,16 @@ final class AppState: ObservableObject {
         voiceprints.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
-        playback.$activeSegmentID
-            .receive(on: RunLoop.main)
-            .assign(to: &$activePlaybackSegmentID)
+        library.onSelectionChanged = { [weak self] in
+            guard let self else { return }
+            self.viewingLiveSession = false
+            self.insightError = nil
+            self.qaError = nil
+            self.minutesError = nil
+        }
+        library.onError = { [weak self] message in
+            self?.lastError = message
+        }
         sessionTranslateEnabled = settings.autoTranslateMeeting
         settings.applyAppearance()
         store.pruneEmptyInterruptedRecordings()
@@ -199,7 +180,7 @@ final class AppState: ObservableObject {
         }
         setup.refreshPermissions()
         setup.refreshEngineReady()
-        refreshLibrary()
+        library.refresh()
         hotKey.onPressed = { [weak self] in
             Task { @MainActor in self?.toggleMemo() }
         }
@@ -312,8 +293,8 @@ final class AppState: ObservableObject {
     func askCopilot(_ question: String) {
         askCopilot(
             question,
-            contextSegments: isActive ? segments : selectedSegments,
-            recordingID: isActive ? currentRecording?.id : selectedRecordingID)
+            contextSegments: isActive ? segments : library.selectedSegments,
+            recordingID: isActive ? currentRecording?.id : library.selectedRecordingID)
     }
 
     /// Explicit-context variant: stop-finalization asks against the
@@ -364,7 +345,7 @@ final class AppState: ObservableObject {
     /// so insights surfaced during the meeting remain available afterward.
     func persistSproutAsQA(_ item: LiveSproutItem, recordingID: String) {
         let dir: URL?
-        if let rec = recordings.first(where: { $0.id == recordingID }) {
+        if let rec = library.recordings.first(where: { $0.id == recordingID }) {
             dir = store.directory(for: rec)
         } else if currentRecording?.id == recordingID {
             dir = currentDirectory
@@ -387,9 +368,7 @@ final class AppState: ObservableObject {
         var existing = store.loadQAs(in: dir)
         existing.insert(entry, at: 0)
         try? store.saveQAs(existing, in: dir)
-        if selectedRecordingID == recordingID {
-            selectedQAs = existing
-        }
+        library.applyQAs(existing, for: recordingID)
     }
 
     func tagSpeaker(
@@ -405,7 +384,7 @@ final class AppState: ObservableObject {
 
         let targetSpeakerID = segment.speakerID
         let inLive = isActive && viewingLiveSession
-        let targetSegments = inLive ? segments : selectedSegments
+        let targetSegments = inLive ? segments : library.selectedSegments
 
         var collectedEmbeddings: [[Float]] = []
         if inLive {
@@ -414,7 +393,7 @@ final class AppState: ObservableObject {
                     collectedEmbeddings.append(emb)
                 }
             }
-        } else if let rec = selectedRecording {
+        } else if let rec = library.selectedRecording {
             let saved = voiceprints.loadRecordingEmbeddings(in: store.directory(for: rec))
             for seg in targetSegments where (targetSpeakerID != nil && seg.speakerID == targetSpeakerID) || seg.id == segment.id {
                 if let emb = saved[seg.id] {
@@ -452,13 +431,15 @@ final class AppState: ObservableObject {
                 segments[i].speakerRole = roleVal
             }
             schedulePersist()
-        } else if let rec = selectedRecording {
-            for i in selectedSegments.indices where (targetSpeakerID != nil && selectedSegments[i].speakerID == targetSpeakerID) || selectedSegments[i].id == segment.id {
-                selectedSegments[i].speakerID = profile.id
-                selectedSegments[i].speakerName = profile.name
-                selectedSegments[i].speakerRole = roleVal
+        } else if let rec = library.selectedRecording {
+            library.updateSelectedSegments(for: rec.id) { selected in
+                for i in selected.indices where (targetSpeakerID != nil && selected[i].speakerID == targetSpeakerID) || selected[i].id == segment.id {
+                    selected[i].speakerID = profile.id
+                    selected[i].speakerName = profile.name
+                    selected[i].speakerRole = roleVal
+                }
             }
-            try? store.save(recording: rec, segments: selectedSegments, in: store.directory(for: rec))
+            try? store.save(recording: rec, segments: library.selectedSegments, in: store.directory(for: rec))
         }
 
         eventBus.publish(.speakerTagged(speakerID: profile.id, name: profile.name))
@@ -466,12 +447,12 @@ final class AppState: ObservableObject {
     }
 
     func translateSelectedRecording() {
-        guard !isActive, !isFinalizing, !batchTranslating, let rec = selectedRecording else { return }
+        guard !isActive, !isFinalizing, !batchTranslating, let rec = library.selectedRecording else { return }
         let service = TranslationService(client: LLMClient(settings: settings))
         guard service.isConfigured else { return }
         let dir = store.directory(for: rec)
-        let pendingIndices = selectedSegments.indices.filter {
-            (selectedSegments[$0].translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let pendingIndices = library.selectedSegments.indices.filter {
+            (library.selectedSegments[$0].translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         guard !pendingIndices.isEmpty else {
             settings.showTranslation = true
@@ -487,20 +468,24 @@ final class AppState: ObservableObject {
             let total = Double(pendingIndices.count)
             let targetLang = self.settings.translationTargetLanguage
             for (step, idx) in pendingIndices.enumerated() {
-                guard self.selectedRecordingID == rec.id else { break }
-                let seg = self.selectedSegments[idx]
+                guard self.library.selectedRecordingID == rec.id else { break }
+                let seg = self.library.selectedSegments[idx]
                 let contextStart = max(0, idx - 3)
-                let context = Array(self.selectedSegments[contextStart..<idx])
+                let context = Array(self.library.selectedSegments[contextStart..<idx])
                 if let translated = try? await service.translate(
                     seg, context: context, targetLanguage: targetLang
                 ),
                    !translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    self.selectedSegments[idx].translation = translated
+                    self.library.updateSelectedSegments(for: rec.id) { selected in
+                        if selected.indices.contains(idx) {
+                            selected[idx].translation = translated
+                        }
+                    }
                 }
                 self.batchTranslateProgress = Double(step + 1) / total
             }
-            if self.selectedRecordingID == rec.id {
-                try? self.store.save(recording: rec, segments: self.selectedSegments, in: dir)
+            if self.library.selectedRecordingID == rec.id {
+                try? self.store.save(recording: rec, segments: self.library.selectedSegments, in: dir)
             }
             self.batchTranslating = false
         }
@@ -844,7 +829,7 @@ final class AppState: ObservableObject {
         let engine = asrEngine
         asrEngine = nil
         let gate = callbackGate
-        let selectedIDAtStop = selectedRecordingID
+        let selectedIDAtStop = library.selectedRecordingID
         // Whisper listening stays on during the drain so the tail of the
         // question is collected too; finalize composes and asks it.
         finalizeTask = Task { @MainActor [weak self] in
@@ -917,14 +902,14 @@ final class AppState: ObservableObject {
         whisperLatestPartial = ""
         sessionTranslateEnabled = settings.autoTranslateMeeting
         state = .idle
-        refreshLibrary()
+        library.refresh()
         // Land on the just-finished recording so insight generation is
         // one click away.
         if let rec = finishedRecording {
             // Land on the finished recording unless the user deliberately
             // selected another one while finalization was draining.
-            if selectedRecordingID == selectedIDAtStop {
-                selectRecording(id: rec.id)
+            if library.selectedRecordingID == selectedIDAtStop {
+                library.select(id: rec.id)
             }
             if let dir = finishedDirectory {
                 eventBus.publish(.sessionFinished(recording: rec, segments: finishedSegments, directory: dir))
@@ -960,7 +945,7 @@ final class AppState: ObservableObject {
                 if let result = try? await service.summarizeTitleAndDescription(
                     recording: recording, segments: segments
                 ) {
-                    var updated = self.recordings.first { $0.id == recording.id } ?? recording
+                    var updated = self.library.recordings.first { $0.id == recording.id } ?? recording
                     var changed = false
                     if wantTitle, let title = result.title, !title.isEmpty,
                        updated.title.hasPrefix(String(updated.id.prefix(4))) {
@@ -973,7 +958,7 @@ final class AppState: ObservableObject {
                     }
                     if changed {
                         try? store.save(recording: updated, segments: segments, in: directory)
-                        self.refreshLibrary()
+                        self.library.refresh()
                     }
                 }
             }
@@ -985,9 +970,7 @@ final class AppState: ObservableObject {
                     isFinal: true
                 ) {
                     try? store.saveMinutesMarkdown(md, in: directory)
-                    if self.selectedRecordingID == recording.id {
-                        self.selectedMinutesMarkdown = md
-                    }
+                    self.library.applyMinutes(md, for: recording.id)
                 }
             }
         }
@@ -1135,100 +1118,13 @@ final class AppState: ObservableObject {
         Array(liveSegments.suffix(4))
     }
 
-    // MARK: - Library
-
-    var filteredRecordings: [Recording] {
-        let query = searchQuery
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        return recordings.filter { recording in
-            guard libraryFilter.matches(recording.kind) else { return false }
-            guard !query.isEmpty else { return true }
-            return (searchIndex[recording.id] ?? recording.title.lowercased())
-                .contains(query)
-        }
-    }
-
-    var selectedRecording: Recording? {
-        recordings.first { $0.id == selectedRecordingID }
-    }
+    // MARK: - Library (composition-root orchestration only)
 
     /// Segments shown in the detail pane: live session while capturing,
     /// otherwise the selected library recording.
     var displayedSegments: [Segment] {
-        guard (isActive || isFinalizing) && viewingLiveSession else { return selectedSegments }
+        guard (isActive || isFinalizing) && viewingLiveSession else { return library.selectedSegments }
         return liveSegments
-    }
-
-    func refreshLibrary() {
-        recordings = store.list()
-        if let selectedRecordingID,
-           !recordings.contains(where: { $0.id == selectedRecordingID }) {
-            self.selectedRecordingID = nil
-            selectedSegments = []
-            selectedInsights = []
-            selectedInsightIndex = 0
-            selectedQAs = []
-        }
-        let weekAgo = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date()
-        let weeklyCount = recordings.filter { $0.startedAt >= weekAgo }.count
-        weeklyRecordingCount = weeklyCount
-
-        let snapshot = recordings
-        let store = self.store
-        libraryIndexTask?.cancel()
-        libraryIndexTask = Task { [weak self] in
-            let (bytes, index, sprouts) = await Task.detached(priority: .utility) {
-                var built: [String: String] = [:]
-                var collectedSprouts: [(recordingID: String, text: String, isTodo: Bool)] = []
-                for recording in snapshot {
-                    if Task.isCancelled { break }
-                    let directory = store.directory(for: recording)
-                    let text = store.loadSegments(in: directory)
-                        .map { $0.text }
-                        .joined(separator: " ")
-                    built[recording.id] = (recording.title + " " + text).lowercased()
-                    if collectedSprouts.count < 4,
-                       let insight = store.loadInsight(in: directory) {
-                        for todo in insight.todos where collectedSprouts.count < 4 {
-                            collectedSprouts.append((recording.id, todo, true))
-                        }
-                        for idea in insight.ideas where collectedSprouts.count < 4 {
-                            collectedSprouts.append((recording.id, idea, false))
-                        }
-                    }
-                }
-                return (store.totalBytes(), built, sprouts: collectedSprouts)
-            }.value
-            guard !Task.isCancelled, let self else { return }
-            self.storageBytes = bytes
-            self.searchIndex = index
-            self.recentSprouts = sprouts
-        }
-    }
-
-    func selectRecording(id: String?) {
-        viewingLiveSession = false
-        selectedRecordingID = id
-        insightError = nil
-        qaError = nil
-        minutesError = nil
-        guard let recording = recordings.first(where: { $0.id == id }) else {
-            selectedSegments = []
-            selectedInsights = []
-            selectedInsightIndex = 0
-            selectedQAs = []
-            selectedMinutesMarkdown = ""
-            playback.load(directory: nil, segments: [])
-            return
-        }
-        let directory = store.directory(for: recording)
-        selectedSegments = store.loadSegments(in: directory)
-        selectedInsights = store.loadInsights(in: directory)
-        selectedInsightIndex = 0
-        selectedQAs = store.loadQAs(in: directory)
-        selectedMinutesMarkdown = store.loadMinutesMarkdown(in: directory)
-        playback.load(directory: directory, segments: selectedSegments)
     }
 
     // MARK: - Smart Minutes (Live & On-Demand)
@@ -1271,8 +1167,8 @@ final class AppState: ObservableObject {
     }
 
     func generateMinutes() {
-        let targetRecording = isActive ? currentRecording : selectedRecording
-        let targetSegments = isActive ? segments : selectedSegments
+        let targetRecording = isActive ? currentRecording : library.selectedRecording
+        let targetSegments = isActive ? segments : library.selectedSegments
         let targetDir = isActive ? currentDirectory : targetRecording.map { store.directory(for: $0) }
         guard let recording = targetRecording, let directory = targetDir, !minutesRunning else { return }
         guard llm.isConfigured else {
@@ -1296,8 +1192,8 @@ final class AppState: ObservableObject {
                 try self.store.saveMinutesMarkdown(md, in: directory)
                 if self.isActive {
                     self.liveMinutesMarkdown = md
-                } else if self.selectedRecordingID == recording.id {
-                    self.selectedMinutesMarkdown = md
+                } else {
+                    self.library.applyMinutes(md, for: recording.id)
                 }
             } catch {
                 self.minutesError = "\(error)"
@@ -1317,14 +1213,14 @@ final class AppState: ObservableObject {
     var insightConfigured: Bool { llm.isConfigured }
 
     func generateInsight() {
-        guard let recording = selectedRecording, !insightRunning else { return }
+        guard let recording = library.selectedRecording, !insightRunning else { return }
         guard llm.isConfigured else {
             insightError = settings.l10n.t("error.aiNotConfigured")
             return
         }
         insightRunning = true
         insightError = nil
-        let segments = selectedSegments
+        let segments = library.selectedSegments
         let directory = store.directory(for: recording)
         Task { [weak self] in
             guard let self else { return }
@@ -1333,10 +1229,7 @@ final class AppState: ObservableObject {
                     recording: recording, segments: segments
                 )
                 let updatedList = try self.store.appendInsight(insight, in: directory)
-                if self.selectedRecordingID == recording.id {
-                    self.selectedInsights = updatedList
-                    self.selectedInsightIndex = 0
-                }
+                self.library.applyInsights(updatedList, for: recording.id)
                 var updatedRec = recording
                 var changed = false
                 if self.settings.autoTitleOnStop,
@@ -1353,7 +1246,7 @@ final class AppState: ObservableObject {
                 if changed {
                     try? self.store.save(recording: updatedRec,
                                          segments: segments, in: directory)
-                    self.refreshLibrary()
+                    self.library.refresh()
                 }
             } catch {
                 self.insightError = "\(error)"
@@ -1362,207 +1255,11 @@ final class AppState: ObservableObject {
         }
     }
 
-    // MARK: - Library management
-
-    var storageLabel: String {
-        settings.l10n.tf("library.storage", RecordingStore.formatBytes(storageBytes))
-    }
-
-    func beginRename(_ recording: Recording) {
-        renamingRecordingID = recording.id
-        renameDraft = recording.title
-    }
-
-    func commitRename() {
-        guard let id = renamingRecordingID,
-              var recording = recordings.first(where: { $0.id == id })
-        else { renamingRecordingID = nil; return }
-        let title = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !title.isEmpty {
-            recording.title = title
-            let directory = store.directory(for: recording)
-            try? store.save(recording: recording,
-                            segments: store.loadSegments(in: directory),
-                            in: directory)
-            refreshLibrary()
-        }
-        renamingRecordingID = nil
-    }
-
-    func toggleFavorite(_ recording: Recording) {
-        var updated = recording
-        updated.isFavorite.toggle()
-        let directory = store.directory(for: recording)
-        try? store.save(recording: updated,
-                        segments: store.loadSegments(in: directory),
-                        in: directory)
-        refreshLibrary()
-    }
-
-    func deleteRecording(_ recording: Recording) {
-        if selectedRecordingID == recording.id {
-            playback.load(directory: nil, segments: [])
-            selectedRecordingID = nil
-            selectedSegments = []
-            selectedInsights = []
-            selectedInsightIndex = 0
-            selectedQAs = []
-        }
-        try? store.delete(recording: recording)
-        deletingRecording = nil
-        refreshLibrary()
-    }
-
-    func copyTranscript(_ recording: Recording) {
-        let directory = store.directory(for: recording)
-        let text = store.markdown(
-            recording: recording,
-            segments: store.loadSegments(in: directory),
-            insight: store.loadInsight(in: directory)
-        )
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
-
     func copyTodos() {
-        guard let insight = selectedInsight, !insight.todos.isEmpty else { return }
+        guard let insight = library.selectedInsight, !insight.todos.isEmpty else { return }
         let text = insight.todos.map { "- [ ] \($0)" }.joined(separator: "\n")
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
-    }
-
-    func exportMarkdown(_ recording: Recording) {
-        let directory = store.directory(for: recording)
-        let text = store.markdown(
-            recording: recording,
-            segments: store.loadSegments(in: directory),
-            insight: store.loadInsight(in: directory)
-        )
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "\(recording.title).md"
-        panel.allowedContentTypes = [.plainText]
-        if panel.runModal() == .OK, let url = panel.url {
-            try? text.write(to: url, atomically: true, encoding: .utf8)
-        }
-    }
-
-    enum AudioExportMode {
-        case system, mic, mixed
-    }
-
-    /// Export the original audio: one track as-is, or both tracks mixed
-    /// down to a single M4A/WAV file (sample-summed with clamping).
-    func exportAudio(_ recording: Recording, mode: AudioExportMode) {
-        let directory = store.directory(for: recording)
-        let systemURL = RecordingStore.audioFileURL(for: .system, in: directory)
-        let micURL = RecordingStore.audioFileURL(for: .mic, in: directory)
-        let fm = FileManager.default
-        let panel = NSSavePanel()
-        switch mode {
-        case .system:
-            guard let systemURL else {
-                lastError = settings.l10n.t("playback.noAudio"); return
-            }
-            let ext = systemURL.pathExtension
-            panel.allowedContentTypes = [ext.lowercased() == "m4a" ? .mpeg4Audio : .wav]
-            panel.nameFieldStringValue = "\(recording.title)-system.\(ext)"
-            if panel.runModal() == .OK, let url = panel.url {
-                try? fm.removeItem(at: url)
-                try? fm.copyItem(at: systemURL, to: url)
-            }
-        case .mic:
-            guard let micURL else {
-                lastError = settings.l10n.t("playback.noAudio"); return
-            }
-            let ext = micURL.pathExtension
-            panel.allowedContentTypes = [ext.lowercased() == "m4a" ? .mpeg4Audio : .wav]
-            panel.nameFieldStringValue = "\(recording.title)-mic.\(ext)"
-            if panel.runModal() == .OK, let url = panel.url {
-                try? fm.removeItem(at: url)
-                try? fm.copyItem(at: micURL, to: url)
-            }
-        case .mixed:
-            panel.allowedContentTypes = [.mpeg4Audio, .wav]
-            panel.nameFieldStringValue = "\(recording.title)-mixed.m4a"
-            guard panel.runModal() == .OK, let url = panel.url else { return }
-            do {
-                try Self.mixAudio(system: systemURL, mic: micURL, to: url)
-            } catch {
-                lastError = "\(error)"
-            }
-        }
-    }
-
-    private static func mixAudio(system: URL?, mic: URL?, to output: URL) throws {
-        let fm = FileManager.default
-        let systemFile = try system.map { try AVAudioFile(forReading: $0) }
-        let micFile = try mic.map { try AVAudioFile(forReading: $0) }
-        guard systemFile != nil || micFile != nil else {
-            throw CaptureError.message("no audio to export")
-        }
-
-        let isWAV = output.pathExtension.lowercased() == "wav"
-        let rate = max(
-            systemFile?.processingFormat.sampleRate ?? 0,
-            micFile?.processingFormat.sampleRate ?? 0
-        )
-        let targetRate: Double = isWAV
-            ? (rate > 0 ? rate : 48000)
-            : (rate == 44100 ? 44100 : 48000)
-        guard let targetFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: targetRate,
-            channels: 1,
-            interleaved: false
-        ) else {
-            throw CaptureError.message("cannot create export format")
-        }
-
-        let chunkFrames: AVAudioFrameCount = 65536
-        let systemReader = systemFile.map { MonoAudioChunkReader(file: $0, targetFormat: targetFormat) }
-        let micReader = micFile.map { MonoAudioChunkReader(file: $0, targetFormat: targetFormat) }
-
-        try? fm.removeItem(at: output)
-        let settings: [String: Any] = isWAV
-            ? [
-                AVFormatIDKey: kAudioFormatLinearPCM,
-                AVSampleRateKey: targetRate,
-                AVNumberOfChannelsKey: 1,
-                AVLinearPCMBitDepthKey: 32,
-                AVLinearPCMIsFloatKey: true,
-                AVLinearPCMIsNonInterleaved: false,
-            ]
-            : [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: targetRate,
-                AVNumberOfChannelsKey: 1,
-                AVEncoderBitRateKey: 96_000,
-            ]
-        let outFile = try AVAudioFile(
-            forWriting: output, settings: settings,
-            commonFormat: .pcmFormatFloat32, interleaved: false
-        )
-        guard let outBuffer = AVAudioPCMBuffer(
-            pcmFormat: targetFormat, frameCapacity: chunkFrames
-        ) else {
-            throw CaptureError.message("cannot create export buffer")
-        }
-
-        while true {
-            let sysSamples = try systemReader?.read(maxFrames: chunkFrames) ?? []
-            let micSamples = try micReader?.read(maxFrames: chunkFrames) ?? []
-            let count = max(sysSamples.count, micSamples.count)
-            if count == 0 { break }
-            outBuffer.frameLength = AVAudioFrameCount(count)
-            if let dst = outBuffer.floatChannelData?[0] {
-                for frame in 0..<count {
-                    let a = frame < sysSamples.count ? sysSamples[frame] : 0
-                    let b = frame < micSamples.count ? micSamples[frame] : 0
-                    dst[frame] = max(-1, min(1, a + b))
-                }
-            }
-            try outFile.write(from: outBuffer)
-        }
     }
 
     func openDataFolder() {
@@ -1574,7 +1271,7 @@ final class AppState: ObservableObject {
     // MARK: - Q&A and digests
 
     func askQuestion() {
-        guard let recording = selectedRecording, !qaRunning else { return }
+        guard let recording = library.selectedRecording, !qaRunning else { return }
         let question = qaQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
         guard llm.isConfigured else {
@@ -1583,7 +1280,7 @@ final class AppState: ObservableObject {
         }
         qaRunning = true
         qaError = nil
-        let segments = selectedSegments
+        let segments = library.selectedSegments
         let directory = store.directory(for: recording)
         let model = llm.modelName
         Task { [weak self] in
@@ -1601,8 +1298,8 @@ final class AppState: ObservableObject {
                 var updated = self.store.loadQAs(in: directory)
                 updated.insert(entry, at: 0)
                 try? self.store.saveQAs(updated, in: directory)
-                if self.selectedRecordingID == recording.id {
-                    self.selectedQAs = updated
+                if self.library.selectedRecordingID == recording.id {
+                    self.library.applyQAs(updated, for: recording.id)
                     self.qaQuestion = ""
                 }
             } catch {
@@ -1629,7 +1326,7 @@ final class AppState: ObservableObject {
         let start = weekly
             ? calendar.date(byAdding: .day, value: -7, to: Date())!
             : calendar.startOfDay(for: Date())
-        let entries = recordings
+        let entries = library.recordings
             .filter { $0.startedAt >= start }
             .sorted { $0.startedAt < $1.startedAt }
             .map { recording in

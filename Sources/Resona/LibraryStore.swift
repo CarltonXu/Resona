@@ -1,0 +1,520 @@
+import AppKit
+import AVFoundation
+import Combine
+import Foundation
+import UniformTypeIdentifiers
+
+/// Library store (blueprint §2.3, §5.3 slice 3).
+///
+/// Sole owner of library state: recording list, filter/search,
+/// selection and its loaded artifacts, storage/weekly/sprout
+/// aggregates, rename/delete sheet state, and playback. Views observe
+/// this store directly; `AppState` (composition root) only holds it,
+/// calls `refresh()` when a session lands on disk, and reads the
+/// selected snapshot when orchestrating intelligence. Pure logic
+/// (search, grouping, Markdown) lives in `LibraryCore.swift`; file
+/// IO stays in `RecordingStore` (shared with the session pipeline,
+/// which writes recordings before the library ever sees them).
+@MainActor
+final class LibraryStore: ObservableObject {
+    @Published var recordings: [Recording] = []
+    @Published var filter: LibraryFilter = .all
+    @Published var searchQuery: String = ""
+    @Published var selectedRecordingID: String?
+    @Published var selectedSegments: [Segment] = []
+    @Published var selectedInsights: [Insight] = []
+    @Published var selectedInsightIndex: Int = 0
+    @Published var selectedQAs: [QAEntry] = []
+    @Published var selectedMinutesMarkdown: String = ""
+    @Published var storageBytes: Int64 = 0
+    @Published var weeklyRecordingCount: Int = 0
+    @Published var recentSprouts: [(recordingID: String, text: String, isTodo: Bool)] = []
+    // Rename / delete confirmation state (no State wrapper available).
+    @Published var renamingRecordingID: String?
+    @Published var renameDraft: String = ""
+    @Published var deletingRecording: Recording?
+    /// Segment under the playback clock, mirrored from the controller
+    /// so transcript rows observing the library highlight in sync.
+    @Published var activePlaybackSegmentID: UUID?
+
+    let playback = PlaybackController()
+
+    /// Composition-root hooks: selection changed (clear intelligence
+    /// error state / leave live view), and export failures surface in
+    /// the app's existing error banner.
+    var onSelectionChanged: (() -> Void)?
+    var onError: ((String) -> Void)?
+
+    private let store: RecordingStore
+    private let settings: AppSettings
+    private var indexTask: Task<Void, Never>?
+    /// Normalized title + transcript per recording id, for search.
+    /// Rebuilt off-main on every refresh — the invalidation point.
+    private var searchIndex: [String: LibrarySearch.IndexEntry] = [:]
+    private var cancellables: Set<AnyCancellable> = []
+
+    init(store: RecordingStore, settings: AppSettings) {
+        self.store = store
+        self.settings = settings
+        playback.$activeSegmentID
+            .receive(on: RunLoop.main)
+            .assign(to: &$activePlaybackSegmentID)
+    }
+
+    // MARK: - Derived
+
+    var filteredRecordings: [Recording] {
+        let terms = LibrarySearch.terms(from: searchQuery)
+        // Pure-punctuation query: no terms, but not a blank search —
+        // fall back to whole-query substring (pre-slice behavior).
+        let rawQuery = searchQuery
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return recordings.filter { recording in
+            guard filter.matches(recording.kind) else { return false }
+            guard !rawQuery.isEmpty else { return true }
+            let index = searchIndex[recording.id]
+                ?? LibrarySearch.IndexEntry(text: LibrarySearch.normalize(recording.title))
+            if terms.isEmpty { return index.text.contains(rawQuery) }
+            return LibrarySearch.matches(index: index, terms: terms)
+        }
+    }
+
+    var selectedRecording: Recording? {
+        recordings.first { $0.id == selectedRecordingID }
+    }
+
+    var selectedInsight: Insight? {
+        guard selectedInsightIndex >= 0, selectedInsightIndex < selectedInsights.count else {
+            return selectedInsights.first
+        }
+        return selectedInsights[selectedInsightIndex]
+    }
+
+    var storageLabel: String {
+        settings.l10n.tf("library.storage", RecordingStore.formatBytes(storageBytes))
+    }
+
+    func recording(id: String) -> Recording? {
+        recordings.first { $0.id == id }
+    }
+
+    /// Snapshot handed to exporters / intelligence: the recording plus
+    /// everything loaded from its folder. Exporters never touch the
+    /// store or the selection.
+    func snapshot(for recording: Recording) -> RecordingSnapshot {
+        let directory = store.directory(for: recording)
+        return RecordingSnapshot(
+            recording: recording,
+            directory: directory,
+            segments: store.loadSegments(in: directory),
+            insight: store.loadInsight(in: directory)
+        )
+    }
+
+    // MARK: - Refresh / selection
+
+    func refresh() {
+        recordings = store.list()
+        if let selectedRecordingID,
+           !recordings.contains(where: { $0.id == selectedRecordingID }) {
+            self.selectedRecordingID = nil
+            selectedSegments = []
+            selectedInsights = []
+            selectedInsightIndex = 0
+            selectedQAs = []
+        }
+        weeklyRecordingCount = LibraryGrouping.weeklyCount(
+            recordings, now: Date(), calendar: .current)
+
+        let snapshot = recordings
+        let store = self.store
+        indexTask?.cancel()
+        indexTask = Task { [weak self] in
+            let (bytes, index, sprouts) = await Task.detached(priority: .utility) {
+                var built: [String: LibrarySearch.IndexEntry] = [:]
+                var collectedSprouts: [(recordingID: String, text: String, isTodo: Bool)] = []
+                for recording in snapshot {
+                    if Task.isCancelled { break }
+                    let directory = store.directory(for: recording)
+                    built[recording.id] = LibrarySearch.IndexEntry(
+                        title: recording.title,
+                        segmentTexts: store.loadSegments(in: directory).map(\.text))
+                    if collectedSprouts.count < 4,
+                       let insight = store.loadInsight(in: directory) {
+                        for todo in insight.todos where collectedSprouts.count < 4 {
+                            collectedSprouts.append((recording.id, todo, true))
+                        }
+                        for idea in insight.ideas where collectedSprouts.count < 4 {
+                            collectedSprouts.append((recording.id, idea, false))
+                        }
+                    }
+                }
+                return (store.totalBytes(), built, sprouts: collectedSprouts)
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.storageBytes = bytes
+            self.searchIndex = index
+            self.recentSprouts = sprouts
+        }
+    }
+
+    func select(id: String?) {
+        onSelectionChanged?()
+        selectedRecordingID = id
+        guard let recording = recordings.first(where: { $0.id == id }) else {
+            selectedSegments = []
+            selectedInsights = []
+            selectedInsightIndex = 0
+            selectedQAs = []
+            selectedMinutesMarkdown = ""
+            playback.load(directory: nil, segments: [])
+            return
+        }
+        let directory = store.directory(for: recording)
+        selectedSegments = store.loadSegments(in: directory)
+        selectedInsights = store.loadInsights(in: directory)
+        selectedInsightIndex = 0
+        selectedQAs = store.loadQAs(in: directory)
+        selectedMinutesMarkdown = store.loadMinutesMarkdown(in: directory)
+        playback.load(directory: directory, segments: selectedSegments)
+    }
+
+    // MARK: - Intelligence write-backs (artifacts for the selection)
+    //
+    // The intelligence layer owns generation; the library owns the
+    // loaded artifacts. Each apply is selection-guarded so a late
+    // completion cannot paint over a recording the user moved to.
+
+    func applyInsights(_ insights: [Insight], for recordingID: String) {
+        guard selectedRecordingID == recordingID else { return }
+        selectedInsights = insights
+        selectedInsightIndex = 0
+    }
+
+    func applyQAs(_ entries: [QAEntry], for recordingID: String) {
+        guard selectedRecordingID == recordingID else { return }
+        selectedQAs = entries
+    }
+
+    func applyMinutes(_ markdown: String, for recordingID: String) {
+        guard selectedRecordingID == recordingID else { return }
+        selectedMinutesMarkdown = markdown
+    }
+
+    /// Mutate the selected segments in place (speaker tagging, batch
+    /// translation). Returns false when the selection moved on.
+    @discardableResult
+    func updateSelectedSegments(
+        for recordingID: String,
+        _ mutate: (inout [Segment]) -> Void
+    ) -> Bool {
+        guard selectedRecordingID == recordingID else { return false }
+        mutate(&selectedSegments)
+        return true
+    }
+
+    // MARK: - Manage
+
+    func beginRename(_ recording: Recording) {
+        renamingRecordingID = recording.id
+        renameDraft = recording.title
+    }
+
+    func commitRename() {
+        guard let id = renamingRecordingID,
+              var recording = recordings.first(where: { $0.id == id })
+        else { renamingRecordingID = nil; return }
+        let title = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty {
+            recording.title = title
+            let directory = store.directory(for: recording)
+            try? store.save(recording: recording,
+                            segments: store.loadSegments(in: directory),
+                            in: directory)
+            refresh()
+        }
+        renamingRecordingID = nil
+    }
+
+    func toggleFavorite(_ recording: Recording) {
+        var updated = recording
+        updated.isFavorite.toggle()
+        let directory = store.directory(for: recording)
+        try? store.save(recording: updated,
+                        segments: store.loadSegments(in: directory),
+                        in: directory)
+        refresh()
+    }
+
+    func delete(_ recording: Recording) {
+        if selectedRecordingID == recording.id {
+            playback.load(directory: nil, segments: [])
+            selectedRecordingID = nil
+            selectedSegments = []
+            selectedInsights = []
+            selectedInsightIndex = 0
+            selectedQAs = []
+        }
+        try? store.delete(recording: recording)
+        deletingRecording = nil
+        refresh()
+    }
+
+    // MARK: - Export (registry, blueprint §3.3)
+
+    /// Run a registered exporter against a fresh snapshot. The save
+    /// panel lives here (presentation concern shared by all file
+    /// exporters); the exporter only writes to the chosen URL.
+    /// Failures surface via `onError` and never modify the source.
+    func export(_ target: ExportTarget, recording: Recording) {
+        let snapshot = snapshot(for: recording)
+        if let unavailable = target.unavailableReason(snapshot) {
+            onError?(settings.l10n.t(unavailable))
+            return
+        }
+        switch target.action {
+        case .clipboard(let makeText):
+            do {
+                let text = try makeText(snapshot)
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            } catch {
+                onError?("\(error)")
+            }
+        case .file(let write):
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = target.suggestedFilename(snapshot)
+            panel.allowedContentTypes = target.allowedContentTypes(snapshot)
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            do {
+                try write(snapshot, url)
+            } catch {
+                onError?("\(error)")
+            }
+        }
+    }
+}
+
+// MARK: - Exporter registry
+
+/// Immutable view of one recording handed to exporters.
+struct RecordingSnapshot {
+    let recording: Recording
+    let directory: URL
+    let segments: [Segment]
+    let insight: Insight?
+
+    func audioURL(for track: Track) -> URL? {
+        RecordingStore.audioFileURL(for: track, in: directory)
+    }
+}
+
+enum ExportPlacement {
+    /// Top-level menu button, before the audio submenu.
+    case topLevel
+    /// Inside the "Export Audio" submenu.
+    case audioMenu
+    /// Top-level menu button, after the audio submenu.
+    case topLevelAfterAudio
+}
+
+/// What an exporter does with the snapshot. The associated closure is
+/// required, so a registered target can never silently no-op or clear
+/// the clipboard by forgetting to implement its half.
+enum ExportAction {
+    case file(write: (RecordingSnapshot, URL) throws -> Void)
+    case clipboard(text: (RecordingSnapshot) throws -> String)
+}
+
+/// One registered export target. Adding a format = a new descriptor
+/// (in its own file if it grows) + one line in `ExportRegistry.all`;
+/// menus render from the registry, and neither the library store nor
+/// the views gain a branch.
+struct ExportTarget: Identifiable {
+    let id: String
+    let titleKey: String
+    let placement: ExportPlacement
+    let action: ExportAction
+    /// Menu icon where the presentation shows one (detail header).
+    var systemImage: String? = nil
+    /// L10n key explaining why this target cannot run for the
+    /// snapshot (e.g. missing audio track), nil when it can.
+    var unavailableReason: (RecordingSnapshot) -> String? = { _ in nil }
+    var suggestedFilename: (RecordingSnapshot) -> String = { "\($0.recording.title).md" }
+    var allowedContentTypes: (RecordingSnapshot) -> [UTType] = { _ in [.plainText] }
+}
+
+enum ExportRegistry {
+    /// Registration order is menu order: Markdown, audio submenu
+    /// (mixed / system / mic), copy transcript. This matches the old
+    /// sidebar context menu; the detail-header menu previously listed
+    /// copy before Markdown and now follows the same unified order.
+    static let all: [ExportTarget] = [
+        markdown,
+        audioMixed,
+        audioSystem,
+        audioMic,
+        copyTranscript,
+    ]
+
+    static var topLevel: [ExportTarget] { all.filter { $0.placement == .topLevel } }
+    static var audioMenu: [ExportTarget] { all.filter { $0.placement == .audioMenu } }
+    static var topLevelAfterAudio: [ExportTarget] {
+        all.filter { $0.placement == .topLevelAfterAudio }
+    }
+
+    static let markdown = ExportTarget(
+        id: "markdown",
+        titleKey: "action.exportMarkdown",
+        placement: .topLevel,
+        action: .file(write: { snapshot, url in
+            let text = LibraryMarkdown.document(
+                recording: snapshot.recording,
+                segments: snapshot.segments,
+                insight: snapshot.insight)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }),
+        systemImage: "square.and.arrow.up",
+        suggestedFilename: { "\($0.recording.title).md" },
+        allowedContentTypes: { _ in [.plainText] }
+    )
+
+    static let copyTranscript = ExportTarget(
+        id: "copyTranscript",
+        titleKey: "action.copyTranscript",
+        placement: .topLevelAfterAudio,
+        action: .clipboard(text: { snapshot in
+            LibraryMarkdown.document(
+                recording: snapshot.recording,
+                segments: snapshot.segments,
+                insight: snapshot.insight)
+        }),
+        systemImage: "doc.on.doc"
+    )
+
+    static let audioMixed = ExportTarget(
+        id: "audioMixed",
+        titleKey: "action.exportAudioMixed",
+        placement: .audioMenu,
+        action: .file(write: { snapshot, url in
+            try AudioExport.mix(
+                system: snapshot.audioURL(for: .system),
+                mic: snapshot.audioURL(for: .mic),
+                to: url)
+        }),
+        suggestedFilename: { "\($0.recording.title)-mixed.m4a" },
+        allowedContentTypes: { _ in [.mpeg4Audio, .wav] }
+    )
+
+    static let audioSystem = singleTrack(id: "audioSystem", track: .system,
+                                         titleKey: "action.exportAudioSystem",
+                                         suffix: "system")
+    static let audioMic = singleTrack(id: "audioMic", track: .mic,
+                                      titleKey: "action.exportAudioMic",
+                                      suffix: "mic")
+
+    private static func singleTrack(
+        id: String, track: Track, titleKey: String, suffix: String
+    ) -> ExportTarget {
+        ExportTarget(
+            id: id,
+            titleKey: titleKey,
+            placement: .audioMenu,
+            action: .file(write: { snapshot, url in
+                guard let source = snapshot.audioURL(for: track) else {
+                    throw CaptureError.message("no audio to export")
+                }
+                let fm = FileManager.default
+                try? fm.removeItem(at: url)
+                try fm.copyItem(at: source, to: url)
+            }),
+            unavailableReason: { snapshot in
+                snapshot.audioURL(for: track) == nil ? "playback.noAudio" : nil
+            },
+            suggestedFilename: { snapshot in
+                let ext = snapshot.audioURL(for: track)?.pathExtension ?? "wav"
+                return "\(snapshot.recording.title)-\(suffix).\(ext)"
+            },
+            allowedContentTypes: { snapshot in
+                let ext = snapshot.audioURL(for: track)?.pathExtension.lowercased()
+                return [ext == "m4a" ? .mpeg4Audio : .wav]
+            }
+        )
+    }
+}
+
+/// Dual-track mixdown export (moved verbatim from AppState; sample-
+/// summed with clamping, chunked so long recordings stay flat in memory).
+enum AudioExport {
+    static func mix(system: URL?, mic: URL?, to output: URL) throws {
+        let fm = FileManager.default
+        let systemFile = try system.map { try AVAudioFile(forReading: $0) }
+        let micFile = try mic.map { try AVAudioFile(forReading: $0) }
+        guard systemFile != nil || micFile != nil else {
+            throw CaptureError.message("no audio to export")
+        }
+
+        let isWAV = output.pathExtension.lowercased() == "wav"
+        let rate = max(
+            systemFile?.processingFormat.sampleRate ?? 0,
+            micFile?.processingFormat.sampleRate ?? 0
+        )
+        let targetRate: Double = isWAV
+            ? (rate > 0 ? rate : 48000)
+            : (rate == 44100 ? 44100 : 48000)
+        guard let targetFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: targetRate,
+            channels: 1,
+            interleaved: false
+        ) else {
+            throw CaptureError.message("cannot create export format")
+        }
+
+        let chunkFrames: AVAudioFrameCount = 65536
+        let systemReader = systemFile.map { MonoAudioChunkReader(file: $0, targetFormat: targetFormat) }
+        let micReader = micFile.map { MonoAudioChunkReader(file: $0, targetFormat: targetFormat) }
+
+        try? fm.removeItem(at: output)
+        let settings: [String: Any] = isWAV
+            ? [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: targetRate,
+                AVNumberOfChannelsKey: 1,
+                AVLinearPCMBitDepthKey: 32,
+                AVLinearPCMIsFloatKey: true,
+                AVLinearPCMIsNonInterleaved: false,
+            ]
+            : [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: targetRate,
+                AVNumberOfChannelsKey: 1,
+                AVEncoderBitRateKey: 96_000,
+            ]
+        let outFile = try AVAudioFile(
+            forWriting: output, settings: settings,
+            commonFormat: .pcmFormatFloat32, interleaved: false
+        )
+        guard let outBuffer = AVAudioPCMBuffer(
+            pcmFormat: targetFormat, frameCapacity: chunkFrames
+        ) else {
+            throw CaptureError.message("cannot create export buffer")
+        }
+
+        while true {
+            let sysSamples = try systemReader?.read(maxFrames: chunkFrames) ?? []
+            let micSamples = try micReader?.read(maxFrames: chunkFrames) ?? []
+            let count = max(sysSamples.count, micSamples.count)
+            if count == 0 { break }
+            outBuffer.frameLength = AVAudioFrameCount(count)
+            if let dst = outBuffer.floatChannelData?[0] {
+                for frame in 0..<count {
+                    let a = frame < sysSamples.count ? sysSamples[frame] : 0
+                    let b = frame < micSamples.count ? micSamples[frame] : 0
+                    dst[frame] = max(-1, min(1, a + b))
+                }
+            }
+            try outFile.write(from: outBuffer)
+        }
+    }
+}

@@ -152,9 +152,7 @@ extension AppState {
                         }
                     }
                     collectedSegments.append(contentsOf: split)
-                    if self.selectedRecordingID == recording.id {
-                        self.selectedSegments = collectedSegments
-                    }
+                    self.library.updateSelectedSegments(for: recording.id) { $0 = collectedSegments }
                 }
             }
             asr.onError = { [weak self] message in
@@ -165,8 +163,8 @@ extension AppState {
             }
             try asr.start(settings: settings)
 
-            refreshLibrary()
-            selectRecording(id: recording.id)
+            library.refresh()
+            library.select(id: recording.id)
 
             let durationLabel = Self.formatMediaTime(totalDuration)
             importStatusText = "0% · 00:00 / \(durationLabel)"
@@ -276,8 +274,8 @@ extension AppState {
             try store.save(recording: finished, segments: collectedSegments, in: directory)
             voiceprints.saveRecordingEmbeddings(collectedEmbeddings, in: directory)
 
-            refreshLibrary()
-            selectRecording(id: finished.id)
+            library.refresh()
+            library.select(id: finished.id)
             runPostImportAutomation(for: finished, segments: collectedSegments, in: directory)
 
             isImportingMedia = false
@@ -294,10 +292,10 @@ extension AppState {
             if let createdDir {
                 try? fm.removeItem(at: createdDir)
             }
-            if let createdRecording, selectedRecordingID == createdRecording.id {
-                selectRecording(id: nil)
+            if let createdRecording, library.selectedRecordingID == createdRecording.id {
+                library.select(id: nil)
             }
-            refreshLibrary()
+            library.refresh()
             isImportingMedia = false
             importProgress = 0
             importStatusText = ""
@@ -310,10 +308,10 @@ extension AppState {
             if let createdDir {
                 try? fm.removeItem(at: createdDir)
             }
-            if let createdRecording, selectedRecordingID == createdRecording.id {
-                selectRecording(id: nil)
+            if let createdRecording, library.selectedRecordingID == createdRecording.id {
+                library.select(id: nil)
             }
-            refreshLibrary()
+            library.refresh()
             lastError = "\(error)"
             isImportingMedia = false
             importProgress = 0
@@ -345,7 +343,7 @@ extension AppState {
                let summary = result.summary, !summary.isEmpty {
                 current.summary = summary
                 try? self.store.save(recording: current, segments: segments, in: directory)
-                self.refreshLibrary()
+                self.library.refresh()
             }
             if wantMinutes,
                let md = try? await service.generateMinutesMarkdown(
@@ -353,9 +351,7 @@ extension AppState {
                ),
                !md.isEmpty {
                 try? self.store.saveMinutesMarkdown(md, in: directory)
-                if self.selectedRecordingID == current.id {
-                    self.selectedMinutesMarkdown = md
-                }
+                self.library.applyMinutes(md, for: current.id)
             }
         }
     }
