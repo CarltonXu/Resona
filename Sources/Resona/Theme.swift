@@ -183,7 +183,7 @@ struct ResonanceWave: View {
     var color: Color = Theme.accent
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !active)) { context in
             Canvas { canvas, size in
                 let time = context.date.timeIntervalSinceReferenceDate
                 let amp = size.height * (0.09 + 0.36 * min(max(level, 0), 1))
@@ -207,6 +207,40 @@ struct ResonanceWave: View {
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+struct LiveResonanceWave: View {
+    @ObservedObject var meter: LiveMeterState
+    var active: Bool = true
+    var color: Color = Theme.accent
+
+    var body: some View {
+        ResonanceWave(
+            level: max(meter.systemLevel, meter.micLevel),
+            active: active,
+            color: color
+        )
+    }
+}
+
+struct LiveElapsedText: View {
+    @ObservedObject var meter: LiveMeterState
+    var format: String? = nil
+
+    var body: some View {
+        Text(format.map { String(format: $0, meter.elapsedLabel) } ?? meter.elapsedLabel)
+    }
+}
+
+struct LiveLevelBars: View {
+    @ObservedObject var meter: LiveMeterState
+    let isSystem: Bool
+    let isOn: Bool
+    let color: Color
+
+    var body: some View {
+        LevelBars(level: isOn ? (isSystem ? meter.systemLevel : meter.micLevel) : 0, color: color)
     }
 }
 

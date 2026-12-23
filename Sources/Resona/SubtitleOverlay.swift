@@ -207,13 +207,13 @@ struct FloatingPanelView: View {
             Circle()
                 .fill(appState.isRecording ? Theme.recordRed : Color.orange)
                 .frame(width: 8, height: 8)
-            ResonanceWave(
-                level: max(appState.systemLevel, appState.micLevel),
+            LiveResonanceWave(
+                meter: appState.meter,
                 active: appState.isRecording,
                 color: .white
             )
             .frame(width: 76, height: 22)
-            Text(appState.elapsedLabel)
+            LiveElapsedText(meter: appState.meter)
                 .font(.callout.monospacedDigit().weight(.semibold))
                 .foregroundStyle(.white)
             barButton(systemImage: "chevron.up", help: l.t("overlay.expand")) {
@@ -248,8 +248,8 @@ struct FloatingPanelView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     if appState.recentSegments.isEmpty {
                         HStack(spacing: 10) {
-                            ResonanceWave(
-                                level: max(appState.systemLevel, appState.micLevel),
+                            LiveResonanceWave(
+                                meter: appState.meter,
                                 active: appState.isRecording,
                                 color: .white
                             )
@@ -343,13 +343,13 @@ struct FloatingPanelView: View {
                 Circle()
                     .fill(appState.isRecording ? Theme.recordRed : Color.orange)
                     .frame(width: 8, height: 8)
-                Text(appState.elapsedLabel)
+                LiveElapsedText(meter: appState.meter)
                     .font(.callout.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.white)
             }
 
-            ResonanceWave(
-                level: max(appState.systemLevel, appState.micLevel),
+            LiveResonanceWave(
+                meter: appState.meter,
                 active: appState.isRecording,
                 color: .white
             )

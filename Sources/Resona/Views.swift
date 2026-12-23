@@ -222,7 +222,7 @@ struct MainView: View {
                         .frame(width: 9, height: 9)
                     Text(appState.currentKind.displayName(l))
                         .font(.subheadline.weight(.semibold))
-                    Text(appState.elapsedLabel)
+                    LiveElapsedText(meter: appState.meter)
                         .font(.callout.monospacedDigit().weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
@@ -623,7 +623,7 @@ struct MainView: View {
             Circle()
                 .fill(appState.isRecording ? Theme.recordRed : Color.orange)
                 .frame(width: 8, height: 8)
-            Text(l.tf("recording.banner", appState.elapsedLabel))
+            LiveElapsedText(meter: appState.meter, format: l.t("recording.banner"))
                 .font(.subheadline.monospacedDigit().weight(.semibold))
             Spacer()
             Button(l.t("recording.returnToLive")) {
@@ -1165,7 +1165,7 @@ struct StatusCard: View {
                             .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
                         }
                         if appState.isActive {
-                            Text(appState.elapsedLabel)
+                            LiveElapsedText(meter: appState.meter)
                                 .font(.callout.monospacedDigit().weight(.semibold))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 2)
@@ -1174,8 +1174,8 @@ struct StatusCard: View {
                     }
 
                     HStack(spacing: 12) {
-                        ResonanceWave(
-                            level: max(appState.systemLevel, appState.micLevel),
+                        LiveResonanceWave(
+                            meter: appState.meter,
                             active: appState.isRecording
                         )
                         .frame(minWidth: 68, maxWidth: 120, minHeight: 24, maxHeight: 24)
@@ -1186,7 +1186,8 @@ struct StatusCard: View {
                                 iconOn: "speaker.wave.2.fill",
                                 iconOff: "speaker.slash.fill",
                                 color: Theme.accent,
-                                level: appState.systemLevel,
+                                meter: appState.meter,
+                                isSystem: true,
                                 isOn: settings.captureSystem,
                                 disabled: appState.isActive
                             ) {
@@ -1198,7 +1199,8 @@ struct StatusCard: View {
                                 iconOn: "mic.fill",
                                 iconOff: "mic.slash.fill",
                                 color: Theme.memoAccent,
-                                level: appState.micLevel,
+                                meter: appState.meter,
+                                isSystem: false,
                                 isOn: settings.captureMic && appState.hasMicrophoneDevice,
                                 disabled: appState.isActive || !appState.hasMicrophoneDevice
                             ) {
@@ -1371,7 +1373,8 @@ struct StatusCard: View {
         iconOn: String,
         iconOff: String,
         color: Color,
-        level: Double,
+        meter: LiveMeterState,
+        isSystem: Bool,
         isOn: Bool,
         disabled: Bool,
         action: @escaping () -> Void
@@ -1385,7 +1388,7 @@ struct StatusCard: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(isOn ? .primary : .secondary)
                     .lineLimit(1)
-                LevelBars(level: isOn ? level : 0, color: color)
+                LiveLevelBars(meter: meter, isSystem: isSystem, isOn: isOn, color: color)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
@@ -2486,7 +2489,7 @@ struct SettingsView: View {
                         .frame(width: 9, height: 9)
                     Text(appState.currentKind.displayName(l))
                         .font(.subheadline.weight(.semibold))
-                    Text(appState.elapsedLabel)
+                    LiveElapsedText(meter: appState.meter)
                         .font(.callout.monospacedDigit().weight(.semibold))
                         .foregroundStyle(.secondary)
                 }

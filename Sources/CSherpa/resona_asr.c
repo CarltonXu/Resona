@@ -47,12 +47,11 @@ typedef struct SegmentNode {
 } SegmentNode;
 
 // Streaming partials: keep a rolling window of recent audio per track
-// so the in-progress utterance is re-decoded at most every 1.5 s (capped
-// at 6 s) to keep live-capture CPU usage low.
-#define kHistorySeconds 12
-#define kPartialIntervalSamples 24000  // 1.5 s at 16 kHz
+// so the in-progress utterance is re-decoded every ~0.6 s (capped at 8 s).
+#define kHistorySeconds 14
+#define kPartialIntervalSamples 9600   // 0.6 s at 16 kHz
 #define kPartialMinSamples 8000        // don't preview < 0.5 s of speech
-#define kPartialMaxSamples 96000       // cap preview window at 6 s
+#define kPartialMaxSamples 128000      // cap preview window at 8 s
 
 typedef struct TrackState {
   const SherpaOnnxVoiceActivityDetector *vad;

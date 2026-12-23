@@ -66,14 +66,10 @@ struct ResonaApp: App {
         }
     }
 
-    /// Menu-bar icon doubles as a live input meter while recording.
+    /// Menu-bar icon indicates active recording state without high-frequency redraws.
     private var menuBarSymbol: String {
         if appState.isPaused { return "pause.circle.fill" }
-        guard appState.isRecording else { return "captions.bubble" }
-        let level = max(appState.systemLevel, appState.micLevel)
-        if level > 0.55 { return "waveform.circle.fill" }
-        if level > 0.25 { return "waveform.circle" }
-        return "record.circle.fill"
+        return appState.isRecording ? "waveform.circle.fill" : "captions.bubble"
     }
 
     private func updateFloatingPanel() {

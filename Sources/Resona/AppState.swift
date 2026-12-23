@@ -4,6 +4,21 @@ import AppKit
 import UniformTypeIdentifiers
 import Foundation
 
+/// Isolated high-frequency meter & timer state so 10 Hz audio level updates
+/// and 2 Hz elapsed timer ticks only redraw tiny wave/timer views instead of
+/// triggering full-tree SwiftUI diffs on sidebar and Smart Minutes views.
+@MainActor
+final class LiveMeterState: ObservableObject {
+    @Published var systemLevel: Double = 0
+    @Published var micLevel: Double = 0
+    @Published var elapsed: TimeInterval = 0
+
+    var elapsedLabel: String {
+        let total = Int(elapsed)
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+}
+
 /// Single source of truth for UI state and the capture session lifecycle.
 /// One session pipeline serves both recording kinds: a meeting captures
 /// system + mic per settings and translates live; a memo captures mic
@@ -27,11 +42,9 @@ final class AppState: ObservableObject {
     @Published var aiTestMessage: String = ""
     /// Selected settings section (custom static sidebar navigation).
     @Published var settingsTab: String = "general"
-    @Published var elapsed: TimeInterval = 0
     @Published var lastError: String?
-    /// Live input levels (0...1) for the waveform indicator.
-    @Published var systemLevel: Double = 0
-    @Published var micLevel: Double = 0
+    /// High-frequency levels & elapsed timer isolated from AppState.
+    let meter = LiveMeterState()
 
     // MARK: - Library
     @Published var recordings: [Recording] = []
@@ -481,8 +494,8 @@ final class AppState: ObservableObject {
         startedAt = nil
         systemRecorder?.isPaused = true
         micRecorder?.isPaused = true
-        systemLevel = 0
-        micLevel = 0
+        meter.systemLevel = 0
+        meter.micLevel = 0
         state = .paused
     }
 
@@ -519,7 +532,7 @@ final class AppState: ObservableObject {
         minutesError = nil
         lastMinutesSegmentCount = 0
         lastMinutesUpdateAt = .distantPast
-        elapsed = 0
+        meter.elapsed = 0
         accumulatedElapsed = 0
         // Rebuild LLM services so fresh settings (provider/key) apply.
         llm = LLMClient(settings: settings)
@@ -605,9 +618,9 @@ final class AppState: ObservableObject {
                     let level = Self.rmsLevel(buffer)
                     Task { @MainActor in
                         if track == .system {
-                            self.systemLevel = level
+                            self.meter.systemLevel = level
                         } else {
-                            self.micLevel = level
+                            self.meter.micLevel = level
                         }
                     }
                 }
@@ -643,10 +656,10 @@ final class AppState: ObservableObject {
                 Task { @MainActor in
                     guard let self else { return }
                     if let startedAt = self.startedAt {
-                        self.elapsed = self.accumulatedElapsed
+                        self.meter.elapsed = self.accumulatedElapsed
                             + Date().timeIntervalSince(startedAt)
                     } else {
-                        self.elapsed = self.accumulatedElapsed
+                        self.meter.elapsed = self.accumulatedElapsed
                     }
                 }
             }
@@ -681,8 +694,7 @@ final class AppState: ObservableObject {
             finishedRecording = recording
             finishedDirectory = directory
         }
-        systemLevel = 0
-        micLevel = 0
+        systemLevelReset()
         partialSegments = [:]
         viewingLiveSession = false
         sessionTranslateEnabled = settings.autoTranslateMeeting
@@ -821,9 +833,13 @@ final class AppState: ObservableObject {
         try? store.save(recording: recording, segments: segments, in: directory)
     }
 
+    private func systemLevelReset() {
+        meter.systemLevel = 0
+        meter.micLevel = 0
+    }
+
     var elapsedLabel: String {
-        let total = Int(elapsed)
-        return String(format: "%02d:%02d", total / 60, total % 60)
+        meter.elapsedLabel
     }
 
     /// Last lines for the floating panel, including live previews.
