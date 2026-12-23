@@ -3,24 +3,25 @@ import SwiftUI
 @main
 struct ResonaApp: App {
     @StateObject private var appState = AppState()
-    private let overlay = SubtitleOverlayController()
 
     var body: some Scene {
         WindowGroup("Resona") {
             MainView(setup: appState.setup)
                 .environmentObject(appState)
+                .environmentObject(appState.settings)
+                .environmentObject(appState.voiceprints)
                 .environmentObject(appState.library)
                 .environmentObject(appState.intelligence)
                 .preferredColorScheme(colorScheme)
                 .onAppear {
-                    overlay.bind(appState: appState)
-                    OctopusPetController.shared.updateVisibility(appState: appState)
+                    appState.overlay.bind(appState: appState)
+                    appState.pet.updateVisibility(appState: appState)
                 }
                 .onChange(of: appState.settings.showOctopusPet) {
-                    OctopusPetController.shared.updateVisibility(appState: appState)
+                    appState.pet.updateVisibility(appState: appState)
                 }
                 .onChange(of: appState.settings.hasCompletedOnboarding) {
-                    OctopusPetController.shared.updateVisibility(appState: appState)
+                    appState.pet.updateVisibility(appState: appState)
                 }
         }
         .windowToolbarStyle(.unifiedCompact)
@@ -56,6 +57,8 @@ struct ResonaApp: App {
         Settings {
             SettingsView(settings: appState.settings, updater: appState.updater, setup: appState.setup)
                 .environmentObject(appState)
+                .environmentObject(appState.settings)
+                .environmentObject(appState.voiceprints)
                 .environmentObject(appState.library)
                 .environmentObject(appState.intelligence)
         }
