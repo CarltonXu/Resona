@@ -113,9 +113,10 @@ extension AppState {
 
             var collectedSegments: [Segment] = []
             asr.onSegment = { [weak self] segment in
+                let split = TranscriptSplitter.splitSentences(from: segment)
                 Task { @MainActor in
                     guard let self else { return }
-                    collectedSegments.append(segment)
+                    collectedSegments.append(contentsOf: split)
                     if self.selectedRecordingID == recording.id {
                         self.selectedSegments = collectedSegments
                     }

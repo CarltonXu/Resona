@@ -149,6 +149,7 @@ final class AppState: ObservableObject {
     private var startedAt: Date?
     private var accumulatedElapsed: TimeInterval = 0
     private let levelThrottler = LevelThrottler()
+    private let partialTracker = PartialCommitTracker()
     /// Lowercased title + transcript per recording id, for library search.
     private var searchIndex: [String: String] = [:]
 
@@ -534,6 +535,7 @@ final class AppState: ObservableObject {
         lastMinutesUpdateAt = .distantPast
         meter.elapsed = 0
         accumulatedElapsed = 0
+        partialTracker.reset()
         // Rebuild LLM services so fresh settings (provider/key) apply.
         llm = LLMClient(settings: settings)
         translation = TranslationService(client: llm)
@@ -696,6 +698,7 @@ final class AppState: ObservableObject {
         }
         systemLevelReset()
         partialSegments = [:]
+        partialTracker.reset()
         viewingLiveSession = false
         sessionTranslateEnabled = settings.autoTranslateMeeting
         state = .idle
@@ -780,16 +783,22 @@ final class AppState: ObservableObject {
 
     private func appendPartial(_ segment: Segment) {
         guard isActive else { return }
-        partialSegments[segment.track] = segment
+        let (newlyCommitted, remaining) = partialTracker.processPartial(segment)
+        if !newlyCommitted.isEmpty {
+            commitFinalSegments(newlyCommitted)
+        }
+        partialSegments[segment.track] = remaining
     }
 
     private func append(_ segment: Segment) {
-        // The final segment supersedes its streaming preview.
-        if let partial = partialSegments[segment.track],
-           segment.end >= partial.start {
-            partialSegments[segment.track] = nil
-        }
-        segments.append(segment)
+        partialSegments[segment.track] = nil
+        let finalSentences = partialTracker.processFinal(segment)
+        guard !finalSentences.isEmpty else { return }
+        commitFinalSegments(finalSentences)
+    }
+
+    private func commitFinalSegments(_ incoming: [Segment]) {
+        segments.append(contentsOf: incoming)
         segments.sort { $0.start < $1.start }
         schedulePersist()
         maybeUpdateLiveMinutes()
@@ -798,19 +807,21 @@ final class AppState: ObservableObject {
         guard currentKind == .meeting, sessionTranslateEnabled, translation.isConfigured else { return }
         let context = segments
         let targetLang = settings.translationTargetLanguage
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let translated = try await self.translation.translate(
-                    segment, context: context, targetLanguage: targetLang
-                )
-                if let index = self.segments.firstIndex(where: { $0.id == segment.id }) {
-                    self.segments[index].translation = translated
-                    self.schedulePersist()
-                }
-            } catch {
-                if let index = self.segments.firstIndex(where: { $0.id == segment.id }) {
-                    self.segments[index].translationError = "\(error)"
+        for seg in incoming {
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    let translated = try await self.translation.translate(
+                        seg, context: context, targetLanguage: targetLang
+                    )
+                    if let index = self.segments.firstIndex(where: { $0.id == seg.id }) {
+                        self.segments[index].translation = translated
+                        self.schedulePersist()
+                    }
+                } catch {
+                    if let index = self.segments.firstIndex(where: { $0.id == seg.id }) {
+                        self.segments[index].translationError = "\(error)"
+                    }
                 }
             }
         }

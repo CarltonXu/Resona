@@ -308,10 +308,10 @@ static ResonaASR *resona_asr_create_with_config(
     // Track 0 (system) needs higher sensitivity for attenuated meeting audio;
     // Track 1 (mic) uses a stricter threshold to ignore muted-mic noise/clicks.
     vad_config.silero_vad.threshold = (i == 0) ? 0.35f : 0.55f;
-    vad_config.silero_vad.min_silence_duration = 0.45f;
+    vad_config.silero_vad.min_silence_duration = 0.28f;
     vad_config.silero_vad.min_speech_duration = (i == 0) ? 0.2f : 0.3f;
     vad_config.silero_vad.window_size = kWindow;
-    vad_config.silero_vad.max_speech_duration = 15.0f;
+    vad_config.silero_vad.max_speech_duration = 7.0f;
     vad_config.sample_rate = kSampleRate;
     vad_config.num_threads = 1;
     vad_config.provider = "cpu";
