@@ -103,25 +103,10 @@ final class AppState: ObservableObject {
     @Published var showUpdateSheet: Bool = false
 
     // MARK: - Onboarding / engine setup
-    /// Kept here because State property wrapper is unavailable with this CLT install.
-    @Published var onboardingStep: Int = 0
-    @Published var showOnboarding: Bool = false
-    @Published var micPermissionGranted: Bool = false
-    @Published var micPermissionDenied: Bool = false
-    @Published var hasMicrophoneDevice: Bool = true
-    @Published var micDeviceName: String = ""
-    @Published var systemAudioAuthorized: Bool = false
-    @Published var systemAudioCheckError: String?
+    /// Composition root holds the setup store; views observe it directly
+    /// (blueprint §5.3 slice 2 — no objectWillChange forwarding).
+    let setup: SetupStore
     @Published var isRecordingHotKey: Bool = false
-    @Published var setupRunning: Bool = false
-    @Published var setupProgress: Double = 0
-    @Published var setupStatus: String = ""
-    @Published var setupDetail: String = ""
-    @Published var setupUseMirror: Bool = false
-    @Published var setupLog: String = ""
-    @Published var engineReady: Bool = false
-    @Published var currentEngineLabel: String = ""
-    var setupTask: Task<Void, Never>?
     private var hotKeyMonitor: Any?
 
     @Published var isImportingMedia: Bool = false
@@ -185,6 +170,7 @@ final class AppState: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
 
     init() {
+        setup = SetupStore(settings: settings)
         llm = LLMClient(settings: settings)
         translation = TranslationService(client: llm)
         insightService = InsightService(client: llm)
@@ -202,12 +188,17 @@ final class AppState: ObservableObject {
         playback.$activeSegmentID
             .receive(on: RunLoop.main)
             .assign(to: &$activePlaybackSegmentID)
-        showOnboarding = !settings.hasCompletedOnboarding
         sessionTranslateEnabled = settings.autoTranslateMeeting
         settings.applyAppearance()
         store.pruneEmptyInterruptedRecordings()
-        refreshPermissions()
-        refreshEngineReady()
+        setup.onMicPermissionGranted = { [weak self] in
+            guard let self else { return }
+            if self.lastError == self.settings.l10n.t("error.micDenied") {
+                self.lastError = nil
+            }
+        }
+        setup.refreshPermissions()
+        setup.refreshEngineReady()
         refreshLibrary()
         hotKey.onPressed = { [weak self] in
             Task { @MainActor in self?.toggleMemo() }
@@ -233,7 +224,7 @@ final class AppState: ObservableObject {
             .merge(with: NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
             .sink { [weak self] _ in
                 Task { @MainActor in
-                    self?.refreshPermissions()
+                    self?.setup.refreshPermissions()
                     self?.maybeAutoCheckUpdates()
                 }
             }
@@ -254,7 +245,7 @@ final class AppState: ObservableObject {
     private func maybeAutoCheckUpdates(forceIntervalBypass: Bool = false) {
         guard settings.hasCompletedOnboarding,
               settings.autoCheckUpdates,
-              !showOnboarding
+              !setup.showOnboarding
         else { return }
         if !forceIntervalBypass && Date().timeIntervalSince(lastUpdateCheckAt) < 900 {
             return
@@ -300,7 +291,7 @@ final class AppState: ObservableObject {
     }
 
     func toggleWhisperCopilot() {
-        guard isActive, hasMicrophoneDevice else { return }
+        guard isActive, setup.hasMicrophoneDevice else { return }
         if !isWhisperListening {
             whisperBuffer.removeAll()
             whisperLatestPartial = ""
@@ -557,110 +548,6 @@ final class AppState: ObservableObject {
         applyHotKeySetting()
     }
 
-    // MARK: - Engine / onboarding
-
-    func refreshEngineReady() {
-        autoRecoverEnginePaths()
-        let fm = FileManager.default
-        let vadReady = !settings.vadModelPath.isEmpty
-            && fm.fileExists(atPath: settings.vadModelPath)
-        let senseVoiceReady = !settings.modelDir.isEmpty
-            && Self.isValidSenseVoiceDir(URL(fileURLWithPath: settings.modelDir))
-        let whisperReady = !settings.whisperModelDir.isEmpty
-            && Self.whisperModelFiles(in: URL(fileURLWithPath: settings.whisperModelDir)) != nil
-        let modelsReady: Bool
-        if settings.asrModelFamily == "whisper" {
-            modelsReady = vadReady && whisperReady
-        } else {
-            modelsReady = vadReady && senseVoiceReady
-        }
-        // Native engine needs only the models; Python fallback also
-        // needs its interpreter.
-        let runtimeReady = NativeASRLibrary.isAvailable
-            || (!settings.pythonPath.isEmpty
-                && fm.fileExists(atPath: settings.pythonPath))
-        engineReady = modelsReady && runtimeReady
-        currentEngineLabel = ASREngineFactory.currentLabel(settings: settings)
-    }
-
-    var isVoiceprintModelInstalled: Bool {
-        !settings.speakerModelPath.isEmpty
-            && FileManager.default.fileExists(atPath: settings.speakerModelPath)
-    }
-
-    var isWhisperInstalled: Bool {
-        !settings.whisperModelDir.isEmpty
-            && Self.whisperModelFiles(in: URL(fileURLWithPath: settings.whisperModelDir)) != nil
-    }
-
-    func openEngineSetup() {
-        onboardingStep = 3
-        showOnboarding = true
-    }
-
-    func refreshPermissions() {
-        let discovery = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.microphone, .external],
-            mediaType: .audio,
-            position: .unspecified
-        )
-        let hasCoreAudioInput = MicrophoneRecorder.hasValidDefaultInputDevice()
-        hasMicrophoneDevice = hasCoreAudioInput && !discovery.devices.isEmpty
-        micDeviceName = hasMicrophoneDevice ? (discovery.devices.first?.localizedName ?? "") : ""
-        let status = AVCaptureDevice.authorizationStatus(for: .audio)
-        micPermissionGranted = hasMicrophoneDevice && status == .authorized
-        micPermissionDenied = hasMicrophoneDevice && (status == .denied || status == .restricted)
-        if micPermissionGranted && lastError == settings.l10n.t("error.micDenied") {
-            lastError = nil
-        }
-    }
-
-    func openMicrophonePrivacySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
-    func requestMicPermission() {
-        refreshPermissions()
-        guard hasMicrophoneDevice else { return }
-        AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
-            Task { @MainActor in
-                self?.refreshPermissions()
-                self?.micPermissionGranted = granted
-            }
-        }
-    }
-
-    /// Briefly initializes a silent SystemTapRecorder to trigger macOS's
-    /// System Audio Recording TCC prompt during onboarding.
-    func requestSystemAudioPermission() {
-        systemAudioCheckError = nil
-        let tmpURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("resona-perm-probe.wav")
-        let probe = SystemTapRecorder { _, _ in }
-        do {
-            try probe.start(outputURL: tmpURL)
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(250))
-                probe.stop()
-                try? FileManager.default.removeItem(at: tmpURL)
-                self.systemAudioAuthorized = true
-            }
-        } catch {
-            probe.stop()
-            try? FileManager.default.removeItem(at: tmpURL)
-            systemAudioAuthorized = false
-            systemAudioCheckError = "\(error)"
-        }
-    }
-
-    func openSystemAudioPrivacySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture") {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
     func testAIConnection() {
         guard !aiTestRunning else { return }
         guard settings.translationConfigured else {
@@ -684,12 +571,6 @@ final class AppState: ObservableObject {
             }
             self.aiTestRunning = false
         }
-    }
-
-    func finishOnboarding() {
-        settings.hasCompletedOnboarding = true
-        showOnboarding = false
-        onboardingStep = 0
     }
 
     // MARK: - Session control
@@ -752,13 +633,13 @@ final class AppState: ObservableObject {
 
     func start(kind: RecordingKind) {
         guard state == .idle || isError else { return }
-        refreshEngineReady()
-        if !engineReady {
+        setup.refreshEngineReady()
+        if !setup.engineReady {
             lastError = settings.l10n.t("error.engineNotReady")
             return
         }
-        refreshPermissions()
-        if kind == .memo && !hasMicrophoneDevice {
+        setup.refreshPermissions()
+        if kind == .memo && !setup.hasMicrophoneDevice {
             lastError = settings.l10n.t("error.noMicDevice")
             return
         }
@@ -801,7 +682,7 @@ final class AppState: ObservableObject {
             AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
                 Task { @MainActor in
                     guard let self else { return }
-                    self.refreshPermissions()
+                    self.setup.refreshPermissions()
                     guard granted else {
                         self.state = .idle
                         self.lastError = self.settings.l10n.t("error.micDenied")
@@ -811,7 +692,7 @@ final class AppState: ObservableObject {
                 }
             }
         case .denied, .restricted:
-            refreshPermissions()
+            setup.refreshPermissions()
             state = .idle
             lastError = settings.l10n.t("error.micDenied")
         @unknown default:
@@ -830,10 +711,10 @@ final class AppState: ObservableObject {
     private func captureTracks(for kind: RecordingKind) -> (system: Bool, mic: Bool) {
         switch kind {
         case .memo:
-            return (system: false, mic: hasMicrophoneDevice)
+            return (system: false, mic: setup.hasMicrophoneDevice)
         case .meeting:
             return (system: settings.captureSystem,
-                    mic: settings.captureMic && hasMicrophoneDevice)
+                    mic: settings.captureMic && setup.hasMicrophoneDevice)
         }
     }
 
@@ -879,7 +760,7 @@ final class AppState: ObservableObject {
             }
             try engine.start(settings: settings)
             self.asrEngine = engine
-            currentEngineLabel = engine.displayName
+            setup.currentEngineLabel = engine.displayName
 
             let handler: PCMHandler = { [weak self] track, buffer in
                 guard let self else { return }

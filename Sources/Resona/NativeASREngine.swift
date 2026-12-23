@@ -32,7 +32,7 @@ final class NativeASREngine: ASREngine {
 
         if settings.asrModelFamily == "whisper",
            !settings.whisperModelDir.isEmpty,
-           let files = AppState.whisperModelFiles(in: URL(fileURLWithPath: settings.whisperModelDir)) {
+           let files = SetupStore.whisperModelFiles(in: URL(fileURLWithPath: settings.whisperModelDir)) {
             let lang = settings.asrLanguageHint == "auto" ? "" : settings.asrLanguageHint
             created = libDir.withCString { lib in
                 files.encoder.withCString { enc in

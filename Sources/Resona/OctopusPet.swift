@@ -56,7 +56,7 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
             panel.delegate = self
 
             let hosting = NSHostingView(
-                rootView: OctopusPetContainerView(controller: self, settings: appState.settings, updater: appState.updater)
+                rootView: OctopusPetContainerView(controller: self, settings: appState.settings, updater: appState.updater, setup: appState.setup)
                     .environmentObject(appState)
             )
             hosting.sizingOptions = []
@@ -237,6 +237,7 @@ private struct OctopusPetContainerView: View {
     @ObservedObject var controller: OctopusPetController
     @ObservedObject var settings: AppSettings
     @ObservedObject var updater: UpdateService
+    @ObservedObject var setup: SetupStore
 
     private var l: L10n { settings.l10n }
 
@@ -290,7 +291,7 @@ private struct OctopusPetContainerView: View {
                         controller.isMenuOpen = false
                         if appState.isActive {
                             appState.stop()
-                        } else if appState.hasMicrophoneDevice {
+                        } else if setup.hasMicrophoneDevice {
                             appState.toggleMemo()
                         } else {
                             appState.toggle()
@@ -385,7 +386,7 @@ private struct OctopusPetContainerView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
 
-                if appState.hasMicrophoneDevice && appState.insightConfigured {
+                if setup.hasMicrophoneDevice && appState.insightConfigured {
                     petMenuRow(
                         title: appState.isWhisperListening ? l.t("copilot.listening") : l.t("copilot.whisper"),
                         icon: appState.isWhisperListening ? "waveform.circle.fill" : "sparkles",
@@ -408,7 +409,7 @@ private struct OctopusPetContainerView: View {
                     title: l.t("session.startMemo"),
                     icon: "waveform.badge.mic",
                     color: Theme.memoAccent,
-                    disabled: !appState.hasMicrophoneDevice || appState.isFinalizing
+                    disabled: !setup.hasMicrophoneDevice || appState.isFinalizing
                 ) {
                     controller.isMenuOpen = false
                     appState.toggleMemo()
@@ -417,7 +418,7 @@ private struct OctopusPetContainerView: View {
                     title: l.t("import.button"),
                     icon: "square.and.arrow.down",
                     color: Theme.accentSecondary,
-                    disabled: !appState.engineReady || appState.isImportingMedia || appState.isFinalizing
+                    disabled: !setup.engineReady || appState.isImportingMedia || appState.isFinalizing
                 ) {
                     controller.isMenuOpen = false
                     controller.openMainWindow()

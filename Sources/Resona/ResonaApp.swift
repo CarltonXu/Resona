@@ -7,7 +7,7 @@ struct ResonaApp: App {
 
     var body: some Scene {
         WindowGroup("Resona") {
-            MainView()
+            MainView(setup: appState.setup)
                 .environmentObject(appState)
                 .preferredColorScheme(colorScheme)
                 .onAppear {
@@ -52,7 +52,7 @@ struct ResonaApp: App {
         }
 
         Settings {
-            SettingsView(settings: appState.settings, updater: appState.updater)
+            SettingsView(settings: appState.settings, updater: appState.updater, setup: appState.setup)
                 .environmentObject(appState)
         }
     }

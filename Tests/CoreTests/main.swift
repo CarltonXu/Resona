@@ -387,6 +387,168 @@ do {
                false, "checksum: file wrong hash fails")
 }
 
+
+// MARK: - Setup slice: install state machine
+
+do {
+    var phase = SetupPhase.idle
+    check(phase.begin(.engine), "setup: idle begins engine")
+    checkEqual(phase, .running(.engine), "setup: running engine")
+    check(!phase.begin(.whisper), "setup: second job blocked while running")
+    check(!phase.succeed(.whisper), "setup: wrong job cannot succeed")
+    check(phase.succeed(.engine), "setup: engine succeeds")
+    checkEqual(phase, .succeeded(.engine), "setup: succeeded state")
+    check(phase.begin(.voiceprint), "setup: new job after success")
+    check(phase.cancel(), "setup: running job cancels")
+    checkEqual(phase, .cancelled, "setup: cancelled state")
+    check(!phase.succeed(.voiceprint), "setup: cancelled job cannot succeed late")
+    check(phase.begin(.engine), "setup: retry after cancel")
+    check(phase.fail(.engine, integrity: true), "setup: integrity failure recorded")
+    checkEqual(phase, .failed(integrity: true), "setup: failed integrity state")
+    check(phase.begin(.engine), "setup: retry after failure")
+    check(phase.fail(.engine, integrity: false), "setup: plain failure recorded")
+    check(!phase.cancel(), "setup: nothing to cancel when not running")
+}
+
+// MARK: - Setup slice: asset pins, mirror, verification (P1-9)
+
+do {
+    // Every catalog asset carries a full pin; ids are unique.
+    checkEqual(Set(SetupAssets.all.map { $0.id }).count, SetupAssets.all.count,
+               "setup assets: unique ids")
+    for asset in SetupAssets.all {
+        checkEqual(asset.sha256.count, 64, "setup assets: \(asset.id) pin length")
+        check(asset.sha256.allSatisfy { $0.isHexDigit },
+              "setup assets: \(asset.id) pin is hex")
+        check(asset.sizeBytes > 0, "setup assets: \(asset.id) size pinned")
+        check(asset.urlString.hasPrefix("https://github.com/k2-fsa/sherpa-onnx/"),
+              "setup assets: \(asset.id) official source")
+    }
+    // Mirror rewrites only github.com URLs; direct stays untouched.
+    checkEqual(SetupAssets.sileroVAD.resolvedURLString(useMirror: false),
+               SetupAssets.sileroVAD.urlString, "setup mirror: direct unchanged")
+    checkEqual(SetupAssets.sileroVAD.resolvedURLString(useMirror: true),
+               "https://gh-proxy.com/" + SetupAssets.sileroVAD.urlString,
+               "setup mirror: github rewritten")
+    let foreign = SetupAsset(id: "x", urlString: "https://example.com/a.onnx",
+                             sha256: String(repeating: "a", count: 64), sizeBytes: 3)
+    checkEqual(foreign.resolvedURLString(useMirror: true),
+               "https://example.com/a.onnx", "setup mirror: foreign URL untouched")
+
+    // Verification against a synthetic pin: correct passes, tampered /
+    // truncated / missing all fail closed.
+    let payload = Data("resona-setup-asset".utf8)
+    let pin = SetupAsset(id: "synthetic", urlString: "https://github.com/x/y",
+                         sha256: UpdateChecksum.sha256Hex(of: payload),
+                         sizeBytes: Int64(payload.count))
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("resona-setup-test-\(UUID().uuidString)")
+    try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = dir.appendingPathComponent("asset.bin")
+
+    try! payload.write(to: file)
+    checkEqual(SetupAssetVerifier.verify(fileAt: file, asset: pin), .ok,
+               "setup verify: correct hash and size pass")
+
+    try! Data("resona-setup-asseX".utf8).write(to: file)
+    checkEqual(SetupAssetVerifier.verify(fileAt: file, asset: pin), .hashMismatch,
+               "setup verify: tampered same-size fails")
+
+    try! Data("short".utf8).write(to: file)
+    checkEqual(SetupAssetVerifier.verify(fileAt: file, asset: pin),
+               .sizeMismatch(actual: 5), "setup verify: truncated fails on size")
+
+    try! (payload + Data("extra".utf8)).write(to: file)
+    checkEqual(SetupAssetVerifier.verify(fileAt: file, asset: pin),
+               .sizeMismatch(actual: Int64(payload.count + 5)),
+               "setup verify: padded fails on size")
+
+    checkEqual(SetupAssetVerifier.verify(
+        fileAt: dir.appendingPathComponent("missing.bin"), asset: pin),
+        .unreadable, "setup verify: missing file fails closed")
+}
+
+// MARK: - Setup slice: local import sanity, readiness, wizard flow
+
+do {
+    check(SetupModelValidation.isValidSenseVoiceDir(
+        fileSizes: ["model.int8.onnx": 230_000_000, "tokens.txt": 300_000]),
+        "setup import: real SenseVoice dir accepted")
+    check(SetupModelValidation.isValidSenseVoiceDir(
+        fileSizes: ["model.onnx": 900_000_000, "tokens.txt": 300_000]),
+        "setup import: fp32 model accepted")
+    check(!SetupModelValidation.isValidSenseVoiceDir(
+        fileSizes: ["model.int8.onnx": 12, "tokens.txt": 300_000]),
+        "setup import: placeholder model rejected")
+    check(!SetupModelValidation.isValidSenseVoiceDir(
+        fileSizes: ["model.int8.onnx": 230_000_000]),
+        "setup import: missing tokens rejected")
+    check(!SetupModelValidation.isValidSenseVoiceDir(fileSizes: [:]),
+          "setup import: empty dir rejected")
+    check(SetupModelValidation.isValidSenseVoiceDir(
+        fileSizes: ["model.int8.onnx": 12, "model.onnx": 900_000_000, "tokens.txt": 300_000]),
+        "setup import: fp32 wins over int8 placeholder")
+    check(SetupModelValidation.isPlausibleVADFile(sizeBytes: 643_854),
+          "setup import: real VAD size plausible")
+    check(!SetupModelValidation.isPlausibleVADFile(sizeBytes: 1024),
+          "setup import: truncated VAD rejected")
+
+    checkEqual(SetupInstallMarker.fileName(for: SetupAssets.senseVoice),
+               ".resona-verified-senseVoice", "setup marker: file name")
+    check(SetupInstallMarker.isValid(
+        contents: SetupInstallMarker.contents(for: SetupAssets.senseVoice),
+        for: SetupAssets.senseVoice), "setup marker: matching pin valid")
+    check(!SetupInstallMarker.isValid(contents: nil, for: SetupAssets.senseVoice),
+          "setup marker: missing marker invalid")
+    check(!SetupInstallMarker.isValid(
+        contents: SetupAssets.whisperSmall.sha256, for: SetupAssets.senseVoice),
+        "setup marker: other asset pin invalid")
+
+    let whisper = SetupModelValidation.whisperModelFileNames(in: [
+        "small-encoder.onnx", "small-encoder.int8.onnx",
+        "small-decoder.int8.onnx", "small-tokens.txt", "readme.md",
+    ])
+    checkEqual(whisper?.encoder, "small-encoder.int8.onnx",
+               "setup whisper: int8 encoder preferred")
+    checkEqual(whisper?.decoder, "small-decoder.int8.onnx", "setup whisper: decoder")
+    checkEqual(whisper?.tokens, "small-tokens.txt", "setup whisper: tokens")
+    check(SetupModelValidation.whisperModelFileNames(in: ["encoder.int8.onnx"]) == nil,
+          "setup whisper: incomplete dir rejected")
+
+    check(SetupReadiness.isEngineReady(
+        modelFamily: "sensevoice", vadReady: true, senseVoiceReady: true,
+        whisperReady: false, nativeLibraryAvailable: true, pythonAvailable: false),
+        "setup readiness: sensevoice + native ready")
+    check(!SetupReadiness.isEngineReady(
+        modelFamily: "sensevoice", vadReady: false, senseVoiceReady: true,
+        whisperReady: false, nativeLibraryAvailable: true, pythonAvailable: false),
+        "setup readiness: missing VAD not ready")
+    check(SetupReadiness.isEngineReady(
+        modelFamily: "whisper", vadReady: true, senseVoiceReady: false,
+        whisperReady: true, nativeLibraryAvailable: false, pythonAvailable: true),
+        "setup readiness: whisper + python ready")
+    check(!SetupReadiness.isEngineReady(
+        modelFamily: "whisper", vadReady: true, senseVoiceReady: true,
+        whisperReady: false, nativeLibraryAvailable: true, pythonAvailable: false),
+        "setup readiness: whisper family needs whisper model")
+    check(!SetupReadiness.isEngineReady(
+        modelFamily: "sensevoice", vadReady: true, senseVoiceReady: true,
+        whisperReady: false, nativeLibraryAvailable: false, pythonAvailable: false),
+        "setup readiness: no runtime not ready")
+
+    checkEqual(SetupOnboardingFlow.clampedStep(-1), 0, "setup flow: clamp low")
+    checkEqual(SetupOnboardingFlow.clampedStep(99), 5, "setup flow: clamp high")
+    check(SetupOnboardingFlow.canAdvance(from: 0, engineReady: false),
+          "setup flow: welcome advances")
+    check(!SetupOnboardingFlow.canAdvance(from: 3, engineReady: false),
+          "setup flow: engine step blocks until ready")
+    check(SetupOnboardingFlow.canAdvance(from: 3, engineReady: true),
+          "setup flow: engine step advances when ready")
+    check(!SetupOnboardingFlow.canAdvance(from: 5, engineReady: true),
+          "setup flow: last step does not advance")
+}
+
 // MARK: - Result
 
 if failures.isEmpty {
