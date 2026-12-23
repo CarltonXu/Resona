@@ -130,6 +130,42 @@ struct ScrollFollowState: Equatable {
     mutating func reset() { isPinnedToBottom = true }
 }
 
+/// Grace window after content growth during which distance
+/// *increases* are ignored (growth inflates distance before the
+/// follow-scroll lands). The window is anchored at the first
+/// change and is NOT extended by later changes: continuous
+/// partial updates used to renew it forever, starving the
+/// re-observation that honours a reader who scrolled up
+/// (PR #7 review). Times are seconds on any monotonic clock.
+struct ScrollGraceWindow: Equatable {
+    static let duration: Double = 0.45
+    private(set) var until: Double = -Double.infinity
+
+    func isActive(now: Double) -> Bool { now < until }
+
+    /// Record a content change. Returns true when a new window
+    /// opened (caller should schedule one re-observation at
+    /// `until`); changes inside an active window change nothing.
+    @discardableResult
+    mutating func contentChanged(now: Double) -> Bool {
+        guard now >= until else { return false }
+        until = now + Self.duration
+        return true
+    }
+}
+
+/// Accidental-stop confirmation lifetime (PR #7 review): the
+/// confirm menu must never outlive the session it was opened
+/// for, nor linger indefinitely — a stale confirmation could
+/// stop the *next* recording.
+enum ConfirmStopPolicy {
+    static let timeout: Double = 10
+
+    static func shouldClear(isActive: Bool, elapsed: Double) -> Bool {
+        !isActive || elapsed >= timeout
+    }
+}
+
 // MARK: - Pet activity preference
 
 enum PetActivityLevel: String, Equatable {

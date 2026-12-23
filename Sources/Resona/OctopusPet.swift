@@ -33,7 +33,11 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
     @Published var gazeOffset: CGSize = .zero
     @Published var dismissedSproutID: UUID?
     /// Double-click during recording opens this confirmation (menu row).
-    @Published var confirmStop = false
+    /// Set only via requestConfirmStop(); auto-clears when the session
+    /// ends and after ConfirmStopPolicy.timeout (PR #7 review: a stale
+    /// menu must not stop the next recording).
+    @Published private(set) var confirmStop = false
+    private var confirmStopTask: Task<Void, Never>?
     @Published private(set) var behaviour: PetBehaviour = .idle
     @Published private(set) var squash: Double = 1
     @Published private(set) var tentacleLagX: Double = 0
@@ -62,11 +66,16 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
     // MARK: Visibility / lifecycle
 
     func updateVisibility(appState: AppState) {
+        updateVisibility(appState: appState,
+                         showPet: appState.settings.showOctopusPet,
+                         onboardingDone: appState.settings.hasCompletedOnboarding)
+    }
+
+    private func updateVisibility(appState: AppState, showPet: Bool,
+                                  onboardingDone: Bool) {
         self.appState = appState
         observeVisibility(appState: appState)
-        let shouldShow = appState.settings.showOctopusPet
-            && appState.settings.hasCompletedOnboarding
-        if shouldShow {
+        if showPet && onboardingDone {
             show(appState: appState)
         } else {
             hide()
@@ -97,6 +106,7 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
                     controller: self, settings: appState.settings,
                     updater: appState.updater, setup: appState.setup)
                     .environmentObject(appState)
+                    .environmentObject(appState.session)
                     .environmentObject(appState.settings)
                     .environmentObject(appState.intelligence)
             )
@@ -109,13 +119,23 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
             observeSettings(appState: appState)
             observeScreenChanges()
         }
+        // A panel left off-screen (dragged away, display unplugged
+        // while hidden) comes back on-screen, never lost.
+        if let panel {
+            let clamped = clampedOrigin(panel.frame.origin)
+            if clamped != panel.frame.origin {
+                panel.setFrameOrigin(clamped)
+                physics.position = PetPoint(x: clamped.x, y: clamped.y)
+                saveOrigin(clamped)
+            }
+        }
         panel?.orderFrontRegardless()
         startTicking()
     }
 
     func hide() {
         isMenuOpen = false
-        confirmStop = false
+        clearConfirmStop()
         machine.cancelAutonomy()
         behaviour = machine.state
         if let panel {
@@ -145,12 +165,16 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
     private func observeVisibility(appState: AppState) {
         guard !visibilityObserved else { return }
         visibilityObserved = true
+        // @Published emits in willSet: reading the settings back
+        // inside the sink would see the *old* values. Use the
+        // tuple the publisher hands us (PR #7 review).
         appState.settings.$showOctopusPet
             .combineLatest(appState.settings.$hasCompletedOnboarding)
             .dropFirst()
-            .sink { [weak self, weak appState] _ in
+            .sink { [weak self, weak appState] showPet, onboardingDone in
                 guard let self, let appState else { return }
-                self.updateVisibility(appState: appState)
+                self.updateVisibility(appState: appState, showPet: showPet,
+                                      onboardingDone: onboardingDone)
             }
             .store(in: &cancellables)
     }
@@ -258,7 +282,7 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         behaviour = machine.state
         isDragging = true
         isMenuOpen = false
-        confirmStop = false
+        clearConfirmStop()
         dragVelocity = .zero
         ensureTickRate()
     }
@@ -282,6 +306,13 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
             physics.throwWith(velocity: capped)
             machine.beginThrow()
         } else {
+            // Gentle placement is clamped too: dragging the pet
+            // off-screen and letting go must not lose it.
+            let clamped = clampedOrigin(panel.frame.origin)
+            if clamped != panel.frame.origin {
+                panel.setFrameOrigin(clamped)
+                physics.position = PetPoint(x: clamped.x, y: clamped.y)
+            }
             physics.velocity = .zero
             physics.isResting = true
             machine.landed()
@@ -289,6 +320,22 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         }
         behaviour = machine.state
         ensureTickRate()
+    }
+
+    func requestConfirmStop() {
+        confirmStop = true
+        confirmStopTask?.cancel()
+        confirmStopTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(ConfirmStopPolicy.timeout))
+            guard !Task.isCancelled else { return }
+            self?.clearConfirmStop()
+        }
+    }
+
+    func clearConfirmStop() {
+        confirmStopTask?.cancel()
+        confirmStopTask = nil
+        if confirmStop { confirmStop = false }
     }
 
     func reactToDrop() {
@@ -332,10 +379,16 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         let dt = min(now.timeIntervalSince(lastTick), 0.25)
         lastTick = now
 
+        if confirmStop, ConfirmStopPolicy.shouldClear(
+            isActive: appState.session.isActive, elapsed: 0) {
+            clearConfirmStop()
+        }
         let context = PetBehaviourContext(
             activity: PetActivityLevel.from(
                 rawValue: appState.settings.petActivityLevel),
-            isRecording: appState.isActive,
+            isRecording: SessionPolicy.isSessionBusy(
+                state: appState.session.state,
+                isImportingMedia: appState.session.isImportingMedia),
             isMenuOpen: isMenuOpen || confirmStop,
             isHovered: isHovered,
             isDropTargeted: isDropTargeted)
@@ -364,8 +417,10 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
     private func updatePeek(appState: AppState) {
         let peek = appState.settings.petAutoPeek
             && !isHovered && !isDragging && !isMenuOpen && !confirmStop
-            && !isDropTargeted && !appState.isActive
-            && !appState.isImportingMedia
+            && !isDropTargeted
+            && !SessionPolicy.isSessionBusy(
+                state: appState.session.state,
+                isImportingMedia: appState.session.isImportingMedia)
             && behaviour == .idle
         if peek != peekActive { peekActive = peek }
     }
@@ -618,6 +673,7 @@ private struct PetMouseCatcher: NSViewRepresentable {
 
 private struct OctopusPetContainerView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
     @EnvironmentObject var intelligence: IntelligenceStore
     @ObservedObject var controller: OctopusPetController
     @ObservedObject var settings: AppSettings
@@ -646,12 +702,12 @@ private struct OctopusPetContainerView: View {
 
             ZStack {
                 OctopusSpriteView(
-                    meter: appState.meter,
+                    meter: session.meter,
                     behaviour: controller.behaviour,
-                    isRecording: appState.isRecording,
-                    isPaused: appState.isPaused,
-                    isThinking: appState.isImportingMedia || intelligence.state(for: .minutes).isRunning || intelligence.state(for: .copilot).isRunning,
-                    isWhispering: appState.isWhisperListening,
+                    isRecording: session.isRecording,
+                    isPaused: session.isPaused,
+                    isThinking: session.isImportingMedia || intelligence.state(for: .minutes).isRunning || intelligence.state(for: .copilot).isRunning,
+                    isWhispering: session.isWhisperListening,
                     hasSprout: !intelligence.liveSprouts.isEmpty,
                     isHovered: controller.isHovered,
                     isDropTargeted: controller.isDropTargeted,
@@ -671,7 +727,7 @@ private struct OctopusPetContainerView: View {
                 PetMouseCatcher(
                     controller: controller,
                     onSingleClick: {
-                        controller.confirmStop = false
+                        controller.clearConfirmStop()
                         withAnimation(.spring(response: 0.26, dampingFraction: 0.82)) {
                             controller.isMenuOpen.toggle()
                         }
@@ -681,18 +737,18 @@ private struct OctopusPetContainerView: View {
                         // first (no more accidental stops); finalizing
                         // ignores.
                         switch PetDoubleClickPolicy.decide(
-                            isActive: appState.isActive,
-                            isFinalizing: appState.isFinalizing) {
+                            isActive: session.isActive,
+                            isFinalizing: session.isFinalizing) {
                         case .startRecording:
                             controller.isMenuOpen = false
                             if setup.hasMicrophoneDevice {
-                                appState.toggleMemo()
+                                session.toggleMemo()
                             } else {
-                                appState.toggle()
+                                session.toggle()
                             }
                         case .confirmStop:
                             controller.isMenuOpen = false
-                            controller.confirmStop = true
+                            controller.requestConfirmStop()
                         case .ignore:
                             break
                         }
@@ -700,10 +756,13 @@ private struct OctopusPetContainerView: View {
                 )
                 .frame(width: OctopusPetController.spriteWidth,
                        height: OctopusPetController.spriteHeight)
+                // Catcher follows the sprite's peek offset, or the
+                // clickable body and the drawn body diverge.
+                .offset(x: shouldPeek ? 46 : 0)
             }
             .onDrop(of: [.fileURL], isTargeted: $controller.isDropTargeted) { providers in
                 controller.reactToDrop()
-                return appState.handleDroppedMediaProviders(providers)
+                return session.handleDroppedMediaProviders(providers)
             }
         }
         .padding(.bottom, 6)
@@ -749,7 +808,7 @@ private struct OctopusPetContainerView: View {
         .onTapGesture {
             controller.dismissedSproutID = item.id
             controller.openMainWindow()
-            appState.returnToLiveSession()
+            session.returnToLiveSession()
         }
     }
 
@@ -765,15 +824,15 @@ private struct OctopusPetContainerView: View {
                 icon: "stop.fill",
                 color: Theme.recordRed
             ) {
-                controller.confirmStop = false
-                appState.stop()
+                controller.clearConfirmStop()
+                session.stop()
             }
             petMenuRow(
                 title: l.t("pet.confirmStopNo"),
                 icon: "record.circle",
                 color: Theme.accent
             ) {
-                controller.confirmStop = false
+                controller.clearConfirmStop()
             }
         }
         .padding(8)
@@ -788,18 +847,18 @@ private struct OctopusPetContainerView: View {
 
     private var quickMenu: some View {
         VStack(spacing: 5) {
-            if appState.isActive {
+            if session.isActive {
                 HStack(spacing: 8) {
                     Circle()
-                        .fill(appState.isRecording ? Theme.recordRed : Color.orange)
+                        .fill(session.isRecording ? Theme.recordRed : Color.orange)
                         .frame(width: 7, height: 7)
-                    LiveElapsedText(meter: appState.meter)
+                    LiveElapsedText(meter: session.meter)
                         .font(.caption.monospacedDigit().weight(.semibold))
                     Spacer()
                     Button {
-                        appState.togglePause()
+                        session.togglePause()
                     } label: {
-                        Image(systemName: appState.isPaused ? "play.fill" : "pause.fill")
+                        Image(systemName: session.isPaused ? "play.fill" : "pause.fill")
                             .font(.caption.weight(.semibold))
                             .frame(width: 24, height: 24)
                             .background(Theme.accentTint, in: Circle())
@@ -807,7 +866,7 @@ private struct OctopusPetContainerView: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        appState.stop()
+                        session.stop()
                         controller.isMenuOpen = false
                     } label: {
                         Image(systemName: "stop.fill")
@@ -823,11 +882,11 @@ private struct OctopusPetContainerView: View {
 
                 if setup.hasMicrophoneDevice && intelligence.isConfigured {
                     petMenuRow(
-                        title: appState.isWhisperListening ? l.t("copilot.listening") : l.t("copilot.whisper"),
-                        icon: appState.isWhisperListening ? "waveform.circle.fill" : "sparkles",
-                        color: appState.isWhisperListening ? Theme.memoAccent : Theme.accent
+                        title: session.isWhisperListening ? l.t("copilot.listening") : l.t("copilot.whisper"),
+                        icon: session.isWhisperListening ? "waveform.circle.fill" : "sparkles",
+                        color: session.isWhisperListening ? Theme.memoAccent : Theme.accent
                     ) {
-                        appState.toggleWhisperCopilot()
+                        session.toggleWhisperCopilot()
                     }
                 }
             } else {
@@ -835,29 +894,29 @@ private struct OctopusPetContainerView: View {
                     title: l.t("session.startMeeting"),
                     icon: "mic.fill",
                     color: Theme.accent,
-                    disabled: appState.isFinalizing
+                    disabled: session.isFinalizing
                 ) {
                     controller.isMenuOpen = false
-                    appState.toggle()
+                    session.toggle()
                 }
                 petMenuRow(
                     title: l.t("session.startMemo"),
                     icon: "waveform.badge.mic",
                     color: Theme.memoAccent,
-                    disabled: !setup.hasMicrophoneDevice || appState.isFinalizing
+                    disabled: !setup.hasMicrophoneDevice || session.isFinalizing
                 ) {
                     controller.isMenuOpen = false
-                    appState.toggleMemo()
+                    session.toggleMemo()
                 }
                 petMenuRow(
                     title: l.t("import.button"),
                     icon: "square.and.arrow.down",
                     color: Theme.accentSecondary,
-                    disabled: !setup.engineReady || appState.isImportingMedia || appState.isFinalizing
+                    disabled: !setup.engineReady || session.isImportingMedia || session.isFinalizing
                 ) {
                     controller.isMenuOpen = false
                     controller.openMainWindow()
-                    appState.chooseAndImportMedia()
+                    session.chooseAndImportMedia()
                 }
             }
 

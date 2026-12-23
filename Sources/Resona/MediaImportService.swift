@@ -3,10 +3,16 @@ import AppKit
 import Foundation
 import UniformTypeIdentifiers
 
-/// Imports external audio or video files, extracts/stores `system.m4a`,
-/// feeds 16 kHz mono PCM16 chunks into the active `ASREngine` with backpressure,
-/// and persists the resulting transcript for full playback & AI features.
-extension AppState {
+/// Media-import session (blueprint §2.1): imports external audio or
+/// video files, extracts/stores `system.m4a`, feeds 16 kHz mono
+/// PCM16 chunks into the active `ASREngine` with backpressure, and
+/// persists the resulting transcript for full playback & AI
+/// features. Owned by SessionStore — an import is a session with
+/// no live capture, recorded with kind `.imported` (it used to
+/// masquerade as `.meeting`; old records keep their stored kind).
+/// Library/intelligence side effects go through the composition
+/// root hooks on SessionStore.
+extension SessionStore {
     nonisolated static let supportedImportExtensions: Set<String> = [
         "m4a", "mp3", "wav", "aac", "flac", "caf", "aiff", "aif",
         "mp4", "mov", "m4v"
@@ -17,10 +23,10 @@ extension AppState {
     }
 
     func chooseAndImportMedia() {
-        guard !isActive, !isFinalizing, !isImportingMedia else { return }
+        guard SessionPolicy.canImport(state: state, isImportingMedia: isImportingMedia) else { return }
         setup.refreshEngineReady()
         guard setup.engineReady else {
-            lastError = settings.l10n.t("error.engineNotReady")
+            onError?(settings.l10n.t("error.engineNotReady"))
             return
         }
         let panel = NSOpenPanel()
@@ -33,7 +39,7 @@ extension AppState {
     }
 
     func handleDroppedMediaProviders(_ providers: [NSItemProvider]) -> Bool {
-        guard !isActive, !isFinalizing, !isImportingMedia else { return false }
+        guard SessionPolicy.canImport(state: state, isImportingMedia: isImportingMedia) else { return false }
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { [weak self] item, _ in
@@ -53,14 +59,14 @@ extension AppState {
     }
 
     func importMedia(from sourceURL: URL) {
-        guard !isActive, !isFinalizing, !isImportingMedia else { return }
+        guard SessionPolicy.canImport(state: state, isImportingMedia: isImportingMedia) else { return }
         setup.refreshEngineReady()
         guard setup.engineReady else {
-            lastError = settings.l10n.t("error.engineNotReady")
+            onError?(settings.l10n.t("error.engineNotReady"))
             return
         }
 
-        lastError = nil
+        onError?(nil)
         isImportingMedia = true
         importProgress = 0
         importMediaTitle = sourceURL.deletingPathExtension().lastPathComponent
@@ -100,7 +106,7 @@ extension AppState {
             let videoTracks = try await asset.loadTracks(withMediaType: .video)
             let isPureM4A = sourceURL.pathExtension.lowercased() == "m4a" && videoTracks.isEmpty
 
-            let (recording, directory) = try store.create(kind: .meeting, title: title)
+            let (recording, directory) = try store.create(kind: .imported, title: title)
             createdRecording = recording
             createdDir = directory
 
@@ -152,19 +158,18 @@ extension AppState {
                         }
                     }
                     collectedSegments.append(contentsOf: split)
-                    self.library.updateSelectedSegments(for: recording.id) { $0 = collectedSegments }
+                    self.onImportSegments?(recording.id, collectedSegments)
                 }
             }
             asr.onError = { [weak self] message in
                 Task { @MainActor in
                     guard let self, acceptsSegments, self.isImportingMedia else { return }
-                    self.lastError = message
+                    self.onError?(message)
                 }
             }
             try asr.start(settings: settings)
 
-            library.refresh()
-            library.select(id: recording.id)
+            onImportRecordingCreated?(recording)
 
             let durationLabel = Self.formatMediaTime(totalDuration)
             importStatusText = "0% · 00:00 / \(durationLabel)"
@@ -274,9 +279,7 @@ extension AppState {
             try store.save(recording: finished, segments: collectedSegments, in: directory)
             voiceprints.saveRecordingEmbeddings(collectedEmbeddings, in: directory)
 
-            library.refresh()
-            library.select(id: finished.id)
-            runPostImportAutomation(for: finished, segments: collectedSegments, in: directory)
+            onImportFinished?(finished, collectedSegments, directory)
 
             isImportingMedia = false
             importProgress = 1
@@ -292,10 +295,7 @@ extension AppState {
             if let createdDir {
                 try? fm.removeItem(at: createdDir)
             }
-            if let createdRecording, library.selectedRecordingID == createdRecording.id {
-                library.select(id: nil)
-            }
-            library.refresh()
+            onImportAborted?(createdRecording?.id)
             isImportingMedia = false
             importProgress = 0
             importStatusText = ""
@@ -308,26 +308,13 @@ extension AppState {
             if let createdDir {
                 try? fm.removeItem(at: createdDir)
             }
-            if let createdRecording, library.selectedRecordingID == createdRecording.id {
-                library.select(id: nil)
-            }
-            library.refresh()
-            lastError = "\(error)"
+            onImportAborted?(createdRecording?.id)
+            onError?("\(error)")
             isImportingMedia = false
             importProgress = 0
             importStatusText = ""
             importTask = nil
         }
-    }
-
-    private func runPostImportAutomation(
-        for recording: Recording,
-        segments: [Segment],
-        in directory: URL
-    ) {
-        intelligence.autoTitleAndSummarizeIfNeeded(
-            recording: recording, segments: segments, directory: directory,
-            live: false)
     }
 
     nonisolated private static func pcmBuffer(from sampleBuffer: CMSampleBuffer) -> AVAudioPCMBuffer? {

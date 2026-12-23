@@ -20,6 +20,7 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
     private var wasExpanded = false
     private var lastLayout: Layout?
     private var panelShouldBeVisible = false
+    private var screenObserver: NSObjectProtocol?
 
     /// Only these values can change the panel geometry. Transcript updates and
     /// transport controls must never resize or reposition the native window.
@@ -55,14 +56,26 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
         self.appState = appState
         guard visibilityCancellable == nil else { return }
 
-        visibilityCancellable = appState.$state
+        visibilityCancellable = appState.session.$state
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.syncVisibility() }
 
+        // objectWillChange fires in willSet; receiving on the main
+        // queue defers the read until the new value has landed
+        // (PR #7 review — same for the resize subscription below).
         visibilitySettingsCancellable = appState.settings.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.syncVisibility() }
+
+        if screenObserver == nil {
+            screenObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification,
+                object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.reclampToScreens() }
+            }
+        }
 
         DispatchQueue.main.async { [weak self] in
             self?.syncVisibility()
@@ -96,6 +109,7 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
             let hosting = NSHostingView(
                 rootView: FloatingPanelView(settings: appState.settings)
                     .environmentObject(appState)
+                    .environmentObject(appState.session)
                     .environmentObject(appState.intelligence)
             )
             // Prevent SwiftUI intrinsic size changes from shifting NSPanel origin/width.
@@ -115,9 +129,16 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
                     DispatchQueue.main.async { self?.resizeToFit() }
                 }
             settingsCancellable = appState.settings.objectWillChange
-                .sink { [weak self] _ in
-                    DispatchQueue.main.async { self?.resizeToFit() }
-                }
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in self?.resizeToFit() }
+        }
+        if let panel {
+            // Never re-show off-screen (dragged away / display gone).
+            let clamped = clampToScreen(panel.frame, on: panel.screen)
+            if clamped.origin != panel.frame.origin {
+                applyFrame(clamped, to: panel)
+                saveOrigin(clamped.origin)
+            }
         }
         panel?.orderFrontRegardless()
         panelShouldBeVisible = true
@@ -139,7 +160,7 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
             hide()
             return
         }
-        let shouldShow = appState.isActive
+        let shouldShow = appState.session.isActive
             && (appState.settings.showOverlay || appState.settings.showFloatingBar)
         guard shouldShow != panelShouldBeVisible else { return }
         if shouldShow {
@@ -304,13 +325,29 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
         guard !isProgrammaticFrameUpdate, let panel,
               NSEvent.pressedMouseButtons & 1 != 0 else { return }
         saveOrigin(panel.frame.origin)
-        guard appState?.settings.overlayEdgeSnap == true else { return }
+        // Always settle after a drag (clamp back on-screen), not
+        // only when edge snap is enabled: a manual drag must not
+        // be able to lose the panel off-screen (PR #7 review).
         snapWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            Task { @MainActor in self?.snapToEdge() }
+            Task { @MainActor in self?.settleAfterDrag() }
         }
         snapWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    private func settleAfterDrag() {
+        guard let panel, panel.isVisible else { return }
+        if NSEvent.pressedMouseButtons & 1 != 0 {
+            let work = DispatchWorkItem { [weak self] in
+                Task { @MainActor in self?.settleAfterDrag() }
+            }
+            snapWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+            return
+        }
+        reclampToScreens()
+        snapToEdge()
     }
 
     private func snapToEdge() {
@@ -378,7 +415,7 @@ private struct FollowScrollView<Content: View>: View {
     @State private var follow = ScrollFollowState()
     @State private var viewportHeight: CGFloat = 0
     @State private var lastDistance: CGFloat = 0
-    @State private var graceUntil: Date = .distantPast
+    @State private var grace = ScrollGraceWindow()
     @State private var reobserveWork: DispatchWorkItem?
 
     var body: some View {
@@ -406,7 +443,7 @@ private struct FollowScrollView<Content: View>: View {
                 let distance = contentBottom - viewportHeight
                 lastDistance = distance
                 if distance <= CGFloat(ScrollFollowState.pinThreshold)
-                    || Date() >= graceUntil {
+                    || !grace.isActive(now: Date().timeIntervalSinceReferenceDate) {
                     follow.observe(distanceFromBottom: Double(distance))
                 }
             }
@@ -415,16 +452,24 @@ private struct FollowScrollView<Content: View>: View {
                 scrollToBottom(proxy, animated: false)
             }
             .onChange(of: contentTrigger) {
-                graceUntil = Date().addingTimeInterval(0.45)
+                // Grace is anchored, not renewed: continuous partial
+                // updates must not starve the re-observation that
+                // honours a reader who scrolled up (PR #7 review).
+                let opened = grace.contentChanged(
+                    now: Date().timeIntervalSinceReferenceDate)
                 if follow.shouldAutoScroll(autoScrollEnabled: autoScrollEnabled) {
                     scrollToBottom(proxy, animated: true)
                 }
-                reobserveWork?.cancel()
-                let work = DispatchWorkItem {
-                    follow.observe(distanceFromBottom: Double(lastDistance))
+                if opened {
+                    reobserveWork?.cancel()
+                    let work = DispatchWorkItem {
+                        follow.observe(distanceFromBottom: Double(lastDistance))
+                    }
+                    reobserveWork = work
+                    DispatchQueue.main.asyncAfter(
+                        deadline: .now() + ScrollGraceWindow.duration + 0.05,
+                        execute: work)
                 }
-                reobserveWork = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
             }
         }
     }
@@ -464,6 +509,7 @@ struct WindowDragHandle: NSViewRepresentable {
 
 struct FloatingPanelView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
     @EnvironmentObject var intelligence: IntelligenceStore
     @ObservedObject var settings: AppSettings
 
@@ -521,7 +567,7 @@ struct FloatingPanelView: View {
             if settings.showOverlay {
                 subtitleScrollList(
                     maxHeight: CGFloat(settings.overlayMaxHeight),
-                    items: appState.recentSegments
+                    items: session.recentSegments
                 )
                 if settings.showFloatingBar {
                     Divider().overlay(Color.white.opacity(0.12))
@@ -563,7 +609,7 @@ struct FloatingPanelView: View {
                                         .font(.system(size: 10, weight: .semibold))
                                         .foregroundStyle(.tertiary)
                                 )
-                            Text(appState.currentKind.displayName(l))
+                            Text(session.currentKind.displayName(l))
                                 .font(.title3.weight(.bold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
@@ -594,30 +640,30 @@ struct FloatingPanelView: View {
                             .help(l.t("overlay.collapse"))
                         }
 
-                        if appState.currentKind == .meeting {
+                        if session.currentKind == .meeting {
                             HStack(spacing: 8) {
                                 if intelligence.isConfigured {
                                     Button {
-                                        appState.sessionTranslateEnabled.toggle()
+                                        session.sessionTranslateEnabled.toggle()
                                     } label: {
                                         HStack(spacing: 4) {
-                                            Image(systemName: appState.sessionTranslateEnabled
+                                            Image(systemName: session.sessionTranslateEnabled
                                                   ? "character.bubble.fill" : "character.bubble")
                                                 .font(.system(size: 10, weight: .semibold))
                                             Text(l.t("session.liveTranslate"))
                                                 .font(.caption.weight(.medium))
                                         }
-                                        .foregroundStyle(appState.sessionTranslateEnabled ? Theme.accent : .secondary)
+                                        .foregroundStyle(session.sessionTranslateEnabled ? Theme.accent : .secondary)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
                                         .background(
-                                            appState.sessionTranslateEnabled ? Theme.accentTint : Theme.subtleFill,
+                                            session.sessionTranslateEnabled ? Theme.accentTint : Theme.subtleFill,
                                             in: Capsule()
                                         )
                                     }
                                     .buttonStyle(.plain)
 
-                                    if appState.sessionTranslateEnabled {
+                                    if session.sessionTranslateEnabled {
                                         Picker("", selection: $settings.translationTargetLanguage) {
                                             Text(l.t("lang.auto")).tag("auto")
                                             Text("简体中文").tag("zh")
@@ -642,31 +688,31 @@ struct FloatingPanelView: View {
 
                     Divider().opacity(0.6)
 
-                    splitTranscriptScrollList(items: appState.liveSegments)
+                    splitTranscriptScrollList(items: session.liveSegments)
 
                     VStack(spacing: 12) {
                         LiveResonanceWave(
-                            meter: appState.meter,
-                            active: appState.isRecording,
-                            color: appState.isRecording ? Theme.accent : .secondary
+                            meter: session.meter,
+                            active: session.isRecording,
+                            color: session.isRecording ? Theme.accent : .secondary
                         )
                         .frame(height: 22)
                         .padding(.horizontal, 20)
 
                         HStack(spacing: 10) {
-                            LiveElapsedText(meter: appState.meter)
+                            LiveElapsedText(meter: session.meter)
                                 .font(.callout.monospacedDigit().weight(.semibold))
                                 .foregroundStyle(.primary)
 
                             Spacer()
 
                             Button {
-                                appState.togglePause()
+                                session.togglePause()
                             } label: {
                                 HStack(spacing: 5) {
-                                    Image(systemName: appState.isPaused ? "play.fill" : "pause.fill")
+                                    Image(systemName: session.isPaused ? "play.fill" : "pause.fill")
                                         .font(.system(size: 12, weight: .semibold))
-                                    Text(appState.isPaused ? l.t("session.resume") : l.t("session.pause"))
+                                    Text(session.isPaused ? l.t("session.resume") : l.t("session.pause"))
                                         .font(.caption.weight(.semibold))
                                 }
                                 .foregroundStyle(Theme.accent)
@@ -677,7 +723,7 @@ struct FloatingPanelView: View {
                             .buttonStyle(.plain)
 
                             Button {
-                                appState.stop()
+                                session.stop()
                             } label: {
                                 HStack(spacing: 5) {
                                     Image(systemName: "stop.fill")
@@ -722,7 +768,7 @@ struct FloatingPanelView: View {
                             }
                         if intelligence.state(for: .minutes).isRunning {
                             ProgressView().controlSize(.small)
-                        } else if intelligence.isConfigured && !appState.segments.isEmpty {
+                        } else if intelligence.isConfigured && !session.segments.isEmpty {
                             Button {
                                 appState.generateMinutes()
                             } label: {
@@ -789,7 +835,8 @@ struct FloatingPanelView: View {
         ) {
                 VStack(alignment: .leading, spacing: 10) {
                     if items.isEmpty {
-                        Text(appState.isPaused ? l.t("overlay.paused") : l.t("overlay.listening"))
+                        Text(session.micTrackInterrupted ? l.t("session.micInterrupted")
+                             : session.isPaused ? l.t("overlay.paused") : l.t("overlay.listening"))
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .padding(.top, 8)
@@ -846,15 +893,15 @@ struct FloatingPanelView: View {
     private var collapsedCapsule: some View {
         HStack(spacing: 12) {
             Circle()
-                .fill(appState.isRecording ? Theme.recordRed : Color.orange)
+                .fill(session.isRecording ? Theme.recordRed : Color.orange)
                 .frame(width: 8, height: 8)
             LiveResonanceWave(
-                meter: appState.meter,
-                active: appState.isRecording,
+                meter: session.meter,
+                active: session.isRecording,
                 color: .white
             )
             .frame(width: 76, height: 22)
-            LiveElapsedText(meter: appState.meter)
+            LiveElapsedText(meter: session.meter)
                 .font(.callout.monospacedDigit().weight(.semibold))
                 .foregroundStyle(.white)
             barButton(systemImage: "chevron.up", help: l.t("overlay.expand")) {
@@ -867,7 +914,7 @@ struct FloatingPanelView: View {
             }
             barButton(systemImage: "stop.fill", destructive: true,
                       help: l.t("session.stopMeeting")) {
-                appState.stop()
+                session.stop()
             }
         }
         .padding(.horizontal, 14)
@@ -899,12 +946,13 @@ struct FloatingPanelView: View {
                     if items.isEmpty {
                         HStack(spacing: 10) {
                             LiveResonanceWave(
-                                meter: appState.meter,
-                                active: appState.isRecording,
+                                meter: session.meter,
+                                active: session.isRecording,
                                 color: .white
                             )
                             .frame(width: 68, height: 20)
-                            Text(appState.isPaused ? l.t("overlay.paused")
+                            Text(session.micTrackInterrupted ? l.t("session.micInterrupted")
+                                                   : session.isPaused ? l.t("overlay.paused")
                                                    : l.t("overlay.listening"))
                                 .font(.system(size: settings.subtitleFontSize - 2,
                                               weight: .medium))
@@ -958,16 +1006,16 @@ struct FloatingPanelView: View {
         HStack(spacing: 10) {
             HStack(spacing: 7) {
                 Circle()
-                    .fill(appState.isRecording ? Theme.recordRed : Color.orange)
+                    .fill(session.isRecording ? Theme.recordRed : Color.orange)
                     .frame(width: 8, height: 8)
-                LiveElapsedText(meter: appState.meter)
+                LiveElapsedText(meter: session.meter)
                     .font(.callout.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.white)
             }
 
             LiveResonanceWave(
-                meter: appState.meter,
-                active: appState.isRecording,
+                meter: session.meter,
+                active: session.isRecording,
                 color: .white
             )
             .frame(width: 68, height: 20)
@@ -975,13 +1023,13 @@ struct FloatingPanelView: View {
             Spacer(minLength: 4)
 
             barButton(
-                systemImage: appState.isPaused ? "play.fill" : "pause.fill",
-                help: appState.isPaused ? l.t("session.resume") : l.t("session.pause")
-            ) { appState.togglePause() }
+                systemImage: session.isPaused ? "play.fill" : "pause.fill",
+                help: session.isPaused ? l.t("session.resume") : l.t("session.pause")
+            ) { session.togglePause() }
 
             barButton(systemImage: "stop.fill", destructive: true,
                       help: l.t("session.stopMeeting")) {
-                appState.stop()
+                session.stop()
             }
 
             barButton(
@@ -991,7 +1039,7 @@ struct FloatingPanelView: View {
                 help: l.t("overlay.subtitleToggle")
             ) { settings.showOverlay.toggle() }
 
-            if appState.currentKind == .meeting {
+            if session.currentKind == .meeting {
                 barButton(
                     systemImage: settings.showTranslation
                         ? "character.bubble.fill" : "character.bubble",

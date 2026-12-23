@@ -1137,6 +1137,184 @@ do {
                "activity: unknown preference defaults lively")
 }
 
+
+// MARK: - Session slice: state-machine entry policy (§4.2)
+
+do {
+    check(SessionPolicy.canStart(state: .idle, kind: .meeting, isImportingMedia: false),
+          "session: idle can start meeting")
+    check(SessionPolicy.canStart(state: .error("x"), kind: .memo, isImportingMedia: false),
+          "session: error can start again")
+    check(!SessionPolicy.canStart(state: .stopping, kind: .meeting, isImportingMedia: false),
+          "session: stopping blocks new session (finalizing entry closed)")
+    check(!SessionPolicy.canStart(state: .starting, kind: .meeting, isImportingMedia: false),
+          "session: starting blocks second start")
+    check(!SessionPolicy.canStart(state: .idle, kind: .meeting, isImportingMedia: true),
+          "session: import in flight blocks capture start")
+    check(!SessionPolicy.canStart(state: .idle, kind: .imported, isImportingMedia: false),
+          "session: imported kind never starts live capture")
+    check(SessionPolicy.canImport(state: .idle, isImportingMedia: false),
+          "session: idle can import")
+    check(!SessionPolicy.canImport(state: .recording, isImportingMedia: false)
+          && !SessionPolicy.canImport(state: .stopping, isImportingMedia: false)
+          && !SessionPolicy.canImport(state: .idle, isImportingMedia: true),
+          "session: import blocked while active/finalizing/importing")
+    check(SessionPolicy.canPause(.recording) && !SessionPolicy.canPause(.paused)
+          && SessionPolicy.canResume(.paused) && !SessionPolicy.canResume(.recording)
+          && SessionPolicy.canStop(.paused) && !SessionPolicy.canStop(.stopping),
+          "session: pause/resume/stop only from their states")
+    checkEqual(SessionPolicy.decideToggle(state: .idle, currentKind: .meeting,
+                                          requestedKind: .memo, memoOnly: true,
+                                          isImportingMedia: false),
+               .start(.memo), "toggle: idle memo hot-key starts memo")
+    checkEqual(SessionPolicy.decideToggle(state: .recording, currentKind: .meeting,
+                                          requestedKind: .memo, memoOnly: true,
+                                          isImportingMedia: false),
+               .ignore, "toggle: memo hot-key never interrupts a meeting")
+    checkEqual(SessionPolicy.decideToggle(state: .recording, currentKind: .memo,
+                                          requestedKind: .memo, memoOnly: true,
+                                          isImportingMedia: false),
+               .stop, "toggle: memo hot-key stops its own memo")
+    checkEqual(SessionPolicy.decideToggle(state: .paused, currentKind: .meeting,
+                                          requestedKind: .meeting, memoOnly: false,
+                                          isImportingMedia: false),
+               .stop, "toggle: generic toggle stops paused session")
+    checkEqual(SessionPolicy.decideToggle(state: .stopping, currentKind: .meeting,
+                                          requestedKind: .meeting, memoOnly: false,
+                                          isImportingMedia: false),
+               .ignore, "toggle: stopping ignores toggles (no queued start)")
+    checkEqual(CaptureTrackPlan.plan(kind: .memo, captureSystem: true,
+                                     captureMic: false, hasMicrophoneDevice: true),
+               CaptureTrackPlan(system: false, mic: true),
+               "tracks: memo is mic-only regardless of toggles")
+    checkEqual(CaptureTrackPlan.plan(kind: .meeting, captureSystem: true,
+                                     captureMic: true, hasMicrophoneDevice: false),
+               CaptureTrackPlan(system: true, mic: false),
+               "tracks: meeting skips mic when no hardware")
+    checkEqual(CaptureTrackPlan.plan(kind: .imported, captureSystem: true,
+                                     captureMic: true, hasMicrophoneDevice: true),
+               CaptureTrackPlan(system: false, mic: false),
+               "tracks: imported captures nothing live")
+}
+
+// MARK: - Session slice: mic device-change decisions (P1-6)
+
+do {
+    func ctx(state: SessionState = .recording, desired: Bool = true,
+             running: Bool = true, system: Bool = true,
+             active: String? = "headset", new: String? = "builtin",
+             available: Bool = true) -> MicTrackContext {
+        MicTrackContext(state: state, micDesired: desired, micRunning: running,
+                        systemRunning: system, activeDeviceID: active,
+                        newDefaultDeviceID: new, newDefaultAvailable: available)
+    }
+    checkEqual(MicDeviceChangePolicy.decide(event: .defaultInputChanged, context: ctx()),
+               .restartMicTrack, "device: headset unplugged recovers onto new default")
+    checkEqual(MicDeviceChangePolicy.decide(event: .defaultInputChanged,
+                                            context: ctx(new: "headset")),
+               .ignore, "device: same default still running is ignored")
+    checkEqual(MicDeviceChangePolicy.decide(event: .engineConfigurationChanged,
+                                            context: ctx(new: "headset")),
+               .restartMicTrack, "device: engine reconfiguration restarts even on same device")
+    checkEqual(MicDeviceChangePolicy.decide(event: .deviceDisconnected,
+                                            context: ctx(new: nil, available: false)),
+               .markMicUnavailable, "device: no default left marks mic unavailable")
+    checkEqual(MicDeviceChangePolicy.decide(event: .deviceDisconnected,
+                                            context: ctx(running: false, new: nil, available: false)),
+               .ignore, "device: already-down mic does not re-announce")
+    checkEqual(MicDeviceChangePolicy.decide(event: .deviceConnected,
+                                            context: ctx(running: false)),
+               .restartMicTrack, "device: device back while mic down retries recovery")
+    checkEqual(MicDeviceChangePolicy.decide(event: .defaultInputChanged,
+                                            context: ctx(state: .paused)),
+               .restartMicTrack, "device: paused session recovers so resume is not dead")
+    checkEqual(MicDeviceChangePolicy.decide(event: .defaultInputChanged,
+                                            context: ctx(state: .stopping)),
+               .ignore, "device: finalizing session ignores device changes")
+    checkEqual(MicDeviceChangePolicy.decide(event: .defaultInputChanged,
+                                            context: ctx(state: .idle)),
+               .ignore, "device: idle ignores device changes")
+    checkEqual(MicDeviceChangePolicy.decide(event: .defaultInputChanged,
+                                            context: ctx(desired: false, running: false)),
+               .ignore, "device: system-only session ignores mic changes")
+    checkEqual(MicDeviceChangePolicy.outcome(restartSucceeded: true, systemRunning: false),
+               .recovered, "device outcome: restart success recovers")
+    checkEqual(MicDeviceChangePolicy.outcome(restartSucceeded: false, systemRunning: true),
+               .micUnavailableSystemContinues,
+               "device outcome: failure keeps system track recording")
+    checkEqual(MicDeviceChangePolicy.outcome(restartSucceeded: false, systemRunning: false),
+               .micUnavailableNoTrack,
+               "device outcome: memo failure keeps record, awaits device")
+}
+
+// MARK: - Session slice: imported kind + decode compatibility
+
+do {
+    check(LibraryFilter.imported.matches(.imported)
+          && !LibraryFilter.imported.matches(.meeting)
+          && !LibraryFilter.meeting.matches(.imported)
+          && LibraryFilter.all.matches(.imported),
+          "kind: imported filter matches only imported (all still matches)")
+    checkEqual(RecordingKind.imported.displayName(L10n(mode: "zh")), "导入",
+               "kind: imported zh label")
+    checkEqual(RecordingKind.imported.displayName(L10n(mode: "en")), "Imported",
+               "kind: imported en label")
+    check(!RecordingKind.imported.isLiveCaptureKind
+          && RecordingKind.meeting.isLiveCaptureKind
+          && RecordingKind.memo.isLiveCaptureKind,
+          "kind: only meeting/memo are live capture kinds")
+
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    func decodeKind(_ kindJSON: String) -> RecordingKind? {
+        let json = """
+        {"id":"r1",\(kindJSON)"title":"t","startedAt":"2026-12-23T10:00:00Z",
+         "directoryName":"r1"}
+        """
+        return try? decoder.decode(Recording.self, from: Data(json.utf8)).kind
+    }
+    checkEqual(decodeKind("\"kind\":\"imported\","), .imported,
+               "kind: imported round-trips from disk")
+    checkEqual(decodeKind("\"kind\":\"meeting\","), .meeting,
+               "kind: pre-existing imported-as-meeting records stay meeting (no migration)")
+    checkEqual(decodeKind("\"kind\":\"futureKind\","), .meeting,
+               "kind: unknown kind falls back to meeting, record still decodes")
+    checkEqual(decodeKind(""), .meeting,
+               "kind: missing kind (legacy) defaults to meeting")
+}
+
+
+// MARK: - PR #7 review: grace window, confirm-stop, pet busy
+
+do {
+    var grace = ScrollGraceWindow()
+    check(!grace.isActive(now: 100), "grace: inactive before first change")
+    check(grace.contentChanged(now: 100), "grace: first change opens window")
+    check(grace.isActive(now: 100.44) && !grace.isActive(now: 100.46),
+          "grace: window lasts 0.45s from first change")
+    check(!grace.contentChanged(now: 100.3),
+          "grace: continuous partials do not renew the window")
+    check(!grace.isActive(now: 100.5),
+          "grace: expiry not pushed by later partials (no starvation)")
+    check(grace.contentChanged(now: 100.5) && grace.isActive(now: 100.9),
+          "grace: change after expiry opens a fresh window")
+
+    check(ConfirmStopPolicy.shouldClear(isActive: false, elapsed: 0),
+          "confirmStop: clears when session no longer active")
+    check(!ConfirmStopPolicy.shouldClear(isActive: true, elapsed: 9.9),
+          "confirmStop: stays within timeout while active")
+    check(ConfirmStopPolicy.shouldClear(isActive: true, elapsed: 10),
+          "confirmStop: clears at 10s timeout")
+
+    check(SessionPolicy.isSessionBusy(state: .starting, isImportingMedia: false)
+          && SessionPolicy.isSessionBusy(state: .stopping, isImportingMedia: false)
+          && SessionPolicy.isSessionBusy(state: .idle, isImportingMedia: true)
+          && SessionPolicy.isSessionBusy(state: .paused, isImportingMedia: false)
+          && !SessionPolicy.isSessionBusy(state: .idle, isImportingMedia: false)
+          && !SessionPolicy.isSessionBusy(state: .error("x"), isImportingMedia: false),
+          "busy: starting/stopping/importing count as busy for pet autonomy")
+}
+
 // MARK: - Result
 
 if failures.isEmpty {

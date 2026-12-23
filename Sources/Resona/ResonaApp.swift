@@ -8,6 +8,7 @@ struct ResonaApp: App {
         WindowGroup("Resona") {
             MainView(setup: appState.setup)
                 .environmentObject(appState)
+                .environmentObject(appState.session)
                 .environmentObject(appState.settings)
                 .environmentObject(appState.voiceprints)
                 .environmentObject(appState.library)
@@ -27,44 +28,21 @@ struct ResonaApp: App {
         .windowToolbarStyle(.unifiedCompact)
 
         MenuBarExtra {
-            Button(appState.isActive && appState.currentKind == .meeting
-                   ? l.t("session.stopMeeting") : l.t("session.startMeeting")) {
-                appState.toggle()
-            }
-            .disabled(appState.isFinalizing || (appState.isActive && appState.currentKind == .memo))
-            Button(appState.isActive && appState.currentKind == .memo
-                   ? l.t("session.stopMemo") : l.t("session.startMemo")) {
-                appState.toggleMemo()
-            }
-            .disabled(appState.isFinalizing || (appState.isActive && appState.currentKind == .meeting))
-            if appState.isActive {
-                Button(appState.isPaused ? l.t("menu.resume") : l.t("menu.pause")) {
-                    appState.togglePause()
-                }
-            }
-            Text(appState.state.label(l))
-            Divider()
-            SettingsLink {
-                Text(l.t("menu.settings"))
-            }
-            Button(l.t("menu.quit")) {
-                NSApplication.shared.terminate(nil)
-            }
+            MenuBarContentView(appState: appState, session: appState.session)
         } label: {
-            Image(systemName: menuBarSymbol)
+            MenuBarLabelView(session: appState.session)
         }
 
         Settings {
             SettingsView(settings: appState.settings, updater: appState.updater, setup: appState.setup)
                 .environmentObject(appState)
+                .environmentObject(appState.session)
                 .environmentObject(appState.settings)
                 .environmentObject(appState.voiceprints)
                 .environmentObject(appState.library)
                 .environmentObject(appState.intelligence)
         }
     }
-
-    private var l: L10n { appState.settings.l10n }
 
     private var colorScheme: ColorScheme? {
         switch AppearanceMode(rawValue: appState.settings.appearanceMode) ?? .system {
@@ -74,10 +52,51 @@ struct ResonaApp: App {
         }
     }
 
-    /// Menu-bar icon indicates active recording state without high-frequency redraws.
-    private var menuBarSymbol: String {
-        if appState.isPaused { return "pause.circle.fill" }
-        return appState.isRecording ? "waveform.circle.fill" : "captions.bubble"
-    }
+}
 
+/// Menu-bar menu: observes the session store directly so start/stop
+/// labels and disabled states track the state machine without
+/// AppState forwarding (blueprint §2.6/§5.3 slice 6).
+private struct MenuBarContentView: View {
+    @ObservedObject var appState: AppState
+    @ObservedObject var session: SessionStore
+
+    private var l: L10n { appState.settings.l10n }
+
+    var body: some View {
+        Button(session.isActive && session.currentKind == .meeting
+               ? l.t("session.stopMeeting") : l.t("session.startMeeting")) {
+            session.toggle()
+        }
+        .disabled(session.isFinalizing || (session.isActive && session.currentKind == .memo))
+        Button(session.isActive && session.currentKind == .memo
+               ? l.t("session.stopMemo") : l.t("session.startMemo")) {
+            session.toggleMemo()
+        }
+        .disabled(session.isFinalizing || (session.isActive && session.currentKind == .meeting))
+        if session.isActive {
+            Button(session.isPaused ? l.t("menu.resume") : l.t("menu.pause")) {
+                session.togglePause()
+            }
+        }
+        Text(session.state.label(l))
+        Divider()
+        SettingsLink {
+            Text(l.t("menu.settings"))
+        }
+        Button(l.t("menu.quit")) {
+            NSApplication.shared.terminate(nil)
+        }
+    }
+}
+
+/// Menu-bar icon indicates active recording state without
+/// high-frequency redraws (meter state is not observed here).
+private struct MenuBarLabelView: View {
+    @ObservedObject var session: SessionStore
+
+    var body: some View {
+        Image(systemName: session.isPaused ? "pause.circle.fill"
+              : session.isRecording ? "waveform.circle.fill" : "captions.bubble")
+    }
 }

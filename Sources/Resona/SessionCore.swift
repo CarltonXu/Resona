@@ -1,0 +1,179 @@
+import Foundation
+
+/// Pure session-domain decisions (blueprint §2.1/§4, §5.3 slice 6),
+/// kept free of AppKit/SwiftUI/AVFoundation so the standalone core
+/// test harness can lock them down. `SessionStore` executes these
+/// decisions; it does not re-derive them inline.
+enum SessionPolicy {
+    static func isActive(_ state: SessionState) -> Bool {
+        state == .recording || state == .paused
+    }
+
+    /// Stop-finalization in progress: capture ended, tail draining.
+    /// Entry points that assume no live session stay closed.
+    static func isFinalizing(_ state: SessionState) -> Bool {
+        state == .stopping
+    }
+
+    static func isError(_ state: SessionState) -> Bool {
+        if case .error = state { return true }
+        return false
+    }
+
+    /// A live session may start only from idle/error, never while an
+    /// import owns the pipeline, and never for `.imported` (imports
+    /// are file sessions, not capture sessions).
+    static func canStart(state: SessionState, kind: RecordingKind,
+                         isImportingMedia: Bool) -> Bool {
+        guard kind.isLiveCaptureKind, !isImportingMedia else { return false }
+        return state == .idle || isError(state)
+    }
+
+    /// Media import may start only with no live/finalizing session
+    /// and no import already running (§4.2 idle row).
+    static func canImport(state: SessionState, isImportingMedia: Bool) -> Bool {
+        state == .idle && !isImportingMedia
+    }
+
+    /// Session pipeline is occupied (starting/active/finalizing or
+    /// importing): presentation autonomy (pet crawling/peeking)
+    /// must stay out of the way, not just while recording.
+    static func isSessionBusy(state: SessionState, isImportingMedia: Bool) -> Bool {
+        isImportingMedia || state == .starting || isActive(state) || isFinalizing(state)
+    }
+
+    static func canPause(_ state: SessionState) -> Bool { state == .recording }
+    static func canResume(_ state: SessionState) -> Bool { state == .paused }
+    static func canStop(_ state: SessionState) -> Bool { isActive(state) }
+
+    enum ToggleDecision: Equatable {
+        case start(RecordingKind)
+        case stop
+        case ignore
+    }
+
+    /// Toggle semantics, including the memo hot-key guard: a memo
+    /// toggle never interrupts a running meeting (a stray
+    /// Option+Space must not kill a recording), while the generic
+    /// toggle stops whatever is running. During starting/stopping
+    /// every toggle is ignored — no queued stop/start (§4.2).
+    static func decideToggle(state: SessionState, currentKind: RecordingKind,
+                             requestedKind: RecordingKind,
+                             memoOnly: Bool, isImportingMedia: Bool) -> ToggleDecision {
+        if isActive(state) {
+            if memoOnly && currentKind != .memo { return .ignore }
+            return .stop
+        }
+        guard canStart(state: state, kind: requestedKind,
+                       isImportingMedia: isImportingMedia) else { return .ignore }
+        return .start(requestedKind)
+    }
+}
+
+/// Which tracks a kind captures. Memos are mic-only by definition;
+/// meetings follow the capture toggles (skipping mic when no
+/// hardware exists); imported media captures nothing live.
+struct CaptureTrackPlan: Equatable {
+    let system: Bool
+    let mic: Bool
+
+    var hasAnyTrack: Bool { system || mic }
+
+    static func plan(kind: RecordingKind, captureSystem: Bool,
+                     captureMic: Bool, hasMicrophoneDevice: Bool) -> CaptureTrackPlan {
+        switch kind {
+        case .memo:
+            return CaptureTrackPlan(system: false, mic: hasMicrophoneDevice)
+        case .meeting:
+            return CaptureTrackPlan(
+                system: captureSystem,
+                mic: captureMic && hasMicrophoneDevice)
+        case .imported:
+            return CaptureTrackPlan(system: false, mic: false)
+        }
+    }
+}
+
+/// What happened to the microphone hardware mid-session.
+enum MicDeviceEvent: Equatable {
+    /// Core Audio default input device changed (headset unplugged,
+    /// Bluetooth mic switched, user picked another input).
+    case defaultInputChanged
+    case deviceConnected
+    case deviceDisconnected
+    /// AVAudioEngine reconfigured itself (format/device change);
+    /// its tap may be delivering silence even if the default
+    /// device identity looks unchanged.
+    case engineConfigurationChanged
+}
+
+/// Snapshot the device-change decision is made from. Device ids are
+/// Core Audio UIDs (stable strings), nil when unknown/unavailable.
+struct MicTrackContext: Equatable {
+    let state: SessionState
+    /// The session wanted a mic track (plan said mic).
+    let micDesired: Bool
+    /// A mic recorder is currently running.
+    let micRunning: Bool
+    let systemRunning: Bool
+    let activeDeviceID: String?
+    let newDefaultDeviceID: String?
+    let newDefaultAvailable: Bool
+}
+
+enum MicDeviceDecision: Equatable {
+    case ignore
+    /// (Re)start the mic track on the current default device,
+    /// appending to the existing mic file.
+    case restartMicTrack
+    /// No usable default device: mark the mic track interrupted,
+    /// keep any system track and the record itself alive.
+    case markMicUnavailable
+}
+
+/// Recording-time device-change policy (blueprint §2.1 gap P1-6):
+/// unplugging a headset or switching a Bluetooth mic must never
+/// silently kill the mic track. The session either recovers onto
+/// the new default device or says so in the UI while the rest of
+/// the session continues.
+enum MicDeviceChangePolicy {
+    static func decide(event: MicDeviceEvent, context: MicTrackContext) -> MicDeviceDecision {
+        guard SessionPolicy.isActive(context.state), context.micDesired else {
+            return .ignore
+        }
+        guard context.newDefaultAvailable else {
+            // Nothing to recover onto. Only announce the transition
+            // once; repeated events while already down are noise.
+            return context.micRunning ? .markMicUnavailable : .ignore
+        }
+        if context.micRunning,
+           let active = context.activeDeviceID,
+           active == context.newDefaultDeviceID,
+           event != .engineConfigurationChanged {
+            // Same device still default and still running: an
+            // unrelated connect/disconnect elsewhere.
+            return .ignore
+        }
+        // Device identity changed, the engine reconfigured under us,
+        // or the track was down and a device is back: recover onto
+        // the current default. Paused sessions restart too (the
+        // recorder stays paused) so resume is not silently dead.
+        return .restartMicTrack
+    }
+
+    enum RecoveryOutcome: Equatable {
+        case recovered
+        /// Restart failed but the system track keeps the record
+        /// going; retry on the next device event.
+        case micUnavailableSystemContinues
+        /// Restart failed and there is no system track (memo):
+        /// the session stays open and retries on the next device
+        /// event instead of discarding the record.
+        case micUnavailableNoTrack
+    }
+
+    static func outcome(restartSucceeded: Bool, systemRunning: Bool) -> RecoveryOutcome {
+        if restartSucceeded { return .recovered }
+        return systemRunning ? .micUnavailableSystemContinues : .micUnavailableNoTrack
+    }
+}
