@@ -107,7 +107,10 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
             panel.setFrameOrigin(restoredOrigin(width: compactWidth))
             self.panel = panel
 
-            resizeCancellable = appState.objectWillChange
+            // Only the two layout flags can resize the panel; subscribing
+            // to all of AppState resized on every transcript update.
+            resizeCancellable = appState.$overlayCollapsed
+                .combineLatest(appState.$overlayExpanded)
                 .sink { [weak self] _ in
                     DispatchQueue.main.async { self?.resizeToFit() }
                 }
@@ -229,14 +232,24 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
         isProgrammaticFrameUpdate = false
     }
 
+    /// Clamp into the visible frame of the screen the panel overlaps most
+    /// (nearest screen when it overlaps none, e.g. after a display is
+    /// unplugged) — PresentationCore owns the rule, this only bridges types.
     private func clampToScreen(_ frame: NSRect, on screen: NSScreen?) -> NSRect {
-        guard let visible = screen?.visibleFrame else { return frame }
-        var out = frame
-        out.origin.x = min(max(out.origin.x, visible.minX + 8),
-                           max(visible.minX + 8, visible.maxX - out.width - 8))
-        out.origin.y = min(max(out.origin.y, visible.minY + 8),
-                           max(visible.minY + 8, visible.maxY - out.height - 8))
-        return out
+        let screens = NSScreen.screens.map { $0.visibleFrame.petRect }
+        let clamped = PresentationGeometry.clamp(frame: frame.petRect, into: screens)
+        return NSRect(x: clamped.origin.x, y: clamped.origin.y,
+                      width: frame.width, height: frame.height)
+    }
+
+    /// Display set changed: pull the panel back on-screen if needed.
+    func reclampToScreens() {
+        guard let panel, panel.isVisible else { return }
+        let clamped = clampToScreen(panel.frame, on: panel.screen)
+        if clamped.origin != panel.frame.origin {
+            applyFrame(clamped, to: panel)
+            saveOrigin(clamped.origin)
+        }
     }
 
     // MARK: - Position & size memory + edge snap
@@ -245,7 +258,11 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
         if let stored = UserDefaults.standard.string(forKey: Self.originKey) {
             let parts = stored.split(separator: ",").compactMap { Double($0) }
             if parts.count == 2 {
-                return NSPoint(x: parts[0], y: parts[1])
+                // Restored origins are clamped against the *current* screen
+                // set: a position saved on a since-unplugged display must
+                // not restore off-screen.
+                let frame = NSRect(x: parts[0], y: parts[1], width: width, height: 230)
+                return clampToScreen(frame, on: NSScreen.main).origin
             }
         }
         if let screen = NSScreen.main {
@@ -330,6 +347,107 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
     }
 }
 
+
+// MARK: - Scroll-follow container
+//
+// Wraps a transcript ScrollView with the PresentationCore policy: follow
+// new content only while pinned to the bottom; scrolling up to re-read
+// pauses following, returning to the bottom resumes it. Distance from the
+// bottom is measured with a sentinel at the content's end. Content growth
+// briefly inflates that distance before the follow-scroll lands, so
+// distance *increases* are ignored for a short grace window after each
+// content change (decreases — the reader returning — always count), and
+// the last distance is re-observed after the window so a reader who
+// scrolled up during it is still honoured.
+
+private struct ScrollBottomDistanceKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
+private struct FollowScrollView<Content: View>: View {
+    let showsIndicators: Bool
+    let autoScrollEnabled: Bool
+    /// Changes whenever content grows/changes (last id + text lengths).
+    let contentTrigger: String
+    let lastItemID: UUID?
+    @ViewBuilder let content: () -> Content
+
+    @State private var follow = ScrollFollowState()
+    @State private var viewportHeight: CGFloat = 0
+    @State private var lastDistance: CGFloat = 0
+    @State private var graceUntil: Date = .distantPast
+    @State private var reobserveWork: DispatchWorkItem?
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(showsIndicators: showsIndicators) {
+                content()
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear.preference(
+                                key: ScrollBottomDistanceKey.self,
+                                value: geo.frame(in: .named("followScroll")).maxY)
+                        }
+                    )
+            }
+            .coordinateSpace(name: "followScroll")
+            .background(
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { viewportHeight = geo.size.height }
+                        .onChange(of: geo.size.height) { viewportHeight = geo.size.height }
+                }
+            )
+            .onPreferenceChange(ScrollBottomDistanceKey.self) { contentBottom in
+                guard viewportHeight > 0 else { return }
+                let distance = contentBottom - viewportHeight
+                lastDistance = distance
+                if distance <= CGFloat(ScrollFollowState.pinThreshold)
+                    || Date() >= graceUntil {
+                    follow.observe(distanceFromBottom: Double(distance))
+                }
+            }
+            .onAppear {
+                follow.reset()
+                scrollToBottom(proxy, animated: false)
+            }
+            .onChange(of: contentTrigger) {
+                graceUntil = Date().addingTimeInterval(0.45)
+                if follow.shouldAutoScroll(autoScrollEnabled: autoScrollEnabled) {
+                    scrollToBottom(proxy, animated: true)
+                }
+                reobserveWork?.cancel()
+                let work = DispatchWorkItem {
+                    follow.observe(distanceFromBottom: Double(lastDistance))
+                }
+                reobserveWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+            }
+        }
+    }
+
+    private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
+        guard let lastItemID else { return }
+        if animated {
+            withAnimation(.easeOut(duration: 0.2)) {
+                proxy.scrollTo(lastItemID, anchor: .bottom)
+            }
+        } else {
+            proxy.scrollTo(lastItemID, anchor: .bottom)
+        }
+    }
+}
+
+extension NSRect {
+    var petRect: PetRect {
+        PetRect(origin: PetPoint(x: origin.x, y: origin.y),
+                size: PetSize(width: width, height: height))
+    }
+}
+
 /// Invisible AppKit drag surface: mouse-down anywhere on it drags the
 /// window.
 struct WindowDragHandle: NSViewRepresentable {
@@ -351,18 +469,26 @@ struct FloatingPanelView: View {
 
     private var l: L10n { settings.l10n }
 
+    /// Panel width minus the content's own 8pt padding on both sides.
+    /// Framing content at the full panel width and then padding it made
+    /// the content 16pt wider than the window, clipping both edges.
+    private var contentWidth: CGFloat {
+        CGFloat(PresentationGeometry.overlayContentWidth(
+            panelWidth: settings.overlayWidth))
+    }
+
     var body: some View {
         Group {
             if appState.overlayCollapsed {
                 collapsedCapsule
-                    .frame(width: CGFloat(settings.overlayWidth))
+                    .frame(width: contentWidth)
             } else if appState.overlayExpanded {
                 expandedSplitOverlay
                     .frame(minWidth: 680, maxWidth: .infinity,
                            minHeight: 380, maxHeight: .infinity)
             } else {
                 unifiedCompactOverlay
-                    .frame(width: CGFloat(settings.overlayWidth))
+                    .frame(width: contentWidth)
             }
         }
         .preferredColorScheme(colorScheme)
@@ -655,8 +781,12 @@ struct FloatingPanelView: View {
     }
 
     private func splitTranscriptScrollList(items: [Segment]) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView(showsIndicators: true) {
+        FollowScrollView(
+            showsIndicators: true,
+            autoScrollEnabled: settings.autoScroll,
+            contentTrigger: scrollTrigger(items),
+            lastItemID: items.last?.id
+        ) {
                 VStack(alignment: .leading, spacing: 10) {
                     if items.isEmpty {
                         Text(appState.isPaused ? l.t("overlay.paused") : l.t("overlay.listening"))
@@ -693,18 +823,15 @@ struct FloatingPanelView: View {
                         .id(segment.id)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 12)
-            }
-            .onChange(of: items.last?.text) {
-                if let last = items.last {
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        proxy.scrollTo(last.id, anchor: .bottom)
-                    }
-                }
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
         }
+    }
+
+    private func scrollTrigger(_ items: [Segment]) -> String {
+        guard let last = items.last else { return "empty" }
+        return "\(items.count)|\(last.id)|\(last.text.count)|\(last.translation?.count ?? 0)"
     }
 
     private func overlayContainerBackground(cornerRadius: CGFloat) -> some View {
@@ -762,8 +889,12 @@ struct FloatingPanelView: View {
     }
 
     private func subtitleScrollList(maxHeight: CGFloat, items: [Segment]) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView(showsIndicators: false) {
+        FollowScrollView(
+            showsIndicators: false,
+            autoScrollEnabled: settings.autoScroll,
+            contentTrigger: scrollTrigger(items),
+            lastItemID: items.last?.id
+        ) {
                 VStack(alignment: .leading, spacing: 10) {
                     if items.isEmpty {
                         HStack(spacing: 10) {
@@ -816,32 +947,11 @@ struct FloatingPanelView: View {
                         .id(segment.id)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 12)
-            }
-            .frame(height: maxHeight)
-            .onAppear {
-                if let last = items.last {
-                    proxy.scrollTo(last.id, anchor: .bottom)
-                }
-            }
-            .onChange(of: items.last?.id) {
-                if let last = items.last {
-                    proxy.scrollTo(last.id, anchor: .bottom)
-                }
-            }
-            .onChange(of: items.last?.text) {
-                if let last = items.last {
-                    proxy.scrollTo(last.id, anchor: .bottom)
-                }
-            }
-            .onChange(of: items.last?.translation) {
-                if let last = items.last {
-                    proxy.scrollTo(last.id, anchor: .bottom)
-                }
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
         }
+        .frame(height: maxHeight)
     }
 
     private func controlBar(embedded: Bool = false) -> some View {

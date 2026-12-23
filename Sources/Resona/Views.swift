@@ -3,16 +3,17 @@ import UniformTypeIdentifiers
 
 struct MainView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
     @ObservedObject var setup: SetupStore
 
-    private var l: L10n { appState.settings.l10n }
+    private var l: L10n { settings.l10n }
 
     var body: some View {
         Group {
             if setup.showOnboarding {
-                OnboardingView(settings: appState.settings, setup: setup)
+                OnboardingView(settings: settings, setup: setup)
                     .environmentObject(appState)
                     .preferredColorScheme(colorScheme)
             } else {
@@ -71,7 +72,7 @@ struct MainView: View {
             if appState.isActive && appState.viewingLiveSession {
                 HStack(spacing: 14) {
                     VStack(spacing: 14) {
-                        StatusCard(settings: appState.settings, setup: setup)
+                        StatusCard(settings: settings, setup: setup)
                         transcriptCard
                         if let error = appState.lastError {
                             errorBanner(error)
@@ -127,7 +128,7 @@ struct MainView: View {
                         if appState.isImportingMedia {
                             importProgressBanner
                         }
-                        StatusCard(settings: appState.settings, setup: setup)
+                        StatusCard(settings: settings, setup: setup)
                         HomeOverviewCard(setup: setup)
                         if let error = appState.lastError {
                             errorBanner(error)
@@ -333,7 +334,7 @@ struct MainView: View {
     }
 
     private var colorScheme: ColorScheme? {
-        switch AppearanceMode(rawValue: appState.settings.appearanceMode) ?? .system {
+        switch AppearanceMode(rawValue: settings.appearanceMode) ?? .system {
         case .system: return nil
         case .light: return .light
         case .dark: return .dark
@@ -770,23 +771,23 @@ struct MainView: View {
                     }) {
                         Button {
                             withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
-                                appState.settings.showTranslation.toggle()
+                                settings.showTranslation.toggle()
                             }
                         } label: {
                             Label(l.t("session.showTranslation"),
-                                  systemImage: appState.settings.showTranslation
+                                  systemImage: settings.showTranslation
                                       ? "character.bubble.fill" : "character.bubble")
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(appState.settings.showTranslation ? Theme.accent : .secondary)
+                                .foregroundStyle(settings.showTranslation ? Theme.accent : .secondary)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 5)
                                 .background(
-                                    appState.settings.showTranslation ? Theme.accentTint : Theme.subtleFill,
+                                    settings.showTranslation ? Theme.accentTint : Theme.subtleFill,
                                     in: Capsule()
                                 )
                                 .overlay(
                                     Capsule().stroke(
-                                        appState.settings.showTranslation ? Theme.accentBorder : Theme.hairline,
+                                        settings.showTranslation ? Theme.accentBorder : Theme.hairline,
                                         lineWidth: 1
                                     )
                                 )
@@ -872,7 +873,7 @@ struct MainView: View {
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy) {
-        guard appState.settings.autoScroll,
+        guard settings.autoScroll,
               let last = appState.displayedSegments.last
         else { return }
         withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
@@ -900,11 +901,12 @@ struct MainView: View {
 /// and no session is active, replacing an empty "0 segments" transcript box.
 struct HomeOverviewCard: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
     @ObservedObject var setup: SetupStore
 
-    private var l: L10n { appState.settings.l10n }
+    private var l: L10n { settings.l10n }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -929,7 +931,7 @@ struct HomeOverviewCard: View {
                 }
                 Spacer()
                 HStack(spacing: 4) {
-                    ForEach(appState.settings.memoHotKeyTokens, id: \.self) { token in
+                    ForEach(settings.memoHotKeyTokens, id: \.self) { token in
                         Text(token)
                             .font(.caption2.monospaced().weight(.semibold))
                             .padding(.horizontal, 7)
@@ -1462,11 +1464,12 @@ struct StatusCard: View {
 /// historical recording.
 struct PlaybackBar: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var library: LibraryStore
     let recording: Recording
     @ObservedObject var player: PlaybackController
 
-    private var l: L10n { appState.settings.l10n }
+    private var l: L10n { settings.l10n }
     private var kindColor: Color {
         recording.kind == .meeting ? Theme.accent : Theme.memoAccent
     }
@@ -1809,8 +1812,9 @@ struct PlaybackBar: View {
 /// at full vertical height alongside the transcript.
 struct AIInspectorPanel: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var settings: AppSettings
 
-    private var l: L10n { appState.settings.l10n }
+    private var l: L10n { settings.l10n }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1904,10 +1908,11 @@ struct AIInspectorPanel: View {
 /// Insight ("发芽") content inside the right AI inspector panel.
 struct InsightCard: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
 
-    private var l: L10n { appState.settings.l10n }
+    private var l: L10n { settings.l10n }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -2127,10 +2132,11 @@ struct InsightCard: View {
 /// Dedicated Q&A card for asking questions grounded in the selected recording.
 struct QACard: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
 
-    private var l: L10n { appState.settings.l10n }
+    private var l: L10n { settings.l10n }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -2233,10 +2239,11 @@ struct QACard: View {
 
 struct SegmentRow: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var library: LibraryStore
     let segment: Segment
 
-    private var l: L10n { appState.settings.l10n }
+    private var l: L10n { settings.l10n }
     private var isActiveLine: Bool {
         library.activePlaybackSegmentID == segment.id
     }
@@ -2290,10 +2297,10 @@ struct SegmentRow: View {
                             .foregroundStyle(Theme.accent)
                     }
                 }
-                if appState.settings.showOriginal {
+                if settings.showOriginal {
                     originalTextView
                 }
-                if appState.settings.showTranslation {
+                if settings.showTranslation {
                     if let translation = segment.translation, !translation.isEmpty {
                         HStack(spacing: 8) {
                             RoundedRectangle(cornerRadius: 1.5)
@@ -2444,6 +2451,7 @@ private struct KaraokeTextLine: View {
 
 struct SettingsView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var voiceprints: VoiceprintStore
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
     @ObservedObject var settings: AppSettings
@@ -2645,6 +2653,13 @@ struct SettingsView: View {
                 Toggle(l.t("settings.autoScroll"), isOn: $settings.autoScroll)
                 Toggle(l.t("pet.show"), isOn: $settings.showOctopusPet)
                 if settings.showOctopusPet {
+                    Picker(l.t("pet.activity"), selection: $settings.petActivityLevel) {
+                        Text(l.t("pet.activityQuiet")).tag("quiet")
+                        Text(l.t("pet.activityLively")).tag("lively")
+                    }
+                    Text(l.t("pet.activityHint"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Toggle(l.t("pet.autoPeek"), isOn: $settings.petAutoPeek)
                 }
                 Button(l.t("settings.rerunOnboarding")) {
@@ -2981,9 +2996,9 @@ struct SettingsView: View {
                     }
                     Spacer()
                 }
-                if !appState.voiceprints.profiles.isEmpty {
-                    DisclosureGroup(l.tf("voiceprint.profiles", appState.voiceprints.profiles.count)) {
-                        ForEach(appState.voiceprints.profiles) { profile in
+                if !voiceprints.profiles.isEmpty {
+                    DisclosureGroup(l.tf("voiceprint.profiles", voiceprints.profiles.count)) {
+                        ForEach(voiceprints.profiles) { profile in
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(profile.name).font(.callout.weight(.semibold))
@@ -2996,7 +3011,7 @@ struct SettingsView: View {
                                 }
                                 Spacer()
                                 Button(role: .destructive) {
-                                    appState.voiceprints.deleteProfile(id: profile.id)
+                                    voiceprints.deleteProfile(id: profile.id)
                                 } label: {
                                     Image(systemName: "trash")
                                         .font(.caption)
@@ -3234,10 +3249,11 @@ private func updateFailureText(_ failure: UpdateFailure, _ l: L10n) -> String {
 
 private struct UpdateSheetView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var settings: AppSettings
     @ObservedObject var updater: UpdateService
     @Environment(\.dismiss) private var dismiss
 
-    private var l: L10n { appState.settings.l10n }
+    private var l: L10n { settings.l10n }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -3425,9 +3441,10 @@ private struct UpdateSheetView: View {
 
 private struct LiveSproutPanel: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var intelligence: IntelligenceStore
 
-    private var l: L10n { appState.settings.l10n }
+    private var l: L10n { settings.l10n }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -3544,6 +3561,8 @@ private struct FlowLayoutSources: View {
 
 private struct SpeakerTagSheet: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var voiceprints: VoiceprintStore
+    @EnvironmentObject var settings: AppSettings
     @Environment(\.dismiss) private var dismiss
     let segment: Segment
 
@@ -3553,7 +3572,7 @@ private struct SpeakerTagSheet: View {
     @State private var relationship: String = ""
     @State private var notes: String = ""
 
-    private var l: L10n { appState.settings.l10n }
+    private var l: L10n { settings.l10n }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -3565,16 +3584,16 @@ private struct SpeakerTagSheet: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
 
-            if !appState.voiceprints.profiles.isEmpty {
+            if !voiceprints.profiles.isEmpty {
                 Picker(l.t("voiceprint.selectExisting"), selection: $selectedProfileID) {
                     Text(l.t("voiceprint.orCreate")).tag("")
-                    ForEach(appState.voiceprints.profiles) { p in
+                    ForEach(voiceprints.profiles) { p in
                         let suffix = p.role.isEmpty ? "" : " (\(p.role))"
                         Text("\(p.name)\(suffix)").tag(p.id)
                     }
                 }
                 .onChange(of: selectedProfileID) { _, newID in
-                    if let p = appState.voiceprints.profiles.first(where: { $0.id == newID }) {
+                    if let p = voiceprints.profiles.first(where: { $0.id == newID }) {
                         name = p.name
                         role = p.role
                         relationship = p.relationship
@@ -3831,10 +3850,11 @@ private struct InteractiveTranscriptText: NSViewRepresentable {
 /// tables, callouts, checklists, and visual Mermaid flowchart cards.
 private struct SmartMinutesView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
 
-    private var l: L10n { appState.settings.l10n }
+    private var l: L10n { settings.l10n }
 
     var body: some View {
         ScrollView {

@@ -80,6 +80,11 @@ final class AppState: ObservableObject {
     var importTask: Task<Void, Never>?
 
     let settings = AppSettings()
+    /// Composition root holds the presentation controllers and injects
+    /// them into their surfaces (blueprint §2.6/§2.8 slice 5 — the pet
+    /// singleton is gone; ResonaApp only distributes).
+    let overlay = SubtitleOverlayController()
+    let pet = OctopusPetController()
     let store = RecordingStore()
     let eventBus = ResonaEventBus()
     let voiceprints = VoiceprintStore()
@@ -120,14 +125,8 @@ final class AppState: ObservableObject {
         library = LibraryStore(store: store, settings: settings)
         intelligence = IntelligenceStore(
             settings: settings, library: library, store: store, eventBus: eventBus)
-        // Forward settings changes so views observing AppState refresh
-        // when toggles/sliders change in Settings or the floating bar.
-        settings.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
-        voiceprints.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
+        // No objectWillChange forwarding (slice 5): views observe
+        // settings / voiceprints / each store directly.
         library.onSelectionChanged = { [weak self] in
             guard let self else { return }
             self.viewingLiveSession = false

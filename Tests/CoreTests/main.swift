@@ -883,6 +883,260 @@ do {
     check(!registry.contains(id: "proactive-scout"), "tentacle: id gone after unregister")
 }
 
+// MARK: - Presentation slice: multi-screen geometry clamp
+
+do {
+    let main = PetRect(origin: PetPoint(x: 0, y: 0), size: PetSize(width: 1440, height: 900))
+    let side = PetRect(origin: PetPoint(x: 1440, y: 0), size: PetSize(width: 1280, height: 800))
+    let frame = PetRect(origin: PetPoint(x: 1300, y: 820), size: PetSize(width: 240, height: 310))
+    // Mostly on main screen: clamped fully inside it.
+    let clamped = PresentationGeometry.clamp(frame: frame, into: [main, side])
+    check(clamped.maxX <= main.maxX - 8 + 0.001, "geometry: clamp keeps frame on its screen (x)")
+    check(clamped.maxY <= main.maxY - 8 + 0.001, "geometry: clamp keeps frame on its screen (y)")
+    // Stale origin from an unplugged display: nearest screen pulls it back.
+    let lost = PetRect(origin: PetPoint(x: 5000, y: 3000), size: PetSize(width: 240, height: 310))
+    let recovered = PresentationGeometry.clamp(frame: lost, into: [main])
+    check(recovered.minX >= 8 && recovered.maxX <= main.maxX - 8 + 0.001,
+          "geometry: off-screen frame recovered onto remaining screen")
+    check(recovered.minY >= 8 && recovered.maxY <= main.maxY - 8 + 0.001,
+          "geometry: recovered frame inside vertically")
+    // Frame larger than the screen pins to the min edge, never negative.
+    let huge = PetRect(origin: PetPoint(x: -100, y: -100), size: PetSize(width: 2000, height: 1200))
+    let pinned = PresentationGeometry.clamp(frame: huge, into: [main])
+    checkEqual(pinned.origin.x, 8, "geometry: oversized frame pins x")
+    checkEqual(pinned.origin.y, 8, "geometry: oversized frame pins y")
+    // No screens: frame untouched.
+    checkEqual(PresentationGeometry.clamp(frame: frame, into: []), frame,
+               "geometry: no screens is a no-op")
+    // Overlay content: panel width minus both paddings (16pt clip fix).
+    checkEqual(PresentationGeometry.overlayContentWidth(panelWidth: 720), 704,
+               "geometry: overlay content width subtracts padding")
+}
+
+// MARK: - Presentation slice: scroll-follow policy
+
+do {
+    var follow = ScrollFollowState()
+    check(follow.shouldAutoScroll(autoScrollEnabled: true), "scroll: pinned by default")
+    follow.observe(distanceFromBottom: 220)
+    check(!follow.shouldAutoScroll(autoScrollEnabled: true),
+          "scroll: scrolling up pauses auto-scroll")
+    follow.observe(distanceFromBottom: 400)
+    check(!follow.isPinnedToBottom, "scroll: content growth does not re-pin")
+    follow.observe(distanceFromBottom: 10)
+    check(follow.shouldAutoScroll(autoScrollEnabled: true),
+          "scroll: returning to bottom resumes auto-scroll")
+    check(!follow.shouldAutoScroll(autoScrollEnabled: false),
+          "scroll: preference off never auto-scrolls")
+    follow.observe(distanceFromBottom: -5)
+    check(follow.isPinnedToBottom, "scroll: overscroll past bottom stays pinned")
+}
+
+// MARK: - Presentation slice: pet physics
+
+do {
+    let bounds = PetRect(origin: PetPoint(x: 0, y: 0), size: PetSize(width: 1000, height: 700))
+    var physics = PetPhysicsState(position: PetPoint(x: 500, y: 600), velocity: .zero)
+    physics.throwWith(velocity: PetPoint(x: 300, y: 200))
+    check(!physics.isResting, "physics: throw leaves rest")
+    var landed = false
+    var minSquash = 1.0
+    for _ in 0..<600 {
+        if physics.step(dt: 1.0 / 60.0, bounds: bounds) != nil { landed = true }
+        minSquash = min(minSquash, physics.squash)
+        if physics.isResting && physics.squashSettled { break }
+    }
+    check(landed, "physics: thrown pet hits the floor")
+    check(minSquash < 0.95, "physics: landing squashes")
+    check(physics.isResting, "physics: bounces settle to rest")
+    checkEqual(physics.position.y, 0, "physics: rests on the floor")
+    check(physics.position.x >= bounds.minX && physics.position.x <= bounds.maxX,
+          "physics: stays inside walls")
+    check(physics.squashSettled, "physics: squash spring settles at 1")
+
+    // Wall bounce reverses horizontal velocity.
+    var wall = PetPhysicsState(position: PetPoint(x: 990, y: 500), velocity: .zero)
+    wall.throwWith(velocity: PetPoint(x: 900, y: 600))
+    var bounced = false
+    for _ in 0..<120 {
+        _ = wall.step(dt: 1.0 / 60.0, bounds: bounds)
+        if wall.velocity.x < 0 { bounced = true; break }
+    }
+    check(bounced, "physics: wall bounce reverses vx")
+    check(wall.position.x <= bounds.maxX + 0.001, "physics: never past the wall")
+
+    // A huge dt (stalled frame) is clamped, no tunnelling through floor.
+    var stall = PetPhysicsState(position: PetPoint(x: 100, y: 40), velocity: .zero)
+    stall.throwWith(velocity: PetPoint(x: 0, y: -1500))
+    _ = stall.step(dt: 5, bounds: bounds)
+    check(stall.position.y >= bounds.minY, "physics: clamped dt cannot tunnel")
+
+    // Tentacle spring lags then converges on its anchor.
+    var spring = TentacleSpring()
+    spring.step(dt: 1.0 / 60.0, target: 20)
+    check(spring.value > 0 && spring.value < 20, "spring: lags behind target")
+    for _ in 0..<300 { spring.step(dt: 1.0 / 60.0, target: 20) }
+    check(abs(spring.value - 20) < 0.5, "spring: converges on target")
+}
+
+// MARK: - Presentation slice: pet behaviour machine
+
+do {
+    var lively = PetBehaviourContext()
+    lively.activity = .lively
+    var quiet = PetBehaviourContext()
+    quiet.activity = .quiet
+    var recording = lively
+    recording.isRecording = true
+
+    check(PetBehaviourMachine.mayMoveAutonomously(lively), "behaviour: lively may crawl")
+    check(!PetBehaviourMachine.mayMoveAutonomously(quiet), "behaviour: quiet never crawls")
+    check(!PetBehaviourMachine.mayMoveAutonomously(recording),
+          "behaviour: recording never crawls")
+
+    // Quiet pet idles forever without crawling.
+    var machine = PetBehaviourMachine()
+    var crawled = false
+    for _ in 0..<2000 {
+        if case .startCrawl = machine.tick(dt: 0.1, context: quiet, randomUnit: 0) {
+            crawled = true
+        }
+    }
+    check(!crawled, "behaviour: quiet machine never starts a crawl")
+
+    // Lively pet eventually crawls, perches, then cools down.
+    machine = PetBehaviourMachine()
+    var action = machine.tick(dt: 1, context: lively, randomUnit: 0.001)
+    check(action != .none, "behaviour: lively idle can start crawling")
+    if case .startCrawl = action {
+        // Recording starting mid-crawl stops it immediately.
+        action = machine.tick(dt: 0.1, context: recording, randomUnit: 0.5)
+        checkEqual(action, .stopCrawl, "behaviour: recording interrupts crawl")
+        checkEqual(machine.state, .idle, "behaviour: interrupted crawl returns to idle")
+        check(machine.crawlCooldown > 0, "behaviour: cooldown armed after crawl")
+    } else {
+        check(false, "behaviour: expected startCrawl")
+    }
+
+    // Crawl runs its bounded duration then perches.
+    machine = PetBehaviourMachine()
+    _ = machine.tick(dt: 1, context: lively, randomUnit: 0.001)
+    var perched = false
+    for _ in 0..<100 {
+        if machine.tick(dt: 0.1, context: lively, randomUnit: 0.9) == .perch {
+            perched = true
+            break
+        }
+    }
+    check(perched, "behaviour: crawl ends in a perch")
+    checkEqual(machine.state, .perched, "behaviour: perched state")
+
+    // Long inactivity sleeps; hover wakes.
+    machine = PetBehaviourMachine()
+    var slept = false
+    for _ in 0..<200 {
+        if machine.tick(dt: 1, context: quiet, randomUnit: 0.9) == .fallAsleep {
+            slept = true
+            break
+        }
+    }
+    check(slept, "behaviour: long idle falls asleep")
+    var hover = quiet
+    hover.isHovered = true
+    checkEqual(machine.tick(dt: 0.1, context: hover, randomUnit: 0.9), .wakeUp,
+               "behaviour: hover wakes a sleeping pet")
+
+    // Drag / throw / land / react transitions.
+    machine.beginDrag()
+    checkEqual(machine.state, .dragged, "behaviour: drag state")
+    machine.beginThrow()
+    checkEqual(machine.state, .thrown, "behaviour: thrown state")
+    machine.landed()
+    checkEqual(machine.state, .reacting, "behaviour: landing reacts")
+    _ = machine.tick(dt: PetBehaviourMachine.reactDuration + 0.1,
+                     context: lively, randomUnit: 0.9)
+    checkEqual(machine.state, .idle, "behaviour: reaction returns to idle")
+
+    // Switching to quiet cancels autonomy.
+    machine = PetBehaviourMachine()
+    _ = machine.tick(dt: 1, context: lively, randomUnit: 0.001)
+    machine.cancelAutonomy()
+    checkEqual(machine.state, .idle, "behaviour: cancelAutonomy stops crawl")
+}
+
+// MARK: - Presentation slice: head pat, hit test, frame policy, double-click
+
+do {
+    var pat = HeadPatDetector()
+    var recognised = false
+    // Scrub back and forth over the head.
+    let xs: [Double] = [50, 70, 90, 70, 50, 70, 90, 70, 50]
+    for (i, x) in xs.enumerated() {
+        if pat.feed(x: x, time: Double(i) * 0.12, inHeadZone: true) {
+            recognised = true
+        }
+    }
+    check(recognised, "pat: scrubbing recognises a head pat")
+
+    var pass = HeadPatDetector()
+    var passRecognised = false
+    for i in 0..<10 {
+        if pass.feed(x: Double(i) * 12, time: Double(i) * 0.12, inHeadZone: true) {
+            passRecognised = true
+        }
+    }
+    check(!passRecognised, "pat: a single pass is not a pat")
+
+    var outside = HeadPatDetector()
+    var outsideRecognised = false
+    for (i, x) in xs.enumerated() {
+        if outside.feed(x: x, time: Double(i) * 0.12, inHeadZone: false) {
+            outsideRecognised = true
+        }
+    }
+    check(!outsideRecognised, "pat: scrubbing outside the head does not count")
+
+    check(PetHitTest.isOnBody(normalizedX: 0.5, normalizedY: 0.42),
+          "hit: dome centre is body")
+    check(PetHitTest.isOnBody(normalizedX: 0.145, normalizedY: 0.44),
+          "hit: ear cup is body")
+    check(PetHitTest.isOnBody(normalizedX: 0.5, normalizedY: 0.85),
+          "hit: tentacle band is body")
+    check(!PetHitTest.isOnBody(normalizedX: 0.03, normalizedY: 0.05),
+          "hit: top corner is click-through")
+    check(!PetHitTest.isOnBody(normalizedX: 0.97, normalizedY: 0.97),
+          "hit: bottom corner is click-through")
+    check(PetHitTest.isOnHead(normalizedX: 0.5, normalizedY: 0.22),
+          "hit: head zone covers dome top")
+    check(!PetHitTest.isOnHead(normalizedX: 0.5, normalizedY: 0.85),
+          "hit: tentacles are not head zone")
+
+    checkEqual(PetFramePolicy.canvasInterval(behaviour: .thrown, isRecording: false,
+                                             isHovered: false, isDropTargeted: false),
+               1.0 / 60.0, "frames: thrown runs at 60fps")
+    check(PetFramePolicy.canvasInterval(behaviour: .idle, isRecording: false,
+                                        isHovered: false, isDropTargeted: false) >= 1.0 / 12.0,
+          "frames: idle drops to <=12fps")
+    check(PetFramePolicy.canvasInterval(behaviour: .sleeping, isRecording: false,
+                                        isHovered: false, isDropTargeted: false) >= 1.0 / 6.0,
+          "frames: sleeping drops to <=6fps")
+    checkEqual(PetFramePolicy.tickInterval(behaviour: .idle), 1.0 / 10.0,
+               "frames: idle tick is 10Hz")
+
+    checkEqual(PetDoubleClickPolicy.decide(isActive: false, isFinalizing: false),
+               .startRecording, "double-click: idle starts recording")
+    checkEqual(PetDoubleClickPolicy.decide(isActive: true, isFinalizing: false),
+               .confirmStop, "double-click: active asks before stopping")
+    checkEqual(PetDoubleClickPolicy.decide(isActive: true, isFinalizing: true),
+               .ignore, "double-click: finalizing ignores")
+    checkEqual(PetActivityLevel.from(rawValue: "quiet"), .quiet,
+               "activity: quiet raw value")
+    checkEqual(PetActivityLevel.from(rawValue: nil), .lively,
+               "activity: missing preference defaults lively")
+    checkEqual(PetActivityLevel.from(rawValue: "bogus"), .lively,
+               "activity: unknown preference defaults lively")
+}
+
 // MARK: - Result
 
 if failures.isEmpty {

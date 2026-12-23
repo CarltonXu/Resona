@@ -3,18 +3,28 @@ import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Floating 2.5D Octopus desktop pet ("Resona Assistant"):
-/// - Smoothly draggable anywhere on screen with zero forced edge-snapping
-/// - Sticker-style 2.5D illustration with crisp outline, expressive blinking/gazing
-///   eyes, squash-and-stretch breathing, and 8 tapered organic tentacles
-/// - Single-click opens the quick action menu; double-click toggles recording;
-///   drag-and-drop audio/video files onto the octopus to transcribe immediately.
+/// Floating desktop pet ("Resona Assistant"), presentation slice
+/// (blueprint §2.6/§5.3 slice 5). Owned by the composition root
+/// (`AppState.pet`) and injected — no singleton. The pet only renders
+/// store state and forwards commands; behaviour/physics/hit-test rules
+/// live in PresentationCore and are unit-tested there.
+///
+/// Character (Carlton's pick "C"): indigo gradient octopus with a glowing
+/// cyan resonance headphone ring as the state indicator, drawn
+/// procedurally in SwiftUI Canvas — no image sprites. It can crawl and
+/// perch on its own (bounded, never while recording; "quiet" activity
+/// level disables crawling), be picked up and thrown with bounce and
+/// landing squash, patted on the head, and fed files by drag-and-drop.
+/// Transparent areas of the panel let clicks pass through; only the body
+/// (and an open menu/bubble) is interactive. Double-click starts
+/// recording; double-clicking during a recording asks for confirmation
+/// instead of stopping outright (accidental-stop guard).
 @MainActor
 final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
-    static let shared = OctopusPetController()
-
     private var panel: NSPanel?
     private weak var appState: AppState?
+    private var cancellables: Set<AnyCancellable> = []
+    private var screenObserver: NSObjectProtocol?
 
     @Published var isHovered = false
     @Published var isDragging = false
@@ -22,14 +32,40 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
     @Published var isDropTargeted = false
     @Published var gazeOffset: CGSize = .zero
     @Published var dismissedSproutID: UUID?
+    /// Double-click during recording opens this confirmation (menu row).
+    @Published var confirmStop = false
+    @Published private(set) var behaviour: PetBehaviour = .idle
+    @Published private(set) var squash: Double = 1
+    @Published private(set) var tentacleLagX: Double = 0
+    @Published private(set) var crawlPhase: Double = 0
+    @Published private(set) var isPatting = false
+    @Published private(set) var peekActive = false
+
+    private var machine = PetBehaviourMachine()
+    private var physics = PetPhysicsState(position: .zero, velocity: .zero)
+    private var lagSpring = TentacleSpring()
+    private var patDetector = HeadPatDetector()
+    private var patUntil: Date = .distantPast
+    private var crawlTargetX: Double?
+    private var tickTimer: Timer?
+    private var tickInterval: Double = 0
+    private var lastTick: Date = Date()
+    private var dragVelocity: PetPoint = .zero
 
     private static let originKey = "octopusPetOriginV2"
-    private static let panelWidth: CGFloat = 240
-    private static let panelHeight: CGFloat = 310
+    static let panelWidth: CGFloat = 240
+    static let panelHeight: CGFloat = 310
+    static let spriteWidth: CGFloat = 160
+    static let spriteHeight: CGFloat = 140
+    static let spriteBottomPadding: CGFloat = 6
+
+    // MARK: Visibility / lifecycle
 
     func updateVisibility(appState: AppState) {
         self.appState = appState
-        let shouldShow = appState.settings.showOctopusPet && appState.settings.hasCompletedOnboarding
+        observeVisibility(appState: appState)
+        let shouldShow = appState.settings.showOctopusPet
+            && appState.settings.hasCompletedOnboarding
         if shouldShow {
             show(appState: appState)
         } else {
@@ -41,7 +77,8 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         self.appState = appState
         if panel == nil {
             let panel = NSPanel(
-                contentRect: NSRect(x: 0, y: 0, width: Self.panelWidth, height: Self.panelHeight),
+                contentRect: NSRect(x: 0, y: 0,
+                                    width: Self.panelWidth, height: Self.panelHeight),
                 styleMask: [.nonactivatingPanel, .fullSizeContentView],
                 backing: .buffered,
                 defer: false
@@ -52,28 +89,40 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
             panel.isOpaque = false
             panel.backgroundColor = .clear
             panel.hasShadow = false
-            panel.isMovable = false // Handled smoothly by PetMouseCatcherView
+            panel.isMovable = false // Handled by PetMouseCatcher + physics.
             panel.delegate = self
 
             let hosting = NSHostingView(
-                rootView: OctopusPetContainerView(controller: self, settings: appState.settings, updater: appState.updater, setup: appState.setup)
+                rootView: OctopusPetContainerView(
+                    controller: self, settings: appState.settings,
+                    updater: appState.updater, setup: appState.setup)
                     .environmentObject(appState)
+                    .environmentObject(appState.settings)
                     .environmentObject(appState.intelligence)
             )
             hosting.sizingOptions = []
             panel.contentView = hosting
             panel.setFrameOrigin(restoredOrigin())
+            physics.position = PetPoint(x: panel.frame.origin.x,
+                                        y: panel.frame.origin.y)
             self.panel = panel
+            observeSettings(appState: appState)
+            observeScreenChanges()
         }
         panel?.orderFrontRegardless()
+        startTicking()
     }
 
     func hide() {
         isMenuOpen = false
+        confirmStop = false
+        machine.cancelAutonomy()
+        behaviour = machine.state
         if let panel {
             saveOrigin(panel.frame.origin)
         }
         panel?.orderOut(nil)
+        stopTicking()
     }
 
     func openMainWindow() {
@@ -88,39 +137,388 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         saveOrigin(panel.frame.origin)
     }
 
+    private var visibilityObserved = false
+
+    /// The pet observes its own visibility preferences directly (no
+    /// AppState forwarding since slice 5), so toggling the setting works
+    /// even when no AppState state changes alongside it.
+    private func observeVisibility(appState: AppState) {
+        guard !visibilityObserved else { return }
+        visibilityObserved = true
+        appState.settings.$showOctopusPet
+            .combineLatest(appState.settings.$hasCompletedOnboarding)
+            .dropFirst()
+            .sink { [weak self, weak appState] _ in
+                guard let self, let appState else { return }
+                self.updateVisibility(appState: appState)
+            }
+            .store(in: &cancellables)
+    }
+
+    private func observeSettings(appState: AppState) {
+        appState.settings.$petActivityLevel
+            .sink { [weak self] raw in
+                guard let self else { return }
+                if PetActivityLevel.from(rawValue: raw) == .quiet {
+                    self.machine.cancelAutonomy()
+                    self.crawlTargetX = nil
+                    self.behaviour = self.machine.state
+                }
+            }
+            .store(in: &cancellables)
+    }
+
+    private func observeScreenChanges() {
+        guard screenObserver == nil else { return }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.reclampToScreens() }
+        }
+    }
+
+    /// Display set changed (unplug/rearrange): never leave the pet
+    /// stranded off-screen.
+    func reclampToScreens() {
+        guard let panel, panel.isVisible else { return }
+        let clamped = clampedOrigin(panel.frame.origin)
+        if clamped != panel.frame.origin {
+            panel.setFrameOrigin(clamped)
+            physics.position = PetPoint(x: clamped.x, y: clamped.y)
+            saveOrigin(clamped)
+        }
+    }
+
+    // MARK: Geometry (rules in PresentationCore)
+
+    private func clampedOrigin(_ origin: NSPoint) -> NSPoint {
+        let frame = NSRect(x: origin.x, y: origin.y,
+                           width: Self.panelWidth, height: Self.panelHeight)
+        let screens = NSScreen.screens.map { $0.visibleFrame.petRect }
+        let clamped = PresentationGeometry.clamp(frame: frame.petRect,
+                                                 into: screens, margin: 4)
+        return NSPoint(x: clamped.origin.x, y: clamped.origin.y)
+    }
+
     private func restoredOrigin() -> NSPoint {
         if let stored = UserDefaults.standard.string(forKey: Self.originKey) {
             let parts = stored.split(separator: ",").compactMap { Double($0) }
             if parts.count == 2 {
-                return clampOrigin(NSPoint(x: parts[0], y: parts[1]))
+                return clampedOrigin(NSPoint(x: parts[0], y: parts[1]))
             }
         }
         if let screen = NSScreen.main {
             let visible = screen.visibleFrame
-            return NSPoint(
-                x: visible.maxX - Self.panelWidth - 16,
-                y: visible.minY + 18
-            )
+            return NSPoint(x: visible.maxX - Self.panelWidth - 16,
+                           y: visible.minY + 18)
         }
         return NSPoint(x: 800, y: 80)
-    }
-
-    private func clampOrigin(_ origin: NSPoint) -> NSPoint {
-        guard let visible = NSScreen.main?.visibleFrame else { return origin }
-        return NSPoint(
-            x: min(max(origin.x, visible.minX - 40), visible.maxX - Self.panelWidth + 40),
-            y: min(max(origin.y, visible.minY - 10), visible.maxY - Self.panelHeight + 40)
-        )
     }
 
     private func saveOrigin(_ origin: NSPoint) {
         UserDefaults.standard.set("\(origin.x),\(origin.y)", forKey: Self.originKey)
     }
+
+    /// Area the panel origin may occupy on the screen it currently
+    /// overlaps most (physics floor/walls, crawl bounds).
+    private func originBounds() -> PetRect? {
+        guard let panel else { return nil }
+        let screens = NSScreen.screens.map { $0.visibleFrame.petRect }
+        guard let screen = PresentationGeometry.bestScreen(
+            for: panel.frame.petRect, in: screens) else { return nil }
+        return PetRect(
+            origin: PetPoint(x: screen.minX + 4, y: screen.minY + 4),
+            size: PetSize(width: max(0, screen.size.width - Double(Self.panelWidth) - 8),
+                          height: max(0, screen.size.height - Double(Self.panelHeight) - 8)))
+    }
+
+    /// Sprite frame in panel coordinates (y-up, AppKit style).
+    private func spriteFrame() -> NSRect {
+        let peekOffset: CGFloat = peekActive ? 46 : 0
+        return NSRect(x: (Self.panelWidth - Self.spriteWidth) / 2 + peekOffset,
+                      y: Self.spriteBottomPadding,
+                      width: Self.spriteWidth, height: Self.spriteHeight)
+    }
+
+    /// Normalised sprite coordinates (0,0 top-left) for a screen point.
+    private func normalizedSpritePoint(_ screenPoint: NSPoint) -> (x: Double, y: Double)? {
+        guard let panel else { return nil }
+        let frame = spriteFrame()
+        let localX = screenPoint.x - panel.frame.origin.x - frame.origin.x
+        let localY = screenPoint.y - panel.frame.origin.y - frame.origin.y
+        return (Double(localX / Self.spriteWidth),
+                1 - Double(localY / Self.spriteHeight))
+    }
+
+    // MARK: Interaction entry points (from the mouse catcher / menu)
+
+    func beginDrag() {
+        machine.beginDrag()
+        behaviour = machine.state
+        isDragging = true
+        isMenuOpen = false
+        confirmStop = false
+        dragVelocity = .zero
+        ensureTickRate()
+    }
+
+    func dragMoved(velocity: PetPoint) {
+        dragVelocity = velocity
+    }
+
+    /// Release after a drag: a fast flick throws the pet (gravity, bounce,
+    /// landing squash); a gentle placement stays where it was put.
+    func endDrag() {
+        isDragging = false
+        guard let panel else { return }
+        let speed = hypot(dragVelocity.x, dragVelocity.y)
+        physics.position = PetPoint(x: panel.frame.origin.x,
+                                    y: panel.frame.origin.y)
+        if speed > 520 {
+            let capped = PetPoint(
+                x: min(max(dragVelocity.x, -1600), 1600),
+                y: min(max(dragVelocity.y, -1200), 1500))
+            physics.throwWith(velocity: capped)
+            machine.beginThrow()
+        } else {
+            physics.velocity = .zero
+            physics.isResting = true
+            machine.landed()
+            saveCurrentOrigin()
+        }
+        behaviour = machine.state
+        ensureTickRate()
+    }
+
+    func reactToDrop() {
+        machine.react()
+        behaviour = machine.state
+        ensureTickRate()
+    }
+
+    // MARK: Tick loop (behaviour, physics, gaze, click-through)
+    //
+    // One timer, tiered by PetFramePolicy: 60Hz only while dragged /
+    // thrown / crawling, 10Hz idle. Canvas redraws follow the same tiers,
+    // so an idle pet costs ~10 wakeups/s plus a 12fps small canvas.
+
+    private func startTicking() {
+        lastTick = Date()
+        ensureTickRate(force: true)
+    }
+
+    private func stopTicking() {
+        tickTimer?.invalidate()
+        tickTimer = nil
+        tickInterval = 0
+    }
+
+    private func ensureTickRate(force: Bool = false) {
+        let interval = PetFramePolicy.tickInterval(behaviour: machine.state)
+        guard force || interval != tickInterval else { return }
+        tickInterval = interval
+        tickTimer?.invalidate()
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.tick() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        tickTimer = timer
+    }
+
+    private func tick() {
+        guard let panel, panel.isVisible, let appState else { return }
+        let now = Date()
+        let dt = min(now.timeIntervalSince(lastTick), 0.25)
+        lastTick = now
+
+        let context = PetBehaviourContext(
+            activity: PetActivityLevel.from(
+                rawValue: appState.settings.petActivityLevel),
+            isRecording: appState.isActive,
+            isMenuOpen: isMenuOpen || confirmStop,
+            isHovered: isHovered,
+            isDropTargeted: isDropTargeted)
+        let action = machine.tick(dt: dt, context: context,
+                                  randomUnit: Double.random(in: 0..<1))
+        switch action {
+        case .startCrawl(let direction):
+            beginCrawl(direction: direction)
+        case .stopCrawl, .perch:
+            crawlTargetX = nil
+            saveCurrentOrigin()
+        case .fallAsleep, .wakeUp, .none:
+            break
+        }
+        if behaviour != machine.state { behaviour = machine.state }
+
+        updatePeek(appState: appState)
+        updateCrawl(dt: dt, panel: panel)
+        updatePhysics(dt: dt, panel: panel)
+        updateGazeAndPat(panel: panel, now: now)
+        updateClickThrough(panel: panel, appState: appState)
+        if isPatting && now >= patUntil { isPatting = false }
+        ensureTickRate()
+    }
+
+    private func updatePeek(appState: AppState) {
+        let peek = appState.settings.petAutoPeek
+            && !isHovered && !isDragging && !isMenuOpen && !confirmStop
+            && !isDropTargeted && !appState.isActive
+            && !appState.isImportingMedia
+            && behaviour == .idle
+        if peek != peekActive { peekActive = peek }
+    }
+
+    private func beginCrawl(direction: Double) {
+        guard let panel, let bounds = originBounds() else { return }
+        let distance = Double.random(in: 130...280)
+        var target = panel.frame.origin.x + direction * distance
+        // Near an edge, crawl inward instead of grinding the wall; the
+        // floor of the visible frame is the Dock-side perch line.
+        if target < bounds.minX + 30 || target > bounds.maxX - 30 {
+            target = panel.frame.origin.x - direction * distance
+        }
+        crawlTargetX = min(max(target, bounds.minX), bounds.maxX)
+    }
+
+    private func updateCrawl(dt: Double, panel: NSPanel) {
+        guard case .crawling = machine.state, let target = crawlTargetX,
+              let bounds = originBounds() else { return }
+        crawlPhase += dt * 11
+        let speed = 48.0
+        let currentX = Double(panel.frame.origin.x)
+        let delta = target - currentX
+        // Settle onto the floor line while crawling (Dock-side perch).
+        let floorY = bounds.minY
+        let currentY = Double(panel.frame.origin.y)
+        let nextY = currentY + min(max(floorY - currentY, -speed * dt), speed * dt)
+        if abs(delta) <= speed * dt {
+            panel.setFrameOrigin(NSPoint(x: target, y: nextY))
+            crawlTargetX = nil
+            machine.finishCrawl()
+            behaviour = machine.state
+            saveCurrentOrigin()
+        } else {
+            let nextX = currentX + (delta > 0 ? speed : -speed) * dt
+            panel.setFrameOrigin(NSPoint(x: nextX, y: nextY))
+        }
+        physics.position = PetPoint(x: panel.frame.origin.x,
+                                    y: panel.frame.origin.y)
+    }
+
+    private func updatePhysics(dt: Double, panel: NSPanel) {
+        // Tentacle lag spring chases drag velocity (stretch while carried).
+        let lagTarget = isDragging
+            ? min(max(-dragVelocity.x * 0.016, -18), 18) : 0
+        lagSpring.step(dt: dt, target: lagTarget)
+        if abs(lagSpring.value - tentacleLagX) > 0.05 {
+            tentacleLagX = lagSpring.value
+        }
+
+        guard let bounds = originBounds() else { return }
+        if machine.state == .thrown {
+            physics.step(dt: dt, bounds: bounds)
+            panel.setFrameOrigin(NSPoint(x: physics.position.x,
+                                         y: physics.position.y))
+            if physics.isResting {
+                machine.landed()
+                behaviour = machine.state
+                saveCurrentOrigin()
+            }
+        } else if !physics.squashSettled {
+            physics.step(dt: dt, bounds: bounds) // squash spring only
+        }
+        if abs(physics.squash - squash) > 0.002 {
+            squash = physics.squash
+        }
+    }
+
+    private func updateGazeAndPat(panel: NSPanel, now: Date) {
+        let mouse = NSEvent.mouseLocation
+        let frame = spriteFrame()
+        let center = NSPoint(
+            x: panel.frame.origin.x + frame.midX,
+            y: panel.frame.origin.y + frame.midY + 10)
+        let dx = mouse.x - center.x
+        let dy = mouse.y - center.y
+        let distance = hypot(dx, dy)
+        // Eyes follow the cursor within a generous radius, then relax.
+        let gaze: CGSize
+        if distance < 560, behaviour != .sleeping {
+            gaze = CGSize(width: min(max(dx / 90, -3.4), 3.4),
+                          height: min(max(-dy / 110, -2.6), 2.6))
+        } else {
+            gaze = .zero
+        }
+        if abs(gaze.width - gazeOffset.width) > 0.08
+            || abs(gaze.height - gazeOffset.height) > 0.08 {
+            gazeOffset = gaze
+        }
+
+        // Head pat: scrubbing over the dome (not while dragging/menu).
+        if !isDragging, !isMenuOpen, !confirmStop,
+           let normalized = normalizedSpritePoint(mouse) {
+            let inHead = PetHitTest.isOnHead(normalizedX: normalized.x,
+                                             normalizedY: normalized.y)
+            if patDetector.feed(x: mouse.x,
+                                time: now.timeIntervalSinceReferenceDate,
+                                inHeadZone: inHead) {
+                machine.react()
+                behaviour = machine.state
+                isPatting = true
+                patUntil = now.addingTimeInterval(PetBehaviourMachine.reactDuration)
+                ensureTickRate()
+            }
+        }
+    }
+
+    /// Transparent-area click-through: the panel only takes mouse events
+    /// when the cursor is on the body, an open menu/bubble, or mid-drag /
+    /// drop. Polling at tick rate (10Hz idle) bounds the cost; the hit
+    /// rule itself is PresentationCore's.
+    private func updateClickThrough(panel: NSPanel, appState: AppState) {
+        let interactive: Bool
+        if isDragging || isMenuOpen || confirmStop || isDropTargeted {
+            interactive = true
+        } else {
+            let mouse = NSEvent.mouseLocation
+            var onPet = false
+            if let normalized = normalizedSpritePoint(mouse) {
+                onPet = PetHitTest.isOnBody(normalizedX: normalized.x,
+                                            normalizedY: normalized.y)
+            }
+            if !onPet, hasVisibleBubble(appState: appState) {
+                // Bubble/menu zone above the sprite.
+                let localX = mouse.x - panel.frame.origin.x
+                let localY = mouse.y - panel.frame.origin.y
+                onPet = localY > Self.spriteBottomPadding + Self.spriteHeight
+                    && localX > 15 && localX < Self.panelWidth - 15
+            }
+            interactive = onPet
+        }
+        if panel.ignoresMouseEvents == interactive {
+            panel.ignoresMouseEvents = !interactive
+        }
+        if isHovered != interactive && !isMenuOpen {
+            // Hover follows body presence even though events pass through
+            // elsewhere; the catcher still refines it while interactive.
+            isHovered = interactive && !isDragging
+        }
+    }
+
+    private func hasVisibleBubble(appState: AppState) -> Bool {
+        guard let latest = appState.intelligence.liveSprouts.first else {
+            return false
+        }
+        return dismissedSproutID != latest.id
+    }
 }
 
-/// AppKit mouse-event overlay placed directly over the pet sprite so dragging
-/// moves the NSPanel 1:1 with zero gesture-recognizer conflicts, while clean
-/// single-clicks open the menu and double-clicks toggle recording.
+/// AppKit mouse surface over the sprite: drags move the panel 1:1 (with
+/// velocity tracking for throws), clean clicks open the menu, double-click
+/// goes through PetDoubleClickPolicy. Hit-testing rejects transparent
+/// sprite corners so they never swallow clicks.
 private struct PetMouseCatcher: NSViewRepresentable {
     @ObservedObject var controller: OctopusPetController
     let onSingleClick: () -> Void
@@ -148,45 +546,14 @@ private struct PetMouseCatcher: NSViewRepresentable {
         private var dragStartMouse: NSPoint = .zero
         private var dragStartOrigin: NSPoint = .zero
         private var didDrag = false
-        private var trackingArea: NSTrackingArea?
+        private var samples: [(time: TimeInterval, point: NSPoint)] = []
 
-        override func updateTrackingAreas() {
-            super.updateTrackingAreas()
-            if let trackingArea { removeTrackingArea(trackingArea) }
-            let area = NSTrackingArea(
-                rect: bounds,
-                options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
-                owner: self,
-                userInfo: nil
-            )
-            addTrackingArea(area)
-            trackingArea = area
-        }
-
-        override func mouseEntered(with event: NSEvent) {
-            Task { @MainActor [weak controller] in
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
-                    controller?.isHovered = true
-                }
-            }
-        }
-
-        override func mouseExited(with event: NSEvent) {
-            Task { @MainActor [weak controller] in
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
-                    controller?.isHovered = false
-                    controller?.gazeOffset = .zero
-                }
-            }
-        }
-
-        override func mouseMoved(with event: NSEvent) {
-            let pt = convert(event.locationInWindow, from: nil)
-            let nx = max(-1, min(1, (pt.x / max(bounds.width, 1) - 0.5) * 2))
-            let ny = max(-1, min(1, (0.5 - pt.y / max(bounds.height, 1)) * 2))
-            Task { @MainActor [weak controller] in
-                controller?.gazeOffset = CGSize(width: nx * 3.0, height: ny * 2.2)
-            }
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            let local = convert(point, from: superview)
+            let nx = Double(local.x / max(bounds.width, 1))
+            let ny = 1 - Double(local.y / max(bounds.height, 1))
+            return PetHitTest.isOnBody(normalizedX: nx, normalizedY: ny)
+                ? self : nil
         }
 
         override func mouseDown(with event: NSEvent) {
@@ -194,6 +561,7 @@ private struct PetMouseCatcher: NSViewRepresentable {
             dragStartMouse = NSEvent.mouseLocation
             dragStartOrigin = window.frame.origin
             didDrag = false
+            samples = [(event.timestamp, dragStartMouse)]
         }
 
         override func mouseDragged(with event: NSEvent) {
@@ -203,20 +571,27 @@ private struct PetMouseCatcher: NSViewRepresentable {
             let dy = current.y - dragStartMouse.y
             if !didDrag && hypot(dx, dy) > 3.5 {
                 didDrag = true
-                Task { @MainActor [weak controller] in
-                    controller?.isDragging = true
-                }
+                Task { @MainActor [weak controller] in controller?.beginDrag() }
             }
             if didDrag {
-                window.setFrameOrigin(NSPoint(x: dragStartOrigin.x + dx, y: dragStartOrigin.y + dy))
+                window.setFrameOrigin(NSPoint(x: dragStartOrigin.x + dx,
+                                              y: dragStartOrigin.y + dy))
+                samples.append((event.timestamp, current))
+                samples.removeAll { event.timestamp - $0.time > 0.14 }
+                let velocity = currentVelocity()
+                Task { @MainActor [weak controller] in
+                    controller?.dragMoved(velocity: velocity)
+                }
             }
         }
 
         override func mouseUp(with event: NSEvent) {
             if didDrag {
+                samples.append((event.timestamp, NSEvent.mouseLocation))
+                let velocity = currentVelocity()
                 Task { @MainActor [weak controller] in
-                    controller?.isDragging = false
-                    controller?.saveCurrentOrigin()
+                    controller?.dragMoved(velocity: velocity)
+                    controller?.endDrag()
                 }
                 return
             }
@@ -229,6 +604,14 @@ private struct PetMouseCatcher: NSViewRepresentable {
 
         override func rightMouseUp(with event: NSEvent) {
             onSingleClick?()
+        }
+
+        private func currentVelocity() -> PetPoint {
+            guard let first = samples.first, let last = samples.last,
+                  last.time > first.time else { return .zero }
+            let dt = last.time - first.time
+            return PetPoint(x: (last.point.x - first.point.x) / dt,
+                            y: (last.point.y - first.point.y) / dt)
         }
     }
 }
@@ -243,21 +626,16 @@ private struct OctopusPetContainerView: View {
 
     private var l: L10n { settings.l10n }
 
-    private var shouldPeek: Bool {
-        settings.petAutoPeek
-            && !controller.isHovered
-            && !controller.isDragging
-            && !controller.isMenuOpen
-            && !controller.isDropTargeted
-            && !appState.isActive
-            && !appState.isImportingMedia
-    }
+    private var shouldPeek: Bool { controller.peekActive }
 
     var body: some View {
         VStack(alignment: .center, spacing: 6) {
             Spacer(minLength: 0)
 
-            if controller.isMenuOpen {
+            if controller.confirmStop {
+                confirmStopMenu
+                    .transition(.scale(scale: 0.92, anchor: .bottom).combined(with: .opacity))
+            } else if controller.isMenuOpen {
                 quickMenu
                     .transition(.scale(scale: 0.92, anchor: .bottom).combined(with: .opacity))
             } else if let latestSprout = intelligence.liveSprouts.first,
@@ -269,41 +647,63 @@ private struct OctopusPetContainerView: View {
             ZStack {
                 OctopusSpriteView(
                     meter: appState.meter,
+                    behaviour: controller.behaviour,
                     isRecording: appState.isRecording,
                     isPaused: appState.isPaused,
                     isThinking: appState.isImportingMedia || intelligence.state(for: .minutes).isRunning || intelligence.state(for: .copilot).isRunning,
-                    isHovered: controller.isHovered || controller.isDropTargeted,
-                    isDragging: controller.isDragging,
-                    hasUpdate: updater.availableRelease != nil || !intelligence.liveSprouts.isEmpty,
-                    gazeOffset: controller.gazeOffset
+                    isWhispering: appState.isWhisperListening,
+                    hasSprout: !intelligence.liveSprouts.isEmpty,
+                    isHovered: controller.isHovered,
+                    isDropTargeted: controller.isDropTargeted,
+                    isPatting: controller.isPatting,
+                    hasUpdate: updater.availableRelease != nil,
+                    gazeOffset: controller.gazeOffset,
+                    squash: controller.squash,
+                    tentacleLagX: controller.tentacleLagX,
+                    crawlPhase: controller.crawlPhase
                 )
-                .frame(width: 144, height: 128)
-                .scaleEffect(controller.isDragging ? 1.08 : (controller.isHovered ? 1.04 : 1.0))
+                .frame(width: OctopusPetController.spriteWidth,
+                       height: OctopusPetController.spriteHeight)
+                .scaleEffect(controller.isDragging ? 1.06 : (controller.isHovered ? 1.03 : 1.0))
                 .offset(x: shouldPeek ? 46 : 0)
                 .opacity(shouldPeek ? 0.88 : 1.0)
 
                 PetMouseCatcher(
                     controller: controller,
                     onSingleClick: {
+                        controller.confirmStop = false
                         withAnimation(.spring(response: 0.26, dampingFraction: 0.82)) {
                             controller.isMenuOpen.toggle()
                         }
                     },
                     onDoubleClick: {
-                        controller.isMenuOpen = false
-                        if appState.isActive {
-                            appState.stop()
-                        } else if setup.hasMicrophoneDevice {
-                            appState.toggleMemo()
-                        } else {
-                            appState.toggle()
+                        // PetDoubleClickPolicy: idle starts; active asks
+                        // first (no more accidental stops); finalizing
+                        // ignores.
+                        switch PetDoubleClickPolicy.decide(
+                            isActive: appState.isActive,
+                            isFinalizing: appState.isFinalizing) {
+                        case .startRecording:
+                            controller.isMenuOpen = false
+                            if setup.hasMicrophoneDevice {
+                                appState.toggleMemo()
+                            } else {
+                                appState.toggle()
+                            }
+                        case .confirmStop:
+                            controller.isMenuOpen = false
+                            controller.confirmStop = true
+                        case .ignore:
+                            break
                         }
                     }
                 )
-                .frame(width: 144, height: 128)
+                .frame(width: OctopusPetController.spriteWidth,
+                       height: OctopusPetController.spriteHeight)
             }
             .onDrop(of: [.fileURL], isTargeted: $controller.isDropTargeted) { providers in
-                appState.handleDroppedMediaProviders(providers)
+                controller.reactToDrop()
+                return appState.handleDroppedMediaProviders(providers)
             }
         }
         .padding(.bottom, 6)
@@ -351,6 +751,39 @@ private struct OctopusPetContainerView: View {
             controller.openMainWindow()
             appState.returnToLiveSession()
         }
+    }
+
+    /// Accidental-stop guard: double-click during recording lands here
+    /// instead of stopping; the explicit menu stop button is unchanged.
+    private var confirmStopMenu: some View {
+        VStack(spacing: 5) {
+            Text(l.t("pet.confirmStop"))
+                .font(.caption.weight(.semibold))
+                .padding(.top, 4)
+            petMenuRow(
+                title: l.t("pet.confirmStopYes"),
+                icon: "stop.fill",
+                color: Theme.recordRed
+            ) {
+                controller.confirmStop = false
+                appState.stop()
+            }
+            petMenuRow(
+                title: l.t("pet.confirmStopNo"),
+                icon: "record.circle",
+                color: Theme.accent
+            ) {
+                controller.confirmStop = false
+            }
+        }
+        .padding(8)
+        .frame(width: 196)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Theme.hairline, lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.16), radius: 14, y: 6)
     }
 
     private var quickMenu: some View {
@@ -479,218 +912,399 @@ private struct OctopusPetContainerView: View {
 }
 
 /// 2.5D sticker-style illustrated Octopus (KuroCat-inspired crisp dark ink
-/// outline + white die-cut sticker border, plump 3D-shaded dome, expressive
-/// boba eyes that follow the cursor, rosy cheeks, tiny desk mic prop, and 8
-/// organic tapered tentacles that dance with live audio levels).
+
+// MARK: - Character rendering (design "C", procedural Canvas, no sprites)
+//
+// Indigo gradient dome, curled tentacles with lavender suckers, rosy
+// cheeks, and the glowing cyan resonance headphone ring as the state
+// indicator: idle breathing glow, recording glow pulsing with the live
+// level (+ waveform ticks), Scout sprout flash, whisper lean toward one
+// cup, thinking/sleeping/pat/dragged/drop expressions.
+
 private struct OctopusSpriteView: View {
     @ObservedObject var meter: LiveMeterState
+    let behaviour: PetBehaviour
     let isRecording: Bool
     let isPaused: Bool
     let isThinking: Bool
+    let isWhispering: Bool
+    let hasSprout: Bool
     let isHovered: Bool
-    let isDragging: Bool
+    let isDropTargeted: Bool
+    let isPatting: Bool
     let hasUpdate: Bool
     let gazeOffset: CGSize
+    let squash: Double
+    let tentacleLagX: Double
+    let crawlPhase: Double
+
+    private var isSleeping: Bool { behaviour == .sleeping }
+    private var isDragged: Bool { behaviour == .dragged || behaviour == .thrown }
+    private var isCrawling: Bool {
+        if case .crawling = behaviour { return true }
+        return false
+    }
 
     var body: some View {
-        let interval = (isRecording || isThinking || isHovered || isDragging)
-            ? (1.0 / 24.0) : (1.0 / 12.0)
+        let interval = PetFramePolicy.canvasInterval(
+            behaviour: behaviour, isRecording: isRecording,
+            isHovered: isHovered, isDropTargeted: isDropTargeted)
         TimelineView(.animation(minimumInterval: interval)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
             let level = isRecording ? max(meter.systemLevel, meter.micLevel) : 0
             Canvas { ctx, size in
-                let cx = size.width / 2
-                let squash = isDragging ? 0.94 : (1.0 + sin(t * (isRecording ? 4.0 : 2.2)) * 0.03)
-                let stretch = 2.0 - squash
-                let bob = sin(t * (isRecording ? 3.4 : 2.0)) * (isDragging ? 1.0 : 2.4)
-                let center = CGPoint(x: cx, y: size.height * 0.46 + bob)
-                let bodyW: CGFloat = 68 * stretch
-                let bodyH: CGFloat = 60 * squash
-
-                let inkColor = Color(red: 0.14, green: 0.12, blue: 0.24)
-                let bodyTop = isRecording
-                    ? Color(red: 0.56, green: 0.44, blue: 1.0)
-                    : Color(red: 0.44, green: 0.40, blue: 0.98)
-                let bodyBottom = isRecording
-                    ? Color(red: 0.72, green: 0.36, blue: 0.98)
-                    : Color(red: 0.62, green: 0.36, blue: 0.96)
-
-                // Ground contact shadow
-                let shadowRect = CGRect(x: cx - 36, y: size.height * 0.80, width: 72, height: 12)
-                ctx.fill(
-                    Path(ellipseIn: shadowRect),
-                    with: .radialGradient(
-                        Gradient(colors: [.black.opacity(isDragging ? 0.12 : 0.24), .clear]),
-                        center: CGPoint(x: shadowRect.midX, y: shadowRect.midY),
-                        startRadius: 4,
-                        endRadius: 38
-                    )
-                )
-
-                // Helper to build tapered organic tentacle path
-                func tentaclePath(index: Int) -> Path {
-                    let angles: [Double] = [-0.95, -0.68, -0.40, -0.14, 0.14, 0.40, 0.68, 0.95]
-                    let a = angles[index]
-                    let rootX = center.x + CGFloat(a) * bodyW * 0.42
-                    let rootY = center.y + bodyH * 0.32
-                    let freq = isRecording ? 4.8 : (isThinking ? 3.8 : 2.3)
-                    let amp = isRecording
-                        ? (4.5 + CGFloat(level) * 8.5)
-                        : (isDragging ? 6.0 : (isHovered ? 4.0 : 2.4))
-                    let phase = Double(index) * 0.8
-                    let sway = sin(t * freq + phase) * amp
-                    let curl = cos(t * freq * 0.8 + phase) * amp * 0.7
-
-                    let tipX = rootX + CGFloat(a) * 24 + sway
-                    let tipY = rootY + (index == 0 || index == 7 ? 20 : 26) + abs(CGFloat(a)) * -4 + curl * 0.4
-
-                    var p = Path()
-                    p.move(to: CGPoint(x: rootX - 5.5, y: rootY))
-                    p.addCurve(
-                        to: CGPoint(x: tipX, y: tipY),
-                        control1: CGPoint(x: rootX - 5 + CGFloat(a) * 10 + sway * 0.4, y: rootY + 12),
-                        control2: CGPoint(x: tipX - 3.5, y: tipY - 4)
-                    )
-                    p.addArc(
-                        center: CGPoint(x: tipX, y: tipY),
-                        radius: 3.4,
-                        startAngle: .degrees(180),
-                        endAngle: .degrees(0),
-                        clockwise: true
-                    )
-                    p.addCurve(
-                        to: CGPoint(x: rootX + 5.5, y: rootY),
-                        control1: CGPoint(x: tipX + 3.5, y: tipY - 4),
-                        control2: CGPoint(x: rootX + 5 + CGFloat(a) * 10 + sway * 0.4, y: rootY + 12)
-                    )
-                    p.closeSubpath()
-                    return p
-                }
-
-                let headRect = CGRect(
-                    x: center.x - bodyW / 2,
-                    y: center.y - bodyH / 2,
-                    width: bodyW,
-                    height: bodyH
-                )
-                let headPath = Path(roundedRect: headRect, cornerRadius: bodyH * 0.46)
-
-                // White sticker die-cut outer outline
-                for i in 0..<8 {
-                    ctx.stroke(tentaclePath(index: i), with: .color(.white.opacity(0.95)),
-                               style: StrokeStyle(lineWidth: 6.5, lineJoin: .round))
-                }
-                ctx.stroke(headPath, with: .color(.white.opacity(0.95)),
-                           style: StrokeStyle(lineWidth: 6.5, lineJoin: .round))
-
-                // Crisp dark ink outline + colored fill for tentacles
-                for i in 0..<8 {
-                    let tp = tentaclePath(index: i)
-                    ctx.stroke(tp, with: .color(inkColor),
-                               style: StrokeStyle(lineWidth: 3.2, lineJoin: .round))
-                    ctx.fill(
-                        tp,
-                        with: .linearGradient(
-                            Gradient(colors: [bodyTop, bodyBottom]),
-                            startPoint: CGPoint(x: center.x, y: center.y),
-                            endPoint: CGPoint(x: center.x, y: center.y + 52)
-                        )
-                    )
-                }
-
-                // Crisp ink outline + volumetric gradient fill for head
-                ctx.stroke(headPath, with: .color(inkColor),
-                           style: StrokeStyle(lineWidth: 3.4, lineJoin: .round))
-                ctx.fill(
-                    headPath,
-                    with: .linearGradient(
-                        Gradient(colors: [bodyTop, bodyBottom]),
-                        startPoint: CGPoint(x: headRect.minX, y: headRect.minY),
-                        endPoint: CGPoint(x: headRect.maxX, y: headRect.maxY)
-                    )
-                )
-
-                // Soft underbelly glow
-                let bellyRect = CGRect(
-                    x: center.x - bodyW * 0.34,
-                    y: center.y + bodyH * 0.08,
-                    width: bodyW * 0.68,
-                    height: bodyH * 0.34
-                )
-                ctx.fill(Path(ellipseIn: bellyRect), with: .color(.white.opacity(0.14)))
-
-                // Forehead gloss
-                let glossRect = CGRect(
-                    x: center.x - bodyW * 0.28,
-                    y: center.y - bodyH * 0.38,
-                    width: bodyW * 0.32,
-                    height: bodyH * 0.16
-                )
-                ctx.fill(Path(ellipseIn: glossRect), with: .color(.white.opacity(0.32)))
-
-                // Expressive boba eyes with cursor tracking + periodic blink
-                let blinkCycle = t.truncatingRemainder(dividingBy: 3.8)
-                let isBlinking = blinkCycle > 3.64
-                let eyeY = center.y + 1.0
-                for sign in [-1.0, 1.0] {
-                    let ex = center.x + CGFloat(sign) * 14.0 + gazeOffset.width * 0.5
-                    let ey = eyeY + gazeOffset.height * 0.5
-                    if isBlinking {
-                        var lid = Path()
-                        lid.move(to: CGPoint(x: ex - 5.5, y: ey))
-                        lid.addQuadCurve(
-                            to: CGPoint(x: ex + 5.5, y: ey),
-                            control: CGPoint(x: ex, y: ey + 4.5)
-                        )
-                        ctx.stroke(lid, with: .color(inkColor), style: StrokeStyle(lineWidth: 2.6, lineCap: .round))
-                    } else {
-                        let ew: CGFloat = isHovered || isRecording ? 11.5 : 10.5
-                        let eh: CGFloat = isHovered || isRecording ? 12.5 : 11.2
-                        let eyeRect = CGRect(x: ex - ew / 2, y: ey - eh / 2, width: ew, height: eh)
-                        ctx.fill(Path(ellipseIn: eyeRect), with: .color(inkColor))
-                        // Big sparkling boba catchlight
-                        let bigGlint = CGRect(
-                            x: ex - 2.6 + gazeOffset.width * 0.35,
-                            y: ey - 3.4 + gazeOffset.height * 0.35,
-                            width: 4.2,
-                            height: 4.2
-                        )
-                        ctx.fill(Path(ellipseIn: bigGlint), with: .color(.white))
-                        let smallGlint = CGRect(x: ex + 1.6, y: ey + 1.4, width: 2.0, height: 2.0)
-                        ctx.fill(Path(ellipseIn: smallGlint), with: .color(.white.opacity(0.85)))
-                    }
-
-                    // Rosy cheeks
-                    let cheekRect = CGRect(x: ex + CGFloat(sign) * 6.5 - 5, y: ey + 7.5, width: 10, height: 5.5)
-                    ctx.fill(Path(ellipseIn: cheekRect), with: .color(Color(red: 1.0, green: 0.45, blue: 0.62).opacity(0.55)))
-                }
-
-                // Cute cat-like "w" / smile mouth
-                var mouth = Path()
-                mouth.move(to: CGPoint(x: center.x - 4.5 + gazeOffset.width * 0.3, y: eyeY + 8.5))
-                mouth.addQuadCurve(
-                    to: CGPoint(x: center.x + gazeOffset.width * 0.3, y: eyeY + 10.2),
-                    control: CGPoint(x: center.x - 2.2 + gazeOffset.width * 0.3, y: eyeY + 12.2)
-                )
-                mouth.addQuadCurve(
-                    to: CGPoint(x: center.x + 4.5 + gazeOffset.width * 0.3, y: eyeY + 8.5),
-                    control: CGPoint(x: center.x + 2.2 + gazeOffset.width * 0.3, y: eyeY + 12.2)
-                )
-                ctx.stroke(mouth, with: .color(inkColor), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-
-                // Tiny desk microphone badge on the right when recording
-                if isRecording {
-                    let badgeCenter = CGPoint(x: center.x + bodyW * 0.42, y: center.y - bodyH * 0.36)
-                    let badgeRect = CGRect(x: badgeCenter.x - 9, y: badgeCenter.y - 9, width: 18, height: 18)
-                    ctx.fill(Path(ellipseIn: badgeRect), with: .color(Theme.recordRed))
-                    ctx.stroke(Path(ellipseIn: badgeRect), with: .color(.white), lineWidth: 2.2)
-                } else if hasUpdate {
-                    let badgeCenter = CGPoint(x: center.x + bodyW * 0.42, y: center.y - bodyH * 0.36)
-                    let badgeRect = CGRect(x: badgeCenter.x - 7, y: badgeCenter.y - 7, width: 14, height: 14)
-                    ctx.fill(Path(ellipseIn: badgeRect), with: .color(.green))
-                    ctx.stroke(Path(ellipseIn: badgeRect), with: .color(.white), lineWidth: 2.0)
-                }
+                draw(ctx: ctx, size: size, t: t, level: level)
             }
+        }
+    }
+
+    // Palette from the approved reference sheet.
+    private static let bodyTop = Color(red: 0.36, green: 0.33, blue: 0.95)
+    private static let bodyMid = Color(red: 0.24, green: 0.21, blue: 0.82)
+    private static let bodyBottom = Color(red: 0.15, green: 0.13, blue: 0.58)
+    private static let sucker = Color(red: 0.78, green: 0.74, blue: 1.0)
+    private static let ringCyan = Color(red: 0.38, green: 0.95, blue: 1.0)
+    private static let ink = Color(red: 0.10, green: 0.09, blue: 0.30)
+
+    private func draw(ctx: GraphicsContext, size: CGSize, t: Double, level: Double) {
+        var ctx = ctx
+        let cx = size.width / 2
+        // Whisper: lean in toward the listener; crawl: gentle rock.
+        let lean = isWhispering ? 0.07 : (isCrawling ? sin(crawlPhase) * 0.03 : 0)
+        if lean != 0 {
+            ctx.translateBy(x: cx, y: size.height * 0.72)
+            ctx.rotate(by: .radians(lean))
+            ctx.translateBy(x: -cx, y: -size.height * 0.72)
+        }
+
+        let breathing = isSleeping ? sin(t * 1.1) * 0.012 : sin(t * 2.1) * 0.018
+        let squashY = CGFloat(squash) * (1 + CGFloat(breathing))
+        let squashX = 1 + (1 - CGFloat(squash)) * 0.55
+        let bob: CGFloat = isCrawling
+            ? abs(sin(crawlPhase)) * -2.5
+            : (isDragged ? 0 : sin(t * (isRecording ? 3.2 : 1.9)) * 1.8)
+        let bodyW: CGFloat = 104 * squashX
+        let bodyH: CGFloat = 92 * squashY
+        let center = CGPoint(x: cx, y: size.height * 0.44 + bob)
+        let lag = CGFloat(tentacleLagX)
+
+        // Ground shadow (shrinks while airborne).
+        let airLift: CGFloat = isDragged ? 0.55 : 1
+        let shadowRect = CGRect(x: cx - 44 * airLift, y: size.height * 0.90,
+                                width: 88 * airLift, height: 11)
+        ctx.fill(Path(ellipseIn: shadowRect),
+                 with: .radialGradient(
+                    Gradient(colors: [.black.opacity(0.26 * Double(airLift)), .clear]),
+                    center: CGPoint(x: shadowRect.midX, y: shadowRect.midY),
+                    startRadius: 4, endRadius: 46))
+
+        // Headphone ring behind the dome (glow = state).
+        let glow = ringGlow(t: t, level: level)
+        drawRing(ctx: ctx, center: center, bodyW: bodyW, bodyH: bodyH, glow: glow)
+
+        // Tentacles behind/under the dome.
+        drawTentacles(ctx: ctx, center: center, bodyW: bodyW, bodyH: bodyH,
+                      t: t, level: level, lag: lag)
+
+        // Dome body.
+        let headRect = CGRect(x: center.x - bodyW / 2, y: center.y - bodyH / 2,
+                              width: bodyW, height: bodyH)
+        let headPath = domePath(in: headRect)
+        ctx.fill(headPath, with: .linearGradient(
+            Gradient(colors: [Self.bodyTop, Self.bodyMid, Self.bodyBottom]),
+            startPoint: CGPoint(x: headRect.minX, y: headRect.minY),
+            endPoint: CGPoint(x: headRect.maxX, y: headRect.maxY)))
+        // Forehead gloss + belly light.
+        ctx.fill(Path(ellipseIn: CGRect(x: center.x - bodyW * 0.30,
+                                        y: center.y - bodyH * 0.40,
+                                        width: bodyW * 0.34, height: bodyH * 0.17)),
+                 with: .color(.white.opacity(0.30)))
+        ctx.fill(Path(ellipseIn: CGRect(x: center.x - bodyW * 0.33,
+                                        y: center.y + bodyH * 0.10,
+                                        width: bodyW * 0.66, height: bodyH * 0.32)),
+                 with: .color(.white.opacity(0.10)))
+
+        // Ear cups over the dome edges.
+        drawEarCup(ctx: ctx, at: CGPoint(x: center.x - bodyW * 0.50, y: center.y + 2),
+                   glow: glow, emphasized: isWhispering)
+        drawEarCup(ctx: ctx, at: CGPoint(x: center.x + bodyW * 0.50, y: center.y + 2),
+                   glow: glow, emphasized: false)
+
+        drawFace(ctx: ctx, center: center, bodyW: bodyW, t: t)
+        if hasSprout && !isSleeping {
+            drawSprout(ctx: ctx, center: center, bodyH: bodyH, t: t)
+        }
+        if isRecording {
+            drawWaveformTicks(ctx: ctx, center: center, bodyW: bodyW,
+                              bodyH: bodyH, t: t, level: level)
+        }
+        if isThinking && !isRecording {
+            drawThinkingDots(ctx: ctx, center: center, bodyH: bodyH, t: t)
+        }
+        if isSleeping {
+            drawSleepZs(ctx: ctx, center: center, bodyW: bodyW, bodyH: bodyH, t: t)
+        }
+        if hasUpdate && !isRecording && !hasSprout {
+            let badge = CGRect(x: center.x + bodyW * 0.40,
+                               y: center.y - bodyH * 0.52, width: 13, height: 13)
+            ctx.fill(Path(ellipseIn: badge), with: .color(.green))
+            ctx.stroke(Path(ellipseIn: badge), with: .color(.white), lineWidth: 2)
+        }
+    }
+
+    private func ringGlow(t: Double, level: Double) -> Double {
+        if isSleeping { return 0.16 + 0.06 * sin(t * 1.1) }
+        if isRecording {
+            return min(1.25, 0.62 + level * 0.75 + 0.10 * sin(t * 6))
+        }
+        if hasSprout { return 0.75 + 0.35 * sin(t * 7) }   // Scout flash
+        if isWhispering { return 0.85 + 0.15 * sin(t * 4) }
+        if isThinking { return 0.55 + 0.25 * sin(t * 3.4) }
+        if isPaused { return 0.35 }
+        return 0.45 + 0.18 * sin(t * 1.6)                  // idle breathing
+    }
+
+    private func drawRing(ctx: GraphicsContext, center: CGPoint,
+                          bodyW: CGFloat, bodyH: CGFloat, glow: Double) {
+        var arc = Path()
+        arc.addArc(center: CGPoint(x: center.x, y: center.y + 4),
+                   radius: bodyW * 0.56,
+                   startAngle: .degrees(178), endAngle: .degrees(2),
+                   clockwise: false)
+        // Layered strokes fake the neon bloom without a blur filter.
+        for (width, alpha) in [(13.0, 0.10), (8.0, 0.20), (4.5, 0.55), (2.6, 0.95)] {
+            ctx.stroke(arc, with: .color(Self.ringCyan.opacity(alpha * glow)),
+                       style: StrokeStyle(lineWidth: width, lineCap: .round))
+        }
+    }
+
+    private func drawEarCup(ctx: GraphicsContext, at point: CGPoint,
+                            glow: Double, emphasized: Bool) {
+        let rect = CGRect(x: point.x - 10, y: point.y - 17, width: 20, height: 34)
+        let path = Path(roundedRect: rect, cornerRadius: 10)
+        ctx.fill(path, with: .linearGradient(
+            Gradient(colors: [Self.ringCyan.opacity(0.95),
+                              Color(red: 0.30, green: 0.75, blue: 1.0).opacity(0.9)]),
+            startPoint: CGPoint(x: rect.minX, y: rect.minY),
+            endPoint: CGPoint(x: rect.maxX, y: rect.maxY)))
+        ctx.stroke(path, with: .color(Self.ringCyan.opacity(0.35 * glow)),
+                   lineWidth: emphasized ? 7 : 4)
+        let inner = CGRect(x: point.x - 4.5, y: point.y - 10, width: 9, height: 20)
+        ctx.fill(Path(roundedRect: inner, cornerRadius: 4.5),
+                 with: .color(.white.opacity(0.55)))
+    }
+
+    private func domePath(in rect: CGRect) -> Path {
+        // Round dome, slightly flattened base (reference silhouette).
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.maxY - rect.height * 0.16))
+        path.addCurve(to: CGPoint(x: rect.midX, y: rect.minY),
+                      control1: CGPoint(x: rect.minX, y: rect.minY + rect.height * 0.18),
+                      control2: CGPoint(x: rect.minX + rect.width * 0.22, y: rect.minY))
+        path.addCurve(to: CGPoint(x: rect.maxX, y: rect.maxY - rect.height * 0.16),
+                      control1: CGPoint(x: rect.maxX - rect.width * 0.22, y: rect.minY),
+                      control2: CGPoint(x: rect.maxX, y: rect.minY + rect.height * 0.18))
+        path.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - rect.height * 0.16),
+                          control: CGPoint(x: rect.midX, y: rect.maxY + rect.height * 0.05))
+        path.closeSubpath()
+        return path
+    }
+
+    private func drawTentacles(ctx: GraphicsContext, center: CGPoint,
+                               bodyW: CGFloat, bodyH: CGFloat,
+                               t: Double, level: Double, lag: CGFloat) {
+        // Six tentacles: two raised side curls + four front curls.
+        // (rootX fraction, length, curl direction, phase)
+        let specs: [(root: Double, length: Double, curl: Double, phase: Double)] = [
+            (-0.46, 30, -1, 0.0), (-0.30, 34, -1, 0.9), (-0.11, 36, -1, 1.8),
+            (0.11, 36, 1, 2.7), (0.30, 34, 1, 3.6), (0.46, 30, 1, 4.5),
+        ]
+        let energy = isRecording ? 1 + level * 1.6
+            : (isCrawling ? 1.5 : (isDragged ? 1.3 : 0.55))
+        for spec in specs {
+            let rootX = center.x + CGFloat(spec.root) * bodyW
+            let rootY = center.y + bodyH * 0.34
+            let sway = sin(t * (isRecording ? 5.2 : 2.4) + spec.phase) * 3.2 * energy
+            let crawlLift = isCrawling
+                ? max(0, sin(crawlPhase + spec.phase)) * 5 : 0
+            let tipX = rootX + CGFloat(spec.curl) * 13 + CGFloat(sway) + lag
+            let tipY = rootY + CGFloat(spec.length) - CGFloat(crawlLift)
+                + (isDragged ? 7 : 0) // dangle while carried
+            var path = Path()
+            path.move(to: CGPoint(x: rootX, y: rootY))
+            path.addCurve(to: CGPoint(x: tipX, y: tipY),
+                          control1: CGPoint(x: rootX + CGFloat(spec.curl) * 4,
+                                            y: rootY + 16),
+                          control2: CGPoint(x: tipX - CGFloat(spec.curl) * 8,
+                                            y: tipY - 6))
+            // Curl at the tip.
+            path.addArc(center: CGPoint(x: tipX + CGFloat(spec.curl) * 4.5,
+                                        y: tipY - 3),
+                        radius: 5.5,
+                        startAngle: .degrees(spec.curl > 0 ? 140 : 40),
+                        endAngle: .degrees(spec.curl > 0 ? 430 : -250),
+                        clockwise: spec.curl < 0)
+            ctx.stroke(path, with: .linearGradient(
+                Gradient(colors: [Self.bodyMid, Self.bodyBottom]),
+                startPoint: CGPoint(x: rootX, y: rootY),
+                endPoint: CGPoint(x: tipX, y: tipY)),
+                style: StrokeStyle(lineWidth: 16, lineCap: .round))
+            // Lavender suckers along the inner edge.
+            for i in 1...3 {
+                let f = CGFloat(i) / 4
+                let sx = rootX + (tipX - rootX) * f + CGFloat(spec.curl) * 3.5
+                let sy = rootY + (tipY - rootY) * f + 3
+                let r: CGFloat = 3.4 - f * 1.1
+                ctx.fill(Path(ellipseIn: CGRect(x: sx - r, y: sy - r,
+                                                width: r * 2, height: r * 2)),
+                         with: .color(Self.sucker.opacity(0.85)))
+            }
+        }
+    }
+
+    private func drawFace(ctx: GraphicsContext, center: CGPoint,
+                          bodyW: CGFloat, t: Double) {
+        let eyeY = center.y + 6
+        let blink = t.truncatingRemainder(dividingBy: 3.9) > 3.74
+        let closedEyes = isSleeping || isPatting || blink
+        for sign in [-1.0, 1.0] {
+            let ex = center.x + CGFloat(sign) * bodyW * 0.20
+                + (closedEyes ? 0 : gazeOffset.width)
+            let ey = eyeY + (closedEyes ? 0 : gazeOffset.height)
+                + (isThinking ? -2.5 : 0)
+            if closedEyes {
+                // Happy / sleeping closed-eye arc.
+                var lid = Path()
+                lid.move(to: CGPoint(x: ex - 7, y: ey))
+                lid.addQuadCurve(to: CGPoint(x: ex + 7, y: ey),
+                                 control: CGPoint(x: ex,
+                                                  y: ey + (isPatting ? -6 : 5)))
+                ctx.stroke(lid, with: .color(Self.ink),
+                           style: StrokeStyle(lineWidth: 3, lineCap: .round))
+            } else {
+                let ew: CGFloat = isDragged ? 13 : 11.5
+                let eh: CGFloat = isDragged ? 15 : 13
+                ctx.fill(Path(ellipseIn: CGRect(x: ex - ew / 2, y: ey - eh / 2,
+                                                width: ew, height: eh)),
+                         with: .color(Self.ink))
+                ctx.fill(Path(ellipseIn: CGRect(
+                    x: ex - 3 + gazeOffset.width * 0.3, y: ey - 4.4,
+                    width: 4.6, height: 4.6)), with: .color(.white))
+                ctx.fill(Path(ellipseIn: CGRect(x: ex + 1.8, y: ey + 2,
+                                                width: 2.2, height: 2.2)),
+                         with: .color(.white.opacity(0.85)))
+            }
+            // Rosy cheek.
+            let cheek = CGRect(x: ex + CGFloat(sign) * 9 - 7, y: ey + 9,
+                               width: 14, height: 7)
+            ctx.fill(Path(ellipseIn: cheek),
+                     with: .color(Color(red: 1.0, green: 0.55, blue: 0.72)
+                        .opacity(isPatting ? 0.75 : 0.5)))
+        }
+
+        // Mouth by state.
+        let mx = center.x + gazeOffset.width * 0.4
+        let my = eyeY + 15
+        if isDropTargeted {
+            // Fed a file: mouth wide open.
+            let mouth = CGRect(x: mx - 9, y: my - 4, width: 18, height: 20)
+            ctx.fill(Path(ellipseIn: mouth), with: .color(Self.ink))
+            ctx.fill(Path(ellipseIn: CGRect(x: mx - 5, y: my + 7,
+                                            width: 10, height: 7)),
+                     with: .color(Color(red: 1.0, green: 0.55, blue: 0.68)))
+        } else if isDragged {
+            // Picked up: surprised "o".
+            ctx.stroke(Path(ellipseIn: CGRect(x: mx - 4.5, y: my - 2,
+                                              width: 9, height: 11)),
+                       with: .color(Self.ink), lineWidth: 2.6)
+        } else if isPatting || behaviour == .reacting {
+            var smile = Path()
+            smile.move(to: CGPoint(x: mx - 7, y: my))
+            smile.addQuadCurve(to: CGPoint(x: mx + 7, y: my),
+                               control: CGPoint(x: mx, y: my + 9))
+            ctx.stroke(smile, with: .color(Self.ink),
+                       style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
+        } else if isSleeping {
+            var mouth = Path()
+            mouth.move(to: CGPoint(x: mx - 4, y: my + 2))
+            mouth.addQuadCurve(to: CGPoint(x: mx + 4, y: my + 2),
+                               control: CGPoint(x: mx, y: my + 5))
+            ctx.stroke(mouth, with: .color(Self.ink),
+                       style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
+        } else {
+            var smile = Path()
+            smile.move(to: CGPoint(x: mx - 6, y: my))
+            smile.addQuadCurve(to: CGPoint(x: mx + 6, y: my),
+                               control: CGPoint(x: mx, y: my + 6.5))
+            ctx.stroke(smile, with: .color(Self.ink),
+                       style: StrokeStyle(lineWidth: 2.6, lineCap: .round))
+        }
+    }
+
+    private func drawSprout(ctx: GraphicsContext, center: CGPoint,
+                            bodyH: CGFloat, t: Double) {
+        // Scout sprout: stem + two leaves, gently bouncing.
+        let bounce = sin(t * 5) * 1.6
+        let base = CGPoint(x: center.x + 14, y: center.y - bodyH * 0.47 + bounce)
+        var stem = Path()
+        stem.move(to: base)
+        stem.addQuadCurve(to: CGPoint(x: base.x, y: base.y - 13),
+                          control: CGPoint(x: base.x + 3, y: base.y - 7))
+        ctx.stroke(stem, with: .color(Color(red: 0.25, green: 0.75, blue: 0.35)),
+                   style: StrokeStyle(lineWidth: 3, lineCap: .round))
+        for sign in [-1.0, 1.0] {
+            var leaf = Path()
+            let tip = CGPoint(x: base.x + CGFloat(sign) * 13, y: base.y - 19)
+            leaf.move(to: CGPoint(x: base.x, y: base.y - 12))
+            leaf.addQuadCurve(to: tip,
+                              control: CGPoint(x: base.x + CGFloat(sign) * 4,
+                                               y: base.y - 21))
+            leaf.addQuadCurve(to: CGPoint(x: base.x, y: base.y - 12),
+                              control: CGPoint(x: base.x + CGFloat(sign) * 11,
+                                               y: base.y - 10))
+            ctx.fill(leaf, with: .color(Color(red: 0.35, green: 0.85, blue: 0.42)))
+        }
+    }
+
+    private func drawWaveformTicks(ctx: GraphicsContext, center: CGPoint,
+                                   bodyW: CGFloat, bodyH: CGFloat,
+                                   t: Double, level: Double) {
+        // Resonance ticks beside the ring, driven by the live level.
+        for i in 0..<5 {
+            let x = center.x + bodyW * 0.58 + CGFloat(i) * 6
+            let h = 5 + CGFloat(level) * 22
+                * CGFloat(0.55 + 0.45 * sin(t * 9 + Double(i) * 1.3))
+            var tick = Path()
+            tick.move(to: CGPoint(x: x, y: center.y - bodyH * 0.30 - h / 2))
+            tick.addLine(to: CGPoint(x: x, y: center.y - bodyH * 0.30 + h / 2))
+            ctx.stroke(tick, with: .color(Self.ringCyan.opacity(0.9)),
+                       style: StrokeStyle(lineWidth: 3, lineCap: .round))
+        }
+    }
+
+    private func drawThinkingDots(ctx: GraphicsContext, center: CGPoint,
+                                  bodyH: CGFloat, t: Double) {
+        for i in 0..<3 {
+            let phase = (t * 1.4 + Double(i) * 0.33).truncatingRemainder(dividingBy: 1)
+            let alpha = 0.25 + 0.75 * sin(phase * .pi)
+            let rect = CGRect(x: center.x - 16 + CGFloat(i) * 13,
+                              y: center.y - bodyH * 0.62, width: 7, height: 7)
+            ctx.fill(Path(ellipseIn: rect),
+                     with: .color(Self.ringCyan.opacity(alpha)))
+        }
+    }
+
+    private func drawSleepZs(ctx: GraphicsContext, center: CGPoint,
+                             bodyW: CGFloat, bodyH: CGFloat, t: Double) {
+        for i in 0..<3 {
+            let phase = (t * 0.35 + Double(i) / 3).truncatingRemainder(dividingBy: 1)
+            let x = center.x + bodyW * 0.34 + CGFloat(phase) * 14
+            let y = center.y - bodyH * 0.42 - CGFloat(phase) * 26
+            let size = 9 + CGFloat(i) * 4
+            ctx.draw(Text("z")
+                        .font(.system(size: size, weight: .bold, design: .rounded))
+                        .foregroundColor(Self.ringCyan.opacity(0.85 * (1 - phase))),
+                     at: CGPoint(x: x, y: y))
         }
     }
 }

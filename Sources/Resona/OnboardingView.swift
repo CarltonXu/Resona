@@ -685,7 +685,7 @@ struct OnboardingView: View {
                     .foregroundStyle(.secondary)
                 HStack(spacing: 12) {
                     HStack(spacing: 5) {
-                        ForEach(appState.settings.memoHotKeyTokens, id: \.self) { token in
+                        ForEach(settings.memoHotKeyTokens, id: \.self) { token in
                             keyCap(token)
                         }
                     }
@@ -697,7 +697,7 @@ struct OnboardingView: View {
                     }
                     .buttonStyle(SoftButtonStyle())
                     Button(l.t("hotkey.reset")) {
-                        appState.settings.resetMemoHotKey()
+                        settings.resetMemoHotKey()
                     }
                     .buttonStyle(.plain)
                     .font(.caption)
