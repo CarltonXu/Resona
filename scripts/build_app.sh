@@ -69,6 +69,10 @@ fi
 cp Info.plist "$APP/Contents/Info.plist"
 cp asr/worker.py asr/glossary-asr.tsv asr/glossary-translation.tsv \
    "$APP/Contents/Resources/asr/"
+if [ -d Resources/ProviderIcons ]; then
+  mkdir -p "$APP/Contents/Resources/ProviderIcons"
+  cp Resources/ProviderIcons/*.png "$APP/Contents/Resources/ProviderIcons/"
+fi
 if [ -d Assets/AppIcon.iconset ]; then
   iconutil -c icns Assets/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns" || true
 fi

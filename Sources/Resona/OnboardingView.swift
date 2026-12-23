@@ -504,7 +504,7 @@ struct OnboardingView: View {
                             settings.applyTranslationPreset(item.id)
                         } label: {
                             HStack(spacing: 10) {
-                                ProviderLogo(provider: item.id, size: 15)
+                                ProviderLogo(provider: item.id, size: 18)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(item.title)
                                         .font(.callout.weight(selected ? .semibold : .medium))

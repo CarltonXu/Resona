@@ -27,6 +27,9 @@ struct MainView: View {
             detailContent
         }
         .navigationSplitViewStyle(.balanced)
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            appState.handleDroppedMediaProviders(providers)
+        }
         .sheet(isPresented: $appState.showUpdateSheet) {
             UpdateSheetView()
                 .environmentObject(appState)
@@ -75,7 +78,11 @@ struct MainView: View {
                 HStack(spacing: 14) {
                     VStack(spacing: 14) {
                         topActionHeader
-                        PlaybackBar(recording: recording, player: appState.playback)
+                        if appState.isImportingMedia {
+                            importProgressBanner
+                        } else {
+                            PlaybackBar(recording: recording, player: appState.playback)
+                        }
                         transcriptCard
                         if let error = appState.lastError {
                             errorBanner(error)
@@ -98,6 +105,9 @@ struct MainView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 16) {
+                        if appState.isImportingMedia {
+                            importProgressBanner
+                        }
                         StatusCard(settings: appState.settings)
                         HomeOverviewCard()
                         if let error = appState.lastError {
@@ -238,6 +248,17 @@ struct MainView: View {
                         .buttonStyle(.plain)
                         .focusEffectDisabled()
                     }
+
+                    HoverExpandToolbarButton(
+                        title: l.t("import.button"),
+                        systemImage: "square.and.arrow.down",
+                        isPrimary: false,
+                        accentColor: Theme.accent,
+                        isDisabled: appState.isImportingMedia || !appState.engineReady
+                    ) {
+                        appState.chooseAndImportMedia()
+                    }
+                    .help(l.t("import.help"))
 
                     HoverExpandToolbarButton(
                         title: l.t("session.memo"),
@@ -574,10 +595,42 @@ struct MainView: View {
 
     // MARK: - Transcript
 
+    private var importProgressBanner: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text(l.tf("import.title", appState.importMediaTitle))
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Spacer()
+                Text(appState.importStatusText)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Button(l.t("update.cancel")) {
+                    appState.cancelMediaImport()
+                }
+                .buttonStyle(SoftButtonStyle())
+                .controlSize(.small)
+            }
+            ProgressView(value: appState.importProgress)
+                .tint(Theme.accent)
+        }
+        .padding(14)
+        .modifier(CardBackground())
+    }
+
     private func errorBanner(_ error: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
             Text(error).font(.callout)
+            Spacer()
+            if appState.micPermissionDenied {
+                Button(l.t("mic.openSettings")) {
+                    appState.openMicrophonePrivacySettings()
+                }
+                .buttonStyle(SoftButtonStyle())
+                .controlSize(.small)
+            }
         }
         .foregroundStyle(Theme.recordRed)
         .padding(14)
@@ -641,6 +694,36 @@ struct MainView: View {
                         .focusEffectDisabled()
                     }
                 } else {
+                    if !appState.isActive
+                        && appState.insightConfigured
+                        && appState.selectedSegments.contains(where: {
+                            ($0.translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        }) {
+                        Button {
+                            appState.translateSelectedRecording()
+                        } label: {
+                            HStack(spacing: 5) {
+                                if appState.batchTranslating {
+                                    ProgressView().controlSize(.mini)
+                                    Text(l.tf("transcript.translating",
+                                              Int(appState.batchTranslateProgress * 100)))
+                                } else {
+                                    Image(systemName: "translate")
+                                    Text(l.t("transcript.translateAll"))
+                                }
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Theme.accentTint, in: Capsule())
+                            .overlay(Capsule().stroke(Theme.accentBorder, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                        .disabled(appState.batchTranslating)
+                    }
+
                     if appState.isActive || appState.displayedSegments.contains(where: {
                         !($0.translation ?? "").isEmpty || $0.translationError != nil
                     }) {
@@ -1114,6 +1197,25 @@ struct StatusCard: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.orange.opacity(0.1),
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            } else if appState.micPermissionDenied {
+                HStack(spacing: 8) {
+                    Image(systemName: "lock.shield.fill")
+                        .foregroundStyle(.orange)
+                    Text(l.t("mic.deniedBanner"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(l.t("mic.openSettings")) {
+                        appState.openMicrophonePrivacySettings()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.accent)
+                    .controlSize(.small)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -2340,6 +2442,17 @@ struct SettingsView: View {
                     }
 
                     HoverExpandToolbarButton(
+                        title: l.t("import.button"),
+                        systemImage: "square.and.arrow.down",
+                        isPrimary: false,
+                        accentColor: Theme.accent,
+                        isDisabled: appState.isImportingMedia || !appState.engineReady
+                    ) {
+                        appState.chooseAndImportMedia()
+                    }
+                    .help(l.t("import.help"))
+
+                    HoverExpandToolbarButton(
                         title: l.t("session.memo"),
                         systemImage: "waveform.badge.mic",
                         isPrimary: false,
@@ -2720,6 +2833,13 @@ struct SettingsView: View {
             Text(l.t("update.downloaded"))
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.green)
+        case .preparing:
+            Text(l.t("update.preparing"))
+                .font(.caption).foregroundStyle(.secondary)
+        case .readyToRestart:
+            Text(l.t("update.restartNow"))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.green)
         case .installing:
             Text(l.t("update.installing"))
                 .font(.caption).foregroundStyle(.secondary)
@@ -2851,6 +2971,32 @@ private struct UpdateSheetView: View {
                         appState.updater.cancelDownload()
                     }
                     .buttonStyle(SoftButtonStyle())
+                }
+            }
+        case .preparing:
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text(l.t("update.preparing"))
+                    .font(.callout.weight(.medium))
+                Spacer()
+            }
+        case .readyToRestart(let info, _, _, _):
+            VStack(alignment: .leading, spacing: 10) {
+                Label(l.tf("update.readyToRestart", info.tagName),
+                      systemImage: "checkmark.circle.fill")
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.green)
+                HStack {
+                    Button(l.t("update.later")) {
+                        dismiss()
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                    Spacer()
+                    Button(l.t("update.restartNow")) {
+                        appState.updater.confirmRestartAndApply()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.accent)
                 }
             }
         case .downloaded:

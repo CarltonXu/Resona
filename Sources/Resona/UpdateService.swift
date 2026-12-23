@@ -23,6 +23,8 @@ enum UpdateState: Equatable {
     case available(AppReleaseInfo)
     case downloading(info: AppReleaseInfo, progress: Double, received: Int64, total: Int64)
     case downloaded(info: AppReleaseInfo, fileURL: URL)
+    case preparing(AppReleaseInfo)
+    case readyToRestart(info: AppReleaseInfo, appInDMG: URL, mountPoint: URL, dmgURL: URL)
     case installing(AppReleaseInfo)
     case failed(String)
 }
@@ -57,6 +59,8 @@ final class UpdateService: ObservableObject {
         case .available(let info),
              .downloading(let info, _, _, _),
              .downloaded(let info, _),
+             .preparing(let info),
+             .readyToRestart(let info, _, _, _),
              .installing(let info):
             return info
         default:
@@ -150,7 +154,7 @@ final class UpdateService: ObservableObject {
                     case .success(let tempURL):
                         do {
                             let destURL = try Self.persistDownloadedFile(tempURL, assetName: info.assetName ?? "Resona-Update.dmg")
-                            self.state = .downloaded(info: info, fileURL: destURL)
+                            self.prepareUpdate(info: info, fileURL: destURL)
                         } catch {
                             self.state = .failed(error.localizedDescription)
                         }
@@ -184,18 +188,18 @@ final class UpdateService: ObservableObject {
         }
     }
 
-    func installDownloadedUpdate() {
-        guard case .downloaded(let info, let fileURL) = state else { return }
-        guard fileURL.pathExtension.lowercased() == "dmg" else {
-            NSWorkspace.shared.open(fileURL)
+    private func prepareUpdate(info: AppReleaseInfo, fileURL: URL) {
+        let currentBundleURL = Bundle.main.bundleURL
+        let canSelfReplace = fileURL.pathExtension.lowercased() == "dmg"
+            && currentBundleURL.pathExtension == "app"
+            && FileManager.default.isWritableFile(atPath: currentBundleURL.deletingLastPathComponent().path)
+
+        guard canSelfReplace else {
+            state = .downloaded(info: info, fileURL: fileURL)
             return
         }
 
-        state = .installing(info)
-        let currentBundleURL = Bundle.main.bundleURL
-        let canSelfReplace = currentBundleURL.pathExtension == "app"
-            && FileManager.default.isWritableFile(atPath: currentBundleURL.deletingLastPathComponent().path)
-
+        state = .preparing(info)
         Task.detached(priority: .userInitiated) {
             do {
                 let mountPoint = try Self.attachDMG(at: fileURL)
@@ -203,46 +207,65 @@ final class UpdateService: ObservableObject {
                 guard FileManager.default.fileExists(atPath: appInDMG.path) else {
                     Self.detachDMG(at: mountPoint)
                     await MainActor.run {
-                        NSWorkspace.shared.open(fileURL)
                         self.state = .downloaded(info: info, fileURL: fileURL)
                     }
                     return
                 }
-
-                if canSelfReplace {
-                    let pid = ProcessInfo.processInfo.processIdentifier
-                    let script = """
-                    while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
-                    rm -rf "$1" && ditto "$2" "$1"
-                    hdiutil detach "$3" -quiet || true
-                    open "$1"
-                    """
-                    let process = Process()
-                    process.executableURL = URL(fileURLWithPath: "/bin/sh")
-                    process.arguments = ["-c", script, "sh", currentBundleURL.path, appInDMG.path, mountPoint.path]
-                    try process.run()
-                    await MainActor.run {
-                        NSApplication.shared.terminate(nil)
-                    }
-                } else {
-                    Self.detachDMG(at: mountPoint)
-                    await MainActor.run {
-                        NSWorkspace.shared.open(fileURL)
-                        self.state = .downloaded(info: info, fileURL: fileURL)
-                    }
+                await MainActor.run {
+                    self.state = .readyToRestart(
+                        info: info,
+                        appInDMG: appInDMG,
+                        mountPoint: mountPoint,
+                        dmgURL: fileURL
+                    )
                 }
             } catch {
                 await MainActor.run {
-                    NSWorkspace.shared.open(fileURL)
                     self.state = .downloaded(info: info, fileURL: fileURL)
                 }
             }
         }
     }
 
+    func confirmRestartAndApply() {
+        guard case .readyToRestart(let info, let appInDMG, let mountPoint, let dmgURL) = state else {
+            installDownloadedUpdate()
+            return
+        }
+        state = .installing(info)
+        let currentBundleURL = Bundle.main.bundleURL
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let script = """
+        while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
+        rm -rf "$1" && ditto "$2" "$1"
+        hdiutil detach "$3" -quiet || true
+        open "$1"
+        """
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", script, "sh", currentBundleURL.path, appInDMG.path, mountPoint.path]
+        do {
+            try process.run()
+            NSApplication.shared.terminate(nil)
+        } catch {
+            NSWorkspace.shared.open(dmgURL)
+            state = .downloaded(info: info, fileURL: dmgURL)
+        }
+    }
+
+    func installDownloadedUpdate() {
+        guard case .downloaded(let info, let fileURL) = state else { return }
+        prepareUpdate(info: info, fileURL: fileURL)
+    }
+
     func openDownloadedInstaller() {
-        guard case .downloaded(_, let fileURL) = state else { return }
-        NSWorkspace.shared.open(fileURL)
+        switch state {
+        case .downloaded(_, let fileURL),
+             .readyToRestart(_, _, _, let fileURL):
+            NSWorkspace.shared.open(fileURL)
+        default:
+            break
+        }
     }
 
     private func cleanupDownloadSession() {

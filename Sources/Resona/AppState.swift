@@ -90,6 +90,7 @@ final class AppState: ObservableObject {
     @Published var onboardingStep: Int = 0
     @Published var showOnboarding: Bool = false
     @Published var micPermissionGranted: Bool = false
+    @Published var micPermissionDenied: Bool = false
     @Published var hasMicrophoneDevice: Bool = true
     @Published var micDeviceName: String = ""
     @Published var systemAudioAuthorized: Bool = false
@@ -106,8 +107,16 @@ final class AppState: ObservableObject {
     var setupTask: Task<Void, Never>?
     private var hotKeyMonitor: Any?
 
+    @Published var isImportingMedia: Bool = false
+    @Published var importProgress: Double = 0
+    @Published var importMediaTitle: String = ""
+    @Published var importStatusText: String = ""
+    @Published var batchTranslating: Bool = false
+    @Published var batchTranslateProgress: Double = 0
+    var importTask: Task<Void, Never>?
+
     let settings = AppSettings()
-    private let store = RecordingStore()
+    let store = RecordingStore()
     private var llm: LLMClient
     private var translation: TranslationService
     private var insightService: InsightService
@@ -172,6 +181,7 @@ final class AppState: ObservableObject {
             .store(in: &cancellables)
         NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)
             .merge(with: NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification))
+            .merge(with: NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
             .sink { [weak self] _ in
                 Task { @MainActor in self?.refreshPermissions() }
             }
@@ -181,12 +191,10 @@ final class AppState: ObservableObject {
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(2.5))
                 guard let self, !self.showOnboarding else { return }
-                if await self.updater.checkForUpdates(
+                _ = await self.updater.checkForUpdates(
                     manual: false,
                     skippedVersion: self.settings.skippedUpdateVersion
-                ) != nil, !self.isActive {
-                    self.showUpdateSheet = true
-                }
+                )
             }
         }
     }
@@ -213,6 +221,44 @@ final class AppState: ObservableObject {
             updater.state = .idle
         }
         showUpdateSheet = false
+    }
+
+    func translateSelectedRecording() {
+        guard !isActive, !batchTranslating, let rec = selectedRecording else { return }
+        let service = TranslationService(client: LLMClient(settings: settings))
+        guard service.isConfigured else { return }
+        let dir = store.directory(for: rec)
+        let pendingIndices = selectedSegments.indices.filter {
+            (selectedSegments[$0].translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard !pendingIndices.isEmpty else {
+            settings.showTranslation = true
+            return
+        }
+
+        batchTranslating = true
+        batchTranslateProgress = 0
+        settings.showTranslation = true
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let total = Double(pendingIndices.count)
+            for (step, idx) in pendingIndices.enumerated() {
+                guard self.selectedRecordingID == rec.id else { break }
+                let seg = self.selectedSegments[idx]
+                let contextStart = max(0, idx - 3)
+                let context = Array(self.selectedSegments[contextStart..<idx])
+                if let translated = try? await service.translate(seg, context: context),
+                   !translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.selectedSegments[idx].translation = translated
+                }
+                self.batchTranslateProgress = Double(step + 1) / total
+            }
+            if self.selectedRecordingID == rec.id {
+                try? self.store.save(recording: rec, segments: self.selectedSegments, in: dir)
+            }
+            self.batchTranslating = false
+        }
     }
 
     private func applyHotKeySetting() {
@@ -289,8 +335,18 @@ final class AppState: ObservableObject {
         let hasCoreAudioInput = MicrophoneRecorder.hasValidDefaultInputDevice()
         hasMicrophoneDevice = hasCoreAudioInput && !discovery.devices.isEmpty
         micDeviceName = hasMicrophoneDevice ? (discovery.devices.first?.localizedName ?? "") : ""
-        micPermissionGranted = hasMicrophoneDevice
-            && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        micPermissionGranted = hasMicrophoneDevice && status == .authorized
+        micPermissionDenied = hasMicrophoneDevice && (status == .denied || status == .restricted)
+        if micPermissionGranted && lastError == settings.l10n.t("error.micDenied") {
+            lastError = nil
+        }
+    }
+
+    func openMicrophonePrivacySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     func requestMicPermission() {
@@ -451,15 +507,30 @@ final class AppState: ObservableObject {
             beginCapture(kind: kind)
             return
         }
-        AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
-            Task { @MainActor in
-                guard let self else { return }
-                guard granted else {
-                    self.state = .error(self.settings.l10n.t("error.micDenied"))
-                    return
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        switch status {
+        case .authorized:
+            beginCapture(kind: kind)
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.refreshPermissions()
+                    guard granted else {
+                        self.state = .idle
+                        self.lastError = self.settings.l10n.t("error.micDenied")
+                        return
+                    }
+                    self.beginCapture(kind: kind)
                 }
-                self.beginCapture(kind: kind)
             }
+        case .denied, .restricted:
+            refreshPermissions()
+            state = .idle
+            lastError = settings.l10n.t("error.micDenied")
+        @unknown default:
+            state = .idle
+            lastError = settings.l10n.t("error.micDenied")
         }
     }
 

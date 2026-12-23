@@ -32,7 +32,7 @@ final class RecordingStore {
 
     // MARK: - Create / save
 
-    func create(kind: RecordingKind) throws -> (recording: Recording, directory: URL) {
+    func create(kind: RecordingKind, title customTitle: String? = nil) throws -> (recording: Recording, directory: URL) {
         let now = Date()
         let stampFormatter = DateFormatter()
         stampFormatter.dateFormat = "yyyyMMdd-HHmmss"
@@ -48,10 +48,11 @@ final class RecordingStore {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let titleFormatter = DateFormatter()
         titleFormatter.dateFormat = "yyyy-MM-dd HH:mm"
+        let defaultTitle = "\(titleFormatter.string(from: now)) \(kind.displayName(L10n(mode: "zh")))"
         let recording = Recording(
             id: name,
             kind: kind,
-            title: "\(titleFormatter.string(from: now)) \(kind.displayName(L10n(mode: "zh")))",
+            title: customTitle.flatMap { $0.isEmpty ? nil : $0 } ?? defaultTitle,
             startedAt: now,
             endedAt: nil,
             directoryName: name

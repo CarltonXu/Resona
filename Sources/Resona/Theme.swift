@@ -595,108 +595,38 @@ struct ProviderLogo: View {
 
     @ViewBuilder
     private var mark: some View {
-        switch provider {
-        case "openai":
-            // 6-petal interlocking hex knot
-            Canvas { ctx, sz in
-                let c = CGPoint(x: sz.width / 2, y: sz.height / 2)
-                let r = sz.width * 0.26
-                for i in 0..<6 {
-                    let angle = Double(i) * Double.pi / 3.0
-                    let p = CGPoint(
-                        x: c.x + cos(angle) * r * 0.72,
-                        y: c.y + sin(angle) * r * 0.72
-                    )
-                    let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
-                    ctx.stroke(
-                        Path(ellipseIn: rect),
-                        with: .color(brandColor),
-                        lineWidth: max(1.3, sz.width * 0.085)
-                    )
-                }
+        if let nsImage = Self.loadIcon(for: provider) {
+            let isMonochrome = (provider == "openai" || provider == "ollama")
+            Image(nsImage: nsImage)
+                .resizable()
+                .renderingMode(isMonochrome ? .template : .original)
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .foregroundStyle(isMonochrome ? Color.primary : Color.clear)
+        } else {
+            switch provider {
+            case "custom":
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: size * 0.85, weight: .semibold))
+                    .foregroundStyle(brandColor)
+            default:
+                Image(systemName: "minus.circle")
+                    .font(.system(size: size * 0.85, weight: .semibold))
+                    .foregroundStyle(.secondary)
             }
-        case "anthropic":
-            // Claude starburst rays
-            Canvas { ctx, sz in
-                let c = CGPoint(x: sz.width / 2, y: sz.height / 2)
-                let outer = sz.width * 0.46
-                for i in 0..<8 {
-                    let angle = Double(i) * Double.pi / 4.0 + (i % 2 == 0 ? 0.08 : -0.08)
-                    let len = i % 2 == 0 ? outer : outer * 0.76
-                    var p = Path()
-                    p.move(to: c)
-                    p.addLine(to: CGPoint(x: c.x + cos(angle) * len,
-                                          y: c.y + sin(angle) * len))
-                    ctx.stroke(
-                        p,
-                        with: .color(brandColor),
-                        style: StrokeStyle(lineWidth: max(1.6, sz.width * 0.11),
-                                           lineCap: .round)
-                    )
-                }
-            }
-        case "deepseek":
-            // DeepSeek stylized whale/wave silhouette
-            Canvas { ctx, sz in
-                var p = Path()
-                let w = sz.width, h = sz.height
-                p.move(to: CGPoint(x: w * 0.12, y: h * 0.58))
-                p.addCurve(
-                    to: CGPoint(x: w * 0.86, y: h * 0.44),
-                    control1: CGPoint(x: w * 0.30, y: h * 0.18),
-                    control2: CGPoint(x: w * 0.68, y: h * 0.18)
-                )
-                p.addCurve(
-                    to: CGPoint(x: w * 0.12, y: h * 0.58),
-                    control1: CGPoint(x: w * 0.78, y: h * 0.84),
-                    control2: CGPoint(x: w * 0.34, y: h * 0.84)
-                )
-                ctx.fill(p, with: .color(brandColor))
-                let eye = CGRect(x: w * 0.62, y: h * 0.42, width: w * 0.1, height: w * 0.1)
-                ctx.fill(Path(ellipseIn: eye), with: .color(.white))
-            }
-        case "qwen":
-            // Qwen 4-point diamond star
-            Canvas { ctx, sz in
-                let c = CGPoint(x: sz.width / 2, y: sz.height / 2)
-                let r = sz.width * 0.45
-                let inner = sz.width * 0.16
-                var p = Path()
-                for i in 0..<8 {
-                    let angle = Double(i) * Double.pi / 4.0 - Double.pi / 2.0
-                    let rad = i % 2 == 0 ? r : inner
-                    let pt = CGPoint(x: c.x + cos(angle) * rad, y: c.y + sin(angle) * rad)
-                    if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
-                }
-                p.closeSubpath()
-                ctx.fill(p, with: .color(brandColor))
-            }
-        case "ollama":
-            // Ollama minimalist llama head
-            Canvas { ctx, sz in
-                let w = sz.width, h = sz.height
-                var head = Path()
-                head.addRoundedRect(in: CGRect(x: w * 0.24, y: h * 0.32, width: w * 0.52, height: h * 0.54),
-                                    cornerSize: CGSize(width: w * 0.22, height: w * 0.22))
-                head.addRoundedRect(in: CGRect(x: w * 0.26, y: h * 0.10, width: w * 0.14, height: h * 0.30),
-                                    cornerSize: CGSize(width: w * 0.07, height: w * 0.07))
-                head.addRoundedRect(in: CGRect(x: w * 0.60, y: h * 0.10, width: w * 0.14, height: h * 0.30),
-                                    cornerSize: CGSize(width: w * 0.07, height: w * 0.07))
-                ctx.stroke(head, with: .color(brandColor),
-                           lineWidth: max(1.4, w * 0.085))
-                ctx.fill(Path(ellipseIn: CGRect(x: w * 0.36, y: h * 0.50, width: w * 0.09, height: w * 0.09)),
-                         with: .color(brandColor))
-                ctx.fill(Path(ellipseIn: CGRect(x: w * 0.55, y: h * 0.50, width: w * 0.09, height: w * 0.09)),
-                         with: .color(brandColor))
-            }
-        case "custom":
-            Image(systemName: "slider.horizontal.3")
-                .font(.system(size: size * 0.85, weight: .semibold))
-                .foregroundStyle(brandColor)
-        default:
-            Image(systemName: "minus.circle")
-                .font(.system(size: size * 0.85, weight: .semibold))
-                .foregroundStyle(.secondary)
         }
+    }
+
+    private static func loadIcon(for provider: String) -> NSImage? {
+        guard ["qwen", "deepseek", "openai", "anthropic", "ollama"].contains(provider) else {
+            return nil
+        }
+        if let bundled = Bundle.main.resourceURL?
+            .appendingPathComponent("ProviderIcons/\(provider).png"),
+           let img = NSImage(contentsOf: bundled) {
+            return img
+        }
+        let devPath = FileManager.default.currentDirectoryPath + "/Resources/ProviderIcons/\(provider).png"
+        return NSImage(contentsOfFile: devPath)
     }
 }
