@@ -52,7 +52,7 @@ struct ResonaApp: App {
         }
 
         Settings {
-            SettingsView(settings: appState.settings)
+            SettingsView(settings: appState.settings, updater: appState.updater)
                 .environmentObject(appState)
         }
     }
