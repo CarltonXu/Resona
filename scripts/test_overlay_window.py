@@ -22,11 +22,17 @@ final class AppSettings: ObservableObject {
 }
 @MainActor
 final class AppState: ObservableObject {
+    enum SessionState: Equatable {
+        case idle
+        case recording
+    }
     let settings = AppSettings()
+    @Published var state: SessionState = .idle
     @Published var overlayCollapsed = false
     @Published var overlayExpanded = false
     @Published var transcript = ""
     @Published var paused = false
+    var isActive: Bool { state == .recording }
 }
 struct FloatingPanelView: View {
     @ObservedObject var settings: AppSettings
@@ -53,14 +59,29 @@ struct OverlayWindowTests {
         }
         for key in keys { defaults.removeObject(forKey: key) }
         let state = AppState()
+        state.state = .recording
         let controller = SubtitleOverlayController()
         controller.show(appState: state)
         let panel = controller.testedPanel
         defer { controller.hide() }
         let initial = panel.frame
+        precondition(panel.isVisible, "Active session did not show the panel")
         precondition(initial.width == 720, "Window and content width differ")
         precondition(initial.height == 319, "Subtitle viewport lacks reserved height")
         precondition(!panel.isMovableByWindowBackground, "Controls can drag the window")
+
+        // Stopping the session must close the panel even without the main
+        // window's SwiftUI onChange callbacks. Repeated stops stay harmless.
+        state.state = .idle
+        try? await Task.sleep(for: .milliseconds(30))
+        precondition(!panel.isVisible, "Stopped session left the overlay on screen")
+        state.state = .idle
+        try? await Task.sleep(for: .milliseconds(30))
+        precondition(!panel.isVisible, "Repeated stop reopened the overlay")
+        state.state = .recording
+        try? await Task.sleep(for: .milliseconds(30))
+        precondition(panel.isVisible, "Restarted session did not show the overlay")
+        precondition(panel.frame == initial, "Reopening moved the window")
 
         for i in 0..<100 {
             state.transcript = String(repeating: "实时字幕 English. ", count: i + 1)

@@ -14,9 +14,12 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
     private var snapWork: DispatchWorkItem?
     private var resizeCancellable: AnyCancellable?
     private var settingsCancellable: AnyCancellable?
+    private var visibilityCancellable: AnyCancellable?
+    private var visibilitySettingsCancellable: AnyCancellable?
     private var isProgrammaticFrameUpdate = false
     private var wasExpanded = false
     private var lastLayout: Layout?
+    private var panelShouldBeVisible = false
 
     /// Only these values can change the panel geometry. Transcript updates and
     /// transport controls must never resize or reposition the native window.
@@ -45,8 +48,29 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
         CGFloat(appState?.settings.overlayWidth ?? 720)
     }
 
-    func show(appState: AppState) {
+    /// Keep panel visibility alive independently of the main window's SwiftUI
+    /// lifecycle. Closing the main window must not leave a stopped session's
+    /// floating panel orphaned on screen.
+    func bind(appState: AppState) {
         self.appState = appState
+        guard visibilityCancellable == nil else { return }
+
+        visibilityCancellable = appState.$state
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.syncVisibility() }
+
+        visibilitySettingsCancellable = appState.settings.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.syncVisibility() }
+
+        DispatchQueue.main.async { [weak self] in
+            self?.syncVisibility()
+        }
+    }
+
+    func show(appState: AppState) {
+        bind(appState: appState)
         if panel == nil {
             let panel = NSPanel(
                 contentRect: NSRect(x: 0, y: 0, width: compactWidth, height: 230),
@@ -92,6 +116,7 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
                 }
         }
         panel?.orderFrontRegardless()
+        panelShouldBeVisible = true
         resizeToFit()
     }
 
@@ -102,6 +127,22 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
             saveOrigin(panel.frame.origin)
         }
         panel?.orderOut(nil)
+        panelShouldBeVisible = false
+    }
+
+    private func syncVisibility() {
+        guard let appState else {
+            hide()
+            return
+        }
+        let shouldShow = appState.isActive
+            && (appState.settings.showOverlay || appState.settings.showFloatingBar)
+        guard shouldShow != panelShouldBeVisible else { return }
+        if shouldShow {
+            show(appState: appState)
+        } else {
+            hide()
+        }
     }
 
     /// Resize the panel cleanly without causing horizontal drift.

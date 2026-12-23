@@ -11,6 +11,7 @@ struct ResonaApp: App {
                 .environmentObject(appState)
                 .preferredColorScheme(colorScheme)
                 .onAppear {
+                    overlay.bind(appState: appState)
                     OctopusPetController.shared.updateVisibility(appState: appState)
                 }
                 .onChange(of: appState.settings.showOctopusPet) {
@@ -18,15 +19,6 @@ struct ResonaApp: App {
                 }
                 .onChange(of: appState.settings.hasCompletedOnboarding) {
                     OctopusPetController.shared.updateVisibility(appState: appState)
-                }
-                .onChange(of: appState.isActive) {
-                    updateFloatingPanel()
-                }
-                .onChange(of: appState.settings.showOverlay) {
-                    updateFloatingPanel()
-                }
-                .onChange(of: appState.settings.showFloatingBar) {
-                    updateFloatingPanel()
                 }
         }
         .windowToolbarStyle(.unifiedCompact)
@@ -81,15 +73,4 @@ struct ResonaApp: App {
         return appState.isRecording ? "waveform.circle.fill" : "captions.bubble"
     }
 
-    private func updateFloatingPanel() {
-        // Both kinds get the floating panel when enabled: meetings show
-        // bilingual captions, memos show the live transcript + stop.
-        let shouldShow = appState.isActive
-            && (appState.settings.showOverlay || appState.settings.showFloatingBar)
-        if shouldShow {
-            overlay.show(appState: appState)
-        } else {
-            overlay.hide()
-        }
-    }
 }
