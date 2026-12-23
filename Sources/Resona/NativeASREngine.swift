@@ -33,7 +33,7 @@ final class NativeASREngine: ASREngine {
         }
         glossary = ASRGlossary.load()
 
-        let threads = Int32(min(4, max(2, ProcessInfo.processInfo.activeProcessorCount / 2)))
+        let threads = Int32(min(2, max(1, ProcessInfo.processInfo.activeProcessorCount / 4)))
         var err = [CChar](repeating: 0, count: 512)
         let created = libDir.withCString { lib in
             model.withCString { modelPtr in
@@ -63,6 +63,10 @@ final class NativeASREngine: ASREngine {
             }
             self.drain(track: track)
         }
+    }
+
+    func waitUntilIdle() {
+        queue.sync {}
     }
 
     func stop() {

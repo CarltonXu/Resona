@@ -183,8 +183,11 @@ extension AppState {
                             asr.feed(track: .system, pcm16: pcm16)
                         }
                         processedFramesSinceYield += pcmBuffer.frameLength
-                        if processedFramesSinceYield >= 48000 * 2 {
+                        if processedFramesSinceYield >= 48000 * 3 {
                             processedFramesSinceYield = 0
+                            // Apply backpressure so progress reflects real ASR
+                            // completion and cancellation stays responsive.
+                            asr.waitUntilIdle()
                             await Task.yield()
                         }
                     }
@@ -209,7 +212,9 @@ extension AppState {
 
             try Task.checkCancellation()
 
-            asr.stop()
+            await Task.detached(priority: .userInitiated) {
+                asr.stop()
+            }.value
             engine = nil
             // Allow final flushed segments delivered via main queue to settle.
             try? await Task.sleep(for: .milliseconds(150))
@@ -227,7 +232,9 @@ extension AppState {
             importStatusText = ""
             importTask = nil
         } catch is CancellationError {
-            engine?.stop()
+            if let engine {
+                await Task.detached(priority: .utility) { engine.stop() }.value
+            }
             if let createdDir {
                 try? fm.removeItem(at: createdDir)
             }
@@ -240,7 +247,9 @@ extension AppState {
             importStatusText = ""
             importTask = nil
         } catch {
-            engine?.stop()
+            if let engine {
+                await Task.detached(priority: .utility) { engine.stop() }.value
+            }
             if let createdDir {
                 try? fm.removeItem(at: createdDir)
             }

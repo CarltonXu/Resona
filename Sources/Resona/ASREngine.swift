@@ -13,9 +13,16 @@ protocol ASREngine: AnyObject {
     var displayName: String { get }
     func start(settings: AppSettings) throws
     func feed(track: Track, pcm16: Data)
+    /// Block until previously queued audio chunks have been processed (used for
+    /// backpressure during offline media import).
+    func waitUntilIdle()
     /// Flush tails and release resources. Final segments may still
     /// arrive via onSegment shortly after this returns (Python engine).
     func stop()
+}
+
+extension ASREngine {
+    func waitUntilIdle() {}
 }
 
 /// Where the native sherpa-onnx dylibs live, in priority order:

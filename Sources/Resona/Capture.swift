@@ -150,7 +150,25 @@ final class SystemTapRecorder {
         try check("AudioHardwareCreateProcessTap",
                   AudioHardwareCreateProcessTap(description, &tapID))
 
-        let format = try tapFormat()
+        // Create a tap-only private aggregate device without binding a physical
+        // output sub-device, so Bluetooth A2DP/HFP sample-rate switches never
+        // skew or corrupt the captured system audio stream.
+        let aggregate: [String: Any] = [
+            kAudioAggregateDeviceNameKey: "Resona",
+            kAudioAggregateDeviceUIDKey: UUID().uuidString,
+            kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceTapAutoStartKey: true,
+            kAudioAggregateDeviceTapListKey: [
+                [
+                    kAudioSubTapUIDKey: description.uuid.uuidString,
+                    kAudioSubTapDriftCompensationKey: true,
+                ]
+            ],
+        ]
+        try check("AudioHardwareCreateAggregateDevice",
+                  AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &aggregateID))
+
+        let format = try (try? aggregateStreamFormat()) ?? tapFormat()
         guard format.sampleRate > 0, format.channelCount > 0,
               let inputFormat = AVAudioFormat(
                   commonFormat: .pcmFormatFloat32,
@@ -167,27 +185,6 @@ final class SystemTapRecorder {
         )
         updateCurrentFormat(from: format)
         installTapFormatListener()
-
-        let outputUID = try Self.defaultOutputDeviceUID()
-        let aggregate: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "Resona",
-            kAudioAggregateDeviceUIDKey: UUID().uuidString,
-            kAudioAggregateDeviceMainSubDeviceKey: outputUID,
-            kAudioAggregateDeviceIsPrivateKey: true,
-            kAudioAggregateDeviceIsStackedKey: false,
-            kAudioAggregateDeviceTapAutoStartKey: true,
-            kAudioAggregateDeviceSubDeviceListKey: [
-                [kAudioSubDeviceUIDKey: outputUID]
-            ],
-            kAudioAggregateDeviceTapListKey: [
-                [
-                    kAudioSubTapUIDKey: description.uuid.uuidString,
-                    kAudioSubTapDriftCompensationKey: true,
-                ]
-            ],
-        ]
-        try check("AudioHardwareCreateAggregateDevice",
-                  AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &aggregateID))
 
         let queue = DispatchQueue(label: "resona.system-tap", qos: .userInitiated)
         var newProcID: AudioDeviceIOProcID?
@@ -355,6 +352,22 @@ final class SystemTapRecorder {
             }
         }
         return output
+    }
+
+    private func aggregateStreamFormat() throws -> AVAudioFormat {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamFormat,
+            mScope: kAudioDevicePropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var streamDescription = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        try check("AudioObjectGetPropertyData(kAudioDevicePropertyStreamFormat)",
+                  AudioObjectGetPropertyData(aggregateID, &address, 0, nil, &size, &streamDescription))
+        guard let format = AVAudioFormat(streamDescription: &streamDescription) else {
+            throw CaptureError.message("Could not build AVAudioFormat from aggregate stream format")
+        }
+        return format
     }
 
     private func tapFormat() throws -> AVAudioFormat {
