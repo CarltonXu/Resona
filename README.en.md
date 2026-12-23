@@ -15,30 +15,55 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
 </p>
 
-Resona (from *Resonance*) is a local-first macOS voice workspace for meetings, courses, podcasts, and everyday thoughts. It captures audio locally, transcribes in real time, translates bilingually, and turns spoken words into living Smart Minutes and AI insights.
+Resona (from *Resonance* — two strings at the same frequency) is a local-first voice workspace for macOS. Online meetings, courses, podcasts, everyday thoughts and offhand remarks are transcribed locally, translated bilingually, and turned into live Smart Minutes and traceable records.
 
-**Local-first by design**: audio recordings and transcripts stay on your Mac by default.
+**The second curve: ears + eyes, no hands.** Resona quietly listens (dual-track audio and transcript) and quietly watches (only after you drag the desktop pet onto a window edge to attach does it bind that window as context, and only when you manually trigger it does it OCR one frame locally), then sprouts minutes, insights, todos and suggestions. It never clicks, types, scrolls or sends anything for you; it is not a computer-use agent. Attaching to WeChat or other chat windows is a design TODO and is **not implemented** — it is not listed as a delivered feature.
+
+**Local-first by design**: audio and transcripts stay on your Mac by default. Only the AI / connector features you configure and trigger send the specific text itemized below to the endpoints you chose.
+
+> This page is aligned with the current source implementation. A published DMG may lag the source; what a given version contains is defined by that version's Release notes. Window attach is explicitly a prototype.
 
 ---
 
 ## Features
 
-- **Dual-Track Capture**: Core Audio Process Tap for system/meeting audio (`Speaker 1`) + `AVAudioEngine` for your microphone (`Speaker 2`) — no virtual audio cable required. Automatically falls back to system-only capture when no microphone is connected.
-- **Meetings & Media + Quick Memo**: Start a dual-track recording from the main workspace, or press the customizable global hot key (default `⌥ Space`) from any app for a mic-only quick memo without interrupting an active recording.
-- **Native On-Device ASR**: Integrated `sherpa-onnx` C API (Silero VAD + SenseVoice Chinese/English recognition with ~0.6s streaming previews) — no Python required (Python sidecar remains as a fallback).
-- **Floating Bilingual Subtitle Panel**: Non-activating always-on-top HUD with position memory, edge snapping, macOS frosted glass, and a collapsible waveform capsule.
-- **Live Markdown Smart Minutes**: Continuously updates structured Markdown minutes while recording (callouts, topic chapters with timestamps, checklists, Markdown tables, and Mermaid flowchart cards), then finalizes title, brief summary, and minutes on stop.
-- **Word-Level Playback Sync & Click-to-Seek**: Plays mixed or isolated tracks (`All Audio` / `Theirs Only` / `Mine Only`) with synchronized word-by-word karaoke highlighting across original text and translation. Click any word to seek there, drag to select & copy, or toggle translation visibility on the fly.
-- **AI Insights & Persistent Q&A**: Side-by-side right AI Inspector with versioned Insights (summary, tags, action items, key ideas), persistent per-recording Q&A history, and cross-recording daily/weekly Markdown digests.
-- **Pluggable Multi-Protocol AI**: Supports **OpenAI-compatible** providers (Qwen, DeepSeek, OpenAI, local Ollama, custom) and **Anthropic Messages API** (Claude) with built-in connection latency testing. API keys are stored in the macOS Keychain.
-- **Bilingual UI & Adaptive Appearance**: Complete Chinese & English UI (`L10n`), supporting System, Light, and Dark modes across every window.
+### Listen: capture, transcription, playback
+
+- **Dual-track recording & quick memo**: Core Audio Process Tap captures system/meeting audio and `AVAudioEngine` captures your microphone independently — no virtual audio cable. Falls back to system-only capture when no microphone hardware is present. Start a dual-track recording from the main window, or press the customizable global hot key (default `⌥ Space`) from any app for a mic-only quick memo without interrupting an active recording. Meetings, memos and imports share one pipeline; `kind` only decides which tracks are captured and which post-processing runs.
+- **On-device transcription**: native `sherpa-onnx` C API (Silero VAD segmentation + SenseVoice Chinese/English/Japanese/Korean/Cantonese recognition with streaming previews) — no Python required (the Python sidecar is only a fallback). A Whisper multilingual model (small, ~99 languages) can be selected instead. The ASR correction glossary applies only to the original text; the translation glossary only to translations.
+- **AAC storage & media import**: new recordings store both tracks as AAC `.m4a` (legacy `.wav` still plays back). Audio/video files (m4a, mp3, wav, aac, flac, caf, aiff, mp4, mov, m4v) can be imported through the same transcription pipeline into the library, marked as "imported" rather than masquerading as meetings.
+- **Voiceprints**: a local voiceprint model clusters speakers within a session, and enrolled speaker profiles can be matched across sessions (profiles stay on this Mac and can be renamed/deleted). Voiceprint labels assist identification; they are not guaranteed to be perfectly accurate.
+- **Floating bilingual subtitle panel**: non-activating always-on-top HUD that never steals focus from your meeting app, with position memory, edge snapping, frosted glass, and a collapsible resonance-waveform capsule.
+- **Playback seek (stated honestly)**: original text and translation highlight in sync during dual- or single-track playback; click a word to seek, drag to select and copy. But highlighting and click-to-seek use **character-weight estimation** (a segment's duration spread over its text by character and punctuation weights), **not word-level timestamps** — do not treat it as exact per-word alignment.
+
+### Think: translation, minutes, insights, sprouts
+
+- **Live translation**: sentence-by-sentence translation through a bounded-concurrency queue (long meetings do not pile up unbounded requests). Target language can be automatic (Chinese↔English, other languages to Chinese) or a chosen language.
+- **Live Smart Minutes**: structured Markdown minutes update while recording (incrementally, not re-sent in full every pass) and are finalized with title, summary and final minutes on stop, including timestamped topics, tables and checklists. Mermaid code blocks in minutes are **parsed into horizontal step cards** in the app — that is **not real Mermaid rendering** (full syntax and layout are not supported). Exported Markdown keeps the original code block, which Mermaid-capable tools can render.
+- **AI insights & record Q&A**: structured insights (summary / todos / tags / key ideas, with version history), persistent per-recording Q&A, and cross-recording daily/weekly digests.
+- **Scout sprouts + Whisper Copilot**: during meetings, Scout watches for questions and actionable topics in the background, searches enabled sources, and sprouts short suggestions. You can also ask Copilot by typing or by whispering. Whispered speech **enters the transcript in full** (nothing is silently swallowed) and is also sent as your Copilot question. Scout is on by default; see Privacy below.
+- **Connectors**: Resona history (local index search), Notion, Feishu Docs, and a custom HTTP endpoint, unified as search sources. A failing source is reported as unavailable, never disguised as "no results". The custom connector is a plain HTTP bridge (POST `{"query": "...", "limit": N}`, reading `hits`/`results`); it is **not the MCP protocol**, and neither the UI nor the docs call it MCP anymore.
+- **Pluggable multi-protocol AI**: OpenAI-compatible providers (Qwen, DeepSeek, OpenAI, local Ollama, custom) and the Anthropic Messages API (Claude), with built-in connection testing. All AI features share one `LLMClient` transport. API keys and connector secrets live in the macOS Keychain.
+
+### Watch: desktop pet & attach-perception prototype
+
+- **Octopus pet (design C)**: indigo body with a glowing cyan resonance headphone ring; the ring is the state indicator (listening / whispering / attached-watching / thinking). Drawn procedurally, no image sprites. It can crawl and react: autonomous crawling and edge perching, eyes following the mouse, head-pat reactions, drag-and-throw bounce physics, recording pulse, and sprouting when Scout finds something; transparent areas are click-through. An **activity-level setting** chooses Quiet (reacts only, no crawling) or Lively (also crawls on its own); it never crawls autonomously while recording. Double-click stop requires confirmation, so it cannot stop a recording by accident.
+- **Attach perception (prototype)**: drag the pet to a window edge and release to attach and bind that window (app name + window title become source context; the pet follows the window as it moves/resizes; if the window closes, minimizes or leaves the current Space, it detaches explicitly with a notice). The source is written into the recording metadata and the minutes header. Only when you tap "Look at screen text" does it capture one frame of the attached window and OCR it locally (Vision); the cleaned, deduplicated text is stored as the recording's screen text and enters minutes/insight context. Drag away or use the menu to detach at any time; nothing is attached by default and attachment is not restored on launch. WeChat/chat attach is a design TODO, not implemented.
+
+### Platform
+
+- **Verified model downloads**: the wizard/settings download the native library, SenseVoice and Silero VAD in one click, with Whisper and voiceprint models installed separately on demand (mirror acceleration, speed display, and local model import supported). Every downloaded asset is pinned by SHA-256 and byte size; mirror downloads are verified the same way, and a mismatch aborts the install and deletes the file without loading it (fail-closed). A locally imported model is your explicit trust choice and gets only sanity checks (required files / size floors), no pin verification.
+- **Verified auto-update**: new GitHub Releases are checked, and a downloaded package must match its sibling `.sha256` asset before the app is replaced. A missing checksum file, an ambiguous checksum set, or a mismatch all abort the update (fail-closed) instead of silently replacing the app.
+- **Bilingual UI & adaptive appearance**: complete Chinese and English UI across the main window, settings, wizard, overlay and menu bar (currently 446 keys per language, alignment-checked by script), with System / Light / Dark appearance.
+- **Zero-friction setup wizard**: detects microphone hardware, guides system-audio permission, downloads models, and tests AI connectivity.
 
 ---
 
 ## Requirements
 
 - **OS**: macOS 14.4+ (Universal Binary for Apple Silicon `arm64` & Intel `x86_64`)
-- **Disk**: ~1.5 GB for local SenseVoice + Silero VAD models
+- **Disk**: the SenseVoice model is ~1 GB; Whisper adds ~0.64 GB, the voiceprint model ~28 MB, and the native library ~21 MB. Budgeting ~1.5 GB is enough for SenseVoice only.
+- **Optional dependencies**: no local Python needed; the native recognition library can ship with the app or be downloaded by the wizard.
 
 ---
 
@@ -81,26 +106,39 @@ open build/Resona.app
 ./scripts/make_dmg.sh --universal
 ```
 
+Development mode (reuse an existing models directory):
+
+```bash
+./scripts/run_dev.sh /path/to/models-root
+```
+
 ---
 
-## Automated Releases (GitHub Actions)
+## Privacy
 
-- `.github/workflows/ci.yml` verifies `scripts/check_l10n.py` alignment and `swift build` on pushes and PRs.
-- `.github/workflows/release.yml` triggers on version tags (`v*`), bundles the universal2 `sherpa-onnx` libraries, builds a Universal macOS DMG (`arm64` + `x86_64`) + SHA256 checksum, and publishes a GitHub Release automatically.
+Local-first is itemized, not a slogan: here is exactly what can leave this Mac, and to whom. Anything not listed is not sent.
+
+- **Audio never leaves**: recording, transcription, voiceprints and OCR all run on this Mac; audio files are never sent to any LLM or connector. Transcripts and recordings live in local Application Support by default.
+- **Secrets in the Keychain**: the LLM API key, Notion token, Feishu app secret and custom-connector token are stored only in the macOS Keychain — never as plaintext in UserDefaults, logs or exports.
+- **AI features (only after you configure them)**: live translation sends sentence text; minutes/insights/Q&A/digests send the full transcript or excerpts; all only to the LLM endpoint you configured. A local Ollama endpoint keeps everything offline. With no LLM configured these features are unavailable and recording/transcription are unaffected.
+- **Scout is on by default (disclosed, can be turned off)**: during meetings, Scout sends the **most recent transcript lines** plus **snippets retrieved from enabled sources** to your configured AI service to generate suggestions. History search itself runs only against the local index, but matching history snippets are sent to the LLM as context; extracted search keywords go to your enabled Notion/Feishu/custom endpoints. Turning Scout off in Settings stops transcript sending; turning the history source off only disables history search. Copilot (typed or whispered questions) works the same way: question + recent transcript + retrieved snippets go to the configured LLM. Whispered speech enters the transcript in full; there is no "said but not recorded" back channel.
+- **Connector data flow**: the Notion/Feishu/custom-HTTP connectors send search keywords (and your credentials) to their respective endpoints only when Scout/Copilot searches or when you tap Test Connection, and receive titles and snippets back. The custom endpoint is one you enter, and data goes to that endpoint — make sure you trust it. Except for the history source, connectors are off by default and must be enabled and credentialed one by one.
+- **Attach perception (prototype)**: it watches only the one window you attached to — no full-screen scanning, no background polling of other windows' contents; window enumeration is used only for candidate geometry and titles while dragging/attaching. A frame is captured only when you tap "Look at screen text", OCR runs locally, and **the image is never written to disk or sent anywhere**. The OCR text and the attached source (app name / window title) are stored with the recording and sent with minutes/insight context to your configured LLM, at the same level as transcript text. Detach at any time by dragging away or via the menu. Screen Recording / Accessibility permission is requested only when you trigger the related action; if denied or not yet granted, Resona degrades to listen-only mode (attach binding by title/app still works and recording is never blocked), states the reason visibly, and does not nag with repeated prompts. Accessibility is used read-only for window titles/geometry — no clicking, typing or sending.
 
 ---
 
-## Architecture & Privacy
+## Architecture, Tests & Glossaries
 
-- See [ARCHITECTURE.md](ARCHITECTURE.md) for module layering, on-disk storage layout, and multi-platform design.
-- ASR correction glossary ([asr/glossary-asr.tsv](asr/glossary-asr.tsv)) and translation glossary ([asr/glossary-translation.tsv](asr/glossary-translation.tsv)) are maintained separately.
-- **Privacy**: Audio never leaves your Mac. Transcript text is sent only to the AI provider you configure (or stays 100% offline with local Ollama).
+- Current implementation architecture (seven domains + the perception domain, Store ownership, on-disk format, privacy boundaries): [ARCHITECTURE.md](ARCHITECTURE.md) (Chinese). Target blueprint and migration route: [docs/ARCHITECTURE_BLUEPRINT.md](docs/ARCHITECTURE_BLUEPRINT.md). Where they conflict, the code and the blueprint's gap notes win.
+- Core characterization tests (pure logic, currently 418 checks): `bash scripts/run_core_tests.sh`. L10n alignment: `python3 scripts/check_l10n.py` (currently 446/446). Build: `swift build`.
+- CI, stated honestly: `ci.yml` on GitHub currently runs L10n alignment + `swift build`. The core-test step is **pending manual addition by the maintainer** due to workflow-permission limits; until it lands, run `run_core_tests.sh` locally and do not assume CI covers it. Version tags trigger `release.yml` to build the Universal DMG + sha256 and publish a Release.
+- The ASR correction glossary ([asr/glossary-asr.tsv](asr/glossary-asr.tsv)) and translation glossary ([asr/glossary-translation.tsv](asr/glossary-translation.tsv)) are maintained separately and never pollute each other.
 
 ---
 
 ## Contributing
 
-Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and run the core tests, L10n alignment and build locally first (see above; the CI core-test step is pending manual addition).
 
 ---
 
