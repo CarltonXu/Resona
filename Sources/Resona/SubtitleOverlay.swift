@@ -16,13 +16,33 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
     private var settingsCancellable: AnyCancellable?
     private var isProgrammaticFrameUpdate = false
     private var wasExpanded = false
+    private var lastLayout: Layout?
+
+    /// Only these values can change the panel geometry. Transcript updates and
+    /// transport controls must never resize or reposition the native window.
+    private struct Layout: Equatable {
+        let collapsed: Bool
+        let expanded: Bool
+        let width: CGFloat
+        let subtitleHeight: CGFloat
+        let showSubtitles: Bool
+        let showControls: Bool
+
+        var compactHeight: CGFloat {
+            if collapsed { return 64 }
+            // Grip (14), outer padding (16), controls (30 + 18), divider (1).
+            return max(64, 30 + (showSubtitles ? subtitleHeight : 0)
+                       + (showControls || !showSubtitles ? 48 : 0)
+                       + (showSubtitles && showControls ? 1 : 0))
+        }
+    }
 
     private static let originKey = "overlayOrigin"
     private static let expandedSizeKey = "overlayExpandedSize"
     private static let defaultExpandedSize = NSSize(width: 960, height: 520)
 
     private var compactWidth: CGFloat {
-        CGFloat(appState?.settings.overlayWidth ?? 720) + 16
+        CGFloat(appState?.settings.overlayWidth ?? 720)
     }
 
     func show(appState: AppState) {
@@ -41,7 +61,8 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
             panel.backgroundColor = .clear
             panel.hasShadow = false
             panel.isMovable = true
-            panel.isMovableByWindowBackground = true
+            // Only explicit drag handles move the panel, never control clicks.
+            panel.isMovableByWindowBackground = false
             panel.titleVisibility = .hidden
             panel.titlebarAppearsTransparent = true
             panel.minSize = NSSize(width: 520, height: 64)
@@ -75,6 +96,8 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
     }
 
     func hide() {
+        snapWork?.cancel()
+        snapWork = nil
         if let panel {
             saveOrigin(panel.frame.origin)
         }
@@ -85,8 +108,22 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
     /// In expanded split mode, enable `.titled + .resizable` (with hidden chrome)
     /// so macOS natively allows dragging any corner or edge to resize.
     private func resizeToFit() {
-        guard let panel, let hosting else { return }
-        let isExpanded = (appState?.overlayExpanded == true && appState?.overlayCollapsed == false)
+        guard let panel, let hosting, let appState else { return }
+        let layout = Layout(
+            collapsed: appState.overlayCollapsed,
+            expanded: appState.overlayExpanded && !appState.overlayCollapsed,
+            width: compactWidth,
+            subtitleHeight: CGFloat(appState.settings.overlayMaxHeight),
+            showSubtitles: appState.settings.showOverlay,
+            showControls: appState.settings.showFloatingBar
+        )
+        guard layout != lastLayout else { return }
+        lastLayout = layout
+        snapWork?.cancel()
+        snapWork = nil
+        let isExpanded = layout.expanded
+        // Capture before changing styleMask: AppKit may adjust the native frame.
+        let previousFrame = panel.frame
 
         if isExpanded != wasExpanded {
             wasExpanded = isExpanded
@@ -102,9 +139,8 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
                 panel.minSize = NSSize(width: 680, height: 380)
                 hosting.layer?.cornerRadius = 16
                 let saved = restoredExpandedSize()
-                var frame = panel.frame
-                frame.origin.x += (frame.width - saved.width) / 2
-                frame.origin.y += (frame.height - saved.height) / 2
+                var frame = previousFrame
+                frame.origin.y += frame.height - saved.height
                 frame.size = saved
                 panel.setFrame(clampToScreen(frame, on: panel.screen ?? NSScreen.main), display: true)
                 isProgrammaticFrameUpdate = false
@@ -115,13 +151,9 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
                 panel.hasShadow = false
                 panel.minSize = NSSize(width: 520, height: 64)
                 hosting.layer?.cornerRadius = 0
-                hosting.layoutSubtreeIfNeeded()
-                let fitting = hosting.fittingSize
-                let width = compactWidth
-                let maxH = CGFloat(appState?.settings.overlayMaxHeight ?? 240) + 120
-                let height = max(min(fitting.height, maxH), 64)
-                var frame = panel.frame
-                frame.origin.x += (frame.width - width) / 2
+                let width = layout.width
+                let height = layout.compactHeight
+                var frame = previousFrame
                 frame.origin.y += frame.height - height
                 frame.size = NSSize(width: width, height: height)
                 panel.setFrame(clampToScreen(frame, on: panel.screen ?? NSScreen.main), display: true)
@@ -133,20 +165,17 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
         // In expanded split mode, respect the user's manual window size.
         if isExpanded { return }
 
-        hosting.layoutSubtreeIfNeeded()
-        let fitting = hosting.fittingSize
-        let width = compactWidth
-        let maxH = CGFloat(appState?.settings.overlayMaxHeight ?? 240) + 120
-        let height = max(min(fitting.height, maxH), 64)
+        // A ScrollView's fittingSize is not its content height. Use an explicit
+        // viewport so incoming text cannot collapse the subtitle area or create
+        // a feedback loop between SwiftUI layout and NSWindow frame changes.
+        let width = layout.width
+        let height = layout.compactHeight
 
         let heightDelta = abs(height - panel.frame.height)
         let widthDelta = abs(width - panel.frame.width)
         guard heightDelta > 0.5 || widthDelta > 0.5 else { return }
 
         var frame = panel.frame
-        if widthDelta > 0.5 {
-            frame.origin.x += (frame.width - width) / 2
-        }
         frame.origin.y += frame.height - height
         frame.size = NSSize(width: width, height: height)
         applyFrame(clampToScreen(frame, on: panel.screen ?? NSScreen.main), to: panel)
@@ -213,7 +242,8 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
     }
 
     func windowDidMove(_ notification: Notification) {
-        guard !isProgrammaticFrameUpdate, let panel else { return }
+        guard !isProgrammaticFrameUpdate, let panel,
+              NSEvent.pressedMouseButtons & 1 != 0 else { return }
         saveOrigin(panel.frame.origin)
         guard appState?.settings.overlayEdgeSnap == true else { return }
         snapWork?.cancel()
@@ -225,7 +255,18 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
     }
 
     private func snapToEdge() {
-        guard let panel, let screen = panel.screen ?? NSScreen.main else { return }
+        guard let panel, panel.isVisible,
+              appState?.settings.overlayEdgeSnap == true,
+              let screen = panel.screen ?? NSScreen.main else { return }
+        // Keep following an actual drag, but snap only after the mouse is up.
+        if NSEvent.pressedMouseButtons & 1 != 0 {
+            let work = DispatchWorkItem { [weak self] in
+                Task { @MainActor in self?.snapToEdge() }
+            }
+            snapWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+            return
+        }
         let visible = screen.visibleFrame
         var frame = panel.frame
         let margin: CGFloat = 16
@@ -241,9 +282,7 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
             frame.origin.y = visible.maxY - frame.height - margin
         }
         if frame.origin != panel.frame.origin {
-            isProgrammaticFrameUpdate = true
-            panel.setFrame(frame, display: true, animate: true)
-            isProgrammaticFrameUpdate = false
+            applyFrame(frame, to: panel)
             saveOrigin(frame.origin)
         }
     }
@@ -738,12 +777,25 @@ struct FloatingPanelView: View {
                 .padding(.horizontal, 18)
                 .padding(.vertical, 12)
             }
-            .frame(maxHeight: maxHeight)
+            .frame(height: maxHeight)
+            .onAppear {
+                if let last = items.last {
+                    proxy.scrollTo(last.id, anchor: .bottom)
+                }
+            }
+            .onChange(of: items.last?.id) {
+                if let last = items.last {
+                    proxy.scrollTo(last.id, anchor: .bottom)
+                }
+            }
             .onChange(of: items.last?.text) {
                 if let last = items.last {
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        proxy.scrollTo(last.id, anchor: .bottom)
-                    }
+                    proxy.scrollTo(last.id, anchor: .bottom)
+                }
+            }
+            .onChange(of: items.last?.translation) {
+                if let last = items.last {
+                    proxy.scrollTo(last.id, anchor: .bottom)
                 }
             }
         }
