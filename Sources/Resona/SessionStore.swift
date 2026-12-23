@@ -73,6 +73,9 @@ final class SessionStore: ObservableObject {
     /// (question, contextSegments, recordingID)
     var onWhisperQuestion: ((String, [Segment], String?) -> Void)?
     var selectedRecordingIDProvider: (() -> String?)?
+    /// Attached-window context at capture start (blueprint §2.9),
+    /// resolved by the composition root from PerceptionStore.
+    var attachedSourceProvider: (() -> AttachedWindowContext?)?
     // Media-import hooks into the library / intelligence stores.
     var onImportRecordingCreated: ((Recording) -> Void)?
     var onImportSegments: ((String, [Segment]) -> Void)?
@@ -140,6 +143,19 @@ final class SessionStore: ObservableObject {
     func returnToLiveSession() {
         guard isActive else { return }
         viewingLiveSession = true
+    }
+
+    /// Attach (or retitle) during a live session: the recording
+    /// adopts the bound source. Detach (nil) never erases a source
+    /// the recording already carries.
+    func updateAttachedSource(_ source: AttachedWindowContext?) {
+        guard let source, var recording = currentRecording,
+              let directory = currentDirectory,
+              recording.sourceContext != source else { return }
+        recording.sourceContext = source
+        currentRecording = recording
+        try? store.save(recording: recording, segments: segments,
+                        in: directory)
     }
 
     func toggleWhisperCopilot() {
@@ -304,7 +320,15 @@ final class SessionStore: ObservableObject {
             guard tracks.system || tracks.mic else {
                 throw CaptureError.message(settings.l10n.t("error.noTrack"))
             }
-            let (recording, directory) = try store.create(kind: kind)
+            var (recording, directory) = try store.create(kind: kind)
+            // Stamp the attached source (if any) onto the record:
+            // recordings made while watching a window carry where
+            // they came from. Detaching later does not erase it.
+            if let source = attachedSourceProvider?() {
+                recording.sourceContext = source
+                try? store.save(recording: recording, segments: [],
+                                in: directory)
+            }
             currentRecording = recording
             currentDirectory = directory
 

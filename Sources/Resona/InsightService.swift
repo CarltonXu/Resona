@@ -13,7 +13,9 @@ final class InsightService {
 
     var isConfigured: Bool { client.isConfigured }
 
-    func generate(recording: Recording, segments: [Segment]) async throws -> Insight {
+    func generate(recording: Recording, segments: [Segment],
+                  source: AttachedWindowContext? = nil,
+                  screenTexts: [ScreenTextEntry] = []) async throws -> Insight {
         let transcript = Self.formatTranscript(segments)
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw CaptureError.message("这条记录还没有逐字稿，无法生成洞察")
@@ -27,7 +29,12 @@ final class InsightService {
         没有待办或想法时给空数组。不要编造逐字稿里没有的内容；\
         保留人名、产品名、数字与日期原样。用逐字稿的主要语言输出。
         """
-        let user = "记录类型：\(recording.kind.displayName(L10n(mode: "zh")))\n标题：\(recording.title)\n\n逐字稿：\n\(transcript)"
+        var user = "记录类型：\(recording.kind.displayName(L10n(mode: "zh")))\n标题：\(recording.title)"
+        let context = MinutesSourceComposer.contextBlock(
+            source: source ?? recording.sourceContext,
+            screenTexts: screenTexts, isChinese: true)
+        if !context.isEmpty { user += "\n\n" + context }
+        user += "\n\n逐字稿：\n\(transcript)"
         let reply = try await client.chat(system: system, user: user, temperature: 0.3)
         return try Self.parse(reply, model: client.modelName)
     }
@@ -81,7 +88,9 @@ final class InsightService {
         recording: Recording,
         segments: [Segment],
         existingMarkdown: String = "",
-        isFinal: Bool = true
+        isFinal: Bool = true,
+        source: AttachedWindowContext? = nil,
+        screenTexts: [ScreenTextEntry] = []
     ) async throws -> String {
         let rawTranscript = Self.formatTranscript(segments)
         guard !rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -104,9 +113,13 @@ final class InsightService {
         - 重点内容用 **加粗**，待办事项用 `- [ ] 事项`
         - 涉及方案对比、分工或时间安排时，用标准 Markdown 表格 `| 列1 | 列2 |`
         - 如果讨论了流程、步骤、架构或因果关系，可附加一个 ` ```mermaid ` 流程图（如 `flowchart LR` 或 `A --> B --> C`）
-        不要编造逐字稿里没有的内容；用逐字稿的主要语言输出。
+        不要编造逐字稿与画面文字里没有的内容；用逐字稿的主要语言输出。
         """
         var user = "记录类型：\(recording.kind.displayName(L10n(mode: "zh")))\n标题：\(recording.title)"
+        let context = MinutesSourceComposer.contextBlock(
+            source: source ?? recording.sourceContext,
+            screenTexts: screenTexts, isChinese: true)
+        if !context.isEmpty { user += "\n\n" + context }
         if hasDraft {
             let draft = MinutesPlanner.cap(
                 existingMarkdown, budget: MinutesPlanner.draftCharBudget)
@@ -126,17 +139,24 @@ final class InsightService {
     }
 
     /// Answer a question grounded in one recording's transcript.
-    func ask(question: String, recording: Recording, segments: [Segment]) async throws -> String {
+    func ask(question: String, recording: Recording, segments: [Segment],
+             source: AttachedWindowContext? = nil,
+             screenTexts: [ScreenTextEntry] = []) async throws -> String {
         let transcript = Self.formatTranscript(segments)
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw CaptureError.message("insight.noTranscript")
         }
         let system = """
-        你是 Resona 的记录问答助手。只根据给出的逐字稿回答，引用相关时间点\
-        （如 [03:25]）；逐字稿里没有的信息明确说没有，不要编造。\
+        你是 Resona 的记录问答助手。只根据给出的逐字稿与画面文字回答，引用相关时间点\
+        （如 [03:25]）；逐字稿与画面文字里没有的信息明确说没有，不要编造。\
         用提问的语言回答，简洁直接。
         """
-        let user = "标题：\(recording.title)\n\n逐字稿：\n\(transcript)\n\n问题：\(question)"
+        var user = "标题：\(recording.title)"
+        let context = MinutesSourceComposer.contextBlock(
+            source: source ?? recording.sourceContext,
+            screenTexts: screenTexts, isChinese: true)
+        if !context.isEmpty { user += "\n\n" + context }
+        user += "\n\n逐字稿：\n\(transcript)\n\n问题：\(question)"
         return try await client.chat(system: system, user: user, temperature: 0.2)
     }
 

@@ -92,6 +92,24 @@ final class RecordingStore {
             .write(to: directory.appendingPathComponent("qa.json"), options: .atomic)
     }
 
+    /// OCR screen-text entries (blueprint §2.9) live in their own
+    /// file: older builds simply never read it, and a recording
+    /// without any OCR frame carries no extra artifact.
+    func saveScreenTexts(_ entries: [ScreenTextEntry], in directory: URL) throws {
+        try Self.encoder().encode(entries)
+            .write(to: directory.appendingPathComponent("screen-text.json"),
+                   options: .atomic)
+    }
+
+    func loadScreenTexts(in directory: URL) -> [ScreenTextEntry] {
+        let url = directory.appendingPathComponent("screen-text.json")
+        guard let data = try? Data(contentsOf: url),
+              let entries = try? Self.decoder().decode(
+                [ScreenTextEntry].self, from: data)
+        else { return [] }
+        return entries
+    }
+
     func saveMinutesMarkdown(_ markdown: String, in directory: URL) throws {
         try markdown.write(
             to: directory.appendingPathComponent("minutes.md"),

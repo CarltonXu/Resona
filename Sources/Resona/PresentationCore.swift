@@ -309,6 +309,9 @@ struct PetBehaviourContext: Equatable {
     var isMenuOpen = false
     var isHovered = false
     var isDropTargeted = false
+    /// Attached to a window edge (blueprint §2.9): the pet is
+    /// watching, so it neither crawls away nor falls asleep.
+    var isAttached = false
 }
 
 enum PetBehaviourAction: Equatable {
@@ -344,6 +347,7 @@ struct PetBehaviourMachine: Equatable {
             && !context.isMenuOpen
             && !context.isHovered
             && !context.isDropTargeted
+            && !context.isAttached
     }
 
     mutating func tick(dt: Double, context: PetBehaviourContext,
@@ -363,7 +367,8 @@ struct PetBehaviourMachine: Equatable {
             }
             return .none
         case .sleeping:
-            if context.isHovered || context.isRecording || context.isMenuOpen {
+            if context.isHovered || context.isRecording || context.isMenuOpen
+                || context.isAttached {
                 enter(.idle)
                 idleTime = 0
                 return .wakeUp
@@ -396,12 +401,14 @@ struct PetBehaviourMachine: Equatable {
             }
             return .none
         case .idle:
-            if context.isRecording || context.isMenuOpen || context.isHovered {
+            if context.isRecording || context.isMenuOpen || context.isHovered
+                || context.isAttached {
                 idleTime = 0
             } else {
                 idleTime += dt
             }
-            if idleTime >= Self.sleepAfterIdle && !context.isRecording {
+            if idleTime >= Self.sleepAfterIdle && !context.isRecording
+                && !context.isAttached {
                 enter(.sleeping)
                 return .fallAsleep
             }
@@ -573,14 +580,17 @@ enum PetFramePolicy {
     }
 
     /// Controller tick (behaviour + gaze + click-through polling).
-    static func tickInterval(behaviour: PetBehaviour) -> Double {
+    /// Attached follow polling needs a steadier cadence so the pet
+    /// tracks a moving window without visible lag.
+    static func tickInterval(behaviour: PetBehaviour,
+                             isAttached: Bool = false) -> Double {
         switch behaviour {
         case .dragged, .thrown, .crawling:
             return 1.0 / 60.0
         case .reacting:
             return 1.0 / 30.0
         case .idle, .perched, .sleeping:
-            return 1.0 / 10.0
+            return isAttached ? 1.0 / 15.0 : 1.0 / 10.0
         }
     }
 }

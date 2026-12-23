@@ -1315,6 +1315,272 @@ do {
           "busy: starting/stopping/importing count as busy for pet autonomy")
 }
 
+// MARK: - Perception: attach geometry (blueprint §2.9)
+
+do {
+    // CG (y-down) -> AppKit (y-up) conversion.
+    let cg = PetRect(origin: PetPoint(x: 100, y: 50),
+                     size: PetSize(width: 800, height: 600))
+    let appKit = AttachGeometry.appKitFrame(fromCG: cg, primaryHeight: 900)
+    checkEqual(appKit.origin, PetPoint(x: 100, y: 250),
+               "attach: CG frame converts to AppKit y-up")
+
+    let window = WindowCandidate(
+        windowID: 42, pid: 100, appName: "腾讯会议", bundleID: "com.tencent.meeting",
+        title: "周会", frame: PetRect(origin: PetPoint(x: 400, y: 300),
+                                      size: PetSize(width: 900, height: 600)),
+        layer: 0, isOnScreen: true, zIndex: 0)
+    let sprite = PetSize(width: 160, height: 140)
+
+    // Dropped beside the left edge, mid-height: snaps left, grip overlap.
+    let leftDrop = PetRect(origin: PetPoint(x: 400 - 150, y: 530), size: sprite)
+    let leftSnap = AttachGeometry.bestSnap(spriteFrame: leftDrop,
+                                           candidates: [window], ownPID: 999)
+    checkEqual(leftSnap?.edge, .left, "attach: drop near left edge snaps left")
+    checkEqual(leftSnap?.spriteOrigin.x, 400 - 160 + AttachGeometry.gripOverlap,
+               "attach: left placement overlaps window by grip")
+    check(abs((leftSnap?.alongRatio ?? -1) - 0.5) < 0.01,
+          "attach: mid-height drop ratio ~0.5")
+
+    // Dropped on the top edge: sits on top.
+    let topDrop = PetRect(origin: PetPoint(x: 770, y: 900 - 60), size: sprite)
+    let topSnap = AttachGeometry.bestSnap(spriteFrame: topDrop,
+                                          candidates: [window], ownPID: 999)
+    checkEqual(topSnap?.edge, .top, "attach: drop near top edge snaps top")
+    checkEqual(topSnap?.spriteOrigin.y, 900 - AttachGeometry.gripOverlap,
+               "attach: top placement grips the top edge")
+
+    // Deep inside the window / far away: no snap (free placement).
+    let inside = PetRect(origin: PetPoint(x: 770, y: 530), size: sprite)
+    check(AttachGeometry.bestSnap(spriteFrame: inside,
+                                  candidates: [window], ownPID: 999) == nil,
+          "attach: deep inside window does not snap")
+    let far = PetRect(origin: PetPoint(x: 0, y: 0), size: sprite)
+    check(AttachGeometry.bestSnap(spriteFrame: far,
+                                  candidates: [window], ownPID: 999) == nil,
+          "attach: far from every edge does not snap")
+
+    // Own windows, palettes and tiny windows are never targets.
+    var own = window; own.pid = 999
+    check(AttachGeometry.bestSnap(spriteFrame: leftDrop,
+                                  candidates: [own], ownPID: 999) == nil,
+          "attach: own app window excluded")
+    var palette = window; palette.layer = 3
+    check(AttachGeometry.bestSnap(spriteFrame: leftDrop,
+                                  candidates: [palette], ownPID: 999) == nil,
+          "attach: non-zero layer excluded")
+    var tiny = window
+    tiny.frame = PetRect(origin: PetPoint(x: 400, y: 300),
+                         size: PetSize(width: 200, height: 120))
+    check(AttachGeometry.bestSnap(spriteFrame: leftDrop,
+                                  candidates: [tiny], ownPID: 999) == nil,
+          "attach: tiny window excluded")
+
+    // Overlapping windows: the front one wins a near tie.
+    var behind = window; behind.windowID = 7; behind.zIndex = 5
+    let tie = AttachGeometry.bestSnap(spriteFrame: leftDrop,
+                                      candidates: [behind, window], ownPID: 999)
+    checkEqual(tie?.windowID, 42, "attach: front window wins near tie")
+
+    // Follow: window moves/resizes, ratio preserved, grip kept.
+    let moved = PetRect(origin: PetPoint(x: 100, y: 100),
+                        size: PetSize(width: 600, height: 400))
+    let followed = AttachGeometry.origin(edge: .left, ratio: 0.5,
+                                         spriteSize: sprite, window: moved)
+    checkEqual(followed, PetPoint(x: 100 - 160 + AttachGeometry.gripOverlap,
+                                  y: 100 + 200 - 70),
+               "attach: follow preserves ratio on move/resize")
+    // Ratio extremes clamp so the sprite never slides past a corner.
+    let corner = AttachGeometry.origin(edge: .right, ratio: 1,
+                                       spriteSize: sprite, window: moved)
+    check(corner.y <= moved.maxY - sprite.height * 0.65 + 0.001,
+          "attach: ratio 1 clamps at top corner")
+
+    // Follow clamp: window mostly off-screen rescues the pet.
+    let screen = PetRect(origin: .zero, size: PetSize(width: 1440, height: 900))
+    let offWindow = PetRect(origin: PetPoint(x: 1400, y: 300),
+                            size: PetSize(width: 900, height: 600))
+    let rescued = AttachGeometry.followOrigin(
+        edge: .right, ratio: 0.5, spriteSize: sprite,
+        window: offWindow, screens: [screen])
+    check(rescued.x + sprite.width <= screen.maxX,
+          "attach: follow clamps pet back on-screen")
+    // Full-screen window edge: the grip-only overhang would leave
+    // the pet mostly off-screen, so follow clamps it just inside
+    // the screen edge, still hugging the window's edge.
+    let full = PetRect(origin: .zero, size: PetSize(width: 1440, height: 900))
+    let grip = AttachGeometry.followOrigin(
+        edge: .right, ratio: 0.5, spriteSize: sprite,
+        window: full, screens: [screen])
+    check(grip.x + sprite.width <= screen.maxX && grip.x > screen.maxX - 200,
+          "attach: full-screen edge clamps pet inside, hugging edge")
+    // A half-visible overhang (window near but not at the screen
+    // edge) is left exactly where the grip puts it.
+    let nearEdge = PetRect(origin: PetPoint(x: 500, y: 300),
+                           size: PetSize(width: 860, height: 600))
+    let half = AttachGeometry.followOrigin(
+        edge: .right, ratio: 0.5, spriteSize: sprite,
+        window: nearEdge, screens: [screen])
+    checkEqual(half.x, 1360 - AttachGeometry.gripOverlap,
+               "attach: mostly-visible grip overhang left alone")
+
+    // Presence classification: closed vs minimized/hidden vs present.
+    checkEqual(AttachedWindowPresence.classify(
+        infoExists: false, isOnScreen: false, alpha: 1), .gone,
+        "attach: missing window info = gone")
+    checkEqual(AttachedWindowPresence.classify(
+        infoExists: true, isOnScreen: false, alpha: 1), .hiddenOrMinimized,
+        "attach: off-screen window = hidden/minimized")
+    checkEqual(AttachedWindowPresence.classify(
+        infoExists: true, isOnScreen: true, alpha: 0), .hiddenOrMinimized,
+        "attach: transparent window = hidden")
+    checkEqual(AttachedWindowPresence.classify(
+        infoExists: true, isOnScreen: true, alpha: 1), .present,
+        "attach: visible window = present")
+
+    // Attached pet neither crawls nor sleeps; follow tick is faster.
+    var attachedContext = PetBehaviourContext()
+    attachedContext.isAttached = true
+    check(!PetBehaviourMachine.mayMoveAutonomously(attachedContext),
+          "attach: attached pet does not crawl")
+    var machine = PetBehaviourMachine()
+    var action = PetBehaviourAction.none
+    for _ in 0..<200 {
+        action = machine.tick(dt: 1, context: attachedContext, randomUnit: 0)
+    }
+    check(action != .fallAsleep && machine.state == .idle,
+          "attach: attached pet does not fall asleep")
+    checkEqual(PetFramePolicy.tickInterval(behaviour: .idle, isAttached: true),
+               1.0 / 15.0, "attach: follow tick cadence")
+}
+
+// MARK: - Perception: window matching / normalization
+
+do {
+    checkEqual(WindowMatching.cleaned("  周会 \u{3000} 纪要  "), "周会 纪要",
+               "match: whitespace incl full-width collapses")
+    checkEqual(WindowMatching.cleanedTitle("容灾方案 - Google Chrome",
+                                           appName: "Google Chrome"),
+               "容灾方案", "match: trailing app suffix stripped")
+    checkEqual(WindowMatching.cleanedTitle("Google Chrome",
+                                           appName: "Google Chrome"),
+               "Google Chrome", "match: title equal to app kept")
+    let a = AttachedWindowContext(appName: "腾讯会议",
+                                  bundleID: "com.tencent.meeting",
+                                  windowTitle: "周会")
+    checkEqual(a.sourceLabel, "腾讯会议 · 周会", "match: source label app + title")
+    let noTitle = AttachedWindowContext(appName: "腾讯会议", windowTitle: "")
+    checkEqual(noTitle.sourceLabel, "腾讯会议",
+               "match: source label falls back to app alone")
+    check(WindowMatching.sameWindow(a, noTitle),
+          "match: empty title (no permission) still same window")
+    let other = AttachedWindowContext(appName: "腾讯会议",
+                                      bundleID: "com.tencent.meeting",
+                                      windowTitle: "评审会")
+    check(!WindowMatching.sameWindow(a, other),
+          "match: different title is a different binding")
+    let otherApp = AttachedWindowContext(appName: "飞书",
+                                         bundleID: "com.bytedance.feishu",
+                                         windowTitle: "周会")
+    check(!WindowMatching.sameWindow(a, otherApp),
+          "match: different bundle id never matches")
+}
+
+// MARK: - Perception: OCR cleaning / dedup
+
+do {
+    let cleaned = OCRTextCleaner.clean(lines: [
+        "  容灾演练计划  ", "", "容灾演练计划", "· — ·", "x",
+        "RTO 目标 30 分钟", "议", "RTO目标30分钟",
+    ])
+    checkEqual(cleaned, "容灾演练计划\nRTO 目标 30 分钟\n议",
+               "ocr: trim/dedupe/noise-drop, lone CJK kept")
+
+    let first = ScreenTextEntry(capturedAt: Date(timeIntervalSince1970: 0),
+                                appName: "腾讯会议", windowTitle: "周会",
+                                text: "第一页\nRTO 30 分钟")
+    let sameFrame = ScreenTextEntry(capturedAt: Date(timeIntervalSince1970: 60),
+                                    appName: "腾讯会议", windowTitle: "周会",
+                                    text: "第一页 RTO30分钟")
+    let merged = OCRTextCleaner.merging(sameFrame, into: [first])
+    check(!merged.changed && merged.entries.count == 1,
+          "ocr: re-OCR of same frame does not stack")
+    let richer = ScreenTextEntry(capturedAt: Date(timeIntervalSince1970: 120),
+                                 appName: "腾讯会议", windowTitle: "周会",
+                                 text: "第一页\nRTO 30 分钟\nRPO 5 分钟")
+    let grown = OCRTextCleaner.merging(richer, into: [first])
+    check(grown.changed && grown.entries.count == 1
+          && grown.entries[0].text.contains("RPO"),
+          "ocr: richer frame replaces contained earlier text")
+    let nextSlide = ScreenTextEntry(capturedAt: Date(timeIntervalSince1970: 180),
+                                    appName: "腾讯会议", windowTitle: "周会",
+                                    text: "第二页 切换步骤")
+    checkEqual(OCRTextCleaner.merging(nextSlide, into: [first]).entries.count, 2,
+               "ocr: different slide appends")
+}
+
+// MARK: - Perception: minutes source/screen-text composition + compat
+
+do {
+    let source = AttachedWindowContext(appName: "腾讯会议", windowTitle: "周会")
+    let entry = ScreenTextEntry(
+        capturedAt: Date(timeIntervalSince1970: 1_767_225_600),
+        appName: "腾讯会议", windowTitle: "周会", text: "RTO 30 分钟")
+    let tz = TimeZone(secondsFromGMT: 8 * 3600)!
+    let composed = MinutesSourceComposer.applying(
+        source: source, screenTexts: [entry],
+        to: "> 核心结论\n\n## 议题\n内容", isChinese: true, timeZone: tz)
+    check(composed.hasPrefix("> 来源：腾讯会议 · 周会\n"),
+          "minutes: source header prepended")
+    check(composed.contains("## 画面文字")
+          && composed.contains("> 来源：腾讯会议 · 周会 · 2026-01-01 08:00")
+          && composed.contains("RTO 30 分钟"),
+          "minutes: screen-text section with attribution")
+    let twice = MinutesSourceComposer.applying(
+        source: source, screenTexts: [entry], to: composed,
+        isChinese: true, timeZone: tz)
+    checkEqual(twice, composed, "minutes: composition idempotent")
+    checkEqual(MinutesSourceComposer.strippingManaged(from: composed),
+               "> 核心结论\n\n## 议题\n内容",
+               "minutes: managed parts strip back to LLM body")
+    checkEqual(MinutesSourceComposer.applying(
+        source: nil, screenTexts: [], to: "正文", isChinese: true), "正文",
+        "minutes: no source/no OCR leaves document untouched")
+    checkEqual(MinutesSourceComposer.contextBlock(
+        source: nil, screenTexts: [], isChinese: true), "",
+        "minutes: empty context block keeps prompt unchanged")
+    check(MinutesSourceComposer.contextBlock(
+        source: source, screenTexts: [entry], isChinese: true)
+        .contains("来源窗口：腾讯会议 · 周会"),
+        "minutes: context block carries source")
+
+    // Recording compat: legacy JSON without sourceContext decodes;
+    // new field round-trips.
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    let legacy = """
+    {"id":"r1","kind":"meeting","title":"t","startedAt":"2026-12-23T10:00:00Z",
+     "directoryName":"r1"}
+    """
+    let legacyRec = try? decoder.decode(Recording.self, from: Data(legacy.utf8))
+    check(legacyRec != nil && legacyRec?.sourceContext == nil,
+          "compat: legacy recording decodes with nil source")
+    var rec = Recording(id: "r2", kind: .meeting, title: "t",
+                        startedAt: Date(timeIntervalSince1970: 0),
+                        endedAt: nil, directoryName: "r2")
+    rec.sourceContext = source
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    let roundTrip = (try? encoder.encode(rec)).flatMap {
+        try? decoder.decode(Recording.self, from: $0)
+    }
+    checkEqual(roundTrip?.sourceContext?.sourceLabel, "腾讯会议 · 周会",
+               "compat: sourceContext round-trips")
+    check(LibraryMarkdown.document(recording: rec, segments: [])
+            .contains("> 来源：腾讯会议 · 周会"),
+          "compat: markdown export carries source line")
+}
+
 // MARK: - Result
 
 if failures.isEmpty {

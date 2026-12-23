@@ -144,10 +144,16 @@ struct Recording: Identifiable, Codable {
     var directoryName: String
     var isFavorite: Bool = false
     var summary: String?
+    /// Window the pet was attached to for this recording
+    /// (blueprint §2.9). Optional: records written before the
+    /// perception prototype decode as nil, and older builds ignore
+    /// the unknown field.
+    var sourceContext: AttachedWindowContext?
 
     init(id: String, kind: RecordingKind, title: String,
          startedAt: Date, endedAt: Date?, directoryName: String,
-         summary: String? = nil) {
+         summary: String? = nil,
+         sourceContext: AttachedWindowContext? = nil) {
         self.id = id
         self.kind = kind
         self.title = title
@@ -155,6 +161,7 @@ struct Recording: Identifiable, Codable {
         self.endedAt = endedAt
         self.directoryName = directoryName
         self.summary = summary
+        self.sourceContext = sourceContext
     }
 
     init(from decoder: Decoder) throws {
@@ -170,6 +177,8 @@ struct Recording: Identifiable, Codable {
         directoryName = try container.decode(String.self, forKey: .directoryName)
         isFavorite = try container.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
         summary = try container.decodeIfPresent(String.self, forKey: .summary)
+        sourceContext = try container.decodeIfPresent(
+            AttachedWindowContext.self, forKey: .sourceContext)
     }
 }
 

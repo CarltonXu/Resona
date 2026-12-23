@@ -1548,6 +1548,14 @@ struct PlaybackBar: View {
                         Label(Self.formattedDate(recording.startedAt), systemImage: "calendar")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        if let source = recording.sourceContext,
+                           !source.sourceLabel.isEmpty {
+                            Label(l.tf("attach.source", source.sourceLabel),
+                                  systemImage: "eye")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                         if player.isPlaying {
                             ResonanceWave(level: 0.6, active: true, color: kindColor)
                                 .frame(width: 48, height: 14)

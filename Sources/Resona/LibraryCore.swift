@@ -285,6 +285,12 @@ enum LibraryMarkdown {
         insight: Insight? = nil
     ) -> String {
         var lines: [String] = ["# \(recording.title)", ""]
+        if let source = recording.sourceContext,
+           let header = MinutesSourceComposer.headerLine(
+               source: source, isChinese: true) {
+            lines.append(header)
+            lines.append("")
+        }
         if let insight {
             lines.append("## AI 洞察")
             lines.append("")
