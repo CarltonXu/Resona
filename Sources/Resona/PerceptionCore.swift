@@ -1,0 +1,529 @@
+import Foundation
+
+// MARK: - Perception pure logic (blueprint §2.9)
+//
+// Resona is ears + eyes, no hands: it listens, it looks at the one
+// window the user explicitly attached the pet to, and it sprouts.
+// Everything here is Foundation-only so Tests/CoreTests can cover it
+// without AppKit: attach geometry (edge detection / follow offset /
+// screen clamp), window identity matching (title/App normalization),
+// OCR text cleaning/dedup, and the deterministic minutes source
+// header + screen-text section composition. Platform calls
+// (CGWindowList / Accessibility / ScreenCaptureKit / Vision) live in
+// WindowAttachService.swift; state ownership in PerceptionStore.swift.
+//
+// Coordinates are AppKit screen coordinates (y-up), like PetRect.
+// CGWindowList bounds are y-down from the primary display's top-left;
+// `AttachGeometry.appKitFrame(fromCG:primaryHeight:)` converts.
+
+// MARK: - Attached context (persisted, optional field on Recording)
+
+/// The window the user attached the pet to: attention pointing +
+/// context binding. Persisted as an optional field on `Recording`
+/// (blueprint §6: old records decode without it, old builds ignore
+/// it). No window id / pid is persisted — those are session-local.
+struct AttachedWindowContext: Codable, Equatable {
+    var appName: String
+    var bundleID: String?
+    var windowTitle: String
+    var attachedAt: Date
+
+    init(appName: String, bundleID: String? = nil,
+         windowTitle: String, attachedAt: Date = Date()) {
+        self.appName = WindowMatching.cleaned(appName)
+        self.bundleID = bundleID
+        self.windowTitle = WindowMatching.cleanedTitle(windowTitle, appName: appName)
+        self.attachedAt = attachedAt
+    }
+
+    /// "腾讯会议 · 周会" — app alone when the title is unavailable
+    /// (no Screen Recording / Accessibility permission yet), title
+    /// alone when the app name is missing.
+    var sourceLabel: String {
+        switch (appName.isEmpty, windowTitle.isEmpty) {
+        case (false, false): return "\(appName) · \(windowTitle)"
+        case (false, true): return appName
+        case (true, false): return windowTitle
+        case (true, true): return ""
+        }
+    }
+
+    /// Same binding, refreshed title (meeting renamed mid-session).
+    func withTitle(_ title: String) -> AttachedWindowContext {
+        var copy = self
+        copy.windowTitle = WindowMatching.cleanedTitle(title, appName: appName)
+        return copy
+    }
+}
+
+/// One manually-triggered OCR frame of the attached window, cleaned
+/// and deduped. Stored in `screen-text.json` beside the recording;
+/// the image itself is never persisted (blueprint §2.9).
+struct ScreenTextEntry: Identifiable, Codable, Equatable {
+    var id: UUID = UUID()
+    var capturedAt: Date
+    var appName: String
+    var windowTitle: String
+    var text: String
+
+    var sourceLabel: String {
+        AttachedWindowContext(appName: appName, windowTitle: windowTitle,
+                              attachedAt: capturedAt).sourceLabel
+    }
+}
+
+// MARK: - Window candidates & attach geometry
+
+/// One on-screen window as the platform layer reports it, already
+/// converted to AppKit coordinates. `zIndex` is front-to-back order
+/// (0 = frontmost) from CGWindowList.
+struct WindowCandidate: Equatable {
+    var windowID: UInt32
+    var pid: Int32
+    var appName: String
+    var bundleID: String?
+    var title: String
+    var frame: PetRect
+    var layer: Int
+    var isOnScreen: Bool
+    var zIndex: Int
+
+    var context: AttachedWindowContext {
+        AttachedWindowContext(appName: appName, bundleID: bundleID,
+                              windowTitle: title)
+    }
+}
+
+enum AttachEdge: String, Equatable {
+    case left, right, top, bottom
+}
+
+/// Where the sprite lands when it snaps to a window edge, plus the
+/// along-edge ratio (0...1, sprite centre projection) that follow
+/// mode preserves across window moves/resizes.
+struct AttachPlacement: Equatable {
+    var windowID: UInt32
+    var edge: AttachEdge
+    var spriteOrigin: PetPoint
+    var alongRatio: Double
+    var distance: Double
+}
+
+enum AttachGeometry {
+    /// Sprite centre within this distance of an edge segment snaps.
+    static let snapThreshold: Double = 76
+    /// How much of the sprite overlaps the window when attached —
+    /// the tentacle grip. The rest hangs outside the window.
+    static let gripOverlap: Double = 30
+    /// Windows smaller than this are palettes/utilities, not targets.
+    static let minWindowWidth: Double = 260
+    static let minWindowHeight: Double = 170
+    /// Front windows win ties: each z-step costs this much distance.
+    static let zIndexPenalty: Double = 3
+
+    /// CGWindowList bounds (y-down, origin at primary display
+    /// top-left) to AppKit frame (y-up).
+    static func appKitFrame(fromCG cg: PetRect,
+                            primaryHeight: Double) -> PetRect {
+        PetRect(origin: PetPoint(x: cg.origin.x,
+                                 y: primaryHeight - cg.origin.y - cg.size.height),
+                size: cg.size)
+    }
+
+    static func isAttachable(_ candidate: WindowCandidate,
+                             ownPID: Int32) -> Bool {
+        candidate.layer == 0
+            && candidate.isOnScreen
+            && candidate.pid != ownPID
+            && candidate.frame.size.width >= minWindowWidth
+            && candidate.frame.size.height >= minWindowHeight
+            && !WindowMatching.cleaned(candidate.appName).isEmpty
+    }
+
+    /// Best snap for the sprite at its current frame, or nil when no
+    /// edge is near enough (dropped in open space / deep inside a
+    /// window = free placement, the pre-attach behaviour).
+    static func bestSnap(spriteFrame: PetRect,
+                         candidates: [WindowCandidate],
+                         ownPID: Int32) -> AttachPlacement? {
+        var best: (placement: AttachPlacement, score: Double)?
+        for candidate in candidates where isAttachable(candidate, ownPID: ownPID) {
+            for edge in [AttachEdge.left, .right, .top, .bottom] {
+                let distance = distanceFromCentre(of: spriteFrame,
+                                                  to: edge, of: candidate.frame)
+                guard distance <= snapThreshold else { continue }
+                let score = distance + Double(candidate.zIndex) * zIndexPenalty
+                if let current = best, score >= current.score { continue }
+                let ratio = alongRatio(spriteFrame: spriteFrame,
+                                       edge: edge, window: candidate.frame)
+                best = (AttachPlacement(
+                    windowID: candidate.windowID,
+                    edge: edge,
+                    spriteOrigin: origin(edge: edge, ratio: ratio,
+                                         spriteSize: spriteFrame.size,
+                                         window: candidate.frame),
+                    alongRatio: ratio,
+                    distance: distance), score)
+            }
+        }
+        return best?.placement
+    }
+
+    /// Distance from the sprite centre to an edge segment (the
+    /// projection is clamped to the segment, so corners measure to
+    /// the corner point).
+    static func distanceFromCentre(of sprite: PetRect, to edge: AttachEdge,
+                                   of window: PetRect) -> Double {
+        let cx = sprite.midX
+        let cy = sprite.midY
+        switch edge {
+        case .left:
+            let y = min(max(cy, window.minY), window.maxY)
+            return hypot(cx - window.minX, cy - y)
+        case .right:
+            let y = min(max(cy, window.minY), window.maxY)
+            return hypot(cx - window.maxX, cy - y)
+        case .top:
+            let x = min(max(cx, window.minX), window.maxX)
+            return hypot(cx - x, cy - window.maxY)
+        case .bottom:
+            let x = min(max(cx, window.minX), window.maxX)
+            return hypot(cx - x, cy - window.minY)
+        }
+    }
+
+    /// Sprite-centre position along an edge as 0...1 (left/bottom
+    /// origin, matching AppKit axes), clamped.
+    static func alongRatio(spriteFrame: PetRect, edge: AttachEdge,
+                           window: PetRect) -> Double {
+        switch edge {
+        case .left, .right:
+            guard window.size.height > 0 else { return 0.5 }
+            return min(max((spriteFrame.midY - window.minY)
+                           / window.size.height, 0), 1)
+        case .top, .bottom:
+            guard window.size.width > 0 else { return 0.5 }
+            return min(max((spriteFrame.midX - window.minX)
+                           / window.size.width, 0), 1)
+        }
+    }
+
+    /// Sprite origin for an edge + ratio against a (possibly moved /
+    /// resized) window frame. The along-edge coordinate is clamped
+    /// so the sprite never slides fully past a corner.
+    static func origin(edge: AttachEdge, ratio: Double,
+                       spriteSize: PetSize, window: PetRect) -> PetPoint {
+        let r = min(max(ratio, 0), 1)
+        switch edge {
+        case .left, .right:
+            let centreY = window.minY + r * window.size.height
+            let y = clamp(centreY - spriteSize.height / 2,
+                          window.minY - spriteSize.height * 0.35,
+                          window.maxY - spriteSize.height * 0.65)
+            let x = edge == .left
+                ? window.minX - spriteSize.width + gripOverlap
+                : window.maxX - gripOverlap
+            return PetPoint(x: x, y: y)
+        case .top, .bottom:
+            let centreX = window.minX + r * window.size.width
+            let x = clamp(centreX - spriteSize.width / 2,
+                          window.minX - spriteSize.width * 0.35,
+                          window.maxX - spriteSize.width * 0.65)
+            let y = edge == .top
+                ? window.maxY - gripOverlap
+                : window.minY - spriteSize.height + gripOverlap
+            return PetPoint(x: x, y: y)
+        }
+    }
+
+    /// Follow position: edge origin for the window's current frame,
+    /// clamped into the visible screens so a window dragged partly
+    /// off-screen never takes the pet fully off-screen with it.
+    static func followOrigin(edge: AttachEdge, ratio: Double,
+                             spriteSize: PetSize, window: PetRect,
+                             screens: [PetRect]) -> PetPoint {
+        let raw = origin(edge: edge, ratio: ratio,
+                         spriteSize: spriteSize, window: window)
+        guard !screens.isEmpty else { return raw }
+        let frame = PetRect(origin: raw, size: spriteSize)
+        // The sprite may hang past a screen edge by design; only
+        // rescue it when it would be mostly lost (less than a
+        // third visible on any screen — e.g. the grip-only
+        // overhang on a full-screen window's edge, which clamps
+        // to just inside the screen, still hugging the edge).
+        let visible = screens.map { frame.intersectionArea(with: $0) }.max() ?? 0
+        if visible >= spriteSize.width * spriteSize.height / 3 {
+            return raw
+        }
+        return PresentationGeometry.clamp(frame: frame, into: screens,
+                                          margin: 4).origin
+    }
+
+    private static func clamp(_ value: Double, _ low: Double,
+                              _ high: Double) -> Double {
+        if high <= low { return low }
+        return min(max(value, low), high)
+    }
+}
+
+/// What happened to the attached window between polls. Closing,
+/// minimizing/hiding and moving to another Space all detach — the
+/// pet never pretends to still watch a window it cannot see — but
+/// the notice wording differs, so the cases stay distinct.
+enum AttachedWindowPresence: Equatable {
+    case present
+    case hiddenOrMinimized
+    case gone
+
+    static func classify(infoExists: Bool, isOnScreen: Bool,
+                         alpha: Double) -> AttachedWindowPresence {
+        guard infoExists else { return .gone }
+        if !isOnScreen || alpha <= 0.01 { return .hiddenOrMinimized }
+        return .present
+    }
+}
+
+// MARK: - Window identity matching / normalization
+
+enum WindowMatching {
+    /// Trim + collapse internal whitespace (incl. full-width space).
+    static func cleaned(_ text: String) -> String {
+        text.split(whereSeparator: { $0.isWhitespace || $0 == "\u{3000}" })
+            .joined(separator: " ")
+    }
+
+    /// Display title: cleaned, with a trailing "- AppName" style
+    /// suffix removed (Chrome/Office append it; the source label
+    /// already carries the app name separately).
+    static func cleanedTitle(_ title: String, appName: String) -> String {
+        var result = cleaned(title)
+        let app = cleaned(appName)
+        guard !app.isEmpty else { return result }
+        for separator in [" - ", " — ", " – ", " | ", " · "] {
+            let suffix = separator + app
+            if result.lowercased().hasSuffix(suffix.lowercased()),
+               result.count > suffix.count {
+                result = cleaned(String(result.dropLast(suffix.count)))
+                break
+            }
+        }
+        return result
+    }
+
+    static func normalizedKey(_ text: String) -> String {
+        cleaned(text).lowercased()
+    }
+
+    /// Identity comparison for "is this still the window we bound":
+    /// bundle id wins when both sides have one; an empty title on
+    /// either side (permission not yet granted) does not break the
+    /// match, a different non-empty title does.
+    static func sameWindow(_ a: AttachedWindowContext,
+                           _ b: AttachedWindowContext) -> Bool {
+        if let lhs = a.bundleID, let rhs = b.bundleID, !lhs.isEmpty, !rhs.isEmpty {
+            guard lhs == rhs else { return false }
+        } else {
+            guard normalizedKey(a.appName) == normalizedKey(b.appName) else {
+                return false
+            }
+        }
+        if a.windowTitle.isEmpty || b.windowTitle.isEmpty { return true }
+        return normalizedKey(a.windowTitle) == normalizedKey(b.windowTitle)
+    }
+}
+
+// MARK: - OCR text cleaning / dedup
+
+enum OCRTextCleaner {
+    static let maxLines = 120
+    static let maxCharacters = 6000
+
+    /// Clean one frame's recognized lines: trim, drop symbol-only
+    /// noise and single Latin characters (window chrome artifacts),
+    /// dedupe preserving order. Single CJK characters are kept —
+    /// they carry meaning (e.g. a lone agenda item).
+    static func clean(lines: [String]) -> String {
+        var seen: Set<String> = []
+        var kept: [String] = []
+        for raw in lines {
+            let line = WindowMatching.cleaned(raw)
+            guard isMeaningful(line) else { continue }
+            let key = comparisonKey(line)
+            guard !key.isEmpty, !seen.contains(key) else { continue }
+            seen.insert(key)
+            kept.append(line)
+            if kept.count >= maxLines { break }
+        }
+        var text = kept.joined(separator: "\n")
+        if text.count > maxCharacters {
+            text = String(text.prefix(maxCharacters))
+        }
+        return text
+    }
+
+    static func isMeaningful(_ line: String) -> Bool {
+        guard !line.isEmpty else { return false }
+        let meaningful = line.unicodeScalars.filter {
+            CharacterSet.alphanumerics.contains($0)
+        }
+        guard !meaningful.isEmpty else { return false }
+        if meaningful.count == 1 {
+            // Keep a lone CJK character, drop a lone Latin/digit.
+            return meaningful.first.map { $0.value >= 0x2E80 } ?? false
+        }
+        return true
+    }
+
+    /// Whitespace/punctuation-insensitive key for dedup: OCR of the
+    /// same slide rarely reproduces spacing or punctuation exactly.
+    static func comparisonKey(_ text: String) -> String {
+        String(text.lowercased().unicodeScalars.filter {
+            CharacterSet.alphanumerics.contains($0)
+        }.map { Character($0) })
+    }
+
+    /// Merge a new entry into the session's list. A re-OCR of the
+    /// same frame (equal key, or one text containing the other)
+    /// keeps the longer text instead of stacking duplicates.
+    /// Returns the merged list and whether anything changed.
+    static func merging(_ entry: ScreenTextEntry,
+                        into entries: [ScreenTextEntry])
+        -> (entries: [ScreenTextEntry], changed: Bool) {
+        let newKey = comparisonKey(entry.text)
+        guard !newKey.isEmpty else { return (entries, false) }
+        for (index, existing) in entries.enumerated() {
+            let existingKey = comparisonKey(existing.text)
+            if existingKey == newKey {
+                return (entries, false)
+            }
+            if existingKey.contains(newKey) {
+                return (entries, false)
+            }
+            if newKey.contains(existingKey) {
+                var out = entries
+                out[index] = entry
+                return (out, true)
+            }
+        }
+        return (entries + [entry], true)
+    }
+
+    static func deduped(_ entries: [ScreenTextEntry]) -> [ScreenTextEntry] {
+        entries.reduce(into: [ScreenTextEntry]()) { acc, entry in
+            acc = merging(entry, into: acc).entries
+        }
+    }
+}
+
+// MARK: - Minutes source header + screen-text section
+//
+// The header and the trailing screen-text section are composed
+// deterministically by the app, not by the LLM: the source must be
+// exact even when the model paraphrases, and regeneration must
+// replace the section instead of stacking copies. The HTML-comment
+// marker delimits the managed section; `strippingManaged` removes
+// both managed parts before a draft is fed back to the LLM.
+
+enum MinutesSourceComposer {
+    static let screenTextMarker = "<!-- resona:screen-text -->"
+
+    static func headerLine(source: AttachedWindowContext,
+                           isChinese: Bool) -> String? {
+        let label = source.sourceLabel
+        guard !label.isEmpty else { return nil }
+        return isChinese ? "> 来源：\(label)" : "> Source: \(label)"
+    }
+
+    /// Apply/replace the managed header + screen-text section.
+    /// Idempotent: applying twice yields the same document.
+    static func applying(source: AttachedWindowContext?,
+                         screenTexts: [ScreenTextEntry],
+                         to markdown: String,
+                         isChinese: Bool,
+                         timeZone: TimeZone = .current) -> String {
+        var body = strippingManaged(from: markdown)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let source, let header = headerLine(source: source,
+                                               isChinese: isChinese) {
+            body = body.isEmpty ? header : header + "\n\n" + body
+        }
+        let entries = OCRTextCleaner.deduped(screenTexts)
+            .filter { !$0.text.trimmingCharacters(
+                in: .whitespacesAndNewlines).isEmpty }
+        guard !entries.isEmpty else { return body }
+        var section = [screenTextMarker,
+                       isChinese ? "## 画面文字" : "## Screen Text", ""]
+        for entry in entries {
+            let stamp = timestamp(entry.capturedAt, timeZone: timeZone)
+            let label = entry.sourceLabel
+            let attribution = label.isEmpty
+                ? "> \(stamp)"
+                : (isChinese ? "> 来源：\(label) · \(stamp)"
+                             : "> Source: \(label) · \(stamp)")
+            section.append(attribution)
+            section.append("")
+            section.append(entry.text)
+            section.append("")
+        }
+        let sectionText = section.joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return body.isEmpty ? sectionText : body + "\n\n" + sectionText
+    }
+
+    /// Remove the managed header line and screen-text section,
+    /// leaving the LLM-authored body.
+    static func strippingManaged(from markdown: String) -> String {
+        var text = markdown
+        if let markerRange = text.range(of: screenTextMarker) {
+            text = String(text[..<markerRange.lowerBound])
+        }
+        var lines = text.components(separatedBy: "\n")
+        // Managed header is the first non-empty line when present.
+        if let first = lines.firstIndex(where: {
+            !$0.trimmingCharacters(in: .whitespaces).isEmpty
+        }) {
+            let line = lines[first].trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("> 来源：") || line.hasPrefix("> Source:") {
+                lines.remove(at: first)
+            }
+        }
+        return lines.joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Prompt context block for minutes/insight/QA. Empty when
+    /// there is nothing bound — prompts stay byte-identical to the
+    /// pre-perception shape in that case.
+    static func contextBlock(source: AttachedWindowContext?,
+                             screenTexts: [ScreenTextEntry],
+                             isChinese: Bool) -> String {
+        var parts: [String] = []
+        if let source, !source.sourceLabel.isEmpty {
+            parts.append(isChinese
+                ? "来源窗口：\(source.sourceLabel)"
+                : "Source window: \(source.sourceLabel)")
+        }
+        let entries = OCRTextCleaner.deduped(screenTexts)
+            .filter { !$0.text.isEmpty }
+        if !entries.isEmpty {
+            let heading = isChinese
+                ? "画面文字（用户手动触发的本地 OCR，可能有识别误差）："
+                : "Screen text (local OCR, manually triggered by the user; may contain recognition errors):"
+            let body = entries.map { entry -> String in
+                entry.sourceLabel.isEmpty
+                    ? entry.text
+                    : "[\(entry.sourceLabel)]\n\(entry.text)"
+            }.joined(separator: "\n---\n")
+            parts.append(heading + "\n" + body)
+        }
+        return parts.joined(separator: "\n\n")
+    }
+
+    static func timestamp(_ date: Date, timeZone: TimeZone) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+}

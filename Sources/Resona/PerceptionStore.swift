@@ -1,0 +1,278 @@
+import Combine
+import Foundation
+
+/// Perception store (blueprint §2.9): sole owner of the attach
+/// binding — which window the pet is watching, on which edge, at
+/// what along-edge ratio — plus drag-preview, notices, permission
+/// state and pending (pre-session) OCR entries.
+///
+/// The pet controller owns panel geometry and asks this store for
+/// snap/follow decisions; the composition root wires binding and
+/// screen-text events into Session/Intelligence. This store never
+/// touches AppState, capture, or the LLM. Default state is
+/// unattached and nothing is watched until the user drags the pet
+/// onto a window edge; the binding is not persisted across launches.
+@MainActor
+final class PerceptionStore: ObservableObject {
+    enum DetachReason {
+        case manual
+        case draggedAway
+        case windowClosed
+        case windowHidden
+    }
+
+    /// What the pet should do on this tick while attached.
+    enum FollowAction: Equatable {
+        case none
+        case follow(spriteOrigin: PetPoint)
+        case detached
+    }
+
+    @Published private(set) var attached: AttachedWindowContext?
+    @Published private(set) var attachedEdge: AttachEdge?
+    /// Drag-preview target label ("松手吸附到 …"), nil when the
+    /// current drag position would not snap.
+    @Published private(set) var previewLabel: String?
+    /// Transient bubble notice (attached / detached / OCR result /
+    /// permission degradation). Auto-clears; the persistent
+    /// "watching" chip is rendered from `attached` itself.
+    @Published private(set) var notice: String?
+    @Published private(set) var isOCRRunning = false
+    @Published private(set) var screenCaptureAuthorized = false
+    @Published private(set) var accessibilityTrusted = false
+
+    /// Composition-root hooks (blueprint §2.8).
+    var onBindingChanged: ((AttachedWindowContext?) -> Void)?
+    /// Returns whether the entry was new (false = duplicate frame).
+    var onScreenText: ((ScreenTextEntry) -> Bool)?
+
+    private let settings: AppSettings
+    private let service = WindowAttachService()
+    private var attachedWindowID: UInt32?
+    private var alongRatio: Double = 0.5
+    private var lastPreviewAt: Date = .distantPast
+    private var lastPreviewPlacement: AttachPlacement?
+    private var lastPreviewCandidate: WindowCandidate?
+    private var lastPollAt: Date = .distantPast
+    private var lastTitleRefreshAt: Date = .distantPast
+    private var noticeTask: Task<Void, Never>?
+    /// OCR taken while no session is live; the composition root
+    /// hands these to Intelligence when the next session begins.
+    private(set) var pendingScreenTexts: [ScreenTextEntry] = []
+
+    init(settings: AppSettings) {
+        self.settings = settings
+        refreshPermissions()
+    }
+
+    private var l: L10n { settings.l10n }
+    var isAttached: Bool { attached != nil }
+
+    func refreshPermissions() {
+        screenCaptureAuthorized = service.screenCaptureAuthorized
+        accessibilityTrusted = service.accessibilityTrusted
+    }
+
+    // MARK: Drag preview + attach/detach
+
+    /// Snap decision for the sprite's current frame during a drag.
+    /// Throttled: window enumeration per mouse-move is wasteful.
+    func previewSnap(spriteFrame: PetRect, ownPID: Int32,
+                     force: Bool = false)
+        -> (placement: AttachPlacement, candidate: WindowCandidate)? {
+        let now = Date()
+        if !force, now.timeIntervalSince(lastPreviewAt) < 0.08,
+           let placement = lastPreviewPlacement,
+           let candidate = lastPreviewCandidate {
+            return (placement, candidate)
+        }
+        lastPreviewAt = now
+        let candidates = service.candidates()
+        guard let placement = AttachGeometry.bestSnap(
+            spriteFrame: spriteFrame, candidates: candidates, ownPID: ownPID),
+              let candidate = candidates.first(where: {
+                  $0.windowID == placement.windowID
+              }) else {
+            lastPreviewPlacement = nil
+            lastPreviewCandidate = nil
+            if previewLabel != nil { previewLabel = nil }
+            return nil
+        }
+        lastPreviewPlacement = placement
+        lastPreviewCandidate = candidate
+        let label = l.tf("attach.preview", candidate.context.sourceLabel)
+        if previewLabel != label { previewLabel = label }
+        return (placement, candidate)
+    }
+
+    func clearPreview() {
+        previewLabel = nil
+        lastPreviewPlacement = nil
+        lastPreviewCandidate = nil
+    }
+
+    /// Bind to the previewed window. Title enrichment: CGWindowList
+    /// title, else Accessibility title, else app name alone with a
+    /// visible degradation notice (never a silent guess).
+    func attach(placement: AttachPlacement, candidate: WindowCandidate) {
+        var context = candidate.context
+        if context.windowTitle.isEmpty,
+           let axTitle = service.accessibilityTitle(for: candidate) {
+            context = context.withTitle(axTitle)
+        }
+        attached = context
+        attachedEdge = placement.edge
+        attachedWindowID = candidate.windowID
+        alongRatio = placement.alongRatio
+        clearPreview()
+        refreshPermissions()
+        if context.windowTitle.isEmpty {
+            showNotice(l.t("attach.titleUnavailable"))
+        } else {
+            showNotice(l.tf("attach.attached", context.sourceLabel))
+        }
+        onBindingChanged?(context)
+    }
+
+    func detach(reason: DetachReason) {
+        guard attached != nil else { return }
+        attached = nil
+        attachedEdge = nil
+        attachedWindowID = nil
+        clearPreview()
+        switch reason {
+        case .manual, .draggedAway:
+            showNotice(l.t("attach.detached"))
+        case .windowClosed:
+            showNotice(l.t("attach.windowClosed"))
+        case .windowHidden:
+            showNotice(l.t("attach.windowHidden"))
+        }
+        onBindingChanged?(nil)
+    }
+
+    // MARK: Follow poll (driven by the pet tick while attached)
+
+    func pollFollow(spriteSize: PetSize, screens: [PetRect]) -> FollowAction {
+        guard let windowID = attachedWindowID, let edge = attachedEdge
+        else { return .none }
+        let now = Date()
+        guard now.timeIntervalSince(lastPollAt) >= 0.066 else { return .none }
+        lastPollAt = now
+        let (candidate, presence) = service.snapshot(windowID: windowID)
+        switch presence {
+        case .gone:
+            detach(reason: .windowClosed)
+            return .detached
+        case .hiddenOrMinimized:
+            detach(reason: .windowHidden)
+            return .detached
+        case .present:
+            guard let candidate else { return .none }
+            refreshTitleIfNeeded(candidate: candidate, now: now)
+            let origin = AttachGeometry.followOrigin(
+                edge: edge, ratio: alongRatio, spriteSize: spriteSize,
+                window: candidate.frame, screens: screens)
+            return .follow(spriteOrigin: origin)
+        }
+    }
+
+    /// Meeting windows rename themselves (joining, screen share);
+    /// keep the bound context current at 1 Hz, not per poll.
+    private func refreshTitleIfNeeded(candidate: WindowCandidate, now: Date) {
+        guard now.timeIntervalSince(lastTitleRefreshAt) >= 1,
+              let current = attached else { return }
+        lastTitleRefreshAt = now
+        var title = candidate.title
+        if title.isEmpty {
+            title = service.accessibilityTitle(for: candidate) ?? ""
+        }
+        guard !title.isEmpty else { return }
+        let updated = current.withTitle(title)
+        if updated.windowTitle != current.windowTitle {
+            attached = updated
+            onBindingChanged?(updated)
+        }
+    }
+
+    // MARK: Manual one-frame OCR
+
+    /// "看一眼画面文字": capture the attached window once, OCR
+    /// locally, hand the cleaned entry to the composition root.
+    /// Permission denial degrades to listen-only with a visible
+    /// notice — recording is never blocked by the eye.
+    func captureScreenText() {
+        guard let context = attached, let windowID = attachedWindowID,
+              !isOCRRunning else { return }
+        refreshPermissions()
+        if !screenCaptureAuthorized {
+            // Explicit user trigger: this is the one place a
+            // permission prompt is allowed to appear.
+            let granted = service.requestScreenCapture()
+            refreshPermissions()
+            guard granted && screenCaptureAuthorized else {
+                showNotice(l.t("attach.permissionNeeded"), duration: 10)
+                return
+            }
+        }
+        isOCRRunning = true
+        showNotice(l.t("attach.ocrRunning"), duration: 30)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isOCRRunning = false }
+            do {
+                let lines = try await self.service
+                    .captureScreenTextLines(windowID: windowID)
+                let text = OCRTextCleaner.clean(lines: lines)
+                guard !text.isEmpty else {
+                    self.showNotice(self.l.t("attach.ocrEmpty"))
+                    return
+                }
+                let entry = ScreenTextEntry(
+                    capturedAt: Date(), appName: context.appName,
+                    windowTitle: context.windowTitle, text: text)
+                let isNew = self.onScreenText?(entry)
+                    ?? self.queuePendingScreenText(entry)
+                self.showNotice(isNew
+                    ? self.l.tf("attach.ocrDone", text.count)
+                    : self.l.t("attach.ocrDuplicate"))
+            } catch PerceptionServiceError.screenCaptureDenied {
+                self.refreshPermissions()
+                self.showNotice(self.l.t("attach.permissionNeeded"),
+                                duration: 10)
+            } catch {
+                self.showNotice(self.l.t("attach.ocrFailed"))
+            }
+        }
+    }
+
+    /// Queue OCR taken outside a live session for the next one.
+    @discardableResult
+    func queuePendingScreenText(_ entry: ScreenTextEntry) -> Bool {
+        let merged = OCRTextCleaner.merging(entry, into: pendingScreenTexts)
+        pendingScreenTexts = merged.entries
+        return merged.changed
+    }
+
+    /// Composition root drains pending OCR into a new session.
+    func takePendingScreenTexts() -> [ScreenTextEntry] {
+        defer { pendingScreenTexts = [] }
+        return pendingScreenTexts
+    }
+
+    func openScreenCaptureSettings() {
+        service.openScreenCaptureSettings()
+    }
+
+    // MARK: Notice
+
+    private func showNotice(_ text: String, duration: Double = 6) {
+        notice = text
+        noticeTask?.cancel()
+        noticeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(duration))
+            guard !Task.isCancelled else { return }
+            self?.notice = nil
+        }
+    }
+}

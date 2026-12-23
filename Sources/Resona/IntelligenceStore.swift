@@ -31,6 +31,12 @@ final class IntelligenceStore: ObservableObject {
     @Published var digestStatus: String?
     @Published var liveSprouts: [LiveSproutItem] = []
     @Published var copilotInput: String = ""
+    /// Attached-window binding mirrored from PerceptionStore via
+    /// the composition root (blueprint §2.9): minutes/insight
+    /// context only; the recording's own sourceContext wins.
+    @Published private(set) var attachedSource: AttachedWindowContext?
+    /// This session's OCR screen-text entries (deduped).
+    @Published private(set) var screenTexts: [ScreenTextEntry] = []
     /// Latest Scout/connector failure notice, shown in the sprout
     /// panel. Deduped: the same notice is not re-published.
     @Published var scoutFailureNotice: String?
@@ -161,6 +167,11 @@ final class IntelligenceStore: ObservableObject {
         lastMinutesSegmentCount = 0
         lastMinutesUpdateAt = .distantPast
         transition(.minutes, .reset)
+        // Screen texts reset per session; OCR taken just before
+        // starting is re-added by the composition root from
+        // PerceptionStore's pending queue. The attach binding
+        // itself survives — it may predate the session.
+        screenTexts = []
         translationGeneration += 1
         _ = translationQueue.reset()
         translationJobs.removeAll()
@@ -182,7 +193,8 @@ final class IntelligenceStore: ObservableObject {
             guard let self else { return }
             do {
                 let insight = try await self.insightService.generate(
-                    recording: snapshot.recording, segments: snapshot.segments)
+                    recording: snapshot.recording, segments: snapshot.segments,
+                    screenTexts: self.mergedScreenTexts(directory: snapshot.directory))
                 let updatedList = try self.store.appendInsight(
                     insight, in: snapshot.directory)
                 self.library.applyInsights(updatedList, for: recording.id)
@@ -239,7 +251,8 @@ final class IntelligenceStore: ObservableObject {
             do {
                 let answer = try await self.insightService.ask(
                     question: question, recording: snapshot.recording,
-                    segments: snapshot.segments)
+                    segments: snapshot.segments,
+                    screenTexts: self.mergedScreenTexts(directory: snapshot.directory))
                 let entry = QAEntry(
                     question: question, answer: answer,
                     createdAt: Date(), model: model)
@@ -255,6 +268,69 @@ final class IntelligenceStore: ObservableObject {
                 self.transition(.questionAnswer, .fail("\(error)"))
             }
         }
+    }
+
+    // MARK: - Perception context (blueprint §2.9)
+
+    func setAttachedSource(_ source: AttachedWindowContext?) {
+        attachedSource = source
+    }
+
+    /// Accept one OCR entry from PerceptionStore (via the
+    /// composition root). Deduped against this session's entries;
+    /// persisted beside the recording when its folder is known.
+    /// Returns false for a duplicate frame.
+    @discardableResult
+    func appendScreenText(_ entry: ScreenTextEntry,
+                          directory: URL?) -> Bool {
+        let merged = OCRTextCleaner.merging(entry, into: screenTexts)
+        screenTexts = merged.entries
+        if let directory {
+            let onDisk = store.loadScreenTexts(in: directory)
+            let all = OCRTextCleaner.deduped(onDisk + screenTexts)
+            try? store.saveScreenTexts(all, in: directory)
+        }
+        return merged.changed
+    }
+
+    /// Session entries merged with whatever is persisted for a
+    /// recording (regeneration after relaunch still sees OCR).
+    func mergedScreenTexts(directory: URL) -> [ScreenTextEntry] {
+        // Session entries belong to the live recording only; an
+        // older recording's insight must not absorb them.
+        let isLiveDirectory = liveRecordingIDProvider().flatMap {
+            liveDirectoryProvider?($0)
+        } == directory
+        return OCRTextCleaner.deduped(
+            store.loadScreenTexts(in: directory)
+                + (isLiveDirectory ? screenTexts : []))
+    }
+
+    /// OCR landed during a live session: fold it into the minutes
+    /// now. With an LLM and enough transcript that is a normal
+    /// (queued) minutes pass; otherwise the deterministic
+    /// header + screen-text section alone becomes the draft, so
+    /// the frame is visible even in listen-only/no-LLM mode and a
+    /// later LLM pass strips and re-applies it.
+    func noteScreenTextForMinutes(recording: Recording,
+                                  segments: [Segment], directory: URL) {
+        if isConfigured, settings.autoMinutesOnStop, segments.count >= 4 {
+            lastMinutesSegmentCount = segments.count
+            lastMinutesUpdateAt = Date()
+            runMinutes(recording: recording, segments: segments,
+                       directory: directory, isFinal: false, live: true)
+            return
+        }
+        let existing = liveMinutesMarkdown.isEmpty
+            ? store.loadMinutesMarkdown(in: directory)
+            : liveMinutesMarkdown
+        let composed = MinutesSourceComposer.applying(
+            source: recording.sourceContext ?? attachedSource,
+            screenTexts: mergedScreenTexts(directory: directory),
+            to: existing, isChinese: settings.l10n.isChinese)
+        guard composed != existing else { return }
+        liveMinutesMarkdown = composed
+        try? store.saveMinutesMarkdown(composed, in: directory)
     }
 
     // MARK: - Smart Minutes
@@ -322,11 +398,37 @@ final class IntelligenceStore: ObservableObject {
         // queued final pass for a previous session must not reuse
         // the new session's draft/cursor.
         let sameSession = generation == sessionGeneration
+        // Perception context (blueprint §2.9): the recording's own
+        // stamped source wins; the live binding is the fallback.
+        // Screen texts merge session + persisted entries. The
+        // managed header/section are stripped before the draft is
+        // planned/fed to the LLM and re-applied deterministically
+        // to the result — the model never authors the source line.
+        let source = recording.sourceContext
+            ?? (sameSession ? attachedSource : nil)
+        let texts = mergedScreenTexts(directory: directory)
+        let isChinese = settings.l10n.isChinese
         let plan = MinutesPlanner.plan(
             segments: segments,
             existingDraft: live && !sameSession ? "" : existing,
             cursorID: live && sameSession ? minutesCursorID : nil)
         guard plan.mode != .upToDate else {
+            // Transcript is folded, but a source/OCR frame may have
+            // arrived since: refresh the managed parts without an
+            // LLM pass.
+            let recomposed = MinutesSourceComposer.applying(
+                source: source, screenTexts: texts, to: existing,
+                isChinese: isChinese)
+            if recomposed != existing {
+                try? store.saveMinutesMarkdown(recomposed, in: directory)
+                if live && sameSession {
+                    liveMinutesMarkdown = recomposed
+                }
+                if isFinal || !live {
+                    library.applyMinutes(recomposed, for: recording.id)
+                }
+                return
+            }
             if isFinal {
                 // Live pass already folded everything and saved to
                 // disk but never applied; land it on the detail page.
@@ -347,14 +449,20 @@ final class IntelligenceStore: ObservableObject {
             transition(.minutes, .start)
         }
         do {
-            let md = try await insightService.generateMinutesMarkdown(
+            let rawMD = try await insightService.generateMinutesMarkdown(
                 recording: recording,
                 segments: delta,
-                existingMarkdown: plan.mode == .incremental ? existing : "",
-                isFinal: isFinal)
-            guard !md.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                existingMarkdown: plan.mode == .incremental
+                    ? MinutesSourceComposer.strippingManaged(from: existing)
+                    : "",
+                isFinal: isFinal,
+                source: source, screenTexts: texts)
+            guard !rawMD.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw CaptureError.message(settings.l10n.t("minutes.emptyReply"))
             }
+            let md = MinutesSourceComposer.applying(
+                source: source, screenTexts: texts, to: rawMD,
+                isChinese: isChinese)
             try store.saveMinutesMarkdown(md, in: directory)
             // Re-check after the await: the session may have rolled
             // over while the LLM was thinking. The file/apply below

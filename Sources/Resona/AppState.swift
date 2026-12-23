@@ -28,6 +28,8 @@ final class AppState: ObservableObject {
     let library: LibraryStore
     let intelligence: IntelligenceStore
     let session: SessionStore
+    /// Perception (blueprint §2.9): attach binding + manual OCR.
+    let perception: PerceptionStore
     let updater = UpdateService()
     /// Presentation controllers, injected into their surfaces
     /// (blueprint §2.6 slice 5 — no singletons).
@@ -80,6 +82,7 @@ final class AppState: ObservableObject {
         session = SessionStore(
             settings: settings, setup: setup, store: store,
             eventBus: eventBus, voiceprints: voiceprints)
+        perception = PerceptionStore(settings: settings)
         wireCrossDomainHooks()
         settings.applyAppearance()
         store.pruneEmptyInterruptedRecordings()
@@ -167,7 +170,43 @@ final class AppState: ObservableObject {
             self?.lastError = message
         }
         session.onSessionBegan = { [weak self] in
-            self?.intelligence.beginSession()
+            guard let self else { return }
+            self.intelligence.beginSession()
+            // OCR taken just before starting (attached, then record)
+            // joins this session instead of being dropped.
+            for entry in self.perception.takePendingScreenTexts() {
+                self.intelligence.appendScreenText(entry, directory: nil)
+            }
+        }
+        // Perception seams (blueprint §2.9): binding flows into
+        // Session (record source stamp) and Intelligence (minutes
+        // context); OCR flows into Intelligence, or queues in
+        // Perception when no session is live. No store reaches
+        // into another — the root sequences them.
+        session.attachedSourceProvider = { [weak self] in
+            self?.perception.attached
+        }
+        perception.onBindingChanged = { [weak self] source in
+            guard let self else { return }
+            self.intelligence.setAttachedSource(source)
+            self.session.updateAttachedSource(source)
+        }
+        perception.onScreenText = { [weak self] entry in
+            guard let self else { return false }
+            if (self.session.isActive || self.session.isFinalizing),
+               let recording = self.session.currentRecording,
+               let directory = self.session.currentDirectory {
+                let isNew = self.intelligence.appendScreenText(
+                    entry, directory: directory)
+                if isNew, self.session.isActive {
+                    self.intelligence.noteScreenTextForMinutes(
+                        recording: recording,
+                        segments: self.session.segments,
+                        directory: directory)
+                }
+                return isNew
+            }
+            return self.perception.queuePendingScreenText(entry)
         }
         session.selectedRecordingIDProvider = { [weak self] in
             self?.library.selectedRecordingID

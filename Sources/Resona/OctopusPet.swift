@@ -104,7 +104,8 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
             let hosting = NSHostingView(
                 rootView: OctopusPetContainerView(
                     controller: self, settings: appState.settings,
-                    updater: appState.updater, setup: appState.setup)
+                    updater: appState.updater, setup: appState.setup,
+                    perception: appState.perception)
                     .environmentObject(appState)
                     .environmentObject(appState.session)
                     .environmentObject(appState.settings)
@@ -134,6 +135,9 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func hide() {
+        // A hidden pet watches nothing: detach on hide so the
+        // binding never outlives its visible indicator.
+        appState?.perception.detach(reason: .manual)
         isMenuOpen = false
         clearConfirmStop()
         machine.cancelAutonomy()
@@ -289,6 +293,29 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
 
     func dragMoved(velocity: PetPoint) {
         dragVelocity = velocity
+        // Attach preview (blueprint §2.9): while carrying the pet,
+        // show which window edge it would snap to on release.
+        if let appState, let panel {
+            _ = appState.perception.previewSnap(
+                spriteFrame: spriteScreenFrame(panel: panel),
+                ownPID: ProcessInfo.processInfo.processIdentifier)
+        }
+    }
+
+    /// Sprite frame in screen coordinates (attach geometry works
+    /// on the sprite, not the taller menu panel).
+    private func spriteScreenFrame(panel: NSPanel) -> PetRect {
+        let frame = spriteFrame()
+        return PetRect(
+            origin: PetPoint(x: panel.frame.origin.x + frame.origin.x,
+                             y: panel.frame.origin.y + frame.origin.y),
+            size: PetSize(width: Double(Self.spriteWidth),
+                          height: Double(Self.spriteHeight)))
+    }
+
+    private func panelOrigin(forSpriteOrigin origin: PetPoint) -> NSPoint {
+        NSPoint(x: origin.x - Double((Self.panelWidth - Self.spriteWidth) / 2),
+                y: origin.y - Double(Self.spriteBottomPadding))
     }
 
     /// Release after a drag: a fast flick throws the pet (gravity, bounce,
@@ -300,14 +327,38 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         physics.position = PetPoint(x: panel.frame.origin.x,
                                     y: panel.frame.origin.y)
         if speed > 520 {
+            // Thrown away from the window = detach (explicit).
+            appState?.perception.detach(reason: .draggedAway)
+            appState?.perception.clearPreview()
             let capped = PetPoint(
                 x: min(max(dragVelocity.x, -1600), 1600),
                 y: min(max(dragVelocity.y, -1200), 1500))
             physics.throwWith(velocity: capped)
             machine.beginThrow()
+        } else if let appState,
+                  let snap = appState.perception.previewSnap(
+                      spriteFrame: spriteScreenFrame(panel: panel),
+                      ownPID: ProcessInfo.processInfo.processIdentifier,
+                      force: true) {
+            // Released near a window edge: snap + bind context.
+            // The binding (not the geometry) is the point — see
+            // blueprint §2.9. Follow mode takes over from here.
+            peekActive = false
+            let origin = panelOrigin(forSpriteOrigin: snap.placement.spriteOrigin)
+            panel.setFrameOrigin(origin)
+            physics.position = PetPoint(x: origin.x, y: origin.y)
+            physics.velocity = .zero
+            physics.isResting = true
+            machine.landed()
+            appState.perception.attach(placement: snap.placement,
+                                       candidate: snap.candidate)
+            saveCurrentOrigin()
         } else {
-            // Gentle placement is clamped too: dragging the pet
-            // off-screen and letting go must not lose it.
+            // Gentle placement away from any edge: free state
+            // (detaching first if it was bound), clamped so
+            // dragging off-screen never loses the pet.
+            appState?.perception.detach(reason: .draggedAway)
+            appState?.perception.clearPreview()
             let clamped = clampedOrigin(panel.frame.origin)
             if clamped != panel.frame.origin {
                 panel.setFrameOrigin(clamped)
@@ -362,7 +413,9 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     private func ensureTickRate(force: Bool = false) {
-        let interval = PetFramePolicy.tickInterval(behaviour: machine.state)
+        let interval = PetFramePolicy.tickInterval(
+            behaviour: machine.state,
+            isAttached: appState?.perception.isAttached ?? false)
         guard force || interval != tickInterval else { return }
         tickInterval = interval
         tickTimer?.invalidate()
@@ -391,7 +444,8 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
                 isImportingMedia: appState.session.isImportingMedia),
             isMenuOpen: isMenuOpen || confirmStop,
             isHovered: isHovered,
-            isDropTargeted: isDropTargeted)
+            isDropTargeted: isDropTargeted,
+            isAttached: appState.perception.isAttached)
         let action = machine.tick(dt: dt, context: context,
                                   randomUnit: Double.random(in: 0..<1))
         switch action {
@@ -406,6 +460,7 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         if behaviour != machine.state { behaviour = machine.state }
 
         updatePeek(appState: appState)
+        updateAttachFollow(appState: appState, panel: panel)
         updateCrawl(dt: dt, panel: panel)
         updatePhysics(dt: dt, panel: panel)
         updateGazeAndPat(panel: panel, now: now)
@@ -414,8 +469,31 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         ensureTickRate()
     }
 
+    /// Attached follow: poll the bound window and keep the sprite
+    /// glued to its edge through moves/resizes. Window closed /
+    /// minimized / hidden detaches inside PerceptionStore with a
+    /// notice; the pet simply stays where it is, free again.
+    private func updateAttachFollow(appState: AppState, panel: NSPanel) {
+        guard appState.perception.isAttached, !isDragging,
+              machine.state != .thrown else { return }
+        let screens = NSScreen.screens.map { $0.visibleFrame.petRect }
+        let action = appState.perception.pollFollow(
+            spriteSize: PetSize(width: Double(Self.spriteWidth),
+                                height: Double(Self.spriteHeight)),
+            screens: screens)
+        if case .follow(let spriteOrigin) = action {
+            let origin = panelOrigin(forSpriteOrigin: spriteOrigin)
+            if abs(origin.x - panel.frame.origin.x) > 0.5
+                || abs(origin.y - panel.frame.origin.y) > 0.5 {
+                panel.setFrameOrigin(origin)
+                physics.position = PetPoint(x: origin.x, y: origin.y)
+            }
+        }
+    }
+
     private func updatePeek(appState: AppState) {
         let peek = appState.settings.petAutoPeek
+            && !appState.perception.isAttached
             && !isHovered && !isDragging && !isMenuOpen && !confirmStop
             && !isDropTargeted
             && !SessionPolicy.isSessionBusy(
@@ -563,6 +641,11 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     private func hasVisibleBubble(appState: AppState) -> Bool {
+        if appState.perception.isAttached
+            || appState.perception.notice != nil
+            || appState.perception.previewLabel != nil {
+            return true
+        }
         guard let latest = appState.intelligence.liveSprouts.first else {
             return false
         }
@@ -679,6 +762,7 @@ private struct OctopusPetContainerView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var updater: UpdateService
     @ObservedObject var setup: SetupStore
+    @ObservedObject var perception: PerceptionStore
 
     private var l: L10n { settings.l10n }
 
@@ -694,10 +778,20 @@ private struct OctopusPetContainerView: View {
             } else if controller.isMenuOpen {
                 quickMenu
                     .transition(.scale(scale: 0.92, anchor: .bottom).combined(with: .opacity))
+            } else if let preview = perception.previewLabel {
+                attachChip(icon: "pin.fill", text: preview)
+            } else if let notice = perception.notice {
+                attachChip(icon: perception.isAttached ? "eye.fill" : "info.circle",
+                           text: notice)
             } else if let latestSprout = intelligence.liveSprouts.first,
                       controller.dismissedSproutID != latestSprout.id {
                 sproutBubble(latestSprout)
                     .transition(.scale(scale: 0.9, anchor: .bottom).combined(with: .opacity))
+            } else if let attached = perception.attached {
+                // Persistent watching indicator: while bound, the
+                // pet always says which window it is looking at.
+                attachChip(icon: "eye.fill",
+                           text: l.tf("attach.watching", attached.sourceLabel))
             }
 
             ZStack {
@@ -713,6 +807,7 @@ private struct OctopusPetContainerView: View {
                     isDropTargeted: controller.isDropTargeted,
                     isPatting: controller.isPatting,
                     hasUpdate: updater.availableRelease != nil,
+                    isWatching: perception.isAttached,
                     gazeOffset: controller.gazeOffset,
                     squash: controller.squash,
                     tentacleLagX: controller.tentacleLagX,
@@ -727,6 +822,7 @@ private struct OctopusPetContainerView: View {
                 PetMouseCatcher(
                     controller: controller,
                     onSingleClick: {
+                        perception.refreshPermissions()
                         controller.clearConfirmStop()
                         withAnimation(.spring(response: 0.26, dampingFraction: 0.82)) {
                             controller.isMenuOpen.toggle()
@@ -769,6 +865,27 @@ private struct OctopusPetContainerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(.spring(response: 0.28, dampingFraction: 0.82), value: controller.isMenuOpen)
         .animation(.spring(response: 0.3, dampingFraction: 0.8), value: shouldPeek)
+    }
+
+    private func attachChip(icon: String, text: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(Theme.accent)
+            Text(text)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(width: 210, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Theme.accentBorder, lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
     }
 
     private func sproutBubble(_ item: LiveSproutItem) -> some View {
@@ -922,6 +1039,55 @@ private struct OctopusPetContainerView: View {
 
             Divider().opacity(0.5)
 
+            if let attached = perception.attached {
+                HStack(spacing: 6) {
+                    Image(systemName: "eye.fill")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(Theme.accent)
+                    Text(l.tf("attach.watching", attached.sourceLabel))
+                        .font(.caption2.weight(.medium))
+                        .lineLimit(2)
+                    Spacer()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                petMenuRow(
+                    title: perception.isOCRRunning
+                        ? l.t("attach.ocrRunning") : l.t("attach.ocr"),
+                    icon: "text.viewfinder",
+                    color: Theme.accent,
+                    disabled: perception.isOCRRunning
+                ) {
+                    perception.captureScreenText()
+                }
+                if !perception.screenCaptureAuthorized {
+                    petMenuRow(
+                        title: l.t("attach.permissionOpen"),
+                        icon: "lock.shield",
+                        color: .orange
+                    ) {
+                        perception.openScreenCaptureSettings()
+                    }
+                }
+                petMenuRow(
+                    title: l.t("attach.detach"),
+                    icon: "pin.slash",
+                    color: .secondary
+                ) {
+                    controller.isMenuOpen = false
+                    perception.detach(reason: .manual)
+                }
+                Divider().opacity(0.5)
+            } else {
+                Text(l.t("attach.hint"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Divider().opacity(0.5)
+            }
+
             petMenuRow(
                 title: l.t("pet.openMain"),
                 icon: "macwindow",
@@ -992,6 +1158,7 @@ private struct OctopusSpriteView: View {
     let isDropTargeted: Bool
     let isPatting: Bool
     let hasUpdate: Bool
+    var isWatching: Bool = false
     let gazeOffset: CGSize
     let squash: Double
     let tentacleLagX: Double
@@ -1116,6 +1283,7 @@ private struct OctopusSpriteView: View {
         if isRecording {
             return min(1.25, 0.62 + level * 0.75 + 0.10 * sin(t * 6))
         }
+        if isWatching { return 0.95 + 0.20 * sin(t * 2.6) } // attached: steady eye glow
         if hasSprout { return 0.75 + 0.35 * sin(t * 7) }   // Scout flash
         if isWhispering { return 0.85 + 0.15 * sin(t * 4) }
         if isThinking { return 0.55 + 0.25 * sin(t * 3.4) }
