@@ -236,76 +236,276 @@ struct FloatingPanelView: View {
         .padding(8)
     }
 
-    /// Expanded two-column split overlay: left has top control toolbar + live
-    /// transcript stream; right displays live Smart Minutes.
+    /// Expanded two-column split overlay modeled after a clean native meeting
+    /// workspace: left column has title/controls + live transcript + bottom
+    /// waveform & pause/stop pills; right column shows Live Summary / Smart Minutes.
     private var expandedSplitOverlay: some View {
         HStack(spacing: 0) {
-            // Left column: top control bar + live transcript
+            // Left column: header + live transcript + bottom transport
             VStack(spacing: 0) {
-                controlBar(embedded: true)
-                Divider().overlay(Color.white.opacity(0.12))
-                subtitleScrollList(maxHeight: .infinity, items: appState.liveSegments)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        WindowDragHandle()
+                            .frame(width: 14, height: 14)
+                            .overlay(
+                                Image(systemName: "line.3.horizontal")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                            )
+                        Text(appState.currentKind.displayName(l))
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer()
+                        Button {
+                            appState.overlayExpanded = false
+                        } label: {
+                            Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 24, height: 24)
+                                .background(Theme.subtleFill, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(l.t("overlay.restoreSplit"))
+
+                        Button {
+                            appState.overlayExpanded = false
+                            appState.overlayCollapsed = true
+                        } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 24, height: 24)
+                                .background(Theme.subtleFill, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(l.t("overlay.collapse"))
+                    }
+
+                    if appState.currentKind == .meeting {
+                        HStack(spacing: 8) {
+                            if appState.insightConfigured {
+                                Button {
+                                    appState.sessionTranslateEnabled.toggle()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: appState.sessionTranslateEnabled
+                                              ? "character.bubble.fill" : "character.bubble")
+                                            .font(.system(size: 10, weight: .semibold))
+                                        Text(l.t("session.liveTranslate"))
+                                            .font(.caption.weight(.medium))
+                                    }
+                                    .foregroundStyle(appState.sessionTranslateEnabled ? Theme.accent : .secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(
+                                        appState.sessionTranslateEnabled ? Theme.accentTint : Theme.subtleFill,
+                                        in: Capsule()
+                                    )
+                                }
+                                .buttonStyle(.plain)
+
+                                if appState.sessionTranslateEnabled {
+                                    Picker("", selection: $settings.translationTargetLanguage) {
+                                        Text(l.t("lang.auto")).tag("auto")
+                                        Text("简体中文").tag("zh")
+                                        Text("English").tag("en")
+                                        Text("日本語").tag("ja")
+                                        Text("한국어").tag("ko")
+                                        Text("Español").tag("es")
+                                        Text("ภาษาไทย").tag("th")
+                                    }
+                                    .labelsHidden()
+                                    .controlSize(.small)
+                                    .frame(maxWidth: 140)
+                                }
+                            }
+                            Spacer()
+                        }
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 16)
+                .padding(.bottom, 10)
+
+                Divider().opacity(0.6)
+
+                splitTranscriptScrollList(items: appState.liveSegments)
+
+                VStack(spacing: 12) {
+                    LiveResonanceWave(
+                        meter: appState.meter,
+                        active: appState.isRecording,
+                        color: appState.isRecording ? Theme.accent : .secondary
+                    )
+                    .frame(height: 24)
+                    .padding(.horizontal, 20)
+
+                    HStack(spacing: 14) {
+                        LiveElapsedText(meter: appState.meter)
+                            .font(.callout.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .frame(minWidth: 52, alignment: .leading)
+
+                        Spacer()
+
+                        Button {
+                            appState.togglePause()
+                        } label: {
+                            Image(systemName: appState.isPaused ? "play.fill" : "pause.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(Theme.accent)
+                                .frame(width: 62, height: 34)
+                                .background(Theme.accentTint, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help(appState.isPaused ? l.t("session.resume") : l.t("session.pause"))
+
+                        Button {
+                            appState.stop()
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 54, height: 34)
+                                .background(Theme.subtleFill, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help(l.t("session.stopMeeting"))
+                    }
+                    .padding(.horizontal, 22)
+                }
+                .padding(.vertical, 14)
+                .background(Theme.surface.opacity(0.5))
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(width: 380)
+            .frame(maxHeight: .infinity)
+            .background(Theme.window)
 
-            Divider().overlay(Color.white.opacity(0.14))
+            Divider()
 
-            // Right column: live Smart Minutes
+            // Right column: Live Summary / Smart Minutes
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {
-                    Image(systemName: "doc.text.magnifyingglass")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color(red: 0.78, green: 0.74, blue: 1.0))
-                    Text(l.t("detail.tabMinutes"))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                    Spacer()
+                    WindowDragHandle()
+                        .frame(maxWidth: .infinity, maxHeight: 28)
+                        .overlay(alignment: .leading) {
+                            Text(l.t("detail.tabMinutes"))
+                                .font(.headline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                        }
                     if appState.minutesRunning {
-                        ProgressView().controlSize(.mini).colorScheme(.dark)
+                        ProgressView().controlSize(.small)
                     } else if appState.insightConfigured && !appState.segments.isEmpty {
                         Button {
                             appState.generateMinutes()
                         } label: {
                             Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.85))
-                                .frame(width: 24, height: 24)
-                                .background(Color.white.opacity(0.12), in: Circle())
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 26, height: 26)
+                                .background(Theme.subtleFill, in: Circle())
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+                .padding(.bottom, 10)
 
-                Divider().overlay(Color.white.opacity(0.12))
+                Divider().opacity(0.6)
 
                 ScrollView {
                     if appState.liveMinutesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text(l.t("overlay.minutesEmpty"))
-                            .font(.callout)
-                            .foregroundStyle(.white.opacity(0.65))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(16)
+                        VStack(spacing: 12) {
+                            ZStack {
+                                Circle()
+                                    .fill(Theme.accentTint)
+                                    .frame(width: 64, height: 64)
+                                Image(systemName: "doc.text.magnifyingglass")
+                                    .font(.system(size: 26, weight: .semibold))
+                                    .foregroundStyle(Theme.accent)
+                            }
+                            Text(l.t("overlay.minutesEmpty"))
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 300)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 340)
+                        .padding(24)
                     } else {
                         RichMarkdownView(markdown: appState.liveMinutesMarkdown)
-                            .environment(\.colorScheme, .dark)
-                            .padding(16)
+                            .padding(20)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(width: 430)
-            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.window)
         }
-        .background(overlayContainerBackground(cornerRadius: 18))
+        .background(Theme.window)
         .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(Color.white.opacity(0.18), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Theme.hairline, lineWidth: 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: .black.opacity(0.28), radius: 20, y: 8)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .shadow(color: .black.opacity(0.18), radius: 22, y: 10)
         .padding(8)
+    }
+
+    private func splitTranscriptScrollList(items: [Segment]) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView(showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if items.isEmpty {
+                        Text(appState.isPaused ? l.t("overlay.paused") : l.t("overlay.listening"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 8)
+                    }
+                    ForEach(items) { segment in
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(l.t(segment.track == .system ? "track.systemShort" : "track.micShort"))
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 18, height: 18)
+                                .background(
+                                    segment.track == .system ? Theme.accent : Theme.memoAccent,
+                                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                )
+                                .padding(.top, 2)
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(segment.text)
+                                    .font(.callout)
+                                    .foregroundStyle(segment.isPartial ? .secondary : .primary)
+                                    .italic(segment.isPartial)
+                                if settings.showTranslation,
+                                   let translation = segment.translation,
+                                   !translation.isEmpty {
+                                    Text(translation)
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.accent)
+                                }
+                            }
+                        }
+                        .id(segment.id)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
+            }
+            .onChange(of: items.last?.text) {
+                if let last = items.last {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo(last.id, anchor: .bottom)
+                    }
+                }
+            }
+        }
     }
 
     private func overlayContainerBackground(cornerRadius: CGFloat) -> some View {
