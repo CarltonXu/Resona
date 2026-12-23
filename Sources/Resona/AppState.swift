@@ -260,9 +260,10 @@ final class AppState: ObservableObject {
     // MARK: - Engine / onboarding
 
     func refreshEngineReady() {
+        autoRecoverEnginePaths()
         let fm = FileManager.default
         let modelsReady = !settings.modelDir.isEmpty
-            && fm.fileExists(atPath: settings.modelDir + "/model.int8.onnx")
+            && Self.isValidSenseVoiceDir(URL(fileURLWithPath: settings.modelDir))
             && !settings.vadModelPath.isEmpty
             && fm.fileExists(atPath: settings.vadModelPath)
         // Native engine needs only the models; Python fallback also
@@ -272,6 +273,11 @@ final class AppState: ObservableObject {
                 && fm.fileExists(atPath: settings.pythonPath))
         engineReady = modelsReady && runtimeReady
         currentEngineLabel = ASREngineFactory.currentLabel(settings: settings)
+    }
+
+    func openEngineSetup() {
+        onboardingStep = 3
+        showOnboarding = true
     }
 
     func refreshPermissions() {
@@ -414,6 +420,11 @@ final class AppState: ObservableObject {
 
     func start(kind: RecordingKind) {
         guard state == .idle || isError else { return }
+        refreshEngineReady()
+        if !engineReady {
+            lastError = settings.l10n.t("error.engineNotReady")
+            return
+        }
         refreshPermissions()
         if kind == .memo && !hasMicrophoneDevice {
             lastError = settings.l10n.t("error.noMicDevice")

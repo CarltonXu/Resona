@@ -7,7 +7,7 @@ import Foundation
 /// Support, with real-time byte/speed progress, optional mirror
 /// acceleration, cancellation, and local model import.
 extension AppState {
-    private var engineRoot: URL {
+    var engineRoot: URL {
         let support = FileManager.default.urls(
             for: .applicationSupportDirectory, in: .userDomainMask
         ).first!
@@ -53,15 +53,12 @@ extension AppState {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let dir = panel.url else { return }
-        let fm = FileManager.default
-        let hasModel = fm.fileExists(atPath: dir.appendingPathComponent("model.int8.onnx").path)
-            || fm.fileExists(atPath: dir.appendingPathComponent("model.onnx").path)
-        let hasTokens = fm.fileExists(atPath: dir.appendingPathComponent("tokens.txt").path)
-        guard hasModel, hasTokens else {
+        guard Self.isValidSenseVoiceDir(dir) else {
             setupStatus = settings.l10n.t("setup.invalidModelDir")
             return
         }
         settings.modelDir = dir.path
+        let fm = FileManager.default
         let parentVad = dir.deletingLastPathComponent().appendingPathComponent("silero_vad.onnx")
         let insideVad = dir.appendingPathComponent("silero_vad.onnx")
         if fm.fileExists(atPath: insideVad.path) {
@@ -73,6 +70,57 @@ extension AppState {
         if engineReady {
             setupStatus = settings.l10n.t("setup.ready")
             setupProgress = 1
+        }
+    }
+
+    static func isValidSenseVoiceDir(_ dir: URL) -> Bool {
+        let fm = FileManager.default
+        let hasModel = fm.fileExists(atPath: dir.appendingPathComponent("model.int8.onnx").path)
+            || fm.fileExists(atPath: dir.appendingPathComponent("model.onnx").path)
+        let hasTokens = fm.fileExists(atPath: dir.appendingPathComponent("tokens.txt").path)
+        return hasModel && hasTokens
+    }
+
+    /// Recover from stale or deleted model paths (e.g. leftover dev env paths)
+    /// by clearing broken values and falling back to Application Support.
+    func autoRecoverEnginePaths() {
+        let fm = FileManager.default
+        if !settings.modelDir.isEmpty {
+            let current = URL(fileURLWithPath: settings.modelDir)
+            if !Self.isValidSenseVoiceDir(current) {
+                settings.modelDir = ""
+            }
+        }
+        if settings.modelDir.isEmpty {
+            let preferred = engineRoot.appendingPathComponent(
+                "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
+            )
+            if Self.isValidSenseVoiceDir(preferred) {
+                settings.modelDir = preferred.path
+            } else if let children = try? fm.contentsOfDirectory(
+                at: engineRoot, includingPropertiesForKeys: [.isDirectoryKey]
+            ), let found = children.first(where: { Self.isValidSenseVoiceDir($0) }) {
+                settings.modelDir = found.path
+            }
+        }
+
+        if !settings.vadModelPath.isEmpty && !fm.fileExists(atPath: settings.vadModelPath) {
+            settings.vadModelPath = ""
+        }
+        if settings.vadModelPath.isEmpty {
+            var candidates = [engineRoot.appendingPathComponent("silero_vad.onnx")]
+            if !settings.modelDir.isEmpty {
+                let modelURL = URL(fileURLWithPath: settings.modelDir)
+                candidates.append(modelURL.appendingPathComponent("silero_vad.onnx"))
+                candidates.append(modelURL.deletingLastPathComponent().appendingPathComponent("silero_vad.onnx"))
+            }
+            if let validVad = candidates.first(where: { fm.fileExists(atPath: $0.path) }) {
+                settings.vadModelPath = validVad.path
+            }
+        }
+
+        if !settings.pythonPath.isEmpty && !fm.fileExists(atPath: settings.pythonPath) {
+            settings.pythonPath = ""
         }
     }
 

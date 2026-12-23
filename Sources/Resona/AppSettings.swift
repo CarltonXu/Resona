@@ -124,9 +124,9 @@ final class AppSettings: ObservableObject {
             ?? env["RESONA_TRANSLATE_BASE_URL"] ?? ""
         translationModel = defaults.string(forKey: "translationModel")
             ?? env["RESONA_TRANSLATE_MODEL"] ?? ""
-        // Dev-launch env (scripts/run_dev.sh) wins over stored values and is
-        // persisted, so later Finder/Dock launches keep the model paths.
-        // (didSet does not fire during init, hence the explicit writes.)
+        // Dev-launch env (scripts/run_dev.sh) overrides stored values for the
+        // current process only without overwriting UserDefaults, so Finder/DMG
+        // launches never get stuck on stale development paths.
         pythonPath = env["RESONA_PYTHON"]
             ?? defaults.string(forKey: "pythonPath") ?? ""
         modelDir = env["RESONA_MODEL_DIR"]
@@ -164,10 +164,6 @@ final class AppSettings: ObservableObject {
         autoCheckUpdates = defaults.object(forKey: "autoCheckUpdates") as? Bool ?? true
         skippedUpdateVersion = defaults.string(forKey: "skippedUpdateVersion") ?? ""
         apiKeyInput = loadAPIKey()
-        if !pythonPath.isEmpty { defaults.set(pythonPath, forKey: "pythonPath") }
-        if !modelDir.isEmpty { defaults.set(modelDir, forKey: "modelDir") }
-        if !vadModelPath.isEmpty { defaults.set(vadModelPath, forKey: "vadModelPath") }
-        if !workerPath.isEmpty { defaults.set(workerPath, forKey: "workerPath") }
     }
 
     /// Apply appearance directly to NSApp so switching back to "system"

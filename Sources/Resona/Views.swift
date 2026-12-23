@@ -1079,6 +1079,33 @@ struct StatusCard: View {
                 }
             }
 
+            if !appState.engineReady {
+                HStack(spacing: 8) {
+                    Image(systemName: "cpu.fill")
+                        .foregroundStyle(.orange)
+                    Text(l.t("status.noModelBanner"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(l.t("status.chooseModelDir")) {
+                        appState.chooseLocalModelDirectory()
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                    .controlSize(.small)
+
+                    Button(l.t("status.downloadModel")) {
+                        appState.openEngineSetup()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.accent)
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.orange.opacity(0.1),
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
+
             if !appState.hasMicrophoneDevice {
                 HStack(spacing: 8) {
                     Image(systemName: "mic.slash.fill")
