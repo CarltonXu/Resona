@@ -34,7 +34,11 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
 
     @Published var isHovered = false
     @Published var isDragging = false
-    @Published var isMenuOpen = false
+    @Published var isMenuOpen = false {
+        didSet { if !isMenuOpen { outfitExpanded = false } }
+    }
+    /// Wardrobe choices expanded inside the quick menu.
+    @Published var outfitExpanded = false
     @Published var isDropTargeted = false
     @Published var gazeOffset: CGSize = .zero
     @Published var dismissedSproutID: UUID?
@@ -152,7 +156,16 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
                 defer: false
             )
             panel.isFloatingPanel = true
-            panel.level = .floating
+            // One step above the menu bar (mainMenu = 24;
+            // .floating = 3 draws *under* it): the body may hug
+            // the very top of the screen (mixedBounds) and must
+            // stay visible inside the menu-bar strip. It does
+            // not steal menu clicks — transparent areas are
+            // click-through (updateClickThrough), only the body
+            // itself takes the click, and the panel never
+            // becomes key (nonactivating).
+            panel.level = NSWindow.Level(
+                rawValue: NSWindow.Level.mainMenu.rawValue + 1)
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             panel.isOpaque = false
             panel.backgroundColor = .clear
@@ -305,11 +318,22 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
 
     // MARK: Geometry (rules in PresentationCore)
 
-    /// Body-aware clamp: the drawn body stays on-screen, the
-    /// transparent panel margins may hang off the edge, so the
-    /// pet can hug the top of the screen (v0.14.4 feedback).
+    /// Pet-body bounds per screen: full frame left/right/top,
+    /// visible bottom above the Dock (PetPanelGeometry
+    /// .mixedBounds) — the top hugs like the other sides.
+    private func petScreens() -> [PetRect] {
+        NSScreen.screens.map {
+            PetPanelGeometry.mixedBounds(
+                full: $0.frame.petRect,
+                visible: $0.visibleFrame.petRect)
+        }
+    }
+
+    /// Body-aware clamp: the drawn body stays inside the
+    /// mixed bounds, the transparent panel margins may hang
+    /// off the edge, so the pet can hug every side.
     private func clampedOrigin(_ origin: NSPoint) -> NSPoint {
-        let screens = NSScreen.screens.map { $0.visibleFrame.petRect }
+        let screens = petScreens()
         let clamped = PetPanelGeometry.clampPanelOrigin(
             PetPoint(x: origin.x, y: origin.y), screens: screens)
         return NSPoint(x: clamped.x, y: clamped.y)
@@ -339,7 +363,7 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
     /// overlaps most (physics floor/walls, crawl bounds).
     private func originBounds() -> PetRect? {
         guard let panel else { return nil }
-        let screens = NSScreen.screens.map { $0.visibleFrame.petRect }
+        let screens = petScreens()
         let visual = PetRect(
             origin: PetPoint(
                 x: panel.frame.origin.x + PetPanelGeometry.visualRect.origin.x,
@@ -448,7 +472,7 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
                 spriteFrame: spriteScreenFrame(panel: panel,
                                                origin: dragTargetOrigin),
                 ownPID: ProcessInfo.processInfo.processIdentifier,
-                screens: NSScreen.screens.map { $0.visibleFrame.petRect }),
+                screens: petScreens()),
                let intended = dragTargetOrigin {
                 let spot = panelOrigin(
                     forSpriteOrigin: snap.placement.spriteOrigin)
@@ -540,7 +564,7 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
                       spriteFrame: spriteScreenFrame(panel: panel,
                                                      origin: intendedOrigin),
                       ownPID: ProcessInfo.processInfo.processIdentifier,
-                      screens: NSScreen.screens.map { $0.visibleFrame.petRect },
+                      screens: petScreens(),
                       force: true) {
             // Released near a window edge: snap + bind context.
             // The binding (not the geometry) is the point — see
@@ -712,7 +736,7 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
     private func updateAttachFollow(appState: AppState, panel: NSPanel) {
         guard appState.perception.isAttached, !isDragging,
               latchTo == nil, machine.state != .thrown else { return }
-        let screens = NSScreen.screens.map { $0.visibleFrame.petRect }
+        let screens = petScreens()
         let action = appState.perception.pollFollow(
             spriteSize: PetSize(width: Double(Self.spriteWidth),
                                 height: Double(Self.spriteHeight)),
@@ -1222,7 +1246,8 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
             permissionNeeded: !appState.perception.screenCaptureAuthorized,
             continuousWatching: appState.perception.continuousWatchingEnabled,
             watchingPaused: appState.perception.watchingPaused,
-            hatRow: true)
+            outfitRow: true,
+            outfitExpanded: outfitExpanded)
     }
 
     /// Flowing border on the attached window's four edges.
@@ -1235,8 +1260,13 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
             if borderPanel.isVisible { borderPanel.orderOut(nil) }
             return
         }
-        borderView.setMode(appState.perception.watchingPaused
-                           ? .paused : .watching)
+        let perception = appState.perception
+        borderView.setMode(
+            perception.watchingPaused
+                || !perception.screenCaptureAuthorized ? .paused
+            : perception.isOCRRunning
+                || appState.session.isRecording ? .active
+            : .watching)
         let frame = NSRect(
             x: windowFrame.origin.x - 4, y: windowFrame.origin.y - 4,
             width: windowFrame.size.width + 8,
@@ -1250,6 +1280,7 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         }
         if !borderPanel.isVisible {
             borderPanel.orderFrontRegardless()
+            borderView.refreshAnimation()
             panel?.orderFrontRegardless()
         }
     }
@@ -1424,14 +1455,18 @@ private struct OctopusPetContainerView: View {
                 crawlPhase: controller.crawlPhase,
                 controller: controller,
                 perception: perception,
-                wearsHat: {
+                outfit: {
                     let parts = Calendar.current.dateComponents(
-                        [.month, .day], from: Date())
-                    return PetHatPolicy.wearsHat(
-                        style: PetHatStyle.from(
-                            rawValue: settings.petHatStyle),
-                        month: parts.month ?? 1, day: parts.day ?? 1)
+                        [.year, .month, .day], from: Date())
+                    return PetWardrobe.pick(
+                        choice: PetOutfitChoice.from(
+                            rawValue: settings.petOutfitChoice),
+                        year: parts.year ?? 2026,
+                        month: parts.month ?? 1,
+                        day: parts.day ?? 1)
                 }(),
+                charGrabSeq: perception.charGrabSeq,
+                charGrabSample: perception.charGrabSample,
                 activityLively: PetActivityLevel.from(
                     rawValue: settings.petActivityLevel) == .lively
             )
@@ -1501,12 +1536,17 @@ private struct PetAuxContainerView: View {
     @ObservedObject var perception: PerceptionStore
 
     private var l: L10n { settings.l10n }
-    private var hatStyleLabel: String {
-        switch PetHatStyle.from(rawValue: settings.petHatStyle) {
-        case .auto: return l.t("pet.hatAuto")
-        case .christmas: return l.t("pet.hatChristmas")
-        case .none: return l.t("pet.hatNone")
+    private func outfitLabel(_ choice: PetOutfitChoice) -> String {
+        switch choice {
+        case .occasions: return l.t("pet.outfitOccasions")
+        case .corgi: return l.t("pet.outfitCorgi")
+        case .santa: return l.t("pet.outfitSanta")
+        case .whale: return l.t("pet.outfitWhale")
+        case .none: return l.t("pet.outfitNone")
         }
+    }
+    private var outfitChoice: PetOutfitChoice {
+        PetOutfitChoice.from(rawValue: settings.petOutfitChoice)
     }
     private var cardWidth: CGFloat { CGFloat(PetMenuLayout.cardWidth) }
     private var cardHeight: CGFloat {
@@ -1543,10 +1583,14 @@ private struct PetAuxContainerView: View {
         case .chipWatching:
             attachChip(
                 icon: perception.watchingPaused
+                    || !perception.screenCaptureAuthorized
                     ? "eye.slash.fill" : "eye.fill",
                 text: perception.attached.map {
                     l.tf(perception.watchingPaused
-                         ? "attach.pausedWatching" : "attach.watching",
+                         ? "attach.pausedWatching"
+                         : !perception.screenCaptureAuthorized
+                         ? "attach.watchingNoPermission"
+                         : "attach.watching",
                          $0.sourceLabel)
                 } ?? "")
         case .bubble:
@@ -1830,12 +1874,33 @@ private struct PetAuxContainerView: View {
                     }
                 }
                 if !perception.screenCaptureAuthorized {
+                    // Asked once on attach already; from here it
+                    // is guidance, not prompts: what is off,
+                    // where to turn it on, and the restart that
+                    // a fresh grant sometimes needs.
+                    Text(l.t("attach.permissionHint"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(4)
+                        .padding(.horizontal, 8)
+                        .frame(maxWidth: .infinity,
+                               minHeight: CGFloat(
+                                   PetMenuElement.privacy.height),
+                               alignment: .leading)
                     petMenuRow(
                         title: l.t("attach.permissionOpen"),
                         icon: "lock.shield",
                         color: .orange
                     ) {
                         perception.openScreenCaptureSettings()
+                    }
+                    petMenuRow(
+                        title: l.t("attach.permissionRestart"),
+                        icon: "arrow.clockwise",
+                        color: .orange,
+                        disabled: session.isActive
+                    ) {
+                        restartApp()
                     }
                 }
                 petMenuRow(
@@ -1860,12 +1925,29 @@ private struct PetAuxContainerView: View {
             }
 
             petMenuRow(
-                title: l.tf("pet.hatRow", hatStyleLabel),
-                icon: "party.popper",
-                color: .red
+                title: l.tf("pet.outfitRow",
+                            outfitLabel(outfitChoice)),
+                icon: "tshirt",
+                color: .red,
+                chevron: controller.outfitExpanded
+                    ? "chevron.up" : "chevron.down"
             ) {
-                settings.petHatStyle = PetHatStyle.from(
-                    rawValue: settings.petHatStyle).next.rawValue
+                controller.outfitExpanded.toggle()
+            }
+            if controller.outfitExpanded {
+                ForEach(PetOutfitChoice.allCases, id: \.rawValue) {
+                    choice in
+                    petMenuRow(
+                        title: outfitLabel(choice),
+                        icon: outfitIcon(choice),
+                        color: .red,
+                        indented: true,
+                        checked: choice == outfitChoice
+                    ) {
+                        settings.petOutfitChoice = choice.rawValue
+                        controller.outfitExpanded = false
+                    }
+                }
             }
             petMenuRow(
                 title: l.t("pet.openMain"),
@@ -1878,11 +1960,37 @@ private struct PetAuxContainerView: View {
         }
     }
 
+    private func outfitIcon(_ choice: PetOutfitChoice) -> String {
+        switch choice {
+        case .occasions: return "calendar"
+        case .corgi: return "dog.fill"
+        case .santa: return "party.popper"
+        case .whale: return "fish.fill"
+        case .none: return "circle.slash"
+        }
+    }
+
+    /// Relaunch after a fresh Screen Recording grant (TCC
+    /// sometimes only applies to a new process). Never while
+    /// a session is live — the row is disabled then.
+    private func restartApp() {
+        let url = Bundle.main.bundleURL
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(
+            at: url, configuration: config) { _, _ in
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+        }
+    }
+
     private func petMenuRow(
         title: String,
         icon: String,
         color: Color,
         disabled: Bool = false,
+        indented: Bool = false,
+        checked: Bool = false,
+        chevron: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -1897,8 +2005,19 @@ private struct PetAuxContainerView: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer(minLength: 0)
+                if checked {
+                    Image(systemName: "checkmark")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(color)
+                }
+                if let chevron {
+                    Image(systemName: chevron)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
             }
-            .padding(.horizontal, 8)
+            .padding(.leading, indented ? 22 : 8)
+            .padding(.trailing, 8)
             .frame(height: CGFloat(PetMenuElement.row.height))
             .contentShape(Rectangle())
         }
@@ -1930,7 +2049,9 @@ private struct OctopusSpriteView: View {
     let crawlPhase: Double
     @ObservedObject var controller: OctopusPetController
     @ObservedObject var perception: PerceptionStore
-    var wearsHat: Bool = false
+    var outfit: PetOutfit? = nil
+    var charGrabSeq: Int = 0
+    var charGrabSample: String = ""
     let activityLively: Bool
 
     var body: some View {
@@ -1967,7 +2088,9 @@ private struct OctopusSpriteView: View {
             cursorOffset: controller.cursorOffset,
             activityLively: activityLively,
             isMenuOpen: controller.isMenuOpen || controller.confirmStop,
-            wearsHat: wearsHat,
+            outfit: outfit,
+            charGrabSeq: charGrabSeq,
+            charGrabSample: charGrabSample,
             pokeCount: controller.pokeCount,
             patCount: controller.patCount,
             impactCount: controller.impactCount,

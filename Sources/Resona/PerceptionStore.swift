@@ -57,6 +57,17 @@ final class PerceptionStore: ObservableObject {
     @Published private(set) var latestScreenSummary: String?
     @Published private(set) var latestScreenTextAt: Date?
     @Published private(set) var screenCaptureAuthorized = false
+    /// One character-grab event per materially changed OCR
+    /// frame (manual look included): sequence + a short sample
+    /// of the frame's real text for the pet's grab animation.
+    /// Transient only — never persisted beyond the entry the
+    /// frame already minted.
+    @Published private(set) var charGrabSeq = 0
+    @Published private(set) var charGrabSample = ""
+    /// The system prompt is asked once ever, on attach (Tako's
+    /// rule); afterwards the menu carries the guidance.
+    private static let askedScreenCaptureKey =
+        "askedScreenCaptureOnAttach"
     @Published private(set) var accessibilityTrusted = false
 
     /// Composition-root hooks (blueprint §2.8).
@@ -197,6 +208,21 @@ final class PerceptionStore: ObservableObject {
         alongRatio = placement.alongRatio
         clearPreview()
         refreshPermissions()
+        // Attaching is the explicit "watch this window" act:
+        // if Screen Recording is missing and we have never
+        // asked, ask now — once ever. A refusal is not
+        // re-prompted on later attaches; the menu/bubble show
+        // the un-authorized state with Settings + restart
+        // guidance instead. Already authorized: zero prompts.
+        if ScreenCapturePromptPolicy.shouldPromptOnAttach(
+            authorized: screenCaptureAuthorized,
+            askedBefore: UserDefaults.standard.bool(
+                forKey: Self.askedScreenCaptureKey)) {
+            UserDefaults.standard.set(
+                true, forKey: Self.askedScreenCaptureKey)
+            _ = service.requestScreenCapture()
+            refreshPermissions()
+        }
         watchingPaused = false
         latestScreenSummary = nil
         latestScreenTextAt = nil
@@ -206,10 +232,10 @@ final class PerceptionStore: ObservableObject {
         continuousNoticeShown = false
         if context.windowTitle.isEmpty {
             showNotice(l.t("attach.titleUnavailable"))
-        } else if settings.continuousWatchingEnabled
-                    && !screenCaptureAuthorized {
-            // Continuous watching is on but ungranted: say so,
-            // degrade to listen-only, never prompt unprompted.
+        } else if !screenCaptureAuthorized {
+            // Ungranted (prompt refused or asked before): say
+            // so and degrade to listen-only. The menu shows
+            // the Settings + restart guidance.
             showNotice(l.t("attach.permissionNeeded"), duration: 10)
         } else {
             showNotice(l.tf("attach.attached", context.sourceLabel))
@@ -308,8 +334,10 @@ final class PerceptionStore: ObservableObject {
               !isOCRRunning else { return }
         refreshPermissions()
         if !screenCaptureAuthorized {
-            // Explicit user trigger: this is the one place a
-            // permission prompt is allowed to appear.
+            // Explicit user trigger: always allowed to ask,
+            // and it counts as the once-ever ask.
+            UserDefaults.standard.set(
+                true, forKey: Self.askedScreenCaptureKey)
             let granted = service.requestScreenCapture()
             refreshPermissions()
             guard granted && screenCaptureAuthorized else {
@@ -335,6 +363,7 @@ final class PerceptionStore: ObservableObject {
                     windowTitle: context.windowTitle, text: text)
                 let isNew = self.onScreenText?(entry)
                     ?? self.queuePendingScreenText(entry)
+                if isNew { self.emitCharGrab(text: text) }
                 self.showNotice(isNew
                     ? self.l.tf("attach.ocrDone", text.count)
                     : self.l.t("attach.ocrDuplicate"))
@@ -395,8 +424,10 @@ final class PerceptionStore: ObservableObject {
         settings.continuousWatchingEnabled = enabled
         continuousSettingChanged()
         if enabled, isAttached, !screenCaptureAuthorized {
-            // Explicit user trigger from the menu: the one place
-            // a permission prompt may appear.
+            // Explicit user trigger from the menu: always
+            // allowed to ask, counts as the once-ever ask.
+            UserDefaults.standard.set(
+                true, forKey: Self.askedScreenCaptureKey)
             let granted = service.requestScreenCapture()
             refreshPermissions()
             if granted && screenCaptureAuthorized {
@@ -464,6 +495,7 @@ final class PerceptionStore: ObservableObject {
                 previous: lastContinuousText, next: text)
             else { return }
             lastContinuousText = text
+            emitCharGrab(text: text)
             let entry = ScreenTextEntry(
                 capturedAt: Date(), appName: context.appName,
                 windowTitle: attached?.windowTitle
@@ -491,6 +523,14 @@ final class PerceptionStore: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Notify the pet to pluck a few of this frame's real
+    /// characters home. Called only on material change / new
+    /// manual text, so at most once per OCR frame.
+    private func emitCharGrab(text: String) {
+        charGrabSample = String(text.prefix(48))
+        charGrabSeq += 1
     }
 
     // MARK: Notice

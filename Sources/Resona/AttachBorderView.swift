@@ -1,29 +1,26 @@
 import AppKit
 import QuartzCore
 
-/// Monitoring border around the attached window: a flowing
-/// light frame on all four edges saying "this window is being
-/// assisted/watched" (the Tako-style indicator Carlton asked
-/// for; form adapted under Tako's MIT licence — see NOTICE).
+/// Monitoring border around the attached window, Tako
+/// Enchant-style (MIT, see NOTICE): an ink/brand base edge on
+/// all four sides plus one bright runner segment travelling
+/// the edge via strokeStart/strokeEnd, saying "this window is
+/// being watched". Period and tail length distinguish plain
+/// watching from active OCR/recording (AttachBorderPolicy);
+/// paused or un-authorized watching renders a muted static
+/// dashed frame, and Reduce Motion parks the runner — the
+/// indicator never claims to be looking when it is not.
 ///
 /// The panel is click-through (`ignoresMouseEvents`), never
 /// becomes key, and sits below the pet panel. Colours follow
 /// the system appearance (light/dark, including follow-system
-/// switches while attached). Paused watching renders a muted
-/// static dashed frame instead of the flowing one, so the
-/// indicator never claims to be looking when it is not.
-/// Reduce Motion gets a static frame too.
+/// switches while attached).
 final class AttachBorderView: NSView {
-    enum Mode: Equatable {
-        case watching   // flowing light
-        case paused     // muted static dashes
-    }
-
-    private let gradient = CAGradientLayer()
-    private let maskShape = CAShapeLayer()
     private let baseStroke = CAShapeLayer()
-    private var mode: Mode = .watching
+    private let runner = CAShapeLayer()
+    private var mode: AttachBorderMode = .watching
     private var animating = false
+    private var animatedTail: Double = 0
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -35,15 +32,11 @@ final class AttachBorderView: NSView {
         baseStroke.lineWidth = 1.5
         layer?.addSublayer(baseStroke)
 
-        gradient.type = .conic
-        gradient.startPoint = CGPoint(x: 0.5, y: 0.5)
-        gradient.endPoint = CGPoint(x: 1, y: 0.5)
-        maskShape.fillColor = nil
-        maskShape.lineWidth = 2.5
-        maskShape.lineDashPattern = [46, 30]
-        maskShape.lineCap = .round
-        gradient.mask = maskShape
-        layer?.addSublayer(gradient)
+        runner.fillColor = nil
+        runner.lineWidth = 2.6
+        runner.lineCap = .round
+        runner.shadowOffset = .zero
+        layer?.addSublayer(runner)
         applyAppearance()
     }
 
@@ -60,37 +53,36 @@ final class AttachBorderView: NSView {
     }
 
     private func applyAppearance() {
-        let cyan = NSColor(srgbRed: 0.30, green: 0.92, blue: 1.0, alpha: 1)
-        let indigo = NSColor(srgbRed: 0.36, green: 0.32, blue: 0.95, alpha: 1)
-        let violet = NSColor(srgbRed: 0.62, green: 0.36, blue: 0.98, alpha: 1)
         if mode == .paused {
             let muted = (isDark ? NSColor.white : NSColor.black)
                 .withAlphaComponent(0.35)
             baseStroke.strokeColor = muted.cgColor
             baseStroke.lineDashPattern = [7, 6]
-            gradient.isHidden = true
+            runner.isHidden = true
             return
         }
+        // Ink edge in the brand indigo, bright cyan runner —
+        // legible on light and dark windows alike.
+        let indigo = NSColor(srgbRed: 0.30, green: 0.26,
+                             blue: 0.88, alpha: 1)
+        let cyan = NSColor(srgbRed: 0.30, green: 0.92,
+                           blue: 1.0, alpha: 1)
         baseStroke.lineDashPattern = nil
         baseStroke.strokeColor = indigo
-            .withAlphaComponent(isDark ? 0.55 : 0.40).cgColor
-        gradient.isHidden = false
-        let bright = isDark ? 1.0 : 0.92
-        gradient.colors = [
-            cyan.withAlphaComponent(bright).cgColor,
-            indigo.withAlphaComponent(bright).cgColor,
-            violet.withAlphaComponent(bright).cgColor,
-            cyan.withAlphaComponent(0.15).cgColor,
-            cyan.withAlphaComponent(bright).cgColor,
-        ]
-        gradient.locations = [0, 0.3, 0.55, 0.8, 1]
+            .withAlphaComponent(isDark ? 0.65 : 0.50).cgColor
+        runner.isHidden = false
+        runner.strokeColor = cyan
+            .withAlphaComponent(isDark ? 1.0 : 0.92).cgColor
+        runner.shadowColor = cyan.cgColor
+        runner.shadowRadius = 4
+        runner.shadowOpacity = isDark ? 0.8 : 0.45
     }
 
-    func setMode(_ newMode: Mode) {
+    func setMode(_ newMode: AttachBorderMode) {
         guard newMode != mode else { return }
         mode = newMode
         applyAppearance()
-        updateAnimation()
+        updateAnimation(force: true)
     }
 
     override func layout() {
@@ -100,46 +92,64 @@ final class AttachBorderView: NSView {
                           cornerHeight: 11, transform: nil)
         baseStroke.frame = bounds
         baseStroke.path = path
-        gradient.frame = bounds
-        maskShape.frame = bounds
-        maskShape.path = path
+        runner.frame = bounds
+        runner.path = path
         updateAnimation()
     }
 
-    /// Flowing light: the conic gradient rotates and the dash
-    /// phase marches, so light visibly travels the four edges.
-    private func updateAnimation() {
+    /// The runner: strokeStart and strokeEnd chase each other
+    /// around the closed edge with a constant `tail` gap,
+    /// linear and repeating (Tako's Enchant runner). Parked
+    /// (Reduce Motion) the segment rests at the start of the
+    /// edge; paused hides it entirely.
+    private func updateAnimation(force: Bool = false) {
         let reduceMotion = NSWorkspace.shared
             .accessibilityDisplayShouldReduceMotion
-        let shouldAnimate = mode == .watching && !reduceMotion
+        let params = AttachBorderPolicy.runner(
+            mode: mode, reduceMotion: reduceMotion)
+        let shouldAnimate = params.animated
             && window?.isVisible == true && bounds.width > 0
-        guard shouldAnimate != animating else { return }
+        guard force || shouldAnimate != animating
+                || (shouldAnimate && params.tail != animatedTail)
+        else { return }
         animating = shouldAnimate
-        gradient.removeAnimation(forKey: "flow-rotate")
-        maskShape.removeAnimation(forKey: "flow-dash")
-        guard shouldAnimate else { return }
-        // Rotate the conic gradient's axis (not the layer —
-        // the mask rectangle must stay put) so the bright
-        // segment travels around the frame.
-        let sweep = CAKeyframeAnimation(keyPath: "endPoint")
-        sweep.values = (0...12).map { step -> NSValue in
-            let angle = Double(step) / 12 * Double.pi * 2
-            return NSValue(point: NSPoint(
-                x: 0.5 + 0.5 * cos(angle), y: 0.5 + 0.5 * sin(angle)))
+        animatedTail = params.tail
+        runner.removeAnimation(forKey: "runner-start")
+        runner.removeAnimation(forKey: "runner-end")
+        guard mode != .paused else { return }
+        if !shouldAnimate {
+            // Parked segment: still says "attached", no motion.
+            let window = AttachBorderPolicy.strokeWindow(
+                t: params.tail, tail: params.tail)
+            runner.strokeStart = CGFloat(window.start)
+            runner.strokeEnd = CGFloat(window.end)
+            return
         }
-        sweep.duration = 7
-        sweep.repeatCount = .infinity
-        gradient.add(sweep, forKey: "flow-rotate")
-        let dash = CABasicAnimation(keyPath: "lineDashPhase")
-        dash.fromValue = 0
-        dash.toValue = -76
-        dash.duration = 1.6
-        dash.repeatCount = .infinity
-        maskShape.add(dash, forKey: "flow-dash")
+        let tail = CGFloat(params.tail)
+        for (key, name, offset) in
+            [("strokeEnd", "runner-end", tail),
+             ("strokeStart", "runner-start", 0)] as
+            [(String, String, CGFloat)] {
+            let run = CABasicAnimation(keyPath: key)
+            run.fromValue = offset - tail
+            run.toValue = 1 + offset
+            run.duration = params.period
+            run.repeatCount = .infinity
+            run.timingFunction = CAMediaTimingFunction(name: .linear)
+            runner.add(run, forKey: name)
+        }
+        // Model values match the animation's end state so a
+        // removed animation never flashes the full edge.
+        runner.strokeStart = 1 - tail
+        runner.strokeEnd = 1
     }
+
+    /// Re-evaluate the runner after the panel orders front
+    /// (layout may have run while it was still hidden).
+    func refreshAnimation() { updateAnimation(force: true) }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        updateAnimation()
+        updateAnimation(force: true)
     }
 }

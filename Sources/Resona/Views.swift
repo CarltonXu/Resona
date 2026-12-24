@@ -2743,11 +2743,17 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Toggle(l.t("pet.autoPeek"), isOn: $settings.petAutoPeek)
-                    Picker(l.t("pet.hat"), selection: $settings.petHatStyle) {
-                        Text(l.t("pet.hatAuto")).tag("auto")
-                        Text(l.t("pet.hatChristmas")).tag("christmas")
-                        Text(l.t("pet.hatNone")).tag("none")
+                    Picker(l.t("pet.outfit"),
+                           selection: $settings.petOutfitChoice) {
+                        Text(l.t("pet.outfitOccasions")).tag("occasions")
+                        Text(l.t("pet.outfitCorgi")).tag("corgi")
+                        Text(l.t("pet.outfitSanta")).tag("santa")
+                        Text(l.t("pet.outfitWhale")).tag("whale")
+                        Text(l.t("pet.outfitNone")).tag("none")
                     }
+                    Text(l.t("pet.outfitHint"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Toggle(l.t("settings.continuousWatching"),
                            isOn: $settings.continuousWatchingEnabled)
                     Toggle(l.t("settings.screenTextToLLM"),

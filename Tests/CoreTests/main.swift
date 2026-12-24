@@ -2409,51 +2409,251 @@ do {
         source: nil, screenTexts: huge, isChinese: true).count < 14000,
         "continuous: context block stays within prompt budget")
 
-    // Menu layout with continuous watching + hat row.
+    // Menu layout with continuous watching + outfit row.
     let elements = PetMenuLayout.elements(flags: PetMenuFlags(
-        attached: true, continuousWatching: true, hatRow: true))
+        attached: true, continuousWatching: true, outfitRow: true))
     checkEqual(elements,
                [.row, .row, .row, .divider, .hint, .summary, .row,
                 .privacy, .row, .divider, .row, .row],
-               "menu: continuous + hat element list")
+               "menu: continuous + outfit element list")
     let offElements = PetMenuLayout.elements(flags: PetMenuFlags(
-        attached: true, hatRow: true))
+        attached: true, outfitRow: true))
     checkEqual(offElements,
                [.row, .row, .row, .divider, .hint, .row, .row,
                 .row, .divider, .row, .row],
                "menu: look-once + enable element list")
+    // Expanded wardrobe adds exactly the five choice rows.
+    let expanded = PetMenuLayout.elements(flags: PetMenuFlags(
+        attached: true, continuousWatching: true,
+        outfitRow: true, outfitExpanded: true))
+    checkEqual(expanded.count, elements.count + 5,
+               "menu: expanded wardrobe adds five rows")
+    checkEqual(
+        PetMenuLayout.contentSize(elements: expanded).height
+            - PetMenuLayout.contentSize(elements: elements).height,
+        5 * (PetMenuElement.row.height + PetMenuLayout.spacing),
+        "menu: expanded height grows by five rows + spacing")
+    // Un-authorized: hint + settings row + restart row.
+    let permElements = PetMenuLayout.elements(flags: PetMenuFlags(
+        attached: true, continuousWatching: true,
+        permissionNeeded: true, outfitRow: true))
+    checkEqual(permElements,
+               [.row, .row, .row, .divider, .hint, .summary, .row,
+                .privacy, .privacy, .row, .row, .row, .divider,
+                .row, .row],
+               "menu: permission guidance element list")
 }
 
-// MARK: - Pet hat policy (feedback 6)
+// MARK: - Pet wardrobe / border runner / char grab / prompt
+// (Carlton's five-point feedback on PR #16)
 
 do {
-    check(PetHatPolicy.isChristmasSeason(month: 12, day: 24),
-          "hat: Christmas Eve is in season")
-    check(PetHatPolicy.isChristmasSeason(month: 1, day: 6),
-          "hat: Jan 6 still in season")
-    check(!PetHatPolicy.isChristmasSeason(month: 1, day: 7),
-          "hat: Jan 7 out of season")
-    check(!PetHatPolicy.isChristmasSeason(month: 11, day: 30),
-          "hat: Nov 30 out of season")
-    check(PetHatPolicy.wearsHat(style: .auto, month: 12, day: 24),
-          "hat: auto wears in season")
-    check(!PetHatPolicy.wearsHat(style: .auto, month: 7, day: 1),
-          "hat: auto bare out of season")
-    check(PetHatPolicy.wearsHat(style: .christmas, month: 7, day: 1),
-          "hat: explicit christmas always")
-    check(!PetHatPolicy.wearsHat(style: .none, month: 12, day: 24),
-          "hat: explicit none never")
-    checkEqual(PetHatStyle.auto.next, .christmas, "hat: cycle auto->christmas")
-    checkEqual(PetHatStyle.christmas.next, .none, "hat: cycle christmas->none")
-    checkEqual(PetHatStyle.none.next, .auto, "hat: cycle none->auto")
-    checkEqual(PetHatStyle.from(rawValue: "bogus"), .auto,
-               "hat: unknown persisted value falls back to auto")
-    check(PetHatPolicy.tilt(turn: 0.55, leanX: 0, sleeping: false) > 0,
-          "hat: tilt follows side turn")
-    check(PetHatPolicy.tilt(turn: -0.55, leanX: 0, sleeping: false) < 0,
-          "hat: tilt flips with attach side")
-    check(abs(PetHatPolicy.tilt(turn: 5, leanX: 5, sleeping: true)) <= 0.55,
-          "hat: tilt bounded")
+    // Mixed bounds: top/left/right from the full frame, bottom
+    // from the visible frame (Dock). Menu bar 37, Dock 70.
+    let full = PetRect(origin: .zero,
+                       size: PetSize(width: 1440, height: 900))
+    let visible = PetRect(origin: PetPoint(x: 0, y: 70),
+                          size: PetSize(width: 1440, height: 793))
+    let mixed = PetPanelGeometry.mixedBounds(full: full,
+                                             visible: visible)
+    checkEqual(mixed.minX, 0, "bounds: left is full frame")
+    checkEqual(mixed.maxX, 1440, "bounds: right is full frame")
+    checkEqual(mixed.maxY, 900, "bounds: top is full frame, no menu-bar strip")
+    checkEqual(mixed.minY, 70, "bounds: bottom respects Dock")
+    // All four sides hug consistently against the mixed rect:
+    // same 4pt margin top (into the menu-bar strip) as sides,
+    // feet above the Dock at the bottom.
+    let top = PetPanelGeometry.clampPanelOrigin(
+        PetPoint(x: 600, y: 5000), screens: [mixed])
+    checkEqual(top.y + PetPanelGeometry.visualRect.origin.y
+               + PetPanelGeometry.visualRect.size.height,
+               900 - 4, "bounds: dome hugs full-frame top")
+    let bottom = PetPanelGeometry.clampPanelOrigin(
+        PetPoint(x: 600, y: -5000), screens: [mixed])
+    checkEqual(bottom.y + PetPanelGeometry.visualRect.origin.y,
+               70 + 4, "bounds: feet rest above Dock")
+    let left = PetPanelGeometry.clampPanelOrigin(
+        PetPoint(x: -5000, y: 400), screens: [mixed])
+    checkEqual(left.x + PetPanelGeometry.visualRect.origin.x, 4,
+               "bounds: body hugs left")
+    let right = PetPanelGeometry.clampPanelOrigin(
+        PetPoint(x: 5000, y: 400), screens: [mixed])
+    checkEqual(right.x + PetPanelGeometry.visualRect.origin.x
+               + PetPanelGeometry.visualRect.size.width,
+               1440 - 4, "bounds: body hugs right")
+    let bounds = PetPanelGeometry.originBounds(screen: mixed)
+    checkEqual(bounds.maxY, top.y,
+               "bounds: origin ceiling = top clamp")
+    checkEqual(bounds.minY, bottom.y,
+               "bounds: origin floor = bottom clamp")
+    // Tightened visual rect: no spare headroom above the hat.
+    checkEqual(PetPanelGeometry.visualRect,
+               PetRect(origin: PetPoint(x: 80, y: 28),
+                       size: PetSize(width: 80, height: 100)),
+               "bounds: visual rect tight to dome/hat/feet")
+
+    // Wardrobe pick: occasions follows the festivals.
+    checkEqual(PetWardrobe.pick(choice: .occasions,
+                                year: 2026, month: 12, day: 18),
+               .santa, "wardrobe: Santa from Dec 18")
+    checkEqual(PetWardrobe.pick(choice: .occasions,
+                                year: 2026, month: 12, day: 26),
+               .santa, "wardrobe: Santa through Dec 26")
+    checkEqual(PetWardrobe.pick(choice: .occasions,
+                                year: 2026, month: 12, day: 17),
+               nil, "wardrobe: bare before Dec 18")
+    checkEqual(PetWardrobe.pick(choice: .occasions,
+                                year: 2026, month: 12, day: 27),
+               .corgi, "wardrobe: corgi debut Dec 27")
+    checkEqual(PetWardrobe.pick(choice: .occasions,
+                                year: 2027, month: 1, day: 9),
+               .corgi, "wardrobe: corgi debut window 14 days")
+    checkEqual(PetWardrobe.pick(choice: .occasions,
+                                year: 2027, month: 1, day: 10),
+               nil, "wardrobe: debut window ends")
+    checkEqual(PetWardrobe.pick(choice: .occasions,
+                                year: 2028, month: 1, day: 3),
+               .corgi, "wardrobe: corgi every New Year Jan 1-7")
+    checkEqual(PetWardrobe.pick(choice: .occasions,
+                                year: 2028, month: 7, day: 1),
+               nil, "wardrobe: whale never automatic, summer bare")
+    // Explicit choice always wins, any day.
+    checkEqual(PetWardrobe.pick(choice: .whale,
+                                year: 2026, month: 12, day: 25),
+               .whale, "wardrobe: manual whale beats Santa day")
+    checkEqual(PetWardrobe.pick(choice: .santa,
+                                year: 2026, month: 7, day: 1),
+               .santa, "wardrobe: manual Santa in July")
+    checkEqual(PetWardrobe.pick(choice: .none,
+                                year: 2026, month: 12, day: 25),
+               nil, "wardrobe: none is bare on Santa day")
+    checkEqual(PetOutfitChoice.from(rawValue: "bogus"),
+               .occasions, "wardrobe: unknown choice -> occasions")
+    checkEqual(PetOutfitChoice.from(rawValue: nil),
+               .occasions, "wardrobe: unset choice -> occasions")
+    // Migration from the old hat setting keeps the choice.
+    checkEqual(PetOutfitChoice.migrated(fromHatStyle: "auto"),
+               .occasions, "wardrobe: migrate auto")
+    checkEqual(PetOutfitChoice.migrated(fromHatStyle: "christmas"),
+               .santa, "wardrobe: migrate christmas")
+    checkEqual(PetOutfitChoice.migrated(fromHatStyle: "none"),
+               .none, "wardrobe: migrate none")
+    checkEqual(PetOutfitChoice.migrated(fromHatStyle: nil), nil,
+               "wardrobe: migrate absent is nil")
+    check(PetOutfitPolicy.tilt(turn: 0.55, leanX: 0,
+                               sleeping: false) > 0,
+          "wardrobe: tilt follows side turn")
+    check(PetOutfitPolicy.tilt(turn: -0.55, leanX: 0,
+                               sleeping: false) < 0,
+          "wardrobe: tilt flips with attach side")
+    check(abs(PetOutfitPolicy.tilt(turn: 5, leanX: 5,
+                                   sleeping: true)) <= 0.55,
+          "wardrobe: tilt bounded")
+
+    // Border runner parameters per mode.
+    let watching = AttachBorderPolicy.runner(mode: .watching,
+                                             reduceMotion: false)
+    checkEqual(watching.period, 5, "border: watching period")
+    checkEqual(watching.tail, 0.09, "border: watching tail")
+    check(watching.animated, "border: watching animates")
+    let active = AttachBorderPolicy.runner(mode: .active,
+                                           reduceMotion: false)
+    checkEqual(active.period, 2.2, "border: active period")
+    checkEqual(active.tail, 0.16, "border: active longer tail")
+    check(active.period < watching.period
+          && active.tail > watching.tail,
+          "border: active hurries vs watching")
+    let paused = AttachBorderPolicy.runner(mode: .paused,
+                                           reduceMotion: false)
+    check(!paused.animated, "border: paused static")
+    check(!AttachBorderPolicy.runner(mode: .watching,
+                                     reduceMotion: true).animated,
+          "border: Reduce Motion parks runner")
+    let window = AttachBorderPolicy.strokeWindow(t: 0.5,
+                                                 tail: 0.09)
+    check(abs((window.end - window.start) - 0.09) < 0.0001,
+          "border: stroke window keeps tail length")
+    checkEqual(window.end, 0.5, "border: runner head at t")
+
+    // Prompt-on-attach: once ever, only when un-authorized.
+    check(ScreenCapturePromptPolicy.shouldPromptOnAttach(
+            authorized: false, askedBefore: false),
+          "prompt: first attach un-authorized asks")
+    check(!ScreenCapturePromptPolicy.shouldPromptOnAttach(
+            authorized: false, askedBefore: true),
+          "prompt: never re-asks after refusal")
+    check(!ScreenCapturePromptPolicy.shouldPromptOnAttach(
+            authorized: true, askedBefore: false),
+          "prompt: authorized is zero-disturbance")
+
+    // Character grab: gating, selection, trajectory.
+    check(PetCharGrab.shouldPlay(activityLively: true,
+                                 reduceMotion: false,
+                                 isWatching: true),
+          "grab: lively watching plays")
+    check(!PetCharGrab.shouldPlay(activityLively: false,
+                                  reduceMotion: false,
+                                  isWatching: true),
+          "grab: quiet activity off")
+    check(!PetCharGrab.shouldPlay(activityLively: true,
+                                  reduceMotion: true,
+                                  isWatching: true),
+          "grab: Reduce Motion off")
+    check(!PetCharGrab.shouldPlay(activityLively: true,
+                                  reduceMotion: false,
+                                  isWatching: false),
+          "grab: detached off")
+    checkEqual(PetCharGrab.characterLimit(isRecording: false),
+               PetCharGrab.maxCharacters, "grab: full count idle")
+    check(PetCharGrab.characterLimit(isRecording: true)
+          < PetCharGrab.maxCharacters,
+          "grab: shrinks while recording")
+    checkEqual(PetCharGrab.characters(from: "明天十点开会",
+                                      limit: 6).count, 6,
+               "grab: real OCR characters picked")
+    checkEqual(PetCharGrab.characters(from: "a b\nc", limit: 6),
+               ["a", "b", "c"],
+               "grab: whitespace skipped")
+    check(PetCharGrab.characters(from: "   ", limit: 6).isEmpty,
+          "grab: blank frame picks nothing")
+    checkEqual(PetCharGrab.extensionAmount(elapsed: 0), 0,
+               "grab: tentacle starts in")
+    checkEqual(PetCharGrab.extensionAmount(
+                   elapsed: PetCharGrab.reachDuration), 1,
+               "grab: tentacle fully out at reach end")
+    check(PetCharGrab.extensionAmount(
+              elapsed: PetCharGrab.totalDuration) < 0.05,
+          "grab: tentacle retracted by the end")
+    let center = PetPoint(x: 80, y: 64)
+    let dir = PetPoint(x: 1, y: 0)
+    check(PetCharGrab.grabPoint(center: center, direction: dir,
+                                radius: 30).x > center.x + 60,
+          "grab: reaches toward content side")
+    check(PetCharGrab.particle(index: 0, count: 3, elapsed: 0,
+                               center: center, direction: dir,
+                               radius: 30) == nil,
+          "grab: no particle before boarding")
+    let mid = PetCharGrab.particle(
+        index: 0, count: 3,
+        elapsed: PetCharGrab.reachDuration + 0.3,
+        center: center, direction: dir, radius: 30)
+    check(mid != nil && mid!.position.x > center.x
+          && mid!.alpha > 0 && mid!.scale < 1,
+          "grab: particle flies home shrinking")
+    let landed = PetCharGrab.particle(
+        index: 0, count: 3,
+        elapsed: PetCharGrab.totalDuration + 0.5,
+        center: center, direction: dir, radius: 30)
+    check(landed == nil, "grab: particle absorbed after flight")
+    // Stagger: later characters board later.
+    let early = PetCharGrab.reachDuration * 0.8 + 0.02
+    check(PetCharGrab.particle(index: 0, count: 3, elapsed: early,
+                               center: center, direction: dir,
+                               radius: 30) != nil
+          && PetCharGrab.particle(index: 2, count: 3,
+                                  elapsed: early, center: center,
+                                  direction: dir, radius: 30) == nil,
+          "grab: characters stagger")
 }
 
 // MARK: - Result

@@ -1521,12 +1521,37 @@ enum PetPanelGeometry {
     static let peekOffset: Double = 34
     /// Panel-origin y to feet (sprite origin + stance ground line).
     static let feetOffset: Double = 30
-    /// Where the drawn body actually is inside the panel: dome,
-    /// ear cups, legs, sprout/hat headroom. Clamping keeps this
-    /// rect on-screen; everything outside it is transparent.
+    /// Where the drawn body actually is inside the panel: ear
+    /// cups at the sides (centre x=120, cup edge ~82), feet at
+    /// y=30, dome/hat tip at y~128. Tightened from the earlier
+    /// 76/26/88x104, whose extra headroom kept the dome visibly
+    /// off the top edge even when clamped (v0.14.4 feedback).
+    /// Clamping keeps this rect on-screen; everything outside
+    /// it is transparent.
     static let visualRect = PetRect(
-        origin: PetPoint(x: 76, y: 26),
-        size: PetSize(width: 88, height: 104))
+        origin: PetPoint(x: 80, y: 28),
+        size: PetSize(width: 80, height: 100))
+
+    /// The rect the pet body may occupy on one screen: full
+    /// frame on the left/right/top, visible-frame bottom.
+    /// `visibleFrame` excludes the menu bar (~25-37pt), so
+    /// clamping to it left a blank strip above the dome while
+    /// the other three sides hugged their edges; the top now
+    /// uses the full frame like Tako's glass-hugging pet. The
+    /// bottom still respects `visibleFrame.minY` so the feet
+    /// rest above the Dock instead of behind it. (A side Dock
+    /// can still overlap the body's flank — accepted, matching
+    /// the left/right full-frame rule.) The aux menu keeps
+    /// using the plain visible frame: it must never slide
+    /// under the menu bar.
+    static func mixedBounds(full: PetRect,
+                            visible: PetRect) -> PetRect {
+        let minY = max(full.minY, visible.minY)
+        return PetRect(
+            origin: PetPoint(x: full.minX, y: minY),
+            size: PetSize(width: full.size.width,
+                           height: max(0, full.maxY - minY)))
+    }
 
     static func spriteFrame(panelOrigin: PetPoint,
                             peek: Bool = false) -> PetRect {
@@ -1704,7 +1729,10 @@ struct PetMenuFlags: Equatable {
     /// summary, privacy boundary, hat row.
     var continuousWatching = false
     var watchingPaused = false
-    var hatRow = false
+    /// Wardrobe row; expanded shows the five choice rows
+    /// (occasions / corgi / santa / whale / none) under it.
+    var outfitRow = false
+    var outfitExpanded = false
 }
 
 enum PetMenuLayout {
@@ -1735,14 +1763,23 @@ enum PetMenuLayout {
                 out.append(.row)         // look once
                 out.append(.row)         // enable continuous
             }
-            if flags.permissionNeeded { out.append(.row) }
+            if flags.permissionNeeded {
+                out.append(.privacy)     // permission + restart note
+                out.append(.row)         // open System Settings
+                out.append(.row)         // restart Resona
+            }
             out.append(.row)             // detach
             out.append(.divider)
         } else {
             out.append(.hint)            // attach hint
             out.append(.divider)
         }
-        if flags.hatRow { out.append(.row) }
+        if flags.outfitRow {
+            out.append(.row)             // wardrobe header
+            if flags.outfitExpanded {
+                out.append(contentsOf: [.row, .row, .row, .row, .row])
+            }
+        }
         out.append(.row)                 // open main window
         return out
     }
@@ -1852,52 +1889,296 @@ enum PetHoverLook {
     }
 }
 
-// MARK: - Pet hat (Tako-style switchable hat, Christmas edition)
+// MARK: - Pet wardrobe (Tako-style outfits)
 //
-// Switchable hat adapted from Tako's hat toggle (MIT, see
-// NOTICE); the Christmas hat is Resona's own drawing. Style is
-// persisted: "auto" wears it through the Christmas season
-// (Dec 1 – Jan 6) and not otherwise, "christmas" always,
-// "none" never. More styles can join the enum later.
+// Adapted from Tako's Wardrobe.swift (MIT, see NOTICE): a small
+// wardrobe, the owner's choice persisted, "occasions" (follow
+// the festivals) the default. Resona's festival rules:
+//   santa  Dec 18-26 automatically (Tako's window).
+//   corgi  debut window Dec 27 2026 + 14 days (the wardrobe's
+//          first outing, right after the Santa window so both
+//          are seen), then every New Year Jan 1-7.
+//   whale  never automatic — Tako ties her to a model service,
+//          Resona has no such concept, so she is a permanent
+//          wardrobe piece the owner picks by hand.
+// A specific choice is always honoured (every outfit is in the
+// wardrobe from the start); "none" is bare; an unknown stored
+// value falls back to occasions. The pre-wardrobe hat setting
+// migrates: auto -> occasions, christmas -> santa, none -> none.
 
-enum PetHatStyle: String, Equatable {
-    case auto
-    case christmas
+enum PetOutfit: String, Equatable, CaseIterable {
+    case corgi
+    case santa
+    case whale
+}
+
+enum PetOutfitChoice: String, Equatable, CaseIterable {
+    case occasions
+    case corgi
+    case santa
+    case whale
     case none
 
-    static func from(rawValue: String?) -> PetHatStyle {
-        PetHatStyle(rawValue: rawValue ?? "") ?? .auto
+    static func from(rawValue: String?) -> PetOutfitChoice {
+        PetOutfitChoice(rawValue: rawValue ?? "") ?? .occasions
     }
 
-    var next: PetHatStyle {
+    /// Migration from the old petHatStyle values; nil when the
+    /// old value is absent/unknown (caller uses the default).
+    static func migrated(fromHatStyle raw: String?)
+        -> PetOutfitChoice? {
+        switch raw {
+        case "auto": return .occasions
+        case "christmas": return .santa
+        case "none": return .none
+        default: return nil
+        }
+    }
+
+    var outfit: PetOutfit? {
         switch self {
-        case .auto: return .christmas
-        case .christmas: return .none
-        case .none: return .auto
+        case .corgi: return .corgi
+        case .santa: return .santa
+        case .whale: return .whale
+        case .occasions, .none: return nil
         }
     }
 }
 
-enum PetHatPolicy {
-    static func isChristmasSeason(month: Int, day: Int) -> Bool {
-        (month == 12 && day >= 1) || (month == 1 && day <= 6)
+enum PetWardrobe {
+    /// Corgi debut: first day of its 14-day window.
+    static let corgiDebut = (year: 2026, month: 12, day: 27)
+    static let corgiDebutDays = 14
+
+    static func isSantaDay(month: Int, day: Int) -> Bool {
+        month == 12 && (18...26).contains(day)
     }
 
-    static func wearsHat(style: PetHatStyle,
-                         month: Int, day: Int) -> Bool {
-        switch style {
-        case .christmas: return true
-        case .none: return false
-        case .auto: return isChristmasSeason(month: month, day: day)
+    static func isCorgiDay(year: Int, month: Int, day: Int) -> Bool {
+        if month == 1 && (1...7).contains(day) { return true }
+        let gone = daysFromCivil(year: year, month: month, day: day)
+            - daysFromCivil(year: corgiDebut.year,
+                            month: corgiDebut.month,
+                            day: corgiDebut.day)
+        return gone >= 0 && gone < corgiDebutDays
+    }
+
+    /// What occasions mode puts on today. Santa outranks corgi
+    /// if the windows ever overlap.
+    static func occasion(year: Int, month: Int, day: Int)
+        -> PetOutfit? {
+        if isSantaDay(month: month, day: day) { return .santa }
+        if isCorgiDay(year: year, month: month, day: day) {
+            return .corgi
+        }
+        return nil
+    }
+
+    static func pick(choice: PetOutfitChoice,
+                     year: Int, month: Int, day: Int) -> PetOutfit? {
+        switch choice {
+        case .none: return nil
+        case .occasions:
+            return occasion(year: year, month: month, day: day)
+        case .corgi, .santa, .whale: return choice.outfit
         }
     }
 
-    /// Hat tilt follows the head: side turn toward the held
-    /// window, lean, and a sleepy extra flop. Bounded so the
-    /// hat never detaches visually from the dome.
+    /// Days since civil 1970-01-01 (Howard Hinnant's algorithm),
+    /// so debut-window arithmetic needs no Calendar.
+    static func daysFromCivil(year: Int, month: Int, day: Int)
+        -> Int {
+        let y = month <= 2 ? year - 1 : year
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yoe = y - era * 400
+        let mp = (month + 9) % 12
+        let doy = (153 * mp + 2) / 5 + day - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146097 + doe - 719468
+    }
+}
+
+enum PetOutfitPolicy {
+    /// Outfit tilt follows the head: side turn toward the held
+    /// window, lean, and a sleepy extra flop. Bounded so ears /
+    /// hat never detach visually from the dome.
     static func tilt(turn: Double, leanX: Double,
                      sleeping: Bool) -> Double {
         petClamp(turn * 0.45 + leanX * 0.5
                  + (sleeping ? 0.18 : 0), -0.55, 0.55)
+    }
+}
+
+// MARK: - Attach border runner (Tako Enchant-style)
+//
+// Ink/brand base edge plus one bright segment running the four
+// edges via strokeStart/strokeEnd (Tako's runner, MIT). Period
+// and tail length say what it is doing: watching ambles
+// (reading pace), active OCR/recording hurries with a longer
+// tail (working pace); paused is a muted static dash and
+// Reduce Motion parks the segment — the frame never claims to
+// be looking when it is not.
+
+enum AttachBorderMode: Equatable {
+    case watching   // attached, between OCR frames
+    case active     // OCR running or recording while attached
+    case paused     // watching paused / not authorized
+}
+
+struct AttachBorderRunner: Equatable {
+    var period: Double      // seconds per lap
+    var tail: Double        // segment length, fraction of edge
+    var animated: Bool
+}
+
+enum AttachBorderPolicy {
+    static func runner(mode: AttachBorderMode,
+                       reduceMotion: Bool) -> AttachBorderRunner {
+        switch mode {
+        case .paused:
+            return AttachBorderRunner(period: 0, tail: 0,
+                                      animated: false)
+        case .watching:
+            return AttachBorderRunner(period: 5, tail: 0.09,
+                                      animated: !reduceMotion)
+        case .active:
+            return AttachBorderRunner(period: 2.2, tail: 0.16,
+                                      animated: !reduceMotion)
+        }
+    }
+
+    /// Stroke window at lap fraction `t` (0..<1): a segment of
+    /// `tail` length whose head has travelled t of the edge.
+    /// Values may leave 0...1 at the wrap, exactly as the
+    /// Core Animation strokeStart/strokeEnd pair is driven.
+    static func strokeWindow(t: Double, tail: Double)
+        -> (start: Double, end: Double) {
+        let head = t - floor(t)
+        return (start: head - tail, end: head)
+    }
+}
+
+// MARK: - Screen-capture prompt policy (Tako Permissions-style)
+//
+// Attaching is the explicit "watch this window" act, so that
+// is the one moment the system prompt may appear unprompted —
+// and only once ever (Tako's asked-once rule). After a refusal
+// the menu/bubble carry the guidance (open Settings, restart
+// may be needed); re-attaching never re-prompts. Explicit menu
+// actions (look once / enable continuous) may always ask.
+
+enum ScreenCapturePromptPolicy {
+    static func shouldPromptOnAttach(authorized: Bool,
+                                     askedBefore: Bool) -> Bool {
+        !authorized && !askedBefore
+    }
+}
+
+// MARK: - Character grab (OCR characters flown home)
+//
+// When a continuous OCR frame materially changes (or a manual
+// look finds new text), the pet stretches a tentacle toward
+// the watched content, plucks a few of the frame's real
+// characters and flies them back into its body. Pure timeline
+// here; GooPetView only renders. Characters exist only in
+// this transient animation — nothing new is persisted.
+// Restrained: at most one grab per OCR frame, change-only
+// (the store dedups), quiet activity / Reduce Motion off,
+// and while recording it shrinks (fewer, smaller characters)
+// instead of disappearing, since meetings are when it reads.
+
+enum PetCharGrab {
+    static let reachDuration: Double = 0.38
+    static let flyDuration: Double = 0.85
+    static var totalDuration: Double { reachDuration + flyDuration }
+    static let maxCharacters = 6
+    static let recordingMaxCharacters = 3
+
+    /// Whether a grab may play at all.
+    static func shouldPlay(activityLively: Bool,
+                           reduceMotion: Bool,
+                           isWatching: Bool) -> Bool {
+        activityLively && !reduceMotion && isWatching
+    }
+
+    static func characterLimit(isRecording: Bool) -> Int {
+        isRecording ? recordingMaxCharacters : maxCharacters
+    }
+
+    /// Pick the characters to fly: real OCR characters, spread
+    /// across the text so a long frame still shows variety,
+    /// whitespace/punctuation-only glyphs skipped.
+    static func characters(from text: String,
+                           limit: Int) -> [Character] {
+        let pool = text.filter {
+            !$0.isWhitespace && !$0.isNewline
+        }
+        guard limit > 0, !pool.isEmpty else { return [] }
+        if pool.count <= limit { return Array(pool) }
+        var out: [Character] = []
+        for i in 0..<limit {
+            let index = pool.index(
+                pool.startIndex,
+                offsetBy: i * pool.count / limit)
+            out.append(pool[index])
+        }
+        return out
+    }
+
+    /// Tentacle extension 0...1 at `elapsed`: shoots out with
+    /// an ease, holds while characters board, retracts as the
+    /// last one lands.
+    static func extensionAmount(elapsed: Double) -> Double {
+        if elapsed <= 0 { return 0 }
+        if elapsed < reachDuration {
+            let t = elapsed / reachDuration
+            return 1 - pow(1 - t, 3)
+        }
+        let retractStart = totalDuration - 0.3
+        if elapsed > retractStart {
+            let t = min(1, (elapsed - retractStart) / 0.3)
+            return 1 - t * t
+        }
+        return 1
+    }
+
+    /// One character's flight: from the grab point (tentacle
+    /// tip, toward the content) arcing into the body centre,
+    /// staggered by index, shrinking as it is absorbed.
+    /// Returns position in sprite coordinates plus scale/alpha.
+    static func particle(index: Int, count: Int,
+                         elapsed: Double, center: PetPoint,
+                         direction: PetPoint, radius: Double)
+        -> (position: PetPoint, scale: Double, alpha: Double)? {
+        let stagger = Double(index) * 0.09
+        let start = reachDuration * 0.8 + stagger
+        let duration = flyDuration - stagger
+        guard elapsed >= start, duration > 0 else { return nil }
+        let t = (elapsed - start) / duration
+        guard t <= 1 else { return nil }
+        let dir = direction.unit
+        let grab = center + dir * (radius * 2.1)
+            + dir.normal * (Double(index)
+                            - Double(max(0, count - 1)) / 2) * 13
+        // Quadratic arc: control point lifted off the chord so
+        // characters swoop instead of sliding straight in.
+        let control = petMix(grab, center, 0.5)
+            + dir.normal * (radius * 0.55)
+            + PetPoint(x: 0, y: radius * 0.35)
+        let eased = t * t * (3 - 2 * t)
+        let a = petMix(grab, control, eased)
+        let b = petMix(control, center, eased)
+        let position = petMix(a, b, eased)
+        let scale = petMix(1, 0.25, eased)
+        let alpha = t < 0.12 ? t / 0.12
+            : (t > 0.85 ? (1 - t) / 0.15 : 1)
+        return (position, scale, alpha)
+    }
+
+    /// Grab point the tentacle reaches for (content side).
+    static func grabPoint(center: PetPoint,
+                          direction: PetPoint,
+                          radius: Double) -> PetPoint {
+        center + direction.unit * (radius * 2.1)
     }
 }

@@ -167,9 +167,12 @@ final class AppSettings: ObservableObject {
     @Published var screenTextToLLMEnabled: Bool {
         didSet { UserDefaults.standard.set(screenTextToLLMEnabled, forKey: "screenTextToLLMEnabled") }
     }
-    /// Pet hat style: "auto" (Christmas season) | "christmas" | "none".
-    @Published var petHatStyle: String {
-        didSet { UserDefaults.standard.set(petHatStyle, forKey: "petHatStyle") }
+    /// Pet wardrobe choice: "occasions" (follow the festivals,
+    /// default) | "corgi" | "santa" | "whale" | "none".
+    /// Migrated once from the old petHatStyle key, which is left
+    /// untouched in defaults for rollback.
+    @Published var petOutfitChoice: String {
+        didSet { UserDefaults.standard.set(petOutfitChoice, forKey: "petOutfitChoice") }
     }
     @Published var proactiveScoutEnabled: Bool {
         didSet { UserDefaults.standard.set(proactiveScoutEnabled, forKey: "proactiveScoutEnabled") }
@@ -275,7 +278,10 @@ final class AppSettings: ObservableObject {
         voiceprintEnabled = defaults.object(forKey: "voiceprintEnabled") as? Bool ?? true
         continuousWatchingEnabled = defaults.object(forKey: "continuousWatchingEnabled") as? Bool ?? true
         screenTextToLLMEnabled = defaults.object(forKey: "screenTextToLLMEnabled") as? Bool ?? true
-        petHatStyle = defaults.string(forKey: "petHatStyle") ?? "auto"
+        petOutfitChoice = defaults.string(forKey: "petOutfitChoice")
+            ?? PetOutfitChoice.migrated(
+                fromHatStyle: defaults.string(forKey: "petHatStyle"))?.rawValue
+            ?? PetOutfitChoice.occasions.rawValue
         proactiveScoutEnabled = defaults.object(forKey: "proactiveScoutEnabled") as? Bool ?? true
         historySourceEnabled = defaults.object(forKey: "historySourceEnabled") as? Bool ?? true
         notionEnabled = defaults.object(forKey: "notionEnabled") as? Bool ?? false
