@@ -2779,8 +2779,7 @@ do {
                .detailSummary, .detailPrivacy, .viewScreenRecord,
                .pauseResumeWatching, .continuousToggle, .detach,
                .outfit, .outfitOccasions, .outfitCorgi,
-               .outfitSanta, .outfitWhale, .outfitSpringFestival,
-               .outfitBirthday, .outfitNone,
+               .outfitWhale, .outfitNone,
                .activity, .activityQuiet, .activityLively,
                .openMain] {
         check(idleAttached.contains(id),
@@ -2997,13 +2996,55 @@ do {
           "ceremony: jelly ripple decays and ends")
     checkEqual(PetAttachCeremony.spreadDuration, 0.75,
                "ceremony: ink spread 0.75s")
+    checkEqual(PetAttachCeremony.gripPoint(edge: .right, along: 0.25).x, 1,
+               "ceremony: grip on right edge")
+    checkEqual(PetAttachCeremony.gripPoint(edge: .top, along: 0.25).y, 1,
+               "ceremony: grip on top edge")
+    // Window-drag strain: gentle drag lags, never flings;
+    // Tako shake (4 reversals >2pt in 1.1s) flings off;
+    // violent accel builds strain to fling; released decays.
+    var gentle = AttachDragStrain()
+    var gentleFling: PetPoint? = nil
+    for _ in 0..<60 {
+        gentleFling = gentle.step(dx: 8, dy: 0, dt: 1.0/60,
+                                  pressed: true) ?? gentleFling
+    }
+    check(gentleFling == nil && gentle.lag.x < -3,
+          "strain: steady drag lags behind, stays attached")
+    var shake = AttachDragStrain()
+    var shakeFling: PetPoint? = nil
+    for i in 0..<40 where shakeFling == nil {
+        shakeFling = shake.step(dx: i % 2 == 0 ? 14 : -14,
+                                dy: 0, dt: 1.0/60, pressed: true)
+    }
+    check(shakeFling != nil && shakeFling!.y > 300,
+          "strain: hard shake throws it off upward")
+    var violent = AttachDragStrain()
+    var violentFling: PetPoint? = nil
+    for i in 0..<120 where violentFling == nil {
+        violentFling = violent.step(
+            dx: i % 2 == 0 ? 60 : 4, dy: i % 3 == 0 ? 40 : -30,
+            dt: 1.0/60, pressed: true)
+    }
+    check(violentFling != nil,
+          "strain: violent accel flings off")
+    var released = AttachDragStrain()
+    _ = released.step(dx: 30, dy: 0, dt: 1.0/60, pressed: true)
+    for _ in 0..<120 {
+        _ = released.step(dx: 0, dy: 0, dt: 1.0/60, pressed: false)
+    }
+    check(released.lag == .zero && released.strain == 0,
+          "strain: release settles lag and strain to zero")
     // Explicit choice always wins, any day.
     checkEqual(PetWardrobe.pick(choice: .whale,
                                 year: 2026, month: 12, day: 25),
                .whale, "wardrobe: manual whale beats Santa day")
-    checkEqual(PetWardrobe.pick(choice: .santa,
-                                year: 2026, month: 7, day: 1),
-               .santa, "wardrobe: manual Santa in July")
+    checkEqual(PetOutfitChoice.allCases.count, 4,
+               "wardrobe: menu choices occasions/corgi/whale/none only")
+    checkEqual(PetOutfitChoice.from(rawValue: "santa"),
+               .occasions, "wardrobe: stored santa -> occasions")
+    checkEqual(PetOutfitChoice.from(rawValue: "springFestival"),
+               .occasions, "wardrobe: stored festival -> occasions")
     checkEqual(PetWardrobe.pick(choice: .none,
                                 year: 2026, month: 12, day: 25),
                Optional<PetOutfit>.none, "wardrobe: none is bare on Santa day")
@@ -3015,7 +3056,7 @@ do {
     checkEqual(PetOutfitChoice.migrated(fromHatStyle: "auto"),
                .occasions, "wardrobe: migrate auto")
     checkEqual(PetOutfitChoice.migrated(fromHatStyle: "christmas"),
-               .santa, "wardrobe: migrate christmas")
+               .occasions, "wardrobe: migrate christmas -> occasions")
     checkEqual(PetOutfitChoice.migrated(fromHatStyle: "none"),
                PetOutfitChoice.none, "wardrobe: migrate none")
     checkEqual(PetOutfitChoice.migrated(fromHatStyle: nil), Optional<PetOutfitChoice>.none,

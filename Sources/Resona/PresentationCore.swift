@@ -1746,21 +1746,7 @@ enum PetMenuItemID: String, Equatable, CaseIterable {
     case outfit               // submenu
     case outfitOccasions
     case outfitCorgi
-    case outfitSanta
     case outfitWhale
-    case outfitSpringFestival
-    case outfitLantern
-    case outfitValentine
-    case outfitWomensDay
-    case outfitLabour
-    case outfitChildren
-    case outfitDragonBoat
-    case outfitQixi
-    case outfitMidAutumn
-    case outfitNationalDay
-    case outfitHalloween
-    case outfitThanksgiving
-    case outfitBirthday
     case outfitNone
     case activity             // submenu
     case activityQuiet
@@ -1898,24 +1884,15 @@ enum PetNativeMenu {
         // Group 3: the pet itself — wardrobe and activity as
         // checked submenus (Tako's outfit submenu shape:
         // occasions, separator, outfits, separator, none).
+        // Carlton 2026-12-24: the wardrobe menu lists only
+        // follow-the-festivals / corgi / whale (+ none). The
+        // year's festival outfits (Santa included) are never
+        // user-selectable — they appear automatically under
+        // occasions on their dates.
         let outfitIDs: [(PetMenuItemID, PetOutfitChoice)] = [
             (.outfitOccasions, .occasions),
             (.outfitCorgi, .corgi),
-            (.outfitSanta, .santa),
             (.outfitWhale, .whale),
-            (.outfitSpringFestival, .springFestival),
-            (.outfitLantern, .lantern),
-            (.outfitValentine, .valentine),
-            (.outfitWomensDay, .womensDay),
-            (.outfitLabour, .labour),
-            (.outfitChildren, .children),
-            (.outfitDragonBoat, .dragonBoat),
-            (.outfitQixi, .qixi),
-            (.outfitMidAutumn, .midAutumn),
-            (.outfitNationalDay, .nationalDay),
-            (.outfitHalloween, .halloween),
-            (.outfitThanksgiving, .thanksgiving),
-            (.outfitBirthday, .birthday),
             (.outfitNone, .none),
         ]
         var outfitChildren: [PetMenuEntry] = []
@@ -2301,34 +2278,24 @@ enum PetOutfit: String, Equatable, CaseIterable {
 enum PetOutfitChoice: String, Equatable, CaseIterable {
     case occasions
     case corgi
-    case santa
     case whale
-    case springFestival
-    case lantern
-    case valentine
-    case womensDay
-    case labour
-    case children
-    case dragonBoat
-    case qixi
-    case midAutumn
-    case nationalDay
-    case halloween
-    case thanksgiving
-    case birthday
     case none
 
+    /// Stored values from when every festival outfit was
+    /// selectable (santa/springFestival/...) fall back to
+    /// occasions: those outfits now only ever appear
+    /// automatically on their dates.
     static func from(rawValue: String?) -> PetOutfitChoice {
         PetOutfitChoice(rawValue: rawValue ?? "") ?? .occasions
     }
 
     /// Migration from the old petHatStyle values; nil when the
     /// old value is absent/unknown (caller uses the default).
+    /// "christmas" meant Santa-by-date, which is occasions now.
     static func migrated(fromHatStyle raw: String?)
         -> PetOutfitChoice? {
         switch raw {
-        case "auto": return .occasions
-        case "christmas": return .santa
+        case "auto", "christmas": return .occasions
         case "none": return PetOutfitChoice.none
         default: return nil
         }
@@ -2368,8 +2335,7 @@ enum PetWardrobe {
     // stored "qingming" falls back to occasions). Lunar
     // dates (Spring, Lantern, Dragon Boat, Qixi, Mid-Autumn) use
     // a 2026-2030 table; after 2030 those four simply stop
-    // auto-wearing until the table is extended (manual choice
-    // always works).
+    // auto-wearing until the table is extended.
     // Windows are inclusive offsets around the festival day.
     static let lunarTable: [PetOutfit: [Int: (Int, Int)]] = [
         .springFestival: [2026:(2,17),2027:(2,6),2028:(1,26),2029:(2,13),2030:(2,3)],
@@ -2660,34 +2626,117 @@ enum PetAttachCeremony {
                             windowLongSide: Double) -> Double {
         windowLongSide * 0.42 * (1 + max(0, elapsed) * 1.2)
     }
-    /// Grip position as a fraction along the border path
-    /// (path starts at grip height on the left edge, Tako).
-    static func gripFraction(edge: AttachEdge, along: Double,
-                             width: Double, height: Double) -> Double {
-        let perimeter = 2 * (width + height)
-        guard perimeter > 0 else { return 0.5 }
+    /// Grip point on the window edge, normalized 0...1 in
+    /// AppKit axes (x right, y up): where the pet holds on.
+    /// The ink spreads from here and the jelly ripples out
+    /// of here (Tako Enchant contact point).
+    static func gripPoint(edge: AttachEdge, along: Double)
+        -> (x: Double, y: Double) {
         let a = petClamp(along, 0, 1)
-        let distance: Double
         switch edge {
-        case .left: distance = 0
-        case .top: distance = height * (1 - a) + width * a
-        case .right: distance = height + width + height * a
-        case .bottom: distance = height + 2 * width + height
-            + width * (1 - a) - height
+        case .left: return (0, a)
+        case .right: return (1, a)
+        case .top: return (a, 1)
+        case .bottom: return (a, 0)
         }
-        return petClamp(distance / perimeter, 0, 1)
     }
+}
+
+/// Dragging the attached window: the pet is pulled along by
+/// its strands, so it lags, stretches and struggles — and a
+/// hard enough shake/fling throws it off (detach), Tako's
+/// "shaking the window hard throws it off" (Windows.swift:
+/// 4 horizontal direction reversals of >2 pt within 1.1 s,
+/// dizzy, tear off at (sign*260, -320 in Tako y-down
+/// coords = +320 AppKit up here)). On top of the shake
+/// rule, sustained violent acceleration builds strain past
+/// the strands' limit and flings it off the same way.
+/// Gentle drags only lag: strain stays low and the lag
+/// spring settles back onto the edge. Pure logic; the
+/// controller feeds window-origin deltas while the mouse is
+/// down (programmatic moves / Space transitions never feed
+/// it, so the follow gate semantics are untouched).
+struct AttachDragStrain: Equatable {
+    private(set) var strain: Double = 0        // 0...1+
+    private(set) var lag = PetPoint(x: 0, y: 0)  // pet offset, pt
+    private var velocity = PetPoint(x: 0, y: 0)  // window pt/s
+    private var lastSign: Double = 0
+    private var shakes: [Double] = []
+    private var clock: Double = 0
+
+    /// Feed one window-origin delta. Returns the fling
+    /// velocity when the strands let go this step, else nil.
+    mutating func step(dx: Double, dy: Double, dt: Double,
+                       pressed: Bool) -> PetPoint? {
+        let h = min(max(dt, 1.0 / 240), 0.1)
+        clock += h
+        guard pressed else {
+            // Released: strain bleeds off, lag springs home.
+            strain = max(0, strain - h * 2.5)
+            velocity = PetPoint(x: velocity.x * 0.8,
+                                y: velocity.y * 0.8)
+            lag = PetPoint(x: lag.x * exp(-h * 10),
+                           y: lag.y * exp(-h * 10))
+            if abs(lag.x) < 0.05 { lag.x = 0 }
+            if abs(lag.y) < 0.05 { lag.y = 0 }
+            return nil
+        }
+        let v = PetPoint(x: dx / h, y: dy / h)
+        let accel = hypot(v.x - velocity.x, v.y - velocity.y) / h
+        velocity = v
+        // Tako shake rule, verbatim thresholds.
+        if abs(dx) > 2 {
+            let sign: Double = dx > 0 ? 1 : -1
+            if sign != lastSign {
+                if lastSign != 0 { shakes.append(clock) }
+                lastSign = sign
+            }
+            shakes.removeAll { clock - $0 > 1.1 }
+            if shakes.count >= 4 {
+                shakes.removeAll()
+                return PetPoint(x: sign * 260, y: 320)
+            }
+        }
+        // Violent acceleration builds strain; ordinary fast
+        // dragging (steady velocity, low accel) does not.
+        if accel > 9000 {
+            strain += (accel - 9000) / 9000 * h * 6
+        } else {
+            strain = max(0, strain - h * 1.8)
+        }
+        // Lag: pulled opposite the window's motion, capped,
+        // spring-smoothed so it stretches and settles.
+        let cap = 26.0
+        var target = PetPoint(x: -v.x * 0.016, y: -v.y * 0.016)
+        let mag = hypot(target.x, target.y)
+        if mag > cap {
+            target = PetPoint(x: target.x / mag * cap,
+                              y: target.y / mag * cap)
+        }
+        let k = 1 - exp(-h * 14)
+        lag = PetPoint(x: lag.x + (target.x - lag.x) * k,
+                       y: lag.y + (target.y - lag.y) * k)
+        if strain >= 1 {
+            strain = 0
+            let sign: Double = v.x >= 0 ? 1 : -1
+            return PetPoint(x: sign * 260 + v.x * 0.25,
+                            y: 320 + v.y * 0.25)
+        }
+        return nil
+    }
+
+    mutating func reset() { self = AttachDragStrain() }
 }
 
 // MARK: - Attach border runner (Tako Enchant-style)
 //
-// Ink/brand base edge plus one bright segment running the four
-// edges via strokeStart/strokeEnd (Tako's runner, MIT). Period
-// and tail length say what it is doing: watching ambles
-// (reading pace), active OCR/recording hurries with a longer
-// tail (working pace); paused is a muted static dash and
-// Reduce Motion parks the segment — the frame never claims to
-// be looking when it is not.
+// Tako Enchant verbatim (MIT): uneven ink band on the four
+// edges, one ink runner segment travelling it while it reads
+// or works (reading 5 s/tail 0.09, working 2.2 s/tail 0.16),
+// nothing else — no brand marquee, no glow, no dashed frame.
+// Paused/un-authorized is Tako's idle: ink band only, runner
+// hidden — the frame never claims to be looking when it is
+// not. Reduce Motion parks the runner segment.
 
 enum AttachBorderMode: Equatable {
     case watching   // attached, between OCR frames

@@ -149,6 +149,14 @@ final class OctopusPetController: NSObject, ObservableObject,
     private var stackCheckForced = true
     private var lastAttachedWindowFrame: PetRect?
     private var attachObserved = false
+    /// Dragging the attached window: strand strain/lag and
+    /// the shake/fling detach (AttachDragStrain, Tako).
+    private var dragStrain = AttachDragStrain()
+    private var strainFrame: PetRect?
+    private var strainAt: Date?
+    /// Peel animation hold: border stays up 0.34 s after
+    /// detach while the ink runs back to the grip (Tako).
+    private var borderPeelUntil: Date = .distantPast
     /// The sprite mouse catcher, for menu placement.
     weak var catcherView: NSView?
 
@@ -415,13 +423,10 @@ final class OctopusPetController: NSObject, ObservableObject,
                 // from the grip, window picture jellies.
                 if appState.perception.isAttached {
                     self.updateBorderPanel(appState: appState)
-                    let grip = PetAttachCeremony.gripFraction(
+                    let g = PetAttachCeremony.gripPoint(
                         edge: appState.perception.attachedEdge ?? .left,
-                        along: appState.perception.attachedAlongRatio,
-                        width: Double(appState.perception
-                            .attachedWindowFrame?.size.width ?? 800),
-                        height: Double(appState.perception
-                            .attachedWindowFrame?.size.height ?? 600))
+                        along: appState.perception.attachedAlongRatio)
+                    let grip = CGPoint(x: g.x, y: g.y)
                     Task { @MainActor [weak self] in
                         let image = await appState.perception
                             .captureAttachedImage()
@@ -429,7 +434,11 @@ final class OctopusPetController: NSObject, ObservableObject,
                             grip: grip, image: image)
                     }
                 } else {
+                    self.borderPeelUntil = Date()
+                        .addingTimeInterval(0.34)
                     self.borderView?.peel()
+                    self.dragStrain.reset()
+                    self.strainFrame = nil
                 }
                 if !appState.perception.isAttached,
                    self.panel?.isVisible == true {
@@ -1112,9 +1121,62 @@ final class OctopusPetController: NSObject, ObservableObject,
                 AttachFollowPolicy.busyTail)
             ensureTickRate()
         }
+        // Window-drag strain: while the user drags the
+        // attached window the pet lags/stretches on its
+        // strands; a hard shake/fling throws it off
+        // (detach + throw, Tako tearOff). Only mouse-down
+        // origin deltas feed it — Space/MC transforms are
+        // held by the frame gate and never reach here.
+        var lag = PetPoint.zero
+        if let frame = appState.perception.attachedWindowFrame {
+            let dt = strainAt.map { now.timeIntervalSince($0) }
+                ?? 1.0 / 60
+            if let prev = strainFrame,
+               prev.size == frame.size, !isDragging {
+                if let fling = dragStrain.step(
+                    dx: frame.origin.x - prev.origin.x,
+                    dy: frame.origin.y - prev.origin.y,
+                    dt: dt, pressed: wasPressed) {
+                    strainFrame = frame
+                    strainAt = now
+                    appState.perception.detach(
+                        reason: .draggedAway)
+                    physics.position = PetPoint(
+                        x: panel.frame.origin.x,
+                        y: panel.frame.origin.y)
+                    physics.throwWith(velocity: fling)
+                    machine.beginThrow()
+                    behaviour = machine.state
+                    dragStrain.reset()
+                    ensureTickRate()
+                    return
+                }
+            } else if !wasPressed {
+                _ = dragStrain.step(dx: 0, dy: 0, dt: dt,
+                                    pressed: false)
+            }
+            strainFrame = frame
+            strainAt = now
+            lag = dragStrain.lag
+            // Strands stretch toward the edge while lagging.
+            if hypot(lag.x, lag.y) > 1 {
+                let dir = PetPoint(x: -lag.x, y: -lag.y).unit
+                strandDirection = CGSize(width: dir.x,
+                                         height: dir.y)
+                let base = 34.0
+                let stretch = hypot(lag.x, lag.y)
+                strandLengths = [base + stretch * 0.8,
+                                 base + stretch,
+                                 base + stretch * 0.8]
+            } else if strandAnchor == nil {
+                strandLengths = []
+            }
+        }
         if case .follow(let spriteOrigin) = action,
            !isDragging, latchTo == nil, machine.state != .thrown {
-            let origin = panelOrigin(forSpriteOrigin: spriteOrigin)
+            var origin = panelOrigin(forSpriteOrigin: spriteOrigin)
+            origin.x += lag.x
+            origin.y += lag.y
             if origin != panel.frame.origin {
                 panel.setFrameOrigin(origin)
                 physics.position = PetPoint(x: origin.x, y: origin.y)
@@ -1861,14 +1923,10 @@ final class OctopusPetController: NSObject, ObservableObject,
             return l.t("pet.outfitOccasions")
         case .outfitCorgi:
             return l.t("pet.outfitCorgi")
-        case .outfitSanta:
-            return l.t("pet.outfitSanta")
         case .outfitWhale:
             return l.t("pet.outfitWhale")
         case .outfitNone:
             return l.t("pet.outfitNone")
-        case .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitWomensDay, .outfitLabour, .outfitChildren, .outfitDragonBoat, .outfitQixi, .outfitMidAutumn, .outfitNationalDay, .outfitHalloween, .outfitThanksgiving, .outfitBirthday:
-            return l.t("pet." + id.rawValue)
         case .activity:
             return l.t("pet.activity")
         case .activityQuiet:
@@ -1959,10 +2017,8 @@ final class OctopusPetController: NSObject, ObservableObject,
         case .outfit: symbol = "tshirt"
         case .outfitOccasions: symbol = "calendar"
         case .outfitCorgi: symbol = "dog.fill"
-        case .outfitSanta: symbol = "party.popper"
         case .outfitWhale: symbol = "fish.fill"
         case .outfitNone: symbol = "circle.slash"
-        case .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitWomensDay, .outfitLabour, .outfitChildren, .outfitDragonBoat, .outfitQixi, .outfitMidAutumn, .outfitNationalDay, .outfitHalloween, .outfitThanksgiving, .outfitBirthday: symbol = "party.popper"
         case .activity: symbol = "figure.walk"
         case .activityQuiet: symbol = "moon.zzz"
         case .activityLively: symbol = "hare.fill"
@@ -2049,19 +2105,12 @@ final class OctopusPetController: NSObject, ObservableObject,
         case .outfitCorgi:
             appState.settings.petOutfitChoice =
                 PetOutfitChoice.corgi.rawValue
-        case .outfitSanta:
-            appState.settings.petOutfitChoice =
-                PetOutfitChoice.santa.rawValue
         case .outfitWhale:
             appState.settings.petOutfitChoice =
                 PetOutfitChoice.whale.rawValue
         case .outfitNone:
             appState.settings.petOutfitChoice =
                 PetOutfitChoice.none.rawValue
-        case .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitWomensDay, .outfitLabour, .outfitChildren, .outfitDragonBoat, .outfitQixi, .outfitMidAutumn, .outfitNationalDay, .outfitHalloween, .outfitThanksgiving, .outfitBirthday:
-            let raw = String(id.rawValue.dropFirst("outfit".count))
-            appState.settings.petOutfitChoice =
-                raw.prefix(1).lowercased() + raw.dropFirst()
         case .activityQuiet:
             appState.settings.petActivityLevel =
                 PetActivityLevel.quiet.rawValue
@@ -2258,7 +2307,12 @@ final class OctopusPetController: NSObject, ObservableObject,
         guard appState.perception.isAttached,
               let windowFrame = appState.perception.attachedWindowFrame
         else {
-            if borderPanel.isVisible { borderPanel.orderOut(nil) }
+            // Peel hold: ink runs back to the grip (0.32 s)
+            // before the panel goes (Tako peel).
+            if Date() >= borderPeelUntil,
+               borderPanel.isVisible {
+                borderPanel.orderOut(nil)
+            }
             return
         }
         let perception = appState.perception

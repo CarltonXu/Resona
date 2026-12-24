@@ -2,63 +2,67 @@ import AppKit
 import CoreImage
 import QuartzCore
 
-/// Monitoring border around the attached window, Tako
-/// Enchant-style (MIT, see NOTICE): an ink/brand base edge on
-/// all four sides plus one bright runner segment travelling
-/// the edge via strokeStart/strokeEnd, saying "this window is
-/// being watched". Period and tail length distinguish plain
-/// watching from active OCR/recording (AttachBorderPolicy);
-/// paused or un-authorized watching renders a muted static
-/// dashed frame, and Reduce Motion parks the runner — the
-/// indicator never claims to be looking when it is not.
+/// The ink around the attached window — Tako Enchant copied
+/// as-is (MIT, see NOTICE), Carlton 2026-12-24: no Resona
+/// marquee/glow/dashed frame of our own. An uneven ink band
+/// (thick at the grip, drips off the bottom) spreads both
+/// ways from the grip over 0.75 s; the window's real picture
+/// jellies once, rippling out from the grip over 0.85 s
+/// (CIBumpDistortion, -0.24·exp(-5.2t)·cos(17t), radius
+/// growing from 0.42·longSide); while it reads/works one ink
+/// runner segment travels the four edges (reading 5 s tail
+/// 0.09 width 2.2, working 2.2 s tail 0.16 width 2.8);
+/// paused/un-authorized is Tako's idle — band only, runner
+/// hidden. Peel runs the ink back to the grip in 0.32 s.
 ///
-/// The panel is click-through (`ignoresMouseEvents`), never
-/// becomes key, and sits below the pet panel. Colours follow
-/// the system appearance (light/dark, including follow-system
-/// switches while attached).
+/// Ink is Tako's near-black, flipping to near-white on a
+/// dark window (sampled from the ceremony picture's grip
+/// strip, system appearance until then). Without Screen
+/// Recording there is no picture to jelly — ink spread and
+/// runner still run, and the menu/notice say it cannot see
+/// (degrade visibly, never silently).
+///
+/// The panel is click-through, never key, stacked above the
+/// target and below the pet, transient for Mission Control.
 final class AttachBorderView: NSView {
-    private let baseStroke = CAShapeLayer()
-    private let runner = CAShapeLayer()
-    // Tako Enchant ceremony: uneven ink band revealed by a
-    // wipe spreading from the grip, jelly snapshot rippling.
     private let inkBand = CAShapeLayer()
     private let wipe = CAShapeLayer()
+    private let runner = CAShapeLayer()
     private let jelly = CALayer()
     private var jellyTimer: Timer?
     private var jellyStart: CFTimeInterval = 0
-    private var gripFraction: Double = 0.5
+    /// Grip on the window edge, normalized AppKit axes.
+    private var grip = CGPoint(x: 1, y: 0.5)
     private var ceremonySeed: UInt64 = 42
     private var mode: AttachBorderMode = .watching
     private var animating = false
     private var animatedTail: Double = 0
+    /// Dark window under the ink (Tako goo.onDark).
+    private var onDark: Bool?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         layer?.isOpaque = false
         layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.usesCoreImageFilters = true
 
         jelly.isHidden = true
         jelly.contentsGravity = .resize
         layer?.addSublayer(jelly)
-        inkBand.fillColor = NSColor(srgbRed: 0.30, green: 0.26,
-                                    blue: 0.88, alpha: 0.9).cgColor
+
+        inkBand.mask = wipe
         wipe.fillColor = nil
         wipe.strokeColor = NSColor.black.cgColor
         wipe.lineWidth = 48
         wipe.lineCap = .butt
-        inkBand.mask = wipe
         layer?.addSublayer(inkBand)
-        baseStroke.fillColor = nil
-        baseStroke.lineWidth = 1.5
-        layer?.addSublayer(baseStroke)
 
         runner.fillColor = nil
-        runner.lineWidth = 2.6
         runner.lineCap = .round
-        runner.shadowOffset = .zero
+        runner.opacity = 0
         layer?.addSublayer(runner)
-        applyAppearance()
+        applyInk()
     }
 
     @available(*, unavailable)
@@ -66,78 +70,57 @@ final class AttachBorderView: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
+        applyInk()
     }
 
-    private var isDark: Bool {
-        effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    /// Tako ink: near-black, near-white on a dark window.
+    private var ink: NSColor {
+        let dark = onDark
+            ?? (effectiveAppearance.bestMatch(
+                from: [.aqua, .darkAqua]) == .darkAqua)
+        return dark
+            ? NSColor(white: 0.93, alpha: 1)
+            : NSColor(srgbRed: 0.055, green: 0.055,
+                      blue: 0.06, alpha: 1)
     }
 
-    private func applyAppearance() {
-        if mode == .paused {
-            let muted = (isDark ? NSColor.white : NSColor.black)
-                .withAlphaComponent(0.35)
-            baseStroke.strokeColor = muted.cgColor
-            baseStroke.lineDashPattern = [7, 6]
-            runner.isHidden = true
-            return
-        }
-        // Ink edge in the brand indigo, bright cyan runner —
-        // legible on light and dark windows alike.
-        let indigo = NSColor(srgbRed: 0.30, green: 0.26,
-                             blue: 0.88, alpha: 1)
-        let cyan = NSColor(srgbRed: 0.30, green: 0.92,
-                           blue: 1.0, alpha: 1)
-        baseStroke.lineDashPattern = nil
-        baseStroke.strokeColor = indigo
-            .withAlphaComponent(isDark ? 0.65 : 0.50).cgColor
-        runner.isHidden = false
-        runner.strokeColor = cyan
-            .withAlphaComponent(isDark ? 1.0 : 0.92).cgColor
-        runner.shadowColor = cyan.cgColor
-        runner.shadowRadius = 4
-        runner.shadowOpacity = isDark ? 0.8 : 0.45
+    private func applyInk() {
+        inkBand.fillColor = ink.cgColor
+        runner.strokeColor = ink.cgColor
     }
 
     func setMode(_ newMode: AttachBorderMode) {
         guard newMode != mode else { return }
         mode = newMode
-        applyAppearance()
         updateAnimation(force: true)
     }
 
     override func layout() {
         super.layout()
-        // Degenerate bounds (panel mid-resize / tiny window):
-        // a negative-size rounded rect is undefined for
-        // CGPath — clear instead of constructing one.
         guard bounds.width > 8, bounds.height > 8 else {
-            baseStroke.path = nil
             runner.path = nil
             inkBand.path = nil
             wipe.path = nil
             return
         }
         let rect = bounds.insetBy(dx: 16, dy: 16)
-        let path = CGPath(roundedRect: rect, cornerWidth: 11,
-                          cornerHeight: 11, transform: nil)
-        // No implicit layer animation: layout runs in the
-        // display pass, outside the controller's
-        // CATransaction, so a bare frame assignment eased the
-        // runner/base layers toward the new bounds over
-        // ~0.25 s — the border visibly trailing the window
-        // through every resize/switch animation even though
-        // the panel itself had already landed (Tako's
-        // Enchant.sync disables actions the same way).
+        let gripPoint = CGPoint(
+            x: rect.minX + grip.x * rect.width,
+            y: rect.minY + grip.y * rect.height)
+        // Edge path starts at the grip's antipode (halfway
+        // round the perimeter) so the wipe spread/peel run
+        // both ways from the grip at fraction 0.5, exactly
+        // Tako's startFraction construction generalized to
+        // all four edges.
+        let path = Self.edgePath(rect: rect, grip: gripPoint)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        baseStroke.frame = bounds
-        baseStroke.path = path
         runner.frame = bounds
         runner.path = path
         inkBand.frame = bounds
-        inkBand.path = Self.inkedBand(rect: rect, seed: ceremonySeed,
-                                      grip: gripFraction)
+        inkBand.path = Self.inkedBand(rect: rect,
+                                      seed: ceremonySeed,
+                                      grip: gripPoint)
         wipe.frame = bounds
         wipe.path = path
         jelly.frame = rect
@@ -145,11 +128,147 @@ final class AttachBorderView: NSView {
         updateAnimation()
     }
 
-    /// The runner: strokeStart and strokeEnd chase each other
-    /// around the closed edge with a constant `tail` gap,
-    /// linear and repeating (Tako's Enchant runner). Parked
-    /// (Reduce Motion) the segment rests at the start of the
-    /// edge; paused hides it entirely.
+    /// Rounded-rect perimeter (radius 11, Tako) as one open
+    /// line starting at the grip's antipode, walking
+    /// clockwise (y-up), so the grip sits at fraction 0.5.
+    static func edgePath(rect: CGRect, grip: CGPoint) -> CGPath {
+        let r: CGFloat = 11
+        let perimeter = Self.perimeter(rect: rect, radius: r)
+        let gripD = Self.distanceAlong(rect: rect, radius: r,
+                                       point: grip)
+        let startD = gripD + perimeter / 2
+        let path = CGMutablePath()
+        let steps = max(160, Int(perimeter / 6))
+        for i in 0...steps {
+            let d = startD + perimeter * CGFloat(i) / CGFloat(steps)
+            let (p, _) = Self.pointOnRoundedRect(
+                rect: rect, radius: r, distance: d)
+            if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
+        }
+        return path
+    }
+
+    static func perimeter(rect: CGRect, radius r: CGFloat) -> CGFloat {
+        2 * (rect.width - 2 * r) + 2 * (rect.height - 2 * r)
+            + 2 * .pi * r
+    }
+
+    /// Distance clockwise from the top edge's left end
+    /// (y-up) to the perimeter point nearest `point`.
+    static func distanceAlong(rect: CGRect, radius r: CGFloat,
+                              point: CGPoint) -> CGFloat {
+        // Project onto the four straight runs / corners by
+        // sampling the same walk pointOnRoundedRect uses.
+        let perimeter = Self.perimeter(rect: rect, radius: r)
+        var best: CGFloat = 0, bestDist = CGFloat.greatestFiniteMagnitude
+        let steps = 720
+        for i in 0..<steps {
+            let d = perimeter * CGFloat(i) / CGFloat(steps)
+            let (p, _) = Self.pointOnRoundedRect(
+                rect: rect, radius: r, distance: d)
+            let dist = hypot(p.x - point.x, p.y - point.y)
+            if dist < bestDist { bestDist = dist; best = d }
+        }
+        return best
+    }
+
+    /// Tako pointOnRoundedRect: clockwise from top-left,
+    /// returns point + outward normal. Distance wraps.
+    static func pointOnRoundedRect(rect: CGRect, radius r: CGFloat,
+                                   distance given: CGFloat)
+        -> (CGPoint, CGPoint) {
+        let w = rect.width - 2 * r, h = rect.height - 2 * r
+        let arc = CGFloat.pi / 2 * r
+        let total = 2 * w + 2 * h + 4 * arc
+        var d = given.truncatingRemainder(dividingBy: total)
+        if d < 0 { d += total }
+        if d < w {
+            return (CGPoint(x: rect.minX + r + d, y: rect.maxY),
+                    CGPoint(x: 0, y: 1))
+        }
+        d -= w
+        func corner(_ cx: CGFloat, _ cy: CGFloat,
+                    _ from: CGFloat) -> (CGPoint, CGPoint) {
+            let a = from - d / r
+            return (CGPoint(x: cx + cos(a) * r, y: cy + sin(a) * r),
+                    CGPoint(x: cos(a), y: sin(a)))
+        }
+        if d < arc { return corner(rect.maxX - r, rect.maxY - r, .pi / 2) }
+        d -= arc
+        if d < h {
+            return (CGPoint(x: rect.maxX, y: rect.maxY - r - d),
+                    CGPoint(x: 1, y: 0))
+        }
+        d -= h
+        if d < arc { return corner(rect.maxX - r, rect.minY + r, 0) }
+        d -= arc
+        if d < w {
+            return (CGPoint(x: rect.maxX - r - d, y: rect.minY),
+                    CGPoint(x: 0, y: -1))
+        }
+        d -= w
+        if d < arc { return corner(rect.minX + r, rect.minY + r, -.pi / 2) }
+        d -= arc
+        if d < h {
+            return (CGPoint(x: rect.minX, y: rect.minY + r + d),
+                    CGPoint(x: -1, y: 0))
+        }
+        d -= h
+        return corner(rect.minX + r, rect.maxY - r, .pi)
+    }
+
+    /// Tako inkedBand: uneven brush width, swelling by the
+    /// grip, drips hanging off the bottom, seeded so one
+    /// window keeps its marks while resized.
+    static func inkedBand(rect: CGRect, seed: UInt64,
+                          grip: CGPoint) -> CGPath {
+        var state = seed &* 2_654_435_761 &+ 1
+        func next() -> Double {
+            state = state &* 6_364_136_223_846_793_005
+                &+ 1_442_695_040_888_963_407
+            return Double(state >> 40) / Double(1 << 24)
+        }
+        let r: CGFloat = 11
+        let perimeter = Self.perimeter(rect: rect, radius: r)
+        let count = max(120, Int(perimeter / 7))
+        let phase1 = next() * 6.28, phase2 = next() * 6.28
+        var drips: [(x: CGFloat, width: CGFloat, length: CGFloat)] = []
+        for _ in 0..<max(3, Int(rect.width / 260)) {
+            drips.append((
+                rect.minX + r + CGFloat(next()) * (rect.width - 2 * r),
+                7 + CGFloat(next()) * 7,
+                3 + CGFloat(next()) * 9))
+        }
+        var outer: [CGPoint] = [], inner: [CGPoint] = []
+        for i in 0..<count {
+            let t = Double(i) / Double(count)
+            let (p, n) = Self.pointOnRoundedRect(
+                rect: rect, radius: r,
+                distance: perimeter * CGFloat(t))
+            var width = 1.15 + 0.5 * sin(t * 37 + phase1)
+                * sin(t * 11 + phase2) + 0.3 * sin(t * 89 + phase2)
+            let toGrip = hypot(p.x - grip.x, p.y - grip.y)
+            width += 4.5 * exp(-(toGrip * toGrip) / (70 * 70))
+            if n.y < -0.5 {
+                for drip in drips {
+                    let dx = (p.x - drip.x) / drip.width
+                    width += drip.length * exp(-dx * dx * 2.2)
+                }
+            }
+            width = max(0.55, width)
+            outer.append(CGPoint(x: p.x + n.x * CGFloat(width),
+                                 y: p.y + n.y * CGFloat(width)))
+            inner.append(p)
+        }
+        let path = CGMutablePath()
+        path.addLines(between: outer); path.closeSubpath()
+        path.addLines(between: inner.reversed()); path.closeSubpath()
+        return path
+    }
+
+    /// The runner (Tako setMood): reading/watching ambles,
+    /// working/active hurries with a longer tail, idle/paused
+    /// fades out. Reduce Motion parks the segment.
     private func updateAnimation(force: Bool = false) {
         let reduceMotion = NSWorkspace.shared
             .accessibilityDisplayShouldReduceMotion
@@ -164,9 +283,21 @@ final class AttachBorderView: NSView {
         animatedTail = params.tail
         runner.removeAnimation(forKey: "runner-start")
         runner.removeAnimation(forKey: "runner-end")
-        guard mode != .paused else { return }
+        guard mode != .paused else {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = runner.presentation()?.opacity
+                ?? runner.opacity
+            fade.toValue = 0
+            fade.duration = 0.3
+            runner.add(fade, forKey: "fade")
+            runner.opacity = 0
+            return
+        }
+        runner.removeAnimation(forKey: "fade")
+        runner.opacity = 1
+        runner.lineWidth = mode == .active ? 2.8 : 2.2
+        applyInk()
         if !shouldAnimate {
-            // Parked segment: still says "attached", no motion.
             let window = AttachBorderPolicy.strokeWindow(
                 t: params.tail, tail: params.tail)
             runner.strokeStart = CGFloat(window.start)
@@ -186,67 +317,27 @@ final class AttachBorderView: NSView {
             run.timingFunction = CAMediaTimingFunction(name: .linear)
             runner.add(run, forKey: name)
         }
-        // Model values match the animation's end state so a
-        // removed animation never flashes the full edge.
         runner.strokeStart = 1 - tail
         runner.strokeEnd = 1
     }
 
-    /// Uneven brush-ink band: width swells near the grip,
-    /// drips hang off the bottom (Tako inkedBand).
-    static func inkedBand(rect: CGRect, seed: UInt64,
-                          grip: Double) -> CGPath {
-        var state = seed &* 2_654_435_761 &+ 1
-        func next() -> Double {
-            state = state &* 6_364_136_223_846_793_005 &+ 1
-            return Double(state >> 40) / Double(1 << 24)
-        }
-        let phase1 = next() * 6.28, phase2 = next() * 6.28
-        let perimeter = 2 * (rect.width + rect.height)
-        let count = max(120, Int(perimeter / 7))
-        var outer: [CGPoint] = [], inner: [CGPoint] = []
-        for i in 0..<count {
-            let t = Double(i) / Double(count)
-            // Point on rounded rect perimeter (approx).
-            let d = t * perimeter
-            let p: CGPoint, n: CGPoint
-            if d < rect.width {
-                p = CGPoint(x: rect.minX + d, y: rect.maxY); n = CGPoint(x: 0, y: 1)
-            } else if d < rect.width + rect.height {
-                p = CGPoint(x: rect.maxX, y: rect.maxY - (d - rect.width)); n = CGPoint(x: 1, y: 0)
-            } else if d < 2 * rect.width + rect.height {
-                p = CGPoint(x: rect.maxX - (d - rect.width - rect.height), y: rect.minY); n = CGPoint(x: 0, y: -1)
-            } else {
-                p = CGPoint(x: rect.minX, y: rect.minY + (d - 2 * rect.width - rect.height)); n = CGPoint(x: -1, y: 0)
-            }
-            var width = 1.15 + 0.5 * sin(t * 37 + phase1)
-                * sin(t * 11 + phase2) + 0.3 * sin(t * 89 + phase2)
-            let dt = min(abs(t - grip), 1 - abs(t - grip)) * perimeter
-            width += 4.5 * exp(-(dt * dt) / (70 * 70))
-            if n.y < -0.5 {
-                width += 3.0 * pow(max(0, sin(t * 140 + phase1)), 8)
-            }
-            width = max(0.55, width)
-            outer.append(CGPoint(x: p.x + n.x * width,
-                                 y: p.y + n.y * width))
-            inner.append(p)
-        }
-        let path = CGMutablePath()
-        path.addLines(between: outer); path.closeSubpath()
-        path.addLines(between: inner.reversed()); path.closeSubpath()
-        return path
-    }
-
-    /// Attach ceremony: ink spreads both ways from the grip
-    /// over 0.75 s; jelly snapshot ripples from the grip.
-    func startCeremony(grip: Double, image: CGImage?) {
-        gripFraction = grip
+    /// Attach ceremony (Tako attach+shudder): ink spreads
+    /// both ways from the grip over 0.75 s; the window's
+    /// real picture ripples out from the grip. No picture
+    /// (un-authorized) = ink only, visibly degraded.
+    func startCeremony(grip: CGPoint, image: CGImage?) {
+        self.grip = grip
         ceremonySeed = UInt64.random(in: 1...99_999)
+        if let image, let dark = Self.sampleDark(image: image,
+                                                  grip: grip) {
+            onDark = dark
+            applyInk()
+        }
         needsLayout = true
         layoutSubtreeIfNeeded()
         wipe.removeAllAnimations()
-        for (key, from, to) in [("strokeStart", grip, 0.0),
-                                ("strokeEnd", grip, 1.0)]
+        for (key, from, to) in [("strokeStart", 0.5, 0.0),
+                                ("strokeEnd", 0.5, 1.0)]
             as [(String, Double, Double)] {
             let grow = CABasicAnimation(keyPath: key)
             grow.fromValue = from; grow.toValue = to
@@ -256,6 +347,7 @@ final class AttachBorderView: NSView {
             wipe.add(grow, forKey: key)
         }
         wipe.strokeStart = 0; wipe.strokeEnd = 1
+        updateAnimation(force: true)
         guard let image else { return }
         jelly.contents = image
         jelly.contentsScale = window?.backingScaleFactor ?? 2
@@ -268,6 +360,33 @@ final class AttachBorderView: NSView {
         }
     }
 
+    /// Mean luminance of the strip inside the grip edge —
+    /// Tako reads dark/light off where the body sits.
+    static func sampleDark(image: CGImage, grip: CGPoint) -> Bool? {
+        let w = image.width, h = image.height
+        guard w > 8, h > 8 else { return nil }
+        // Image rows are top-down; grip.y is AppKit (up).
+        let cx = min(max(Int(grip.x * CGFloat(w)), 4), w - 5)
+        let cy = min(max(Int((1 - grip.y) * CGFloat(h)), 4), h - 5)
+        let box = CGRect(x: cx - 4, y: cy - 4, width: 8, height: 8)
+        guard let crop = image.cropping(to: box) else { return nil }
+        var pixels = [UInt8](repeating: 0, count: 8 * 8 * 4)
+        guard let ctx = CGContext(
+            data: &pixels, width: 8, height: 8,
+            bitsPerComponent: 8, bytesPerRow: 32,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        ctx.draw(crop, in: CGRect(x: 0, y: 0, width: 8, height: 8))
+        var sum = 0.0
+        for i in 0..<(8 * 8) {
+            sum += 0.2126 * Double(pixels[i * 4])
+                + 0.7152 * Double(pixels[i * 4 + 1])
+                + 0.0722 * Double(pixels[i * 4 + 2])
+        }
+        return sum / Double(8 * 8 * 255) < 0.45
+    }
+
     private func stepJelly() {
         let t = CACurrentMediaTime() - jellyStart
         CATransaction.begin()
@@ -278,9 +397,11 @@ final class AttachBorderView: NSView {
             jelly.contents = nil
         } else {
             let scale = jelly.contentsScale
+            // Ripple centre = the grip itself, in the jelly
+            // layer's coordinates (y-up like the view).
             let centre = CGPoint(
-                x: jelly.bounds.width * gripFraction * scale,
-                y: jelly.bounds.height * 0.5 * scale)
+                x: jelly.bounds.width * grip.x * scale,
+                y: jelly.bounds.height * grip.y * scale)
             let filter = CIFilter(name: "CIBumpDistortion",
                 parameters: [
                     kCIInputCenterKey: CIVector(x: centre.x, y: centre.y),
@@ -297,8 +418,8 @@ final class AttachBorderView: NSView {
 
     /// Peel: ink runs back to the grip and snaps (0.32 s).
     func peel() {
-        for (key, from, to) in [("strokeStart", 0.0, gripFraction),
-                                ("strokeEnd", 1.0, gripFraction)]
+        for (key, from, to) in [("strokeStart", 0.0, 0.5),
+                                ("strokeEnd", 1.0, 0.5)]
             as [(String, Double, Double)] {
             let back = CABasicAnimation(keyPath: key)
             back.fromValue = from; back.toValue = to
@@ -310,8 +431,6 @@ final class AttachBorderView: NSView {
         }
     }
 
-    /// Re-evaluate the runner after the panel orders front
-    /// (layout may have run while it was still hidden).
     func refreshAnimation() { updateAnimation(force: true) }
 
     override func viewDidMoveToWindow() {
