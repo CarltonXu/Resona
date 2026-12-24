@@ -34,8 +34,16 @@ final class PerceptionStore: ObservableObject {
     /// windows perch inside the content; see AttachSide).
     @Published private(set) var attachedSide: AttachSide = .outside
     /// Live frame of the attached window (AppKit coords), for
-    /// the monitoring border. Nil when unattached.
+    /// the monitoring border. Nil when unattached. Frozen while
+    /// suspended on another Space — transition/minimized bounds
+    /// must never drag the border or pet across screens.
     @Published private(set) var attachedWindowFrame: PetRect?
+    /// The attached window is on another Space (user switched
+    /// desktops): binding kept, pet/border/chip stay pinned to
+    /// the target's Space (macOS hides them there), OCR paused,
+    /// switching back resumes in place. Only close/minimize/
+    /// hide detaches. See AttachedWindowPresence.
+    @Published private(set) var attachedOffSpace = false
     /// Drag-preview target label ("松手吸附到 …"), nil when the
     /// current drag position would not snap.
     @Published private(set) var previewLabel: String?
@@ -121,6 +129,15 @@ final class PerceptionStore: ObservableObject {
     private var lastPreviewCandidate: WindowCandidate?
     private var lastPollAt: Date = .distantPast
     private var lastTitleRefreshAt: Date = .distantPast
+    /// Space-switch bookkeeping for AttachedWindowPresence:
+    /// when the active Space last changed (noted by the pet
+    /// controller, which owns the panels), when the target was
+    /// last seen present, when suspension began, and since when
+    /// the target has been ambiguously missing.
+    private var lastSpaceChangeAt: Date?
+    private var lastPresentAt: Date?
+    private var offSpaceSince: Date?
+    private var missingSince: Date?
     private var noticeTask: Task<Void, Never>?
     private var continuousTask: Task<Void, Never>?
     private var continuousGate = ContinuousWatchGate()
@@ -256,9 +273,20 @@ final class PerceptionStore: ObservableObject {
 
     /// Current frame of one window (standing-platform follow).
     func windowFrame(windowID: UInt32) -> PetRect? {
-        let (candidate, presence) = service.snapshot(windowID: windowID)
-        guard presence == .present else { return nil }
+        let (candidate, signals) = service.snapshot(windowID: windowID)
+        guard AttachedWindowPresence.classify(signals: signals)
+                == .present else { return nil }
         return candidate?.frame
+    }
+
+    /// The user switched Space (noted by the pet controller from
+    /// NSWorkspace.activeSpaceDidChangeNotification). Only the
+    /// timestamp is recorded here; the next follow poll decides
+    /// suspend/resume/detach from it. Panels are never ordered
+    /// or moved in response to the switch itself — macOS hides
+    /// and restores them with their Space.
+    func noteActiveSpaceChanged() {
+        lastSpaceChangeAt = Date()
     }
 
     /// Bind to the previewed window. Title enrichment: CGWindowList
@@ -275,6 +303,10 @@ final class PerceptionStore: ObservableObject {
         attachedSide = placement.side
         attachedWindowFrame = candidate.frame
         attachedWindowID = candidate.windowID
+        attachedOffSpace = false
+        offSpaceSince = nil
+        missingSince = nil
+        lastPresentAt = Date()
         alongRatio = placement.alongRatio
         clearPreview()
         // Leaf read only: the explicit starter at the end of
@@ -341,6 +373,10 @@ final class PerceptionStore: ObservableObject {
         attachedSide = .outside
         attachedWindowFrame = nil
         attachedWindowID = nil
+        attachedOffSpace = false
+        offSpaceSince = nil
+        missingSince = nil
+        lastPresentAt = nil
         clearPreview()
         switch reason {
         case .manual, .draggedAway:
@@ -361,8 +397,18 @@ final class PerceptionStore: ObservableObject {
     /// frame as the dragged window. Idle polls throttle to
     /// AttachFollowPolicy.pollInterval. The old flat 66 ms
     /// throttle was the visible border lag during window drags.
+    ///
+    /// Space switches suspend instead of detaching
+    /// (AttachedWindowPresence): while the target is on another
+    /// Space this returns .none and the frame stays frozen, so
+    /// nothing drags the pet/border onto the desktop the user
+    /// switched to. `panelOnActiveSpace` is the pet panel's own
+    /// Space reading from the controller — it tells "still away"
+    /// apart from "back on the pet's Space but the target was
+    /// minimized/hidden while away" (detach).
     func pollFollow(spriteSize: PetSize, screens: [PetRect],
-                    busy: Bool = false) -> FollowAction {
+                    busy: Bool = false,
+                    panelOnActiveSpace: Bool = true) -> FollowAction {
         guard let windowID = attachedWindowID, let edge = attachedEdge
         else { return .none }
         let now = Date()
@@ -370,7 +416,18 @@ final class PerceptionStore: ObservableObject {
                 >= AttachFollowPolicy.pollInterval(busy: busy)
         else { return .none }
         lastPollAt = now
-        let (candidate, presence) = service.snapshot(windowID: windowID)
+        let (candidate, signals) = service.snapshot(
+            windowID: windowID, title: attached?.windowTitle,
+            appName: attached?.appName, frame: attachedWindowFrame)
+        let spaceSwitchSincePresent: Bool = {
+            guard let change = lastSpaceChangeAt,
+                  let present = lastPresentAt else { return false }
+            return change >= present.addingTimeInterval(-0.05)
+        }()
+        let presence = AttachedWindowPresence.classify(
+            signals: signals,
+            spaceSwitchSincePresent: spaceSwitchSincePresent,
+            wasOffSpace: attachedOffSpace)
         switch presence {
         case .gone:
             detach(reason: .windowClosed)
@@ -378,8 +435,44 @@ final class PerceptionStore: ObservableObject {
         case .hiddenOrMinimized:
             detach(reason: .windowHidden)
             return .detached
+        case .missing:
+            if attachedOffSpace {
+                if shouldDetachReturned(
+                    panelOnActiveSpace: panelOnActiveSpace,
+                    minimizedKnownNotMinimized:
+                        signals.minimized == false, now: now) {
+                    detach(reason: .windowHidden)
+                    return .detached
+                }
+                return .none
+            }
+            // Ambiguous disappearance: give a Space transition
+            // (or a bounce-back swipe, or an un-minimize) the
+            // grace window to resolve before detaching.
+            if missingSince == nil { missingSince = now }
+            if let since = missingSince,
+               now.timeIntervalSince(since)
+                   >= AttachSpacePolicy.missingGrace {
+                detach(reason: .windowHidden)
+                return .detached
+            }
+            return .none
+        case .offSpace:
+            if !attachedOffSpace {
+                enterOffSpace(now: now)
+            } else if shouldDetachReturned(
+                panelOnActiveSpace: panelOnActiveSpace,
+                minimizedKnownNotMinimized:
+                    signals.minimized == false, now: now) {
+                detach(reason: .windowHidden)
+                return .detached
+            }
+            return .none
         case .present:
             guard let candidate else { return .none }
+            missingSince = nil
+            lastPresentAt = now
+            if attachedOffSpace { exitOffSpace() }
             refreshTitleIfNeeded(candidate: candidate, now: now)
             if attachedWindowFrame != candidate.frame {
                 attachedWindowFrame = candidate.frame
@@ -397,6 +490,48 @@ final class PerceptionStore: ObservableObject {
                 window: candidate.frame, screens: screens)
             return .follow(spriteOrigin: origin)
         }
+    }
+
+    /// Enter Space suspension: binding and frame frozen, OCR
+    /// gated off by attachedOffSpace, reply-sprout baseline
+    /// dropped (changes while away are history, not a trigger).
+    /// No notice — the chip is on the target's Space with the
+    /// pet; there is nobody on this desktop to tell.
+    private func enterOffSpace(now: Date) {
+        attachedOffSpace = true
+        offSpaceSince = now
+        missingSince = nil
+        lastContinuousText = ""
+        onWatchingInterrupted?()
+    }
+
+    /// Back on the target's Space: resume watching with a fresh
+    /// baseline and restart the continuous loop if a capture
+    /// racing the switch stopped it as windowNotFound.
+    private func exitOffSpace() {
+        attachedOffSpace = false
+        offSpaceSince = nil
+        lastContinuousText = ""
+        lastContinuousCaptureAt = nil
+        onWatchingInterrupted?()
+        startContinuousWatchingIfNeeded()
+    }
+
+    private func shouldDetachReturned(
+        panelOnActiveSpace: Bool,
+        minimizedKnownNotMinimized: Bool, now: Date) -> Bool {
+        AttachSpacePolicy.shouldDetachReturnedTarget(
+            wasOffSpace: attachedOffSpace,
+            panelOnActiveSpace: panelOnActiveSpace,
+            minimizedKnownNotMinimized: minimizedKnownNotMinimized,
+            spaceChangedAfterSuspension: {
+                guard let change = lastSpaceChangeAt,
+                      let since = offSpaceSince else { return false }
+                return change > since
+            }(),
+            secondsSinceSpaceChange: lastSpaceChangeAt.map {
+                now.timeIntervalSince($0)
+            })
     }
 
     /// Meeting windows rename themselves (joining, screen share);
@@ -426,6 +561,12 @@ final class PerceptionStore: ObservableObject {
     func captureScreenText() {
         guard let context = attached, let windowID = attachedWindowID,
               !isOCRRunning else { return }
+        // Suspended on another Space: say so instead of failing
+        // the capture as if the window had vanished.
+        guard !attachedOffSpace else {
+            showNotice(l.t("attach.offSpacePaused"))
+            return
+        }
         updatePermissionState()
         if !screenCaptureAuthorized {
             // Explicit user trigger: always allowed to ask,
@@ -450,10 +591,12 @@ final class PerceptionStore: ObservableObject {
             do {
                 let lines = try await self.service
                     .captureScreenTextLines(windowID: windowID)
-                // Binding moved while OCR ran: drop the frame.
+                // Binding moved (or Space switched away) while
+                // OCR ran: drop the frame.
                 guard self.isAttached,
                       self.attachedWindowID == windowID,
-                      !self.watchingPaused else { return }
+                      !self.watchingPaused,
+                      !self.attachedOffSpace else { return }
                 self.framesReadThisAttach += 1
                 self.consecutiveCaptureFailures = 0
                 let text = OCRTextCleaner.clean(lines: lines)
@@ -621,7 +764,8 @@ final class PerceptionStore: ObservableObject {
                 now: Date(), lastCaptureAt: lastContinuousCaptureAt,
                 attached: isAttached, paused: watchingPaused,
                 enabled: settings.continuousWatchingEnabled,
-                authorized: screenCaptureAuthorized)
+                authorized: screenCaptureAuthorized,
+                offSpace: attachedOffSpace)
         else { return }
         lastContinuousCaptureAt = Date()
         lastCaptureAttemptAt = Date()
@@ -631,11 +775,12 @@ final class PerceptionStore: ObservableObject {
             continuousFailures = 0
             consecutiveCaptureFailures = 0
             framesReadThisAttach += 1
-            // The binding may have moved while OCR ran; a frame
-            // from a detached/rebound window is dropped, never
-            // attributed to the new binding.
+            // The binding may have moved (or the Space switched
+            // away) while OCR ran; a frame from a
+            // detached/rebound/suspended window is dropped,
+            // never attributed to the new binding.
             guard isAttached, attachedWindowID == windowID,
-                  !watchingPaused else { return }
+                  !watchingPaused, !attachedOffSpace else { return }
             let text = OCRTextCleaner.clean(lines: lines)
             guard !text.isEmpty else { return }
             noteSummary(of: text)
@@ -689,7 +834,9 @@ final class PerceptionStore: ObservableObject {
                 showNotice(l.t("attach.permissionNeeded"), duration: 10)
             }
         } catch PerceptionServiceError.windowNotFound {
-            // Follow poll owns detach; just stop capturing.
+            // Follow poll owns detach/suspend; just stop
+            // capturing. Switch-back restarts the loop
+            // (exitOffSpace); a real close detaches there too.
             stopContinuousWatching()
         } catch {
             continuousFailures += 1

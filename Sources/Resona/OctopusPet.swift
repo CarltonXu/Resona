@@ -25,6 +25,9 @@ import UniformTypeIdentifiers
 /// ordered immediately above that window (AttachStackPolicy), so other
 /// windows cover them exactly as they cover the target; free, the pet
 /// floats above the menu bar and can hug the top of the screen.
+/// Switching Space suspends the attachment in place (panels stay on
+/// the target's desktop, OCR pauses, switch-back resumes); only
+/// close/minimize/hide detaches.
 @MainActor
 final class OctopusPetController: NSObject, ObservableObject,
     NSWindowDelegate, NSMenuDelegate {
@@ -45,6 +48,14 @@ final class OctopusPetController: NSObject, ObservableObject,
     private weak var appState: AppState?
     private var cancellables: Set<AnyCancellable> = []
     private var screenObserver: NSObjectProtocol?
+    private var spaceObserver: NSObjectProtocol?
+    /// Last active-Space change, for AttachSpacePolicy settle
+    /// timing (re-pin). The store keeps its own copy for the
+    /// suspend/resume decision.
+    private var lastSpaceChangeAt: Date?
+    /// One panel re-pin attempt per Space switch
+    /// (AttachSpacePolicy.shouldRepinPanels).
+    private var repinAttempted = false
 
     @Published var isHovered = false
     @Published var isDragging = false
@@ -227,6 +238,7 @@ final class OctopusPetController: NSObject, ObservableObject,
             self.panel = panel
             observeSettings(appState: appState)
             observeScreenChanges()
+            observeSpaceChanges()
         }
         // A panel left off-screen (dragged away, display unplugged
         // while hidden) comes back on-screen, never lost.
@@ -353,6 +365,21 @@ final class OctopusPetController: NSObject, ObservableObject,
                 auxPanel.collectionBehavior = behavior
             }
         }
+        if let chatPanel {
+            // The chat sits beside the pet: attached, it belongs
+            // to the target's Space like the pet (switching
+            // desktops hides/restores it with the attachment
+            // instead of leaving it floating beside an invisible
+            // pet); free, it joins all Spaces with the pet.
+            let behavior: NSWindow.CollectionBehavior =
+                AttachLevelPolicy.petJoinsAllSpaces(
+                    attached: attached, dragging: isDragging)
+                ? [.canJoinAllSpaces, .fullScreenAuxiliary]
+                : [.fullScreenAuxiliary]
+            if chatPanel.collectionBehavior != behavior {
+                chatPanel.collectionBehavior = behavior
+            }
+        }
     }
 
     /// Attach/detach flips levels at once (not next tick), so a
@@ -383,7 +410,12 @@ final class OctopusPetController: NSObject, ObservableObject,
     /// button is down or just changed, else at
     /// AttachFollowPolicy.stackCheckInterval (Tako's cadence).
     private func updateAttachStack(appState: AppState, now: Date) {
+        // Suspended on another Space: never order panels
+        // relative to a window on a different desktop — that is
+        // what dragged the pet onto the switched-to Space. The
+        // forced flag survives until switch-back re-asserts.
         guard appState.perception.isAttached,
+              !appState.perception.attachedOffSpace,
               let targetID = appState.perception.attachedWindowIDValue
         else { return }
         let busy = wasPressed || now < stackBusyUntil
@@ -473,10 +505,37 @@ final class OctopusPetController: NSObject, ObservableObject,
         }
     }
 
+    /// Space switches only get noted (store suspend/resume
+    /// decision + settle timing + stack re-assert on return).
+    /// Nothing is ordered, moved, or detached here: attached
+    /// panels belong to the target's Space, so macOS itself
+    /// hides them on switch-away and restores them in place on
+    /// switch-back. Touching them mid-switch is what used to
+    /// push the pet onto the other desktop and detach it.
+    private func observeSpaceChanges() {
+        guard spaceObserver == nil else { return }
+        spaceObserver = NSWorkspace.shared.notificationCenter
+            .addObserver(
+                forName: NSWorkspace.activeSpaceDidChangeNotification,
+                object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.lastSpaceChangeAt = Date()
+                    self.repinAttempted = false
+                    self.stackCheckForced = true
+                    self.appState?.perception.noteActiveSpaceChanged()
+                }
+            }
+    }
+
     /// Display set changed (unplug/rearrange): never leave the pet
     /// stranded off-screen.
     func reclampToScreens() {
-        guard let panel, panel.isVisible else { return }
+        // Suspended attachment: the follow poll owns the origin
+        // again on switch-back; don't move the pet meanwhile.
+        guard appState?.perception.attachedOffSpace != true,
+              let panel, panel.isVisible else { return }
         let clamped = clampedOrigin(panel.frame.origin)
         if clamped != panel.frame.origin {
             panel.setFrameOrigin(clamped)
@@ -856,9 +915,10 @@ final class OctopusPetController: NSObject, ObservableObject,
     private func tick() {
         // Attached, the pet belongs to the target's Space: on
         // another Space the panel is not visible here, but the
-        // follow poll must keep running so leaving the window
-        // (Space switch / minimize) detaches and stops OCR
-        // instead of watching a window the user walked away from.
+        // follow poll must keep running so a Space switch
+        // suspends (OCR paused, binding kept, panels untouched
+        // on the target's desktop) and switch-back resumes,
+        // while close/minimize/hide still detaches.
         guard let panel, let appState,
               panel.isVisible || appState.perception.isAttached
         else { return }
@@ -908,6 +968,15 @@ final class OctopusPetController: NSObject, ObservableObject,
         updateLatch(panel: panel)
         updatePeek(appState: appState)
         updateAttachFollow(appState: appState, panel: panel, now: now)
+        // Suspended on another Space: freeze everything else.
+        // No gaze/hover/click-through from the cursor on this
+        // desktop, no aux/border/chat placement, no ordering —
+        // the panels wait on the target's Space exactly as they
+        // were, and switch-back resumes from this same state.
+        if appState.perception.attachedOffSpace, !isDragging {
+            ensureTickRate()
+            return
+        }
         updateStandingFollow(appState: appState, panel: panel, now: now)
         updateCrawl(dt: dt, panel: panel)
         updatePhysics(dt: dt, panel: panel)
@@ -924,7 +993,9 @@ final class OctopusPetController: NSObject, ObservableObject,
     /// Attached follow: poll the bound window and keep the sprite
     /// glued to its edge through moves/resizes. Window closed /
     /// minimized / hidden detaches inside PerceptionStore with a
-    /// notice; the pet simply stays where it is, free again.
+    /// notice; the pet simply stays where it is, free again. A
+    /// Space switch suspends there instead: no follow origin,
+    /// no frame change, panels left on the target's desktop.
     private func updateAttachFollow(appState: AppState, panel: NSPanel,
                                     now: Date) {
         guard appState.perception.isAttached else { return }
@@ -932,6 +1003,7 @@ final class OctopusPetController: NSObject, ObservableObject,
         // border must keep following the target window; only
         // the pet's own origin waits for the drag/latch to end.
         let screens = petScreens()
+        let wasOffSpace = appState.perception.attachedOffSpace
         // Busy (button down / window just moved): poll every
         // tick at display rate and move in the same frame as
         // the window — no deadband, no animation. Idle: the
@@ -939,7 +1011,15 @@ final class OctopusPetController: NSObject, ObservableObject,
         let action = appState.perception.pollFollow(
             spriteSize: PetSize(width: Double(Self.spriteWidth),
                                 height: Double(Self.spriteHeight)),
-            screens: screens, busy: attachBusy)
+            screens: screens, busy: attachBusy,
+            panelOnActiveSpace: panel.isOnActiveSpace)
+        if wasOffSpace, !appState.perception.attachedOffSpace,
+           appState.perception.isAttached {
+            // Switch-back resume: re-assert the exact stack
+            // above the target this tick, in place.
+            stackCheckForced = true
+        }
+        if panel.isOnActiveSpace { repinAttempted = false }
         if let frame = appState.perception.attachedWindowFrame,
            frame != lastAttachedWindowFrame {
             lastAttachedWindowFrame = frame
@@ -955,6 +1035,51 @@ final class OctopusPetController: NSObject, ObservableObject,
                 physics.position = PetPoint(x: origin.x, y: origin.y)
             }
         }
+        // Target present here but the pet panel stayed on the
+        // old desktop (window carried across Spaces, or it joins
+        // all Spaces itself): bring the attach panels to this
+        // Space once, then let the stack keeper re-assert exact
+        // adjacency above the target.
+        if case .follow = action, !isDragging,
+           AttachSpacePolicy.shouldRepinPanels(
+               targetPresent: true,
+               panelOnActiveSpace: panel.isOnActiveSpace,
+               secondsSinceSpaceChange: lastSpaceChangeAt.map {
+                   now.timeIntervalSince($0)
+               },
+               alreadyAttempted: repinAttempted) {
+            repinAttachPanelsToActiveSpace()
+        }
+    }
+
+    /// Move the attach panels onto the active Space via a
+    /// one-shot moveToActiveSpace order-in, restoring each
+    /// panel's single-Space behavior immediately after (which
+    /// pins it to this desktop). Back-to-front; exact z-order
+    /// above the target is the stack keeper's job this tick.
+    private func repinAttachPanelsToActiveSpace() {
+        repinAttempted = true
+        var panels: [NSPanel] = []
+        if let borderPanel, borderPanel.isVisible {
+            panels.append(borderPanel)
+        }
+        if let panel, panel.isVisible { panels.append(panel) }
+        if let auxPanel, auxPanel.isVisible,
+           auxIsStacked(kind: auxKind, attached: true) {
+            panels.append(auxPanel)
+        }
+        if chatOpen, let chatPanel, chatPanel.isVisible {
+            panels.append(chatPanel)
+        }
+        for panel in panels {
+            let restore = panel.collectionBehavior
+            panel.collectionBehavior = [.moveToActiveSpace,
+                                        .fullScreenAuxiliary]
+            panel.orderFrontRegardless()
+            panel.collectionBehavior = restore
+        }
+        if chatOpen { chatPanel?.makeKeyAndOrderFront(nil) }
+        stackCheckForced = true
     }
 
     private func updateDragSpring(dt: Double, panel: NSPanel) {
@@ -1382,7 +1507,10 @@ final class OctopusPetController: NSObject, ObservableObject,
     /// covering the pet. Runs on the tick so it follows the pet
     /// (drag preview, attached follow, screen changes).
     private func updateAuxPanel(appState: AppState, panel: NSPanel) {
-        guard let auxPanel else { return }
+        // Suspended: leave the chip/bubble exactly as it was on
+        // the target's Space; switch-back re-places it.
+        guard !appState.perception.attachedOffSpace,
+              let auxPanel else { return }
         let perception = appState.perception
         let kind: PetAuxKind
         let contentSize: PetSize
@@ -1869,6 +1997,10 @@ final class OctopusPetController: NSObject, ObservableObject,
     private func openChat(appState: AppState) {
         if chatPanel == nil { makeChatPanel(appState: appState) }
         guard let chatPanel, let panel else { return }
+        // Attached: order in with single-Space behavior so the
+        // chat is pinned to the target's desktop from the start
+        // (applyPanelLevels also maintains this every tick).
+        applyPanelLevels(appState: appState)
         chatOpen = true
         appState.intelligence.petChatOpen = true
         positionChatPanel(panel: panel)
@@ -1942,7 +2074,8 @@ final class OctopusPetController: NSObject, ObservableObject,
     /// Keep the chat beside the pet as it follows the attached
     /// window (or is carried); size never changes.
     private func updateChatPanel(panel: NSPanel) {
-        guard chatOpen, chatPanel?.isVisible == true else {
+        guard chatOpen, chatPanel?.isVisible == true,
+              appState?.perception.attachedOffSpace != true else {
             return
         }
         positionChatPanel(panel: panel)
@@ -2010,7 +2143,10 @@ final class OctopusPetController: NSObject, ObservableObject,
     /// Flowing border on the attached window's four edges.
     /// Click-through, below the pet, gone on detach/hide.
     private func updateBorderPanel(appState: AppState) {
-        guard let borderPanel, let borderView else { return }
+        // Suspended: border waits on the target's Space with
+        // its frozen frame; never order it in here.
+        guard !appState.perception.attachedOffSpace,
+              let borderPanel, let borderView else { return }
         guard appState.perception.isAttached,
               let windowFrame = appState.perception.attachedWindowFrame
         else {
