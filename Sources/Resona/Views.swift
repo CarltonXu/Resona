@@ -2870,6 +2870,9 @@ struct SettingsView: View {
                     setup.rerunOnboarding()
                 }
             }
+            PetVoiceSettingsSection(settings: settings,
+                                    voice: appState.voice,
+                                    setup: setup)
             Section(l.t("settings.memoSection")) {
                 Toggle(l.t("settings.memoHotKey"), isOn: $settings.memoHotKeyEnabled)
                 HStack {

@@ -35,6 +35,10 @@ final class AppState: ObservableObject {
     /// (blueprint §2.6 slice 5 — no singletons).
     let overlay = SubtitleOverlayController()
     let pet = OctopusPetController()
+    /// Pet voice domain (name / wake word / commands / TTS);
+    /// wired in PetVoiceWiring.swift, state owned by the store.
+    let voice: PetVoiceStore
+    var voiceCancellables: Set<AnyCancellable> = []
     /// SwiftUI openWindow(id:"main") captured by the scene, so
     /// the pet/Dock can recreate the main window after it was
     /// closed (NSApp.windows alone finds nothing then — the
@@ -88,7 +92,9 @@ final class AppState: ObservableObject {
             settings: settings, setup: setup, store: store,
             eventBus: eventBus, voiceprints: voiceprints)
         perception = PerceptionStore(settings: settings)
+        voice = PetVoiceStore(settings: settings)
         wireCrossDomainHooks()
+        bindVoice()
         settings.applyAppearance()
         store.pruneEmptyInterruptedRecordings()
         setup.onMicPermissionGranted = { [weak self] in

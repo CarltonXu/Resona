@@ -74,6 +74,9 @@ final class IntelligenceStore: ObservableObject {
 
     /// Composition-root hooks.
     var onError: ((String) -> Void)?
+    /// Pet-voice hook: a 问问它 answer landed (spoken reply +
+    /// bubble sync live in PetVoiceStore, wired by AppState).
+    var onPetChatAnswer: ((String) -> Void)?
     /// Resolve a live (not yet library-listed) recording's folder.
     var liveDirectoryProvider: ((String) -> URL?)?
     /// Session facts for the Scout's narrow context.
@@ -1018,6 +1021,7 @@ final class IntelligenceStore: ObservableObject {
                        self.petChatMessages = PetChatPolicy.capped(
                            self.petChatMessages + [PetChatMessage(
                                role: .assistant, text: item.answer)])
+                       self.onPetChatAnswer?(item.answer)
                    },
                    onFailure: { [weak self] message in
                        guard let self else { return }

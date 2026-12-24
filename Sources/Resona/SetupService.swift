@@ -196,6 +196,36 @@ final class SetupStore: ObservableObject {
             && hasValidMarker(in: dir, asset: SetupAssets.whisperSmall)
     }
 
+    /// Installed wake-word model directory: the recorded path
+    /// when it still holds a complete KWS file set, else the
+    /// managed download location when that is complete (and
+    /// carries the verified marker). Nil = not installed; the
+    /// voice store then triggers the pinned download.
+    var wakeModelDirectory: String? {
+        let fm = FileManager.default
+        func complete(_ dir: URL) -> Bool {
+            let names = (try? fm.contentsOfDirectory(
+                atPath: dir.path)) ?? []
+            return WakeModelFiles.pick(names: names) != nil
+        }
+        if !settings.wakeModelDir.isEmpty {
+            let recorded = URL(fileURLWithPath: settings.wakeModelDir)
+            if complete(recorded) { return recorded.path }
+        }
+        let managed = engineRoot
+            .appendingPathComponent("models", isDirectory: true)
+            .appendingPathComponent(
+                "sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01-mobile",
+                isDirectory: true)
+        if complete(managed),
+           hasValidMarker(in: managed, asset: SetupAssets.wakeWord) {
+            return managed.path
+        }
+        return nil
+    }
+
+    var isWakeModelInstalled: Bool { wakeModelDirectory != nil }
+
     static func isValidSenseVoiceDir(_ dir: URL) -> Bool {
         let fm = FileManager.default
         var sizes: [String: Int64] = [:]
@@ -324,6 +354,33 @@ final class SetupStore: ObservableObject {
         }
     }
 
+    func runWakeWordSetup() {
+        run(.wakeWord, readyKey: "setup.wakeReady") {
+            try await self.performWakeWordSetup()
+        }
+    }
+
+    /// Local import for the wake model, same explicit-trust
+    /// rule as the SenseVoice folder picker: no pinned hash,
+    /// but the KWS file set must be complete.
+    func chooseLocalWakeModelDirectory() {
+        guard !setupRunning else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let dir = panel.url else { return }
+        let names = (try? FileManager.default.contentsOfDirectory(
+            atPath: dir.path)) ?? []
+        guard WakeModelFiles.pick(names: names) != nil else {
+            setupStatus = settings.l10n.t("setup.invalidWakeDir")
+            return
+        }
+        settings.wakeModelDir = dir.path
+        setupStatus = settings.l10n.t("setup.wakeReady")
+        setupProgress = 1
+    }
+
     func cancelEngineSetup() {
         jobGeneration += 1
         if phase.cancel() {
@@ -438,6 +495,53 @@ final class SetupStore: ObservableObject {
         writeMarker(in: modelsDir, asset: SetupAssets.voiceprint)
         try Task.checkCancellation()
         settings.speakerModelPath = target.path
+    }
+
+    private func performWakeWordSetup() async throws {
+        let fm = FileManager.default
+        let modelsDir = engineRoot.appendingPathComponent(
+            "models", isDirectory: true)
+        try fm.createDirectory(
+            at: modelsDir, withIntermediateDirectories: true)
+        let wakeDir = modelsDir.appendingPathComponent(
+            "sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01-mobile",
+            isDirectory: true)
+        let names = (try? fm.contentsOfDirectory(
+            atPath: wakeDir.path)) ?? []
+        if WakeModelFiles.pick(names: names) == nil
+            || !hasValidMarker(in: wakeDir,
+                               asset: SetupAssets.wakeWord) {
+            setupStatus = settings.l10n.t("setup.downloadingWake")
+            setupProgress = 0.08
+            let archive = modelsDir.appendingPathComponent(
+                "kws-wenetspeech.tar.bz2")
+            try await download(
+                asset: SetupAssets.wakeWord,
+                to: archive,
+                progressRange: 0.08...0.90
+            )
+            setupStatus = settings.l10n.t("setup.extracting")
+            setupDetail = ""
+            try await runCommand(
+                "/usr/bin/tar",
+                ["-xjf", archive.path, "-C", modelsDir.path])
+            try? fm.removeItem(at: archive)
+            // The fp32 encoder (~11 MB) is never used; the
+            // int8 pair is the mobile set. Drop it like the
+            // SenseVoice fp32 model above.
+            try? fm.removeItem(at: wakeDir.appendingPathComponent(
+                "encoder-epoch-12-avg-2-chunk-16-left-64.onnx"))
+            let extracted = (try? fm.contentsOfDirectory(
+                atPath: wakeDir.path)) ?? []
+            guard WakeModelFiles.pick(names: extracted) != nil
+            else {
+                throw CaptureError.message(
+                    "Wake model files incomplete after extraction")
+            }
+            writeMarker(in: wakeDir, asset: SetupAssets.wakeWord)
+        }
+        try Task.checkCancellation()
+        settings.wakeModelDir = wakeDir.path
     }
 
     private func performWhisperSetup() async throws {

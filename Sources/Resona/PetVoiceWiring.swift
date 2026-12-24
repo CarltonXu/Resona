@@ -1,0 +1,205 @@
+import Combine
+import Foundation
+
+/// Composition-root wiring for the pet voice domain.
+///
+/// This is the only place that knows both PetVoiceStore and
+/// the other domains: it injects the store's action closures,
+/// observes the settings that reconcile listening, routes
+/// fast commands to Session/Perception/presentation, strips
+/// wake phrases from live transcripts, and speaks 问问它
+/// answers. AppState itself only creates the store and calls
+/// `bindVoice()` — voice logic does not accumulate there.
+extension AppState {
+    func bindVoice() {
+        voice.bind(actions: PetVoiceActions(
+            execute: { [weak self] command in
+                self?.executeVoiceCommand(command)
+            },
+            ask: { [weak self] question in
+                guard let self, intelligence.isConfigured
+                else { return false }
+                pet.openChatFromVoice()
+                return askPetAboutAttachedWindow(question)
+            },
+            isRecording: { [weak self] in
+                self?.session.isActive ?? false
+            },
+            isFinalizing: { [weak self] in
+                self?.session.isFinalizing ?? false
+            },
+            isChatOpen: { [weak self] in
+                self?.pet.chatOpen ?? false
+            },
+            reactToWake: { [weak self] in
+                guard let self else { return }
+                if !settings.showOctopusPet {
+                    settings.showOctopusPet = true
+                    pet.updateVisibility(appState: self)
+                }
+                pet.reactToWake()
+            },
+            wakeModelDir: { [weak self] in
+                self?.setup.wakeModelDirectory
+            },
+            ensureWakeModel: { [weak self] in
+                self?.setup.runWakeWordSetup()
+            }
+        ))
+
+        // Rename is typed character by character; debounce so
+        // the spotter rebuilds once, for the settled name.
+        settings.$petName
+            .dropFirst()
+            .debounce(for: .milliseconds(800),
+                      scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in self?.voice.applySettings() }
+            .store(in: &voiceCancellables)
+        settings.$petWakeEnabled
+            .dropFirst()
+            .sink { [weak self] _ in self?.voice.applySettings() }
+            .store(in: &voiceCancellables)
+        settings.$petSpeechEnabled
+            .dropFirst()
+            .sink { [weak self] _ in
+                self?.voice.speechSettingChanged()
+            }
+            .store(in: &voiceCancellables)
+        settings.$hasCompletedOnboarding
+            .dropFirst()
+            .sink { [weak self] _ in self?.voice.applySettings() }
+            .store(in: &voiceCancellables)
+        // Wake model (or the native library via engine setup)
+        // landing starts listening without a relaunch.
+        setup.$phase
+            .sink { [weak self] phase in
+                if case .succeeded = phase {
+                    self?.voice.applySettings()
+                }
+            }
+            .store(in: &voiceCancellables)
+
+        // Wake phrase / routed command utterances never reach
+        // the transcript (see PetVoiceStore.stripTranscript).
+        session.wakeStripper = { [weak self] text in
+            self?.voice.stripTranscript(text) ?? text
+        }
+        // Spoken 问问它 answers, bubble-synced by the store.
+        intelligence.onPetChatAnswer = { [weak self] answer in
+            self?.voice.speakAnswer(answer)
+        }
+    }
+
+    /// Fast-command execution (layer 1). Returns the short
+    /// localized confirmation the store bubbles/speaks.
+    /// Suggestion-only boundary holds: nothing here fills or
+    /// sends anything in another app.
+    private func executeVoiceCommand(
+        _ command: PetCommand
+    ) -> String? {
+        let l = settings.l10n
+        switch command {
+        case .startMeeting:
+            guard !session.isActive else {
+                return l.t("voice.fb.alreadyRecording")
+            }
+            session.toggle()
+            return l.t("voice.fb.startMeeting")
+        case .startMemo:
+            guard !session.isActive else {
+                return l.t("voice.fb.alreadyRecording")
+            }
+            session.toggleMemo()
+            return l.t("voice.fb.startMemo")
+        case .stopRecording:
+            guard session.isActive else {
+                return l.t("voice.fb.notRecording")
+            }
+            session.stop()
+            return l.t("voice.fb.stopRecording")
+        case .pauseRecording:
+            guard session.isRecording else {
+                return l.t("voice.fb.cannotPause")
+            }
+            session.pause()
+            return l.t("voice.fb.pause")
+        case .resumeRecording:
+            guard session.isPaused else {
+                return l.t("voice.fb.cannotPause")
+            }
+            session.resume()
+            return l.t("voice.fb.resume")
+        case .goPlay:
+            settings.petActivityLevel =
+                PetActivityLevel.lively.rawValue
+            return l.t("voice.fb.goPlay")
+        case .comeBack:
+            settings.petActivityLevel =
+                PetActivityLevel.quiet.rawValue
+            if !settings.showOctopusPet {
+                settings.showOctopusPet = true
+                pet.updateVisibility(appState: self)
+            }
+            return l.t("voice.fb.comeBack")
+        case .hidePet:
+            settings.showOctopusPet = false
+            pet.updateVisibility(appState: self)
+            return l.t("voice.fb.hidePet")
+        case .showPet:
+            settings.showOctopusPet = true
+            pet.updateVisibility(appState: self)
+            return l.t("voice.fb.showPet")
+        case .detach:
+            guard perception.isAttached else {
+                return l.t("voice.fb.notAttached")
+            }
+            perception.detach(reason: .manual)
+            return l.t("voice.fb.detach")
+        case .attachHint:
+            // Attaching needs a drag target; voice can only
+            // explain (or report the current attachment).
+            if perception.isAttached {
+                return l.tf("attach.watching",
+                            perception.attached?.sourceLabel ?? "")
+            }
+            return l.t("voice.fb.attachHint")
+        case .pauseWatching:
+            guard perception.isAttached else {
+                return l.t("voice.fb.notAttached")
+            }
+            perception.pauseWatching()
+            return l.t("voice.fb.pauseWatching")
+        case .resumeWatching:
+            guard perception.isAttached else {
+                return l.t("voice.fb.notAttached")
+            }
+            perception.resumeWatching()
+            return l.t("voice.fb.resumeWatching")
+        case .lookOnce:
+            guard perception.isAttached else {
+                return l.t("voice.fb.notAttached")
+            }
+            perception.captureScreenText()
+            return l.t("voice.fb.lookOnce")
+        case .openMain:
+            pet.openMainWindow()
+            return l.t("voice.fb.openMain")
+        case .viewScreenRecord:
+            pet.openMainWindow()
+            openScreenRecord()
+            return l.t("voice.fb.viewScreenRecord")
+        case .askPet:
+            pet.openChatFromVoice()
+            return l.t("voice.fb.askPet")
+        case .stopSpeaking:
+            voice.interruptSpeech()
+            return nil
+        case .disableWake:
+            settings.petWakeEnabled = false
+            return l.t("voice.fb.disableWake")
+        case .enableWake:
+            settings.petWakeEnabled = true
+            return l.t("voice.fb.enableWake")
+        }
+    }
+}

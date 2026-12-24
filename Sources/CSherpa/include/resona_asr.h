@@ -57,6 +57,35 @@ void resona_asr_free_segment(ResonaSegment *segment);
 void resona_asr_destroy(ResonaASR *asr);
 const char *resona_asr_version(ResonaASR *asr);
 
+// MARK: - Keyword spotting (wake word)
+//
+// Same dlopen contract as ASR: the app builds and runs without
+// the native library; wake-word listening then reports itself
+// unavailable instead of pretending. One spotter, one stream;
+// the keyword definition (pinyin tokens + @surface) is supplied
+// in memory so renaming the pet rebuilds the spotter with the
+// new wake phrase — no keywords file is ever written.
+
+typedef struct ResonaKWS ResonaKWS;
+
+// encoder/decoder/joiner/tokens: files of a sherpa-onnx KWS
+// Zipformer model directory. keywords_buf uses the upstream
+// keyword format, e.g. "x iao3 m ing2 @..." with tone-mark
+// pinyin tokens. Returns NULL on failure (message in err).
+ResonaKWS *resona_kws_create(const char *lib_dir, const char *encoder,
+                             const char *decoder, const char *joiner,
+                             const char *tokens, const char *keywords_buf,
+                             float keywords_score, float keywords_threshold,
+                             char *err, int32_t err_len);
+
+// Feed PCM16 mono 16 kHz. Returns 1 exactly once per trigger
+// (the stream is reset internally so the next wake phrase is
+// detected independently), else 0.
+int32_t resona_kws_feed(ResonaKWS *kws, const int16_t *pcm,
+                        int32_t num_samples);
+
+void resona_kws_destroy(ResonaKWS *kws);
+
 #ifdef __cplusplus
 }
 #endif

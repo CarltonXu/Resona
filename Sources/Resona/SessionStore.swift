@@ -79,6 +79,11 @@ final class SessionStore: ObservableObject {
     /// Attached-window context at capture start (blueprint §2.9),
     /// resolved by the composition root from PerceptionStore.
     var attachedSourceProvider: (() -> AttachedWindowContext?)?
+    /// Pet-voice transcript hygiene, wired by the composition
+    /// root: strips the wake phrase (and a just-routed voice
+    /// command) from mic segments; nil drops the segment.
+    /// Identity when voice is not wired.
+    var wakeStripper: ((String) -> String?)?
     // Media-import hooks into the library / intelligence stores.
     var onImportRecordingCreated: ((Recording) -> Void)?
     var onImportSegments: ((String, [Segment]) -> Void)?
@@ -752,6 +757,15 @@ final class SessionStore: ObservableObject {
         guard SessionLifecycle.acceptsCallback(
             sessionID: sessionID, activeSessionID: activeSessionID, state: state
         ), isActive || state == .stopping else { return }
+        var segment = segment
+        if segment.track == .mic, let wakeStripper {
+            guard let cleaned = wakeStripper(segment.text) else {
+                partialSegments[segment.track] = nil
+                return
+            }
+            segment.text = cleaned
+            segment.rawText = cleaned
+        }
         if isWhisperListening && segment.track == .mic {
             // Whisper is an annotation on the live transcript, not a
             // diversion: the same speech must still reach the record.
@@ -792,6 +806,15 @@ final class SessionStore: ObservableObject {
         guard SessionLifecycle.acceptsCallback(
             sessionID: sessionID, activeSessionID: activeSessionID, state: state
         ) else { return }
+        var segment = segment
+        if segment.track == .mic, let wakeStripper {
+            guard let cleaned = wakeStripper(segment.text) else {
+                partialSegments[segment.track] = nil
+                return
+            }
+            segment.text = cleaned
+            segment.rawText = cleaned
+        }
         if isWhisperListening && segment.track == .mic {
             let clean = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
             // Speaker echo must not become part of the question.

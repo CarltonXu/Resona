@@ -51,6 +51,7 @@
 | 呈现面 Presentation | 主窗口、字幕浮窗、桌宠、菜单栏、设置、向导；只渲染与转发手势 | `SubtitleOverlayController`、`OctopusPetController`（组合根持有注入，无单例） | `PresentationCore`（浮窗几何/滚动策略/桌宠物理与行为机） | `Views`、`SubtitleOverlay`、`OctopusPet`、`OnboardingView`、`ResonaApp`、`Theme`、`L10n` |
 | 平台层 Platform | 权限、全局热键、自动更新、引擎/模型安装、密钥、偏好 | `UpdateService`（更新状态机）、`SetupStore`（向导/安装状态）、`AppSettings`（偏好 + 钥匙串） | `UpdateCore`（版本/校验/决策）、`SetupCore`（资产 pin/校验/就绪判定） | `HotKeyManager`、`UpdateService`、`SetupService` |
 | 感知 Perception（新增） | 吸附绑定（注意力指向 + 来源上下文）、贴边跟随（内/外侧）、持续本地 OCR、权限降级 | `PerceptionStore` | `PerceptionCore`（吸附几何/窗口匹配/OCR 去重/纪要来源与画面文字合成） | `WindowAttachService`（CGWindowList / Accessibility 只读 / ScreenCaptureKit / Vision） |
+| 桌宠语音 PetVoice（新增） | 名字与唤醒词、喊名字唤醒（本地 KWS）、自然语言快指令、点击语音、语音回复（系统 TTS）；只建议不代发边界不变 | `PetVoiceStore`（监听状态机/麦克风/气泡/朗读的唯一所有者） | `VoiceCore`（名字策略/拼音关键词/唤醒词剔除/指令路由/监听状态机/朗读策略） | `WakeWordService`（sherpa-onnx KWS C shim + 系统拼音转写）、`SpeechOutput`（AVSpeechSynthesizer）、`PetVoiceViews`（设置区/语音气泡）；接线只在 `PetVoiceWiring`（组合根扩展） |
 
 组合根是 `AppState`：只创建各 Store、注入依赖、接线跨领域钩子
 （会话结束 → 刷新资料库 + 自动标题/摘要/纪要；segment 提交 →

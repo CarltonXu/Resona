@@ -190,6 +190,31 @@ final class AppSettings: ObservableObject {
     @Published var petBirthdayDay: Int {
         didSet { UserDefaults.standard.set(petBirthdayDay, forKey: "petBirthdayDay") }
     }
+    // MARK: - Pet voice (name / wake word / spoken replies)
+    /// The pet's name; also its wake phrase (said twice).
+    /// Empty means the localized default （小鸣 / Xiaoming) —
+    /// see PetNamePolicy. Renaming rebuilds the wake spotter.
+    @Published var petName: String {
+        didSet { UserDefaults.standard.set(petName, forKey: "petName") }
+    }
+    /// Wake-word listening. Default ON (Carlton approved the
+    /// full voice set 2026-12-25) and explicitly switchable
+    /// in settings + the pet menu; while on, the mic feeds
+    /// only the local keyword spotter — audio is never stored
+    /// or uploaded. See PetVoiceStore.
+    @Published var petWakeEnabled: Bool {
+        didSet { UserDefaults.standard.set(petWakeEnabled, forKey: "petWakeEnabled") }
+    }
+    /// Spoken replies (system TTS). Default on; never speaks
+    /// into a live recording (SpeechPolicy).
+    @Published var petSpeechEnabled: Bool {
+        didSet { UserDefaults.standard.set(petSpeechEnabled, forKey: "petSpeechEnabled") }
+    }
+    /// Installed wake-word (KWS) model directory, set by
+    /// SetupStore after the pinned download / local import.
+    @Published var wakeModelDir: String {
+        didSet { UserDefaults.standard.set(wakeModelDir, forKey: "wakeModelDir") }
+    }
     @Published var proactiveScoutEnabled: Bool {
         didSet { UserDefaults.standard.set(proactiveScoutEnabled, forKey: "proactiveScoutEnabled") }
     }
@@ -305,6 +330,10 @@ final class AppSettings: ObservableObject {
                         forKey: "petHatStyle"))?.rawValue).rawValue
         petBirthdayMonth = defaults.integer(forKey: "petBirthdayMonth")
         petBirthdayDay = defaults.integer(forKey: "petBirthdayDay")
+        petName = defaults.string(forKey: "petName") ?? ""
+        petWakeEnabled = defaults.object(forKey: "petWakeEnabled") as? Bool ?? true
+        petSpeechEnabled = defaults.object(forKey: "petSpeechEnabled") as? Bool ?? true
+        wakeModelDir = defaults.string(forKey: "wakeModelDir") ?? ""
         proactiveScoutEnabled = defaults.object(forKey: "proactiveScoutEnabled") as? Bool ?? true
         historySourceEnabled = defaults.object(forKey: "historySourceEnabled") as? Bool ?? true
         notionEnabled = defaults.object(forKey: "notionEnabled") as? Bool ?? false
