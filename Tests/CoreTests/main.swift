@@ -2438,7 +2438,7 @@ do {
         attached: true, continuousWatching: true,
         permissionNeeded: true, outfitRow: true))
     checkEqual(permElements,
-               [.row, .row, .row, .divider, .hint, .summary, .row,
+               [PetMenuElement.row, .row, .row, .divider, .hint, .summary, .row,
                 .privacy, .privacy, .row, .row, .row, .divider,
                 .row, .row],
                "menu: permission guidance element list")
@@ -2501,7 +2501,7 @@ do {
                .santa, "wardrobe: Santa through Dec 26")
     checkEqual(PetWardrobe.pick(choice: .occasions,
                                 year: 2026, month: 12, day: 17),
-               nil, "wardrobe: bare before Dec 18")
+               Optional<PetOutfit>.none, "wardrobe: bare before Dec 18")
     checkEqual(PetWardrobe.pick(choice: .occasions,
                                 year: 2026, month: 12, day: 27),
                .corgi, "wardrobe: corgi debut Dec 27")
@@ -2510,13 +2510,13 @@ do {
                .corgi, "wardrobe: corgi debut window 14 days")
     checkEqual(PetWardrobe.pick(choice: .occasions,
                                 year: 2027, month: 1, day: 10),
-               nil, "wardrobe: debut window ends")
+               Optional<PetOutfit>.none, "wardrobe: debut window ends")
     checkEqual(PetWardrobe.pick(choice: .occasions,
                                 year: 2028, month: 1, day: 3),
                .corgi, "wardrobe: corgi every New Year Jan 1-7")
     checkEqual(PetWardrobe.pick(choice: .occasions,
                                 year: 2028, month: 7, day: 1),
-               nil, "wardrobe: whale never automatic, summer bare")
+               Optional<PetOutfit>.none, "wardrobe: whale never automatic, summer bare")
     // Explicit choice always wins, any day.
     checkEqual(PetWardrobe.pick(choice: .whale,
                                 year: 2026, month: 12, day: 25),
@@ -2526,7 +2526,7 @@ do {
                .santa, "wardrobe: manual Santa in July")
     checkEqual(PetWardrobe.pick(choice: .none,
                                 year: 2026, month: 12, day: 25),
-               nil, "wardrobe: none is bare on Santa day")
+               Optional<PetOutfit>.none, "wardrobe: none is bare on Santa day")
     checkEqual(PetOutfitChoice.from(rawValue: "bogus"),
                .occasions, "wardrobe: unknown choice -> occasions")
     checkEqual(PetOutfitChoice.from(rawValue: nil),
@@ -2538,7 +2538,7 @@ do {
                .santa, "wardrobe: migrate christmas")
     checkEqual(PetOutfitChoice.migrated(fromHatStyle: "none"),
                .none, "wardrobe: migrate none")
-    checkEqual(PetOutfitChoice.migrated(fromHatStyle: nil), nil,
+    checkEqual(PetOutfitChoice.migrated(fromHatStyle: nil), Optional<PetOutfitChoice>.none,
                "wardrobe: migrate absent is nil")
     check(PetOutfitPolicy.tilt(turn: 0.55, leanX: 0,
                                sleeping: false) > 0,
