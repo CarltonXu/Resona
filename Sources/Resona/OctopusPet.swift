@@ -1645,6 +1645,8 @@ final class OctopusPetController: NSObject, ObservableObject,
             return l.t("pet.outfitNone")
         case .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitFlower, .outfitQingming, .outfitLabour, .outfitChildren, .outfitDragonBoat, .outfitQixi, .outfitMidAutumn, .outfitNationalDay, .outfitHalloween, .outfitThanksgiving, .outfitBirthday:
             return l.t("pet." + id.rawValue)
+        case .activity:
+            return l.t("pet.activity")
         case .activityQuiet:
             return l.t("pet.activityQuietShort")
         case .activityLively:
