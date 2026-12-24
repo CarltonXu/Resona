@@ -1645,8 +1645,8 @@ do {
     let leftSnap = AttachGeometry.bestSnap(spriteFrame: leftDrop,
                                            candidates: [window], ownPID: 999)
     checkEqual(leftSnap?.edge, .left, "attach: drop near left edge snaps left")
-    checkEqual(leftSnap?.spriteOrigin.x, 400 - 160 + AttachGeometry.gripOverlap,
-               "attach: left placement overlaps window by grip")
+    checkEqual(leftSnap?.spriteOrigin.x, 400 - 112,
+               "attach: left placement body-hugs the edge")
     check(abs((leftSnap?.alongRatio ?? -1) - 0.5) < 0.01,
           "attach: mid-height drop ratio ~0.5")
 
@@ -1655,8 +1655,8 @@ do {
     let topSnap = AttachGeometry.bestSnap(spriteFrame: topDrop,
                                           candidates: [window], ownPID: 999)
     checkEqual(topSnap?.edge, .top, "attach: drop near top edge snaps top")
-    checkEqual(topSnap?.spriteOrigin.y, 900 - AttachGeometry.gripOverlap,
-               "attach: top placement grips the top edge")
+    check(abs((topSnap?.spriteOrigin.y ?? 0) - 867.6) < 0.001,
+          "attach: top placement body-hugs the top edge")
 
     // Deep inside the window / far away: no snap (free placement).
     let inside = PetRect(origin: PetPoint(x: 770, y: 530), size: sprite)
@@ -1695,8 +1695,8 @@ do {
                         size: PetSize(width: 600, height: 400))
     let followed = AttachGeometry.origin(edge: .left, ratio: 0.5,
                                          spriteSize: sprite, window: moved)
-    checkEqual(followed, PetPoint(x: 100 - 160 + AttachGeometry.gripOverlap,
-                                  y: 100 + 200 - 70),
+    checkEqual(followed, PetPoint(x: 100 - 112,
+                                  y: 100 + 200 - 64.4),
                "attach: follow preserves ratio on move/resize")
     // Ratio extremes clamp so the sprite never slides past a corner.
     let corner = AttachGeometry.origin(edge: .right, ratio: 1,
@@ -1729,7 +1729,7 @@ do {
     let half = AttachGeometry.followOrigin(
         edge: .right, ratio: 0.5, spriteSize: sprite,
         window: nearEdge, screens: [screen])
-    checkEqual(half.x, 1360 - AttachGeometry.gripOverlap,
+    checkEqual(half.x, 1360 + 2 - 50,
                "attach: mostly-visible grip overhang left alone")
 
     // Presence classification: closed vs minimized/hidden vs present.
@@ -2202,7 +2202,7 @@ do {
                .outside,
                "side: neighbouring display is outside room")
     // Hysteresis: near-threshold gap keeps the previous side.
-    let borderline = PetRect(origin: PetPoint(x: 125, y: 250),
+    let borderline = PetRect(origin: PetPoint(x: 100, y: 250),
                              size: PetSize(width: 640, height: 400))
     checkEqual(side(.left, borderline, previous: .inside), .inside,
                "side: hysteresis holds inside")
@@ -2213,25 +2213,70 @@ do {
     let inLeft = AttachGeometry.origin(edge: .left, side: .inside,
                                        ratio: 0.5, spriteSize: sprite,
                                        window: flushLeft)
-    checkEqual(inLeft.x, -AttachGeometry.gripOverlap,
-               "side: inside-left grip mirrors out of the window")
+    checkEqual(inLeft.x, -48,
+               "side: inside-left body hugs the edge")
     let inRight = AttachGeometry.origin(edge: .right, side: .inside,
                                         ratio: 0.5, spriteSize: sprite,
                                         window: flushRight)
-    checkEqual(inRight.x + sprite.width,
-               1440 + AttachGeometry.gripOverlap,
-               "side: inside-right grip mirrors out of the window")
+    checkEqual(inRight.x + sprite.width, 1440 + 48,
+               "side: inside-right body hugs the edge")
     let inTop = AttachGeometry.origin(edge: .top, side: .inside,
                                       ratio: 0.5, spriteSize: sprite,
                                       window: flushLeft)
-    checkEqual(inTop.y + sprite.height,
-               900 + AttachGeometry.gripOverlap,
-               "side: inside-top grip mirrors out of the window")
+    check(abs(inTop.y + sprite.height - 943.6) < 0.001,
+          "side: inside-top dome hugs the edge (no blank gap)")
     let inBottom = AttachGeometry.origin(edge: .bottom, side: .inside,
                                          ratio: 0.5, spriteSize: sprite,
                                          window: flushLeft)
-    checkEqual(inBottom.y, -AttachGeometry.gripOverlap,
-               "side: inside-bottom grip mirrors out of the window")
+    check(abs(inBottom.y - -32.4) < 0.001,
+          "side: inside-bottom body hugs the edge")
+    // Body-to-edge gap is hugGap on ALL edges and sides —
+    // top-inside included (window flush with screen top,
+    // under the menu bar: dome hugGap below the top edge).
+    let hugWindow = PetRect(origin: PetPoint(x: 200, y: 150),
+                            size: PetSize(width: 800, height: 600))
+    let c = AttachGeometry.bodyCentre(spriteSize: sprite)
+    let r = AttachGeometry.bodyRadius
+    for edge in [AttachEdge.left, .right, .top, .bottom] {
+        for side in [AttachSide.inside, .outside] {
+            let o = AttachGeometry.origin(
+                edge: edge, side: side, ratio: 0.5,
+                spriteSize: sprite, window: hugWindow)
+            let gap: Double
+            switch (edge, side) {
+            case (.left, .outside):
+                gap = hugWindow.minX - (o.x + c.x + r)
+            case (.left, .inside):
+                gap = (o.x + c.x - r) - hugWindow.minX
+            case (.right, .outside):
+                gap = (o.x + c.x - r) - hugWindow.maxX
+            case (.right, .inside):
+                gap = hugWindow.maxX - (o.x + c.x + r)
+            case (.top, .outside):
+                gap = (o.y + c.y - r) - hugWindow.maxY
+            case (.top, .inside):
+                gap = hugWindow.maxY - (o.y + c.y + r)
+            case (.bottom, .outside):
+                gap = hugWindow.minY - (o.y + c.y + r)
+            case (.bottom, .inside):
+                gap = (o.y + c.y - r) - hugWindow.minY
+            }
+            check(abs(gap - AttachGeometry.hugGap) < 0.001,
+                  "hug: \(edge)/\(side) gap == hugGap")
+            // Strand anchor lands exactly on the edge line.
+            let anchor = AttachGeometry.anchorOffset(
+                edge: edge, side: side, spriteSize: sprite)
+            let anchorOnEdge: Double
+            switch edge {
+            case .left: anchorOnEdge = o.x + anchor - hugWindow.minX
+            case .right: anchorOnEdge = o.x + anchor - hugWindow.maxX
+            case .top: anchorOnEdge = o.y + anchor - hugWindow.maxY
+            case .bottom: anchorOnEdge = o.y + anchor - hugWindow.minY
+            }
+            check(abs(anchorOnEdge) < 0.001,
+                  "hug: \(edge)/\(side) anchor on edge line")
+        }
+    }
     // bestSnap carries the side for a flush window.
     let drop = PetRect(origin: PetPoint(x: -60, y: 380), size: sprite)
     let candidate = WindowCandidate(

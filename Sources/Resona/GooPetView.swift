@@ -1281,32 +1281,26 @@ final class GooPetView: NSView {
 
     // MARK: - Strands
 
-    /// Anchor on the window edge line (the sprite overlaps the
-    /// window by the grip; the edge sits that far inside it).
+    /// Anchor on the window edge line: body-hug placement
+    /// (AttachGeometry) puts the edge exactly anchorOffset
+    /// inside the sprite, so strand feet land on the glass
+    /// with the body hugGap away — same on all four edges.
     private func anchorPoint(_ i: Int, edge: AttachEdge?) -> PetPoint {
         let c = center, r = radius
-        let grip = AttachGeometry.gripOverlap
         let offset = [-0.42, 0, 0.42][i] * r
             + sin(clock * 0.8 + Double(i) * 2) * 1.2
-        let inside = state.isWatching
-            ? state.attachedSide == .inside
-            : state.previewSide == .inside
-        switch edge ?? .left {
-        case .left:
-            return PetPoint(x: inside ? grip
-                            : Double(bounds.width) - grip,
-                            y: c.y + offset)
-        case .right:
-            return PetPoint(x: inside ? Double(bounds.width) - grip
-                            : grip, y: c.y + offset)
-        case .top:
-            return PetPoint(x: c.x + offset,
-                            y: inside ? Double(bounds.height) - grip
-                            : grip)
-        case .bottom:
-            return PetPoint(x: c.x + offset,
-                            y: inside ? grip
-                            : Double(bounds.height) - grip)
+        let side = state.isWatching
+            ? state.attachedSide : state.previewSide
+        let e = edge ?? .left
+        let anchor = AttachGeometry.anchorOffset(
+            edge: e, side: side,
+            spriteSize: PetSize(width: Double(bounds.width),
+                                height: Double(bounds.height)))
+        switch e {
+        case .left, .right:
+            return PetPoint(x: anchor, y: c.y + offset)
+        case .top, .bottom:
+            return PetPoint(x: c.x + offset, y: anchor)
         }
     }
 

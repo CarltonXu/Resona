@@ -580,25 +580,19 @@ final class OctopusPetController: NSObject, ObservableObject,
             if let appState, appState.perception.isAttached,
                let edge = appState.perception.attachedEdge {
                 let sprite = spriteScreenFrame(panel: panel)
-                let grip = AttachGeometry.gripOverlap
-                let inside = appState.perception.attachedSide == .inside
+                let anchor = AttachGeometry.anchorOffset(
+                    edge: edge,
+                    side: appState.perception.attachedSide,
+                    spriteSize: sprite.size)
                 switch edge {
-                case .left:
+                case .left, .right:
                     strandAnchor = NSPoint(
-                        x: inside ? sprite.minX + grip : sprite.maxX - grip,
+                        x: sprite.origin.x + anchor,
                         y: sprite.midY)
-                case .right:
-                    strandAnchor = NSPoint(
-                        x: inside ? sprite.maxX - grip : sprite.minX + grip,
-                        y: sprite.midY)
-                case .top:
+                case .top, .bottom:
                     strandAnchor = NSPoint(
                         x: sprite.midX,
-                        y: inside ? sprite.maxY - grip : sprite.minY + grip)
-                case .bottom:
-                    strandAnchor = NSPoint(
-                        x: sprite.midX,
-                        y: inside ? sprite.minY + grip : sprite.maxY - grip)
+                        y: sprite.origin.y + anchor)
                 }
             } else {
                 strandAnchor = nil

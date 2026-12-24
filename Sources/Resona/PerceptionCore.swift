@@ -124,9 +124,42 @@ struct AttachPlacement: Equatable {
 enum AttachGeometry {
     /// Sprite centre within this distance of an edge segment snaps.
     static let snapThreshold: Double = 76
-    /// How much of the sprite overlaps the window when attached —
-    /// the tentacle grip. The rest hangs outside the window.
+    /// Legacy sprite-frame grip. Kept for reference; placement
+    /// is body-hug based (below), because the drawn body sits
+    /// low in the sprite frame (centre y = 0.46·height), so a
+    /// uniform frame grip left the dome ~16pt off a top edge
+    /// it perched inside, vs ~4pt at the bottom — Carlton's
+    /// "top attach has a blank gap" feedback.
     static let gripOverlap: Double = 30
+    /// Body-to-window-edge gap on every edge and side.
+    static let hugGap: Double = 2
+    /// Drawn body radius / centre in sprite coordinates
+    /// (GooPetView: radius 30, centre x mid, y 0.46·height).
+    static let bodyRadius: Double = 30
+
+    static func bodyCentre(spriteSize: PetSize) -> PetPoint {
+        PetPoint(x: spriteSize.width / 2,
+                 y: spriteSize.height * 0.46)
+    }
+
+    /// Where the window edge line falls inside the sprite
+    /// (strand anchor coordinate along the edge normal), for
+    /// the body-hug origin below. The goo view anchors its
+    /// strand feet exactly here, on the glass.
+    static func anchorOffset(edge: AttachEdge, side: AttachSide,
+                             spriteSize: PetSize) -> Double {
+        let c = bodyCentre(spriteSize: spriteSize)
+        switch (edge, side) {
+        case (.left, .outside), (.right, .inside):
+            return c.x + bodyRadius + hugGap
+        case (.left, .inside), (.right, .outside):
+            return c.x - bodyRadius - hugGap
+        case (.top, .inside), (.bottom, .outside):
+            return c.y + bodyRadius + hugGap
+        case (.top, .outside), (.bottom, .inside):
+            return c.y - bodyRadius - hugGap
+        }
+    }
     /// Windows smaller than this are palettes/utilities, not targets.
     static let minWindowWidth: Double = 260
     static let minWindowHeight: Double = 170
@@ -227,51 +260,57 @@ enum AttachGeometry {
         }
     }
 
-    /// Sprite origin for an edge + ratio against a (possibly moved /
-    /// resized) window frame. The along-edge coordinate is clamped
-    /// so the sprite never slides fully past a corner.
+    /// Sprite origin for an edge + ratio against a (possibly
+    /// moved / resized) window frame. The normal-axis position
+    /// is body-hug: the drawn body's edge sits `hugGap` from
+    /// the window edge on all four edges, inside or outside —
+    /// no blank strip at the top (or anywhere). The along-edge
+    /// coordinate is clamped so the sprite never slides fully
+    /// past a corner. No screen/visibleFrame clamp applies
+    /// here: a window flush with the screen top (under the
+    /// menu bar) perches inside with the dome hugGap below its
+    /// top edge; the transparent panel margin may slide under
+    /// the menu bar, the body never does.
     static func origin(edge: AttachEdge, side: AttachSide = .outside,
                        ratio: Double,
                        spriteSize: PetSize, window: PetRect) -> PetPoint {
         let r = min(max(ratio, 0), 1)
+        let c = bodyCentre(spriteSize: spriteSize)
         switch edge {
         case .left, .right:
             let centreY = window.minY + r * window.size.height
-            let y = clamp(centreY - spriteSize.height / 2,
+            let y = clamp(centreY - c.y,
                           window.minY - spriteSize.height * 0.35,
                           window.maxY - spriteSize.height * 0.65)
-            // Outside: grip overlap into the window, body out.
-            // Inside: mirrored — grip overlap out of the window,
-            // body perched on the content side of the edge.
             let x: Double
             switch (edge, side) {
-            case (.left, .outside):
-                x = window.minX - spriteSize.width + gripOverlap
-            case (.left, .inside):
-                x = window.minX - gripOverlap
-            case (.right, .outside):
-                x = window.maxX - gripOverlap
-            case (.right, .inside):
-                x = window.maxX - spriteSize.width + gripOverlap
+            case (.left, .outside), (.right, .inside):
+                // Body's right edge hugGap from the window edge.
+                let edgeX = edge == .left ? window.minX : window.maxX
+                x = edgeX - hugGap - (c.x + bodyRadius)
+            case (.left, .inside), (.right, .outside):
+                // Body's left edge hugGap from the window edge.
+                let edgeX = edge == .left ? window.minX : window.maxX
+                x = edgeX + hugGap - (c.x - bodyRadius)
             default:
                 x = window.minX
             }
             return PetPoint(x: x, y: y)
         case .top, .bottom:
             let centreX = window.minX + r * window.size.width
-            let x = clamp(centreX - spriteSize.width / 2,
+            let x = clamp(centreX - c.x,
                           window.minX - spriteSize.width * 0.35,
                           window.maxX - spriteSize.width * 0.65)
             let y: Double
             switch (edge, side) {
-            case (.top, .outside):
-                y = window.maxY - gripOverlap
-            case (.top, .inside):
-                y = window.maxY - spriteSize.height + gripOverlap
-            case (.bottom, .outside):
-                y = window.minY - spriteSize.height + gripOverlap
-            case (.bottom, .inside):
-                y = window.minY - gripOverlap
+            case (.top, .inside), (.bottom, .outside):
+                // Dome hugGap from the window edge.
+                let edgeY = edge == .top ? window.maxY : window.minY
+                y = edgeY - hugGap - (c.y + bodyRadius)
+            case (.top, .outside), (.bottom, .inside):
+                // Body's underside hugGap from the window edge.
+                let edgeY = edge == .top ? window.maxY : window.minY
+                y = edgeY + hugGap - (c.y - bodyRadius)
             default:
                 y = window.minY
             }
