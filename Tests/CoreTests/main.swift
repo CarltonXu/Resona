@@ -3167,7 +3167,7 @@ do {
           "chat: history empty when screen context not allowed")
     // Caps: pairs and stored messages bounded.
     var many: [PetChatMessage] = []
-    for i in 0..<20 {
+    for i in 0..<40 {
         many.append(PetChatMessage(role: .user, text: "q\(i)"))
         many.append(PetChatMessage(role: .assistant,
                                    text: "a\(i)"))
