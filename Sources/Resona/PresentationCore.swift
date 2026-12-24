@@ -1495,3 +1495,357 @@ enum PetDoubleClickPolicy {
         return isActive ? .confirmStop : .startRecording
     }
 }
+
+// MARK: - Pet panel geometry (tight panel + body-aware clamp)
+//
+// v0.14.4 field feedback: the 240x310 panel kept the sprite at the
+// bottom under ~164pt of menu/bubble space, so the pet could never
+// reach the top of the screen — the panel hit the edge while the
+// body sat far below it, and the transparent slab above read as an
+// invisible box. The menu/bubble now live in their own auxiliary
+// panel (PetAuxPlacement below), so the pet panel is a fixed tight
+// 240x168 with the sprite centred, and clamping is body-aware: the
+// *visual* body rect is kept inside the visible screen while the
+// transparent margins may hang off-screen. The body can therefore
+// hug the top/bottom/left/right edge, and no transparent area ever
+// needs to sit on-screen to keep it there. Fixed size, no SwiftUI
+// size negotiation — the v0.14.2 crash fix is preserved.
+
+enum PetPanelGeometry {
+    static let panelSize = PetSize(width: 240, height: 168)
+    static let spriteSize = PetSize(width: 160, height: 140)
+    /// Sprite origin inside the panel (y-up). Centred both axes.
+    static let spriteOrigin = PetPoint(x: 40, y: 14)
+    /// Peek sidle offset. Bounded so the body (not the sprite
+    /// frame) stays inside the panel.
+    static let peekOffset: Double = 34
+    /// Panel-origin y to feet (sprite origin + stance ground line).
+    static let feetOffset: Double = 30
+    /// Where the drawn body actually is inside the panel: dome,
+    /// ear cups, legs, sprout/hat headroom. Clamping keeps this
+    /// rect on-screen; everything outside it is transparent.
+    static let visualRect = PetRect(
+        origin: PetPoint(x: 76, y: 26),
+        size: PetSize(width: 88, height: 104))
+
+    static func spriteFrame(panelOrigin: PetPoint,
+                            peek: Bool = false) -> PetRect {
+        PetRect(origin: PetPoint(
+                    x: panelOrigin.x + spriteOrigin.x
+                        + (peek ? peekOffset : 0),
+                    y: panelOrigin.y + spriteOrigin.y),
+                size: spriteSize)
+    }
+
+    static func panelOrigin(forSpriteOrigin origin: PetPoint) -> PetPoint {
+        PetPoint(x: origin.x - spriteOrigin.x,
+                 y: origin.y - spriteOrigin.y)
+    }
+
+    /// Clamp a panel origin so the visual body rect sits inside
+    /// the visible area of the screen it overlaps most (nearest
+    /// screen when it overlaps none). Transparent margins may
+    /// extend past the screen edge — that is the point.
+    static func clampPanelOrigin(_ origin: PetPoint,
+                                 screens: [PetRect],
+                                 margin: Double = 4) -> PetPoint {
+        let visual = PetRect(
+            origin: PetPoint(x: origin.x + visualRect.origin.x,
+                             y: origin.y + visualRect.origin.y),
+            size: visualRect.size)
+        guard let screen = PresentationGeometry.bestScreen(
+            for: visual, in: screens) else { return origin }
+        let clamped = PresentationGeometry.clamp(
+            frame: visual, into: [screen], margin: margin)
+        return PetPoint(x: clamped.origin.x - visualRect.origin.x,
+                        y: clamped.origin.y - visualRect.origin.y)
+    }
+
+    /// Panel-origin range the physics/crawl may occupy on one
+    /// screen: body-aware, so the floor line puts feet at the
+    /// visible bottom and the ceiling puts the dome at the top.
+    static func originBounds(screen: PetRect,
+                             margin: Double = 4) -> PetRect {
+        let minX = screen.minX + margin - visualRect.origin.x
+        let minY = screen.minY + margin - visualRect.origin.y
+        let maxX = screen.maxX - margin
+            - (visualRect.origin.x + visualRect.size.width)
+        let maxY = screen.maxY - margin
+            - (visualRect.origin.y + visualRect.size.height)
+        return PetRect(
+            origin: PetPoint(x: minX, y: minY),
+            size: PetSize(width: max(0, maxX - minX),
+                           height: max(0, maxY - minY)))
+    }
+}
+
+// MARK: - Auxiliary panel placement (menu / confirm / bubble / chip)
+//
+// The quick menu used to render inside the pet panel above the
+// sprite, where only ~158pt of height existed for a 200pt+ menu:
+// it clipped at the top and covered the pet at the bottom
+// (v0.14.4 screenshot). Menu, confirm-stop, sprout bubble and
+// attach chips now render in a separate fixed-size auxiliary
+// panel placed by this pure logic: candidate sides around the
+// sprite (above preferred, then below, right, left), each clamped
+// into the visible screen the sprite overlaps most, scored by
+// sprite overlap (dominant), clamp displacement and side
+// preference. The winner is fully on-screen and, whenever any
+// side fits, does not cover the pet. On a screen too small for
+// the content the panel is capped to the visible area and the
+// content scrolls instead of clipping.
+
+enum PetAuxSide: Equatable {
+    case above, below, right, left
+}
+
+struct PetAuxPlacement: Equatable {
+    var frame: PetRect
+    var side: PetAuxSide
+    /// True when the content is taller than the visible screen
+    /// allows and must scroll inside the capped frame.
+    var scrollable: Bool
+}
+
+enum PetAuxGeometry {
+    static let width: Double = 232
+    /// Shadow margin around the card inside the aux panel; the
+    /// hosting view's hit-test rejects this transparent ring.
+    static let shadowMargin: Double = 8
+    static let gap: Double = 6
+    static let screenMargin: Double = 8
+
+    static func place(contentSize: PetSize, sprite: PetRect,
+                      screens: [PetRect]) -> PetAuxPlacement {
+        guard let screen = PresentationGeometry.bestScreen(
+            for: sprite, in: screens) else {
+            return PetAuxPlacement(
+                frame: PetRect(origin: PetPoint(
+                                   x: sprite.midX - contentSize.width / 2,
+                                   y: sprite.maxY + gap),
+                               size: contentSize),
+                side: .above, scrollable: false)
+        }
+        let cappedHeight = min(
+            contentSize.height,
+            max(80, screen.size.height - screenMargin * 2))
+        let size = PetSize(
+            width: min(contentSize.width,
+                       max(120, screen.size.width - screenMargin * 2)),
+            height: cappedHeight)
+        let scrollable = cappedHeight < contentSize.height - 0.5
+        let candidates: [(side: PetAuxSide, origin: PetPoint,
+                          preference: Double)] = [
+            (.above, PetPoint(x: sprite.midX - size.width / 2,
+                              y: sprite.maxY + gap), 0),
+            (.below, PetPoint(x: sprite.midX - size.width / 2,
+                              y: sprite.minY - gap - size.height), 40),
+            (.right, PetPoint(x: sprite.maxX + gap,
+                              y: sprite.midY - size.height / 2), 80),
+            (.left, PetPoint(x: sprite.minX - gap - size.width,
+                             y: sprite.midY - size.height / 2), 90),
+        ]
+        var best: (placement: PetAuxPlacement, score: Double)?
+        for candidate in candidates {
+            let raw = PetRect(origin: candidate.origin, size: size)
+            let clamped = PresentationGeometry.clamp(
+                frame: raw, into: [screen], margin: screenMargin)
+            let displacement = abs(clamped.origin.x - raw.origin.x)
+                + abs(clamped.origin.y - raw.origin.y)
+            // Covering the pet is the failure being fixed: it
+            // outweighs any amount of sliding along the edge.
+            let overlap = clamped.intersectionArea(with: sprite)
+            let score = overlap * 10 + displacement
+                + candidate.preference
+            if let current = best, score >= current.score { continue }
+            best = (PetAuxPlacement(frame: clamped, side: candidate.side,
+                                    scrollable: scrollable), score)
+        }
+        return best!.placement
+    }
+}
+
+// MARK: - Pet menu layout (deterministic element heights)
+//
+// The aux panel is fixed-size per menu variant, so the menu's
+// height is computed here from the same element list the view
+// renders, with fixed element heights. No measuring, no size
+// negotiation, nothing clips: if a row is added to the view it
+// must be added here, and the tests pin the arithmetic.
+
+enum PetMenuElement: Equatable {
+    case row            // one tappable menu row
+    case header         // recording status header
+    case divider
+    case hint           // two-line hint text
+    case summary        // current-screen summary block
+    case privacy        // two-line privacy boundary note
+    case title          // confirm-stop title
+
+    var height: Double {
+        switch self {
+        case .row: return 32
+        case .header: return 36
+        case .divider: return 9
+        case .hint: return 36
+        case .summary: return 52
+        case .privacy: return 40
+        case .title: return 24
+        }
+    }
+}
+
+struct PetMenuFlags: Equatable {
+    var isActive = false
+    var whisperAvailable = false
+    var attached = false
+    var permissionNeeded = false
+    /// Continuous watching (commit B): pause/resume row, current
+    /// summary, privacy boundary, hat row.
+    var continuousWatching = false
+    var watchingPaused = false
+    var hasScreenSummary = false
+    var hatRow = false
+}
+
+enum PetMenuLayout {
+    static let spacing: Double = 4
+    static let padding: Double = 10
+    /// Card width inside the aux panel (panel width minus the
+    /// shadow margins on both sides).
+    static var cardWidth: Double {
+        PetAuxGeometry.width - PetAuxGeometry.shadowMargin * 2
+    }
+
+    static func elements(flags: PetMenuFlags) -> [PetMenuElement] {
+        var out: [PetMenuElement] = []
+        if flags.isActive {
+            out.append(.header)
+            if flags.whisperAvailable { out.append(.row) }
+        } else {
+            out.append(contentsOf: [.row, .row, .row])
+        }
+        out.append(.divider)
+        if flags.attached {
+            out.append(.hint)            // watching label
+            if flags.continuousWatching {
+                if flags.hasScreenSummary { out.append(.summary) }
+                out.append(.row)         // pause / resume watching
+                out.append(.privacy)
+            } else {
+                out.append(.row)         // look once
+            }
+            if flags.permissionNeeded { out.append(.row) }
+            out.append(.row)             // detach
+            out.append(.divider)
+        } else {
+            out.append(.hint)            // attach hint
+            out.append(.divider)
+        }
+        if flags.hatRow { out.append(.row) }
+        out.append(.row)                 // open main window
+        return out
+    }
+
+    static func confirmElements() -> [PetMenuElement] {
+        [.title, .row, .row]
+    }
+
+    /// Aux panel content size for an element list (card + shadow
+    /// margins). The card itself is `cardWidth` wide.
+    static func contentSize(elements: [PetMenuElement]) -> PetSize {
+        let inner = elements.reduce(0) { $0 + $1.height }
+            + spacing * Double(max(0, elements.count - 1))
+            + padding * 2
+        return PetSize(
+            width: PetAuxGeometry.width,
+            height: inner + PetAuxGeometry.shadowMargin * 2)
+    }
+
+    static let chipContentSize = PetSize(
+        width: PetAuxGeometry.width, height: 44 + 16)
+    static let bubbleContentSize = PetSize(
+        width: PetAuxGeometry.width, height: 84 + 16)
+}
+
+// MARK: - Hover stability (no left-right jitter)
+//
+// Three coupled causes made the pet shake sideways on hover:
+// 1. Peek oscillation: hover turned peek off, the sprite jumped
+//    46pt, the cursor was suddenly off the body, hover dropped,
+//    peek came back — a 20Hz feedback loop. Fixed in the
+//    controller (peek no longer toggles on hover; the goo ducks
+//    further instead) and by the latch below.
+// 2. Lean sign flip: the lean bulge used the cursor's unit
+//    vector at near-full strength, so crossing the body centre
+//    flipped the bulge left/right discontinuously.
+//    `PetLeanPolicy` fades the lean to zero at the centre.
+// 3. Shy-glance square wave: eyes snapped left/right on
+//    sin(hoverTime*9)'s sign every ~0.35s. `PetHoverLook` is one
+//    smooth glance aside and back, sign fixed by cursor side.
+// The latch adds enter/exit hysteresis so a cursor resting on
+// the body outline cannot toggle hover per tick.
+
+struct PetHoverLatch: Equatable {
+    private(set) var isHovered = false
+    /// Exit zone is the body test scaled out by this margin
+    /// (normalised sprite coordinates).
+    static let exitMarginX: Double = 0.14
+    static let exitMarginY: Double = 0.12
+
+    mutating func update(normalizedX x: Double,
+                         normalizedY y: Double) -> Bool {
+        if isHovered {
+            // Still hovered while inside the expanded outline:
+            // test the body at the point pulled toward centre.
+            let px = 0.5 + (x - 0.5) / (1 + Self.exitMarginX * 2)
+            let py = 0.54 + (y - 0.54) / (1 + Self.exitMarginY * 2)
+            if !PetHitTest.isOnBody(normalizedX: px, normalizedY: py) {
+                isHovered = false
+            }
+        } else if PetHitTest.isOnBody(normalizedX: x, normalizedY: y) {
+            isHovered = true
+        }
+        return isHovered
+    }
+
+    mutating func reset() { isHovered = false }
+}
+
+enum PetLeanPolicy {
+    /// Lean bulge toward the cursor. Continuous everywhere,
+    /// including through the centre: strength carries a
+    /// distance/(distance+36) fade so a cursor on the body
+    /// centre leans nowhere, and crossing it sweeps smoothly.
+    static func vector(cursorOffset: PetPoint,
+                       gazeOffset: PetPoint) -> PetPoint {
+        let distance = cursorOffset.length
+        guard distance > 3, distance < 210 else {
+            return PetPoint(
+                x: petClamp(gazeOffset.x * 0.045, -0.22, 0.22),
+                y: petClamp(-gazeOffset.y * 0.035, -0.12, 0.12))
+        }
+        let amount = petClamp(1 - distance / 210, 0, 1) * 0.3
+            * (distance / (distance + 36))
+        return cursorOffset.unit * amount
+    }
+}
+
+enum PetHoverLook {
+    static let start: Double = 0.15
+    static let duration: Double = 1.0
+
+    /// One shy glance: smoothstep in, hold briefly, smoothstep
+    /// back. Direction is away from the cursor side and never
+    /// flips mid-glance. Returns nil outside the glance window
+    /// (caller falls back to gaze following).
+    static func look(hoverTime: Double,
+                     cursorSide: Double) -> PetPoint? {
+        guard hoverTime >= start,
+              hoverTime <= start + duration else { return nil }
+        let t = (hoverTime - start) / duration
+        let envelope = sin(t * .pi)          // 0 -> 1 -> 0, smooth
+        let side = cursorSide >= 0 ? -1.0 : 1.0
+        return PetPoint(x: side * envelope, y: -0.1 * envelope)
+    }
+}

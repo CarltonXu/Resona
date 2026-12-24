@@ -2041,6 +2041,276 @@ do {
         "echo: different sentences score low")
 }
 
+
+// MARK: - Pet panel / aux menu placement (v0.14.4 feedback 1+7)
+
+do {
+    let screen = PetRect(origin: .zero,
+                         size: PetSize(width: 1440, height: 900))
+    let sprite = PetSize(width: 160, height: 140)
+
+    // Tight panel: sprite centred, no menu slab above the body.
+    checkEqual(PetPanelGeometry.panelSize,
+               PetSize(width: 240, height: 168),
+               "panel: fixed tight size")
+    checkEqual(PetPanelGeometry.spriteOrigin, PetPoint(x: 40, y: 14),
+               "panel: sprite centred in panel")
+
+    // Body-aware clamp: pushed to the top, the visual body hugs
+    // the visible top while transparent margin hangs off-screen.
+    let top = PetPanelGeometry.clampPanelOrigin(
+        PetPoint(x: 600, y: 5000), screens: [screen])
+    let visualTop = top.y + PetPanelGeometry.visualRect.origin.y
+        + PetPanelGeometry.visualRect.size.height
+    checkEqual(visualTop, 900 - 4, "panel: body hugs screen top")
+    check(top.y + PetPanelGeometry.panelSize.height > 900,
+          "panel: transparent top margin may leave the screen")
+    // Bottom/left/right hug the same way.
+    let bottom = PetPanelGeometry.clampPanelOrigin(
+        PetPoint(x: 600, y: -5000), screens: [screen])
+    checkEqual(bottom.y + PetPanelGeometry.visualRect.origin.y, 4,
+               "panel: feet hug screen bottom")
+    let left = PetPanelGeometry.clampPanelOrigin(
+        PetPoint(x: -5000, y: 400), screens: [screen])
+    checkEqual(left.x + PetPanelGeometry.visualRect.origin.x, 4,
+               "panel: body hugs screen left")
+    let right = PetPanelGeometry.clampPanelOrigin(
+        PetPoint(x: 5000, y: 400), screens: [screen])
+    checkEqual(right.x + PetPanelGeometry.visualRect.origin.x
+               + PetPanelGeometry.visualRect.size.width, 1440 - 4,
+               "panel: body hugs screen right")
+    // Origin bounds agree with the clamp extremes.
+    let bounds = PetPanelGeometry.originBounds(screen: screen)
+    checkEqual(bounds.maxY, top.y, "panel: origin bounds ceiling = clamp")
+    checkEqual(bounds.minY, bottom.y, "panel: origin bounds floor = clamp")
+    checkEqual(bounds.minX, left.x, "panel: origin bounds left = clamp")
+    checkEqual(bounds.maxX, right.x, "panel: origin bounds right = clamp")
+
+    // Menu placement: attached at the top edge, the menu goes
+    // below the pet, fully on-screen, not covering it.
+    let menuSize = PetMenuLayout.contentSize(
+        elements: PetMenuLayout.elements(
+            flags: PetMenuFlags(attached: true,
+                                permissionNeeded: true)))
+    let topSprite = PetRect(origin: PetPoint(x: 640, y: 746),
+                            size: sprite)
+    let below = PetAuxGeometry.place(contentSize: menuSize,
+                                     sprite: topSprite,
+                                     screens: [screen])
+    checkEqual(below.side, .below, "aux: top-edge pet menu opens below")
+    checkEqual(below.frame.intersectionArea(with: topSprite), 0,
+               "aux: menu does not cover the pet")
+    check(below.frame.minX >= 8 && below.frame.maxX <= 1440 - 8
+          && below.frame.minY >= 8 && below.frame.maxY <= 900 - 8,
+          "aux: menu fully inside visible screen")
+
+    // Bottom edge: menu above. Left/right edges: clamped in,
+    // still no pet overlap.
+    let bottomSprite = PetRect(origin: PetPoint(x: 640, y: 14),
+                               size: sprite)
+    let above = PetAuxGeometry.place(contentSize: menuSize,
+                                     sprite: bottomSprite,
+                                     screens: [screen])
+    checkEqual(above.side, .above, "aux: bottom-edge pet menu opens above")
+    checkEqual(above.frame.intersectionArea(with: bottomSprite), 0,
+               "aux: above menu does not cover the pet")
+    for (name, origin) in [("left", PetPoint(x: -36, y: 380)),
+                           ("right", PetPoint(x: 1316, y: 380)),
+                           ("corner", PetPoint(x: 1316, y: 746))] {
+        let s = PetRect(origin: origin, size: sprite)
+        let placed = PetAuxGeometry.place(contentSize: menuSize,
+                                          sprite: s, screens: [screen])
+        checkEqual(placed.frame.intersectionArea(with: s), 0,
+                   "aux: \(name)-edge menu avoids the pet")
+        check(placed.frame.minX >= 8 && placed.frame.maxX <= 1432
+              && placed.frame.minY >= 8 && placed.frame.maxY <= 892,
+              "aux: \(name)-edge menu fully on-screen")
+    }
+
+    // Multi-screen: pet on the second display keeps its menu
+    // on that display.
+    let second = PetRect(origin: PetPoint(x: 1440, y: 0),
+                         size: PetSize(width: 1280, height: 800))
+    let farSprite = PetRect(origin: PetPoint(x: 2000, y: 646),
+                            size: sprite)
+    let far = PetAuxGeometry.place(contentSize: menuSize,
+                                   sprite: farSprite,
+                                   screens: [screen, second])
+    check(far.frame.minX >= 1440 && far.frame.maxX <= 2720 - 8
+          && far.frame.maxY <= 800 - 8,
+          "aux: menu stays on the pet's screen")
+
+    // Small screen: capped + scrollable instead of clipped.
+    let tiny = PetRect(origin: .zero,
+                       size: PetSize(width: 800, height: 320))
+    let capped = PetAuxGeometry.place(
+        contentSize: menuSize,
+        sprite: PetRect(origin: PetPoint(x: 320, y: 90), size: sprite),
+        screens: [tiny])
+    check(capped.scrollable, "aux: oversize menu scrolls on small screen")
+    check(capped.frame.size.height <= 320 - 16,
+          "aux: capped menu fits visible height")
+
+    // Menu layout arithmetic: attached+permission variant.
+    let elements = PetMenuLayout.elements(
+        flags: PetMenuFlags(attached: true, permissionNeeded: true))
+    checkEqual(elements,
+               [.row, .row, .row, .divider, .hint, .row, .row,
+                .row, .divider, .row],
+               "menu: attached element list")
+    checkEqual(menuSize.width, 232, "menu: fixed aux width")
+    check(menuSize.height > 310,
+          "menu: taller than the old in-panel space (the clip bug)")
+}
+
+// MARK: - Attach inside/outside perch (feedback 4)
+
+do {
+    let screen = PetRect(origin: .zero,
+                         size: PetSize(width: 1440, height: 900))
+    let sprite = PetSize(width: 160, height: 140)
+    func side(_ edge: AttachEdge, _ window: PetRect,
+              screens: [PetRect] = [screen],
+              previous: AttachSide? = nil) -> AttachSide {
+        AttachGeometry.placementSide(edge: edge, ratio: 0.5,
+                                     spriteSize: sprite,
+                                     window: window, screens: screens,
+                                     previous: previous)
+    }
+    // Window flush with each screen edge: perch inside.
+    let flushLeft = PetRect(origin: .zero,
+                            size: PetSize(width: 900, height: 900))
+    checkEqual(side(.left, flushLeft), .inside,
+               "side: flush left edge perches inside")
+    checkEqual(side(.top, flushLeft), .inside,
+               "side: flush top edge perches inside")
+    checkEqual(side(.bottom, flushLeft), .inside,
+               "side: flush bottom edge perches inside")
+    let flushRight = PetRect(origin: PetPoint(x: 540, y: 0),
+                             size: PetSize(width: 900, height: 900))
+    checkEqual(side(.right, flushRight), .inside,
+               "side: flush right edge perches inside")
+    // Room outside: perch outside (all four edges).
+    let centred = PetRect(origin: PetPoint(x: 400, y: 250),
+                          size: PetSize(width: 640, height: 400))
+    for edge in [AttachEdge.left, .right, .top, .bottom] {
+        checkEqual(side(edge, centred), .outside,
+                   "side: room outside \(edge) perches outside")
+    }
+    // A sliver of desktop is not room: inside.
+    let sliver = PetRect(origin: PetPoint(x: 60, y: 250),
+                         size: PetSize(width: 640, height: 400))
+    checkEqual(side(.left, sliver), .inside,
+               "side: 60pt sliver is not outside room")
+    // Adjacent display counts as room (cross-screen follow).
+    let neighbour = PetRect(origin: PetPoint(x: 1440, y: 0),
+                            size: PetSize(width: 1280, height: 900))
+    checkEqual(side(.right, flushRight, screens: [screen, neighbour]),
+               .outside,
+               "side: neighbouring display is outside room")
+    // Hysteresis: near-threshold gap keeps the previous side.
+    let borderline = PetRect(origin: PetPoint(x: 125, y: 250),
+                             size: PetSize(width: 640, height: 400))
+    checkEqual(side(.left, borderline, previous: .inside), .inside,
+               "side: hysteresis holds inside")
+    checkEqual(side(.left, borderline, previous: .outside), .outside,
+               "side: hysteresis holds outside")
+
+    // Inside origins mirror the grip across the edge.
+    let inLeft = AttachGeometry.origin(edge: .left, side: .inside,
+                                       ratio: 0.5, spriteSize: sprite,
+                                       window: flushLeft)
+    checkEqual(inLeft.x, -AttachGeometry.gripOverlap,
+               "side: inside-left grip mirrors out of the window")
+    let inRight = AttachGeometry.origin(edge: .right, side: .inside,
+                                        ratio: 0.5, spriteSize: sprite,
+                                        window: flushRight)
+    checkEqual(inRight.x + sprite.width,
+               1440 + AttachGeometry.gripOverlap,
+               "side: inside-right grip mirrors out of the window")
+    let inTop = AttachGeometry.origin(edge: .top, side: .inside,
+                                      ratio: 0.5, spriteSize: sprite,
+                                      window: flushLeft)
+    checkEqual(inTop.y + sprite.height,
+               900 + AttachGeometry.gripOverlap,
+               "side: inside-top grip mirrors out of the window")
+    let inBottom = AttachGeometry.origin(edge: .bottom, side: .inside,
+                                         ratio: 0.5, spriteSize: sprite,
+                                         window: flushLeft)
+    checkEqual(inBottom.y, -AttachGeometry.gripOverlap,
+               "side: inside-bottom grip mirrors out of the window")
+    // bestSnap carries the side for a flush window.
+    let drop = PetRect(origin: PetPoint(x: -60, y: 380), size: sprite)
+    let candidate = WindowCandidate(
+        windowID: 9, pid: 100, appName: "微信", bundleID: nil,
+        title: "", frame: flushLeft, layer: 0, isOnScreen: true,
+        zIndex: 0)
+    let snap = AttachGeometry.bestSnap(spriteFrame: drop,
+                                       candidates: [candidate],
+                                       ownPID: 999, screens: [screen])
+    checkEqual(snap?.side, .inside,
+               "side: snap to flush window perches inside")
+}
+
+// MARK: - Hover stability (feedback 2)
+
+do {
+    // Latch: enter on the body, stay through the outline band,
+    // leave only beyond the expanded exit zone.
+    var latch = PetHoverLatch()
+    check(latch.update(normalizedX: 0.5, normalizedY: 0.54),
+          "hover: enters on body centre")
+    check(latch.update(normalizedX: 0.5 + 0.21 + 0.05,
+                       normalizedY: 0.54),
+          "hover: outline band keeps hover (hysteresis)")
+    check(!latch.update(normalizedX: 0.98, normalizedY: 0.54),
+          "hover: far outside exits")
+    check(!latch.update(normalizedX: 0.5 + 0.21 + 0.05,
+                        normalizedY: 0.54),
+          "hover: outline band alone does not re-enter")
+
+    // Lean: zero at the centre, continuous across it (no
+    // left/right sign flip), bounded.
+    let centre = PetLeanPolicy.vector(cursorOffset: .zero,
+                                      gazeOffset: .zero)
+    checkEqual(centre, .zero, "lean: centred cursor leans nowhere")
+    var previous = PetLeanPolicy.vector(
+        cursorOffset: PetPoint(x: -60, y: 0), gazeOffset: .zero)
+    var maxStep = 0.0
+    for x in stride(from: -59.0, through: 60.0, by: 1.0) {
+        let v = PetLeanPolicy.vector(
+            cursorOffset: PetPoint(x: x, y: 0), gazeOffset: .zero)
+        maxStep = max(maxStep, abs(v.x - previous.x))
+        previous = v
+    }
+    check(maxStep < 0.02,
+          "lean: crossing the centre is continuous (max step \(maxStep))")
+    check(abs(previous.x) <= 0.3, "lean: bounded strength")
+
+    // Shy glance: one smooth sweep, sign fixed, no square wave.
+    var signs: Set<Int> = []
+    var lastX = 0.0
+    var maxGlanceStep = 0.0
+    for step in 0...100 {
+        let t = PetHoverLook.start
+            + Double(step) / 100 * PetHoverLook.duration
+        guard let look = PetHoverLook.look(hoverTime: t,
+                                           cursorSide: 40) else {
+            continue
+        }
+        if abs(look.x) > 0.05 { signs.insert(look.x > 0 ? 1 : -1) }
+        maxGlanceStep = max(maxGlanceStep, abs(look.x - lastX))
+        lastX = look.x
+    }
+    checkEqual(signs.count, 1, "glance: direction never flips")
+    check(maxGlanceStep < 0.08,
+          "glance: smooth sweep (max step \(maxGlanceStep))")
+    check(PetHoverLook.look(hoverTime: 0.05, cursorSide: 40) == nil,
+          "glance: quiet before the glance window")
+    check(PetHoverLook.look(hoverTime: 2.0, cursorSide: 40) == nil,
+          "glance: back to gaze following after")
+}
+
 // MARK: - Result
 
 if failures.isEmpty {

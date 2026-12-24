@@ -98,12 +98,24 @@ enum AttachEdge: String, Equatable {
     case left, right, top, bottom
 }
 
+/// Which side of the window edge the pet perches on. Carlton's
+/// rule: when the window edge is flush with (or too near) the
+/// screen edge, the pet perches *inside* the window content,
+/// hugging that edge from within; when there is room outside
+/// the window, it perches outside as before. Decided by how
+/// much of the outside placement would actually be visible.
+enum AttachSide: String, Equatable {
+    case outside
+    case inside
+}
+
 /// Where the sprite lands when it snaps to a window edge, plus the
 /// along-edge ratio (0...1, sprite centre projection) that follow
 /// mode preserves across window moves/resizes.
 struct AttachPlacement: Equatable {
     var windowID: UInt32
     var edge: AttachEdge
+    var side: AttachSide = .outside
     var spriteOrigin: PetPoint
     var alongRatio: Double
     var distance: Double
@@ -145,7 +157,8 @@ enum AttachGeometry {
     /// window = free placement, the pre-attach behaviour).
     static func bestSnap(spriteFrame: PetRect,
                          candidates: [WindowCandidate],
-                         ownPID: Int32) -> AttachPlacement? {
+                         ownPID: Int32,
+                         screens: [PetRect] = []) -> AttachPlacement? {
         var best: (placement: AttachPlacement, score: Double)?
         for candidate in candidates where isAttachable(candidate, ownPID: ownPID) {
             for edge in [AttachEdge.left, .right, .top, .bottom] {
@@ -156,10 +169,16 @@ enum AttachGeometry {
                 if let current = best, score >= current.score { continue }
                 let ratio = alongRatio(spriteFrame: spriteFrame,
                                        edge: edge, window: candidate.frame)
+                let side = placementSide(
+                    edge: edge, ratio: ratio,
+                    spriteSize: spriteFrame.size,
+                    window: candidate.frame, screens: screens)
                 best = (AttachPlacement(
                     windowID: candidate.windowID,
                     edge: edge,
-                    spriteOrigin: origin(edge: edge, ratio: ratio,
+                    side: side,
+                    spriteOrigin: origin(edge: edge, side: side,
+                                         ratio: ratio,
                                          spriteSize: spriteFrame.size,
                                          window: candidate.frame),
                     alongRatio: ratio,
@@ -211,7 +230,8 @@ enum AttachGeometry {
     /// Sprite origin for an edge + ratio against a (possibly moved /
     /// resized) window frame. The along-edge coordinate is clamped
     /// so the sprite never slides fully past a corner.
-    static func origin(edge: AttachEdge, ratio: Double,
+    static func origin(edge: AttachEdge, side: AttachSide = .outside,
+                       ratio: Double,
                        spriteSize: PetSize, window: PetRect) -> PetPoint {
         let r = min(max(ratio, 0), 1)
         switch edge {
@@ -220,29 +240,88 @@ enum AttachGeometry {
             let y = clamp(centreY - spriteSize.height / 2,
                           window.minY - spriteSize.height * 0.35,
                           window.maxY - spriteSize.height * 0.65)
-            let x = edge == .left
-                ? window.minX - spriteSize.width + gripOverlap
-                : window.maxX - gripOverlap
+            // Outside: grip overlap into the window, body out.
+            // Inside: mirrored — grip overlap out of the window,
+            // body perched on the content side of the edge.
+            let x: Double
+            switch (edge, side) {
+            case (.left, .outside):
+                x = window.minX - spriteSize.width + gripOverlap
+            case (.left, .inside):
+                x = window.minX - gripOverlap
+            case (.right, .outside):
+                x = window.maxX - gripOverlap
+            case (.right, .inside):
+                x = window.maxX - spriteSize.width + gripOverlap
+            default:
+                x = window.minX
+            }
             return PetPoint(x: x, y: y)
         case .top, .bottom:
             let centreX = window.minX + r * window.size.width
             let x = clamp(centreX - spriteSize.width / 2,
                           window.minX - spriteSize.width * 0.35,
                           window.maxX - spriteSize.width * 0.65)
-            let y = edge == .top
-                ? window.maxY - gripOverlap
-                : window.minY - spriteSize.height + gripOverlap
+            let y: Double
+            switch (edge, side) {
+            case (.top, .outside):
+                y = window.maxY - gripOverlap
+            case (.top, .inside):
+                y = window.maxY - spriteSize.height + gripOverlap
+            case (.bottom, .outside):
+                y = window.minY - spriteSize.height + gripOverlap
+            case (.bottom, .inside):
+                y = window.minY - gripOverlap
+            default:
+                y = window.minY
+            }
             return PetPoint(x: x, y: y)
+        }
+    }
+
+    /// Inside/outside decision for one edge. The outside
+    /// placement is used only when (nearly) all of it would be
+    /// visible on some screen — a window flush with the screen
+    /// edge, or with only a sliver of desktop beside it, puts
+    /// the pet inside instead. Adjacent displays count: an
+    /// outside placement landing on the neighbouring screen is
+    /// visible and stays outside. `previous` adds hysteresis
+    /// while following a moving window so the pet does not
+    /// flip sides when the gap hovers at the threshold.
+    static func placementSide(edge: AttachEdge, ratio: Double,
+                              spriteSize: PetSize, window: PetRect,
+                              screens: [PetRect],
+                              previous: AttachSide? = nil) -> AttachSide {
+        guard !screens.isEmpty else { return .outside }
+        let outsideOrigin = origin(edge: edge, side: .outside,
+                                   ratio: ratio,
+                                   spriteSize: spriteSize, window: window)
+        let frame = PetRect(origin: outsideOrigin, size: spriteSize)
+        let visible = screens.reduce(0) {
+            $0 + frame.intersectionArea(with: $1)
+        }
+        let fraction = visible
+            / max(1, spriteSize.width * spriteSize.height)
+        switch previous {
+        case .inside:
+            // Come back out only when clearly roomy again.
+            return fraction >= 0.98 ? .outside : .inside
+        case .outside:
+            return fraction >= 0.90 ? .outside : .inside
+        case nil:
+            return fraction >= 0.95 ? .outside : .inside
         }
     }
 
     /// Follow position: edge origin for the window's current frame,
     /// clamped into the visible screens so a window dragged partly
     /// off-screen never takes the pet fully off-screen with it.
-    static func followOrigin(edge: AttachEdge, ratio: Double,
+    static func followOrigin(edge: AttachEdge,
+                             side: AttachSide = .outside,
+                             ratio: Double,
                              spriteSize: PetSize, window: PetRect,
                              screens: [PetRect]) -> PetPoint {
-        let raw = origin(edge: edge, ratio: ratio,
+        let raw = origin(edge: edge, side: side, ratio: ratio,
                          spriteSize: spriteSize, window: window)
         guard !screens.isEmpty else { return raw }
         let frame = PetRect(origin: raw, size: spriteSize)

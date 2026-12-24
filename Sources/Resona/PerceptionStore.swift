@@ -30,12 +30,19 @@ final class PerceptionStore: ObservableObject {
 
     @Published private(set) var attached: AttachedWindowContext?
     @Published private(set) var attachedEdge: AttachEdge?
+    /// Inside/outside perch for the attached edge (screen-edge
+    /// windows perch inside the content; see AttachSide).
+    @Published private(set) var attachedSide: AttachSide = .outside
+    /// Live frame of the attached window (AppKit coords), for
+    /// the monitoring border. Nil when unattached.
+    @Published private(set) var attachedWindowFrame: PetRect?
     /// Drag-preview target label ("松手吸附到 …"), nil when the
     /// current drag position would not snap.
     @Published private(set) var previewLabel: String?
     /// Candidate edge + centre-to-edge distance while carried near
     /// one, so the strands can feel for it before release.
     @Published private(set) var previewEdge: AttachEdge?
+    @Published private(set) var previewSide: AttachSide = .outside
     @Published private(set) var previewDistance: Double = 0
     /// Transient bubble notice (attached / detached / OCR result /
     /// permission degradation). Auto-clears; the persistent
@@ -82,6 +89,7 @@ final class PerceptionStore: ObservableObject {
     /// Snap decision for the sprite's current frame during a drag.
     /// Throttled: window enumeration per mouse-move is wasteful.
     func previewSnap(spriteFrame: PetRect, ownPID: Int32,
+                     screens: [PetRect] = [],
                      force: Bool = false)
         -> (placement: AttachPlacement, candidate: WindowCandidate)? {
         let now = Date()
@@ -93,7 +101,8 @@ final class PerceptionStore: ObservableObject {
         lastPreviewAt = now
         let candidates = service.candidates()
         guard let placement = AttachGeometry.bestSnap(
-            spriteFrame: spriteFrame, candidates: candidates, ownPID: ownPID),
+            spriteFrame: spriteFrame, candidates: candidates, ownPID: ownPID,
+            screens: screens),
               let candidate = candidates.first(where: {
                   $0.windowID == placement.windowID
               }) else {
@@ -108,6 +117,7 @@ final class PerceptionStore: ObservableObject {
         let label = l.tf("attach.preview", candidate.context.sourceLabel)
         if previewLabel != label { previewLabel = label }
         if previewEdge != placement.edge { previewEdge = placement.edge }
+        if previewSide != placement.side { previewSide = placement.side }
         // Published: only republish on a visible change, or every
         // drag mouse-move invalidates the pet's SwiftUI tree.
         if abs(previewDistance - placement.distance) > 0.5 {
@@ -150,6 +160,8 @@ final class PerceptionStore: ObservableObject {
         }
         attached = context
         attachedEdge = placement.edge
+        attachedSide = placement.side
+        attachedWindowFrame = candidate.frame
         attachedWindowID = candidate.windowID
         alongRatio = placement.alongRatio
         clearPreview()
@@ -166,6 +178,8 @@ final class PerceptionStore: ObservableObject {
         guard attached != nil else { return }
         attached = nil
         attachedEdge = nil
+        attachedSide = .outside
+        attachedWindowFrame = nil
         attachedWindowID = nil
         clearPreview()
         switch reason {
@@ -198,8 +212,19 @@ final class PerceptionStore: ObservableObject {
         case .present:
             guard let candidate else { return .none }
             refreshTitleIfNeeded(candidate: candidate, now: now)
-            let origin = AttachGeometry.followOrigin(
+            if attachedWindowFrame != candidate.frame {
+                attachedWindowFrame = candidate.frame
+            }
+            // The window may cross a screen edge while attached:
+            // re-decide inside/outside with hysteresis.
+            let side = AttachGeometry.placementSide(
                 edge: edge, ratio: alongRatio, spriteSize: spriteSize,
+                window: candidate.frame, screens: screens,
+                previous: attachedSide)
+            if side != attachedSide { attachedSide = side }
+            let origin = AttachGeometry.followOrigin(
+                edge: edge, side: side, ratio: alongRatio,
+                spriteSize: spriteSize,
                 window: candidate.frame, screens: screens)
             return .follow(spriteOrigin: origin)
         }

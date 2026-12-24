@@ -43,8 +43,12 @@ struct GooPetState: Equatable {
     var hasUpdate = false
     var isWatching = false
     var attachedEdge: AttachEdge? = nil
+    /// Inside/outside perch: flips strand/face direction when
+    /// the pet perches inside a screen-edge window.
+    var attachedSide: AttachSide = .outside
     /// Candidate edge while carried near one: strands feel for it.
     var previewEdge: AttachEdge? = nil
+    var previewSide: AttachSide = .outside
     var previewStrength: Double = 0
     /// While an attached pet is being pulled off: body-centre to
     /// anchor distance per strand, and the unit direction from the
@@ -151,6 +155,7 @@ final class GooPetView: NSView {
     private var turn: Double = 0
     private var creep: Double = 0
     private var hoverTime: Double = 0
+    private var leanCurrent = PetPoint.zero
     private var cursorStillTime: Double = 0
     private var lastCursorOffset = CGSize.zero
     private var hopOffset: Double = 0
@@ -336,7 +341,7 @@ final class GooPetView: NSView {
                 // glass flattens, it pops with pleasure.
                 strands.stick()
                 if let edge = newState.attachedEdge {
-                    skin?.squashTowards(side: edgeDirection(edge),
+                    skin?.squashTowards(side: edgeDirection(edge, side: newState.attachedSide),
                                         strength: 150)
                 }
                 localPop = max(localPop, 0.7)
@@ -424,13 +429,18 @@ final class GooPetView: NSView {
     /// Direction from the body toward the window it holds (or
     /// would hold): attached to the window's left edge, the pet
     /// sits left of it and reaches right, and so on.
-    private func edgeDirection(_ edge: AttachEdge?) -> PetPoint {
+    private func edgeDirection(_ edge: AttachEdge?,
+                               side: AttachSide = .outside) -> PetPoint {
+        let outward: PetPoint
         switch edge ?? .left {
-        case .left: return PetPoint(x: 1, y: 0)
-        case .right: return PetPoint(x: -1, y: 0)
-        case .top: return PetPoint(x: 0, y: -1)
-        case .bottom: return PetPoint(x: 0, y: 1)
+        case .left: outward = PetPoint(x: 1, y: 0)
+        case .right: outward = PetPoint(x: -1, y: 0)
+        case .top: outward = PetPoint(x: 0, y: -1)
+        case .bottom: outward = PetPoint(x: 0, y: 1)
         }
+        // Perched inside the window, the edge (and the content
+        // it watches) lies the other way.
+        return side == .inside ? outward * -1 : outward
     }
 
     private func poked() {
@@ -601,7 +611,7 @@ final class GooPetView: NSView {
         // the crawl direction, facing out otherwise.
         let turnGoal: Double
         if state.isWatching, let edge = state.attachedEdge {
-            turnGoal = edgeDirection(edge).x * PetFaceTurn.sideTurn
+            turnGoal = edgeDirection(edge, side: state.attachedSide).x * PetFaceTurn.sideTurn
         } else if isCrawling {
             turnGoal = crawlDirection * 0.25
         } else {
@@ -688,7 +698,7 @@ final class GooPetView: NSView {
         case .attachedPat:
             armPatUntil = clock + 1.1
             if let edge = state.attachedEdge {
-                let dir = edgeDirection(edge)
+                let dir = edgeDirection(edge, side: state.attachedSide)
                 let along = dir.normal
                 armPatGoal = center + dir * (radius * 1.7)
                     + along * Double.random(in: -24...24)
@@ -704,18 +714,24 @@ final class GooPetView: NSView {
     private func leanVector() -> PetPoint {
         if isDragged || isSleeping || state.isWatching
             || state.isRecording || mood.isPuddle {
-            return PetPoint(x: state.isWhispering ? -0.16 : 0, y: 0)
+            leanCurrent = petMix(leanCurrent,
+                                 PetPoint(x: state.isWhispering ? -0.16 : 0,
+                                          y: 0),
+                                 0.2)
+            return leanCurrent
         }
-        let o = PetPoint(x: Double(state.cursorOffset.width),
-                         y: Double(state.cursorOffset.height))
-        let distance = o.length
-        guard distance > 3, distance < 210 else {
-            return PetPoint(
-                x: petClamp(Double(state.gazeOffset.width) * 0.045, -0.22, 0.22),
-                y: petClamp(-Double(state.gazeOffset.height) * 0.035, -0.12, 0.12))
-        }
-        let amount = petClamp(1 - distance / 210, 0, 1) * 0.3
-        return o.unit * amount
+        // PetLeanPolicy is continuous through the centre (no
+        // sign-flip bulge); smoothing here absorbs the tick-rate
+        // steps in cursorOffset so hover never shakes sideways.
+        let target = PetLeanPolicy.vector(
+            cursorOffset: PetPoint(
+                x: Double(state.cursorOffset.width),
+                y: Double(state.cursorOffset.height)),
+            gazeOffset: PetPoint(
+                x: Double(state.gazeOffset.width),
+                y: Double(state.gazeOffset.height)))
+        leanCurrent = petMix(leanCurrent, target, 0.18)
+        return leanCurrent
     }
 
     private func lookVector() -> PetPoint {
@@ -734,7 +750,7 @@ final class GooPetView: NSView {
         }
         if state.isWhispering { return PetPoint(x: -0.8, y: 0.2) }
         if let edge = state.previewEdge, isDragged {
-            return edgeDirection(edge)
+            return edgeDirection(edge, side: state.previewSide)
         }
         if armOut > 6 {
             let to = armTip - center
@@ -742,12 +758,12 @@ final class GooPetView: NSView {
         }
         if state.isWatching && state.isRecording, let edge = state.attachedEdge {
             // Reading the window it holds, scanning a little.
-            let dir = edgeDirection(edge)
+            let dir = edgeDirection(edge, side: state.attachedSide)
             return dir + dir.normal * (sin(clock * 2) * 0.4)
         }
         if mood.isLookingAside {
             if state.isWatching, let edge = state.attachedEdge {
-                return edgeDirection(edge)
+                return edgeDirection(edge, side: state.attachedSide)
             }
             return mood.lookDirection
         }
@@ -759,9 +775,13 @@ final class GooPetView: NSView {
             return PetPoint(x: Double(state.velocity.width),
                             y: Double(state.velocity.height)).unit
         }
-        if hoverTime > 0.15 && hoverTime < 1 {
-            // Close up it won't meet your eye for long.
-            return PetPoint(x: sin(hoverTime * 9) > 0 ? 1 : -1, y: -0.1)
+        if let glance = PetHoverLook.look(
+            hoverTime: hoverTime,
+            cursorSide: Double(state.cursorOffset.width)) {
+            // Close up it won't meet your eye for long: one
+            // smooth glance aside and back (the old sign-of-sine
+            // square wave snapped the eyes left/right ~3x/s).
+            return glance
         }
         if isCrawling {
             return PetPoint(x: crawlDirection, y: 0.15)
@@ -775,7 +795,7 @@ final class GooPetView: NSView {
 
     private func armRest() -> PetPoint {
         if state.isWatching, let edge = state.attachedEdge {
-            return center + edgeDirection(edge) * (radius * 0.55)
+            return center + edgeDirection(edge, side: state.attachedSide) * (radius * 0.55)
         }
         return legPoints(armLeg)[2]
     }
@@ -797,13 +817,13 @@ final class GooPetView: NSView {
            state.activityLively, !state.isRecording { return goal }
         if state.isWatching, state.isRecording, let edge = state.attachedEdge {
             // Working the window: a limb in it, feeling about.
-            let dir = edgeDirection(edge)
+            let dir = edgeDirection(edge, side: state.attachedSide)
             return center + dir * (radius * 1.9)
                 + dir.normal * (sin(clock * 2.3) * 26
                                 + cos(clock * 1.7) * 18)
         }
         if state.isWatching, state.isThinking, let edge = state.attachedEdge {
-            let dir = edgeDirection(edge)
+            let dir = edgeDirection(edge, side: state.attachedSide)
             return center + dir * (radius * 1.6)
                 + dir.normal * (sin(clock * 0.9) * 14)
         }
@@ -1159,16 +1179,25 @@ final class GooPetView: NSView {
         let grip = AttachGeometry.gripOverlap
         let offset = [-0.42, 0, 0.42][i] * r
             + sin(clock * 0.8 + Double(i) * 2) * 1.2
+        let inside = state.isWatching
+            ? state.attachedSide == .inside
+            : state.previewSide == .inside
         switch edge ?? .left {
         case .left:
-            return PetPoint(x: Double(bounds.width) - grip, y: c.y + offset)
+            return PetPoint(x: inside ? grip
+                            : Double(bounds.width) - grip,
+                            y: c.y + offset)
         case .right:
-            return PetPoint(x: grip, y: c.y + offset)
+            return PetPoint(x: inside ? Double(bounds.width) - grip
+                            : grip, y: c.y + offset)
         case .top:
-            return PetPoint(x: c.x + offset, y: grip)
+            return PetPoint(x: c.x + offset,
+                            y: inside ? Double(bounds.height) - grip
+                            : grip)
         case .bottom:
             return PetPoint(x: c.x + offset,
-                            y: Double(bounds.height) - grip)
+                            y: inside ? grip
+                            : Double(bounds.height) - grip)
         }
     }
 
@@ -1203,7 +1232,7 @@ final class GooPetView: NSView {
         let foot = (i == 1 ? r * 0.34 : r * 0.24) * gripped + neck * 0.5
         let root = r * (i == 1 ? 0.55 : 0.42)
         // A gripping foot lies flat along the window edge.
-        let edgeDir = edgeDirection(edge)
+        let edgeDir = edgeDirection(edge, side: state.isWatching ? state.attachedSide : state.previewSide)
         let alongEdge = edgeDir.normal
         let flat = petMix(n, alongEdge, gripped).unit
         let sag = PetPoint(x: 0,
