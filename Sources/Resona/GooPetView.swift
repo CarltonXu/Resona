@@ -526,14 +526,23 @@ final class GooPetView: NSView {
     /// sits left of it and reaches right, and so on.
     private func edgeDirection(_ edge: AttachEdge?,
                                side: AttachSide = .outside) -> PetPoint {
-        AttachGeometry.gripDirection(edge: edge ?? .left, side: side)
+        let outward: PetPoint
+        switch edge ?? .left {
+        case .left: outward = PetPoint(x: 1, y: 0)
+        case .right: outward = PetPoint(x: -1, y: 0)
+        case .top: outward = PetPoint(x: 0, y: -1)
+        case .bottom: outward = PetPoint(x: 0, y: 1)
+        }
+        // Perched inside the window, the edge it grips lies
+        // the other way (strands/squash use this).
+        return side == .inside ? outward * -1 : outward
     }
 
     /// Direction of the window *content* it watches: face and
     /// arm look this way on both perches (inside the left edge,
     /// content is to the right even though the grip is left).
     private func contentDirection(_ edge: AttachEdge?) -> PetPoint {
-        AttachGeometry.contentDirection(edge: edge ?? .left)
+        edgeDirection(edge, side: .outside)
     }
 
     private func poked() {
@@ -1285,10 +1294,8 @@ final class GooPetView: NSView {
         let e = edge ?? .left
         let anchor: Double
         if state.isWatching {
-            // Attached: feet grip past the edge line so the
-            // strand bridge reads on every edge (body hugGap
-            // alone fused invisibly into the goo).
-            anchor = AttachGeometry.strandAnchorOffset(
+            // Attached: feet exactly on the edge line.
+            anchor = AttachGeometry.anchorOffset(
                 edge: e, side: side,
                 spriteSize: PetSize(width: Double(bounds.width),
                                     height: Double(bounds.height)))
@@ -1343,7 +1350,7 @@ final class GooPetView: NSView {
         let neck = petClamp(r * 0.32 * (22 / max(22, length)), 1.7, r * 0.32)
         let gripped = strands.stuck[i] ? strands.reach[i]
             : strands.reach[i] * 0.3
-        let foot = (i == 1 ? r * 0.44 : r * 0.34) * gripped + neck * 0.5
+        let foot = (i == 1 ? r * 0.34 : r * 0.24) * gripped + neck * 0.5
         let root = r * (i == 1 ? 0.55 : 0.42)
         // A gripping foot lies flat along the window edge.
         let edgeDir = edgeDirection(edge, side: state.isWatching ? state.attachedSide : state.previewSide)

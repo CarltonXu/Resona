@@ -1929,6 +1929,79 @@ enum PetAuxContentSize {
     static var cardWidth: Double {
         PetAuxGeometry.width - PetAuxGeometry.shadowMargin * 2
     }
+    /// "问问它" chat card beside the pet: fixed size like every
+    /// aux variant (panel = card + shadow margins), so opening
+    /// it never starts a SwiftUI size negotiation.
+    static let chatCard = PetSize(width: 340, height: 460)
+    static var chat: PetSize {
+        PetSize(width: chatCard.width
+                    + PetAuxGeometry.shadowMargin * 2,
+                height: chatCard.height
+                    + PetAuxGeometry.shadowMargin * 2)
+    }
+}
+
+// MARK: - Pet chat ("问问它") model + history policy
+//
+// A small chat beside the pet about the attached window:
+// message stream, follow-ups with context, copy-only answers.
+// History is privacy-gated exactly like the screen text it may
+// quote: prior Q&A (whose answers can contain screen-derived
+// content) is only sent back to the model while the
+// screen-text-to-LLM gate is on AND a fresh frame of the
+// currently attached window is in context. Paused / gate-off /
+// no fresh frame = no screen text and no old history either —
+// the question goes out standalone.
+
+struct PetChatMessage: Identifiable, Equatable {
+    enum Role: Equatable { case user, assistant, error }
+    var id: UUID = UUID()
+    var role: Role
+    var text: String
+    var createdAt: Date = Date()
+}
+
+enum PetChatPolicy {
+    /// Stored message cap (oldest drop first).
+    static let maxMessages = 60
+    /// Prior Q&A pairs carried into one follow-up prompt.
+    static let maxHistoryPairs = 6
+    /// Per-answer cap in the history block.
+    static let maxHistoryAnswerChars = 800
+
+    /// Complete user->assistant pairs from `messages`, oldest
+    /// first, capped. Empty unless `screenContextAllowed`
+    /// (gate on + fresh frame): never resurrect old context
+    /// once the user has paused watching or closed the gate.
+    static func history(
+        messages: [PetChatMessage],
+        screenContextAllowed: Bool
+    ) -> [(question: String, answer: String)] {
+        guard screenContextAllowed else { return [] }
+        var pairs: [(question: String, answer: String)] = []
+        var pendingQuestion: String?
+        for message in messages {
+            switch message.role {
+            case .user:
+                pendingQuestion = message.text
+            case .assistant:
+                if let question = pendingQuestion {
+                    pairs.append((question: question,
+                                  answer: String(message.text.prefix(
+                                      maxHistoryAnswerChars))))
+                    pendingQuestion = nil
+                }
+            case .error:
+                pendingQuestion = nil
+            }
+        }
+        return Array(pairs.suffix(maxHistoryPairs))
+    }
+
+    static func capped(_ messages: [PetChatMessage])
+        -> [PetChatMessage] {
+        Array(messages.suffix(maxMessages))
+    }
 }
 
 // MARK: - Attach stacking + follow cadence (Tako Windows.swift)

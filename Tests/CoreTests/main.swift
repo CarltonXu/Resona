@@ -2297,24 +2297,24 @@ do {
           "magnet: zero strength at threshold")
     check(AttachGeometry.magnetStrength(distance: 0) == 1,
           "magnet: full strength on edge")
-    check(AttachGeometry.magnetStrength(distance: 56) > 0.49
-          && AttachGeometry.magnetStrength(distance: 56) < 0.51,
+    check(AttachGeometry.magnetStrength(distance: 38) > 0.49
+          && AttachGeometry.magnetStrength(distance: 38) < 0.51,
           "magnet: half strength halfway")
-    check(AttachGeometry.snapThreshold >= 104,
-          "magnet: wide trigger range")
-    check(AttachGeometry.magnetPull(
-            distance: AttachGeometry.snapThreshold) >= 0.25,
-          "magnet: clear lean at threshold")
-    check(AttachGeometry.magnetPull(distance: 0) > 0.85
-          && AttachGeometry.magnetPull(distance: 0) < 1,
-          "magnet: strong pull up close, cursor still in charge")
+    // v0.14.5 feel, restored exactly at Carlton's request
+    // (PR17's stronger/wider magnet was reverted).
+    check(AttachGeometry.snapThreshold == 76,
+          "magnet: v0.14.5 trigger range 76pt")
+    check(AttachGeometry.magnetPull(distance: 76) == 0.15,
+          "magnet: v0.14.5 lean at threshold")
+    check(AttachGeometry.magnetPull(distance: 0) == 0.6,
+          "magnet: v0.14.5 pull up close, cursor still in charge")
     check(AttachGeometry.magnetPull(distance: 20)
           > AttachGeometry.magnetPull(distance: 60),
           "magnet: pull grows nearer")
-    check(AttachGeometry.feelerReach(strength: 0) >= 24,
-          "magnet: feelers visible at first trigger")
-    check(AttachGeometry.feelerReach(strength: 1) >= 60,
-          "magnet: feelers stretch far up close")
+    check(AttachGeometry.feelerReach(strength: 0) == 16,
+          "magnet: v0.14.5 feelers at first trigger")
+    check(AttachGeometry.feelerReach(strength: 1) == 46,
+          "magnet: v0.14.5 feelers up close")
     check(AttachGeometry.feelerReach(strength: 1)
           > AttachGeometry.hugGap * 10,
           "magnet: preview reach >> attached hug gap")
@@ -3080,46 +3080,32 @@ do {
 }
 
 
-// MARK: - Attach feel v2 (magnet / direction / top hug / ask)
+// MARK: - Attach feel (v0.14.5 magnet/direction restored,
+// top hug + char grab + ask kept from PR17)
 
 do {
     let sprite = PetSize(width: 160, height: 140)
     let c = AttachGeometry.bodyCentre(spriteSize: sprite)
-    // Grip direction faces the border on every edge/side —
-    // never fixed to the pet's left.
-    let expected: [(AttachEdge, AttachSide, PetPoint)] = [
-        (.left, .outside, PetPoint(x: 1, y: 0)),
-        (.left, .inside, PetPoint(x: -1, y: 0)),
-        (.right, .outside, PetPoint(x: -1, y: 0)),
-        (.right, .inside, PetPoint(x: 1, y: 0)),
-        (.top, .outside, PetPoint(x: 0, y: -1)),
-        (.top, .inside, PetPoint(x: 0, y: 1)),
-        (.bottom, .outside, PetPoint(x: 0, y: 1)),
-        (.bottom, .inside, PetPoint(x: 0, y: -1)),
-    ]
-    for (edge, side, want) in expected {
-        checkEqual(AttachGeometry.gripDirection(edge: edge, side: side),
-                   want, "direction: \(edge)/\(side) grip faces border")
-        // Strand foot crosses the edge line toward the border,
-        // so the bridge is visible on all four edges.
-        let foot = AttachGeometry.strandAnchorOffset(
-            edge: edge, side: side, spriteSize: sprite)
-        let line = AttachGeometry.anchorOffset(
-            edge: edge, side: side, spriteSize: sprite)
-        let dir = AttachGeometry.feelerDirection(edge: edge, side: side)
-        check((foot - line) * dir
-              == AttachGeometry.strandFootReach,
-              "direction: \(edge)/\(side) foot past border line")
-        let centre = (edge == .left || edge == .right) ? c.x : c.y
-        check(abs(foot - centre)
-              > AttachGeometry.bodyRadius + AttachGeometry.hugGap + 10,
-              "direction: \(edge)/\(side) strand bridge visible")
+    // Strand feet sit exactly on the edge line: hugGap past
+    // the body surface, on the border side of every edge —
+    // the v0.14.5 anchor (PR17's 16pt past-the-line foot was
+    // reverted with the magnet).
+    for edge in [AttachEdge.left, .right, .top, .bottom] {
+        for side in [AttachSide.inside, .outside] {
+            let anchor = AttachGeometry.anchorOffset(
+                edge: edge, side: side, spriteSize: sprite)
+            let centre = (edge == .left || edge == .right)
+                ? c.x : c.y
+            check(abs(abs(anchor - centre)
+                      - (AttachGeometry.bodyRadius
+                         + AttachGeometry.hugGap)) < 0.001,
+                  "direction: \(edge)/\(side) foot hugGap past body")
+            let dir = AttachGeometry.feelerDirection(
+                edge: edge, side: side)
+            check((anchor - centre) * dir > 0,
+                  "direction: \(edge)/\(side) foot toward border")
+        }
     }
-    // Content direction is side-independent.
-    checkEqual(AttachGeometry.contentDirection(edge: .left),
-               PetPoint(x: 1, y: 0), "direction: content right of left edge")
-    checkEqual(AttachGeometry.contentDirection(edge: .top),
-               PetPoint(x: 0, y: -1), "direction: content below top edge")
     // Top-inside follow: window flush with screen top under a
     // 37pt menu bar; dome stays hugGap below the window top,
     // no visible-frame rescue clamp pulls it down.
@@ -3151,6 +3137,54 @@ do {
                                 direction: PetPoint(x: 0, y: 1),
                                 radius: 30).y > 64 + 70,
           "grab: tentacle reaches far toward content")
+}
+
+// MARK: - Pet chat policy (history privacy gate)
+
+do {
+    let messages = [
+        PetChatMessage(role: .user, text: "q1"),
+        PetChatMessage(role: .assistant, text: "a1"),
+        PetChatMessage(role: .user, text: "q2"),
+        PetChatMessage(role: .error, text: "boom"),
+        PetChatMessage(role: .user, text: "q3"),
+        PetChatMessage(role: .assistant, text: "a3"),
+        PetChatMessage(role: .user, text: "q4 pending"),
+    ]
+    // Gate on + fresh frame: complete pairs only, errors and
+    // the pending question excluded.
+    let history = PetChatPolicy.history(
+        messages: messages, screenContextAllowed: true)
+    check(history.count == 2
+          && history[0].question == "q1"
+          && history[1].answer == "a3",
+          "chat: history carries complete Q&A pairs")
+    // Paused / gate off / no fresh frame: no old context is
+    // resurrected into the next request.
+    check(PetChatPolicy.history(
+        messages: messages,
+        screenContextAllowed: false).isEmpty,
+          "chat: history empty when screen context not allowed")
+    // Caps: pairs and stored messages bounded.
+    var many: [PetChatMessage] = []
+    for i in 0..<20 {
+        many.append(PetChatMessage(role: .user, text: "q\(i)"))
+        many.append(PetChatMessage(role: .assistant,
+                                   text: "a\(i)"))
+    }
+    check(PetChatPolicy.history(
+        messages: many, screenContextAllowed: true).count
+          == PetChatPolicy.maxHistoryPairs,
+          "chat: history pairs capped")
+    check(PetChatPolicy.capped(many).count
+          == PetChatPolicy.maxMessages,
+          "chat: stored messages capped")
+    // Fixed chat size (no SwiftUI size negotiation).
+    check(PetAuxContentSize.chat.width
+          == PetAuxContentSize.chatCard.width + 16
+          && PetAuxContentSize.chat.height
+          == PetAuxContentSize.chatCard.height + 16,
+          "chat: fixed panel size = card + shadow margins")
 }
 
 // MARK: - Result

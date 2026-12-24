@@ -163,7 +163,8 @@ final class ProactiveScoutTentacle: ResonaTentacle {
     /// store can surface it in the Copilot card.
     func answerCopilot(
         question: String, recentSegments: [Segment], recordingID: String?,
-        screenContextOverride: String? = nil
+        screenContextOverride: String? = nil,
+        history: [(question: String, answer: String)] = []
     ) async throws -> LiveSproutItem {
         let report = await context.search(question, recordingID, 4)
         let hits = report.hits
@@ -173,6 +174,15 @@ final class ProactiveScoutTentacle: ResonaTentacle {
         let screen = screenContextOverride ?? context.screenContext()
         if !screen.isEmpty {
             contextText += "\n\n" + screen
+        }
+        // Pet-chat follow-ups: prior Q&A in this conversation
+        // (already privacy-gated by the caller — empty when
+        // watching is paused or the screen-text gate is off).
+        if !history.isEmpty {
+            let block = history.map {
+                "用户：\($0.question)\nResona：\($0.answer)"
+            }.joined(separator: "\n\n")
+            contextText += "\n\n此前问答（同一对话，可追问）：\n" + block
         }
         let hitsText = hits.isEmpty
             ? "（未从历史记录/Notion/飞书检索到额外文档）"

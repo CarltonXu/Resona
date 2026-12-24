@@ -123,7 +123,7 @@ struct AttachPlacement: Equatable {
 
 enum AttachGeometry {
     /// Sprite centre within this distance of an edge segment snaps.
-    static let snapThreshold: Double = 112
+    static let snapThreshold: Double = 76
     /// Legacy sprite-frame grip. Kept for reference; placement
     /// is body-hug based (below), because the drawn body sits
     /// low in the sprite frame (centre y = 0.46·height), so a
@@ -182,12 +182,12 @@ enum AttachGeometry {
     /// pull up close. Never 1 — the cursor stays in charge.
     static func magnetPull(distance: Double) -> Double {
         let s = magnetStrength(distance: distance)
-        return 0.28 + 0.62 * pow(s, 1.4)
+        return 0.15 + 0.45 * s * s
     }
 
     /// How far past the body surface a preview feeler reaches.
     static func feelerReach(strength: Double) -> Double {
-        24 + 42 * min(max(strength, 0), 1)
+        16 + 30 * min(max(strength, 0), 1)
     }
 
     /// Sign of the direction from body centre toward the
@@ -202,46 +202,6 @@ enum AttachGeometry {
              (.top, .outside), (.bottom, .inside):
             return -1
         }
-    }
-
-    /// How far past the window edge line an attached strand
-    /// foot grips. Body hugGap alone (2pt) fused into the goo
-    /// and the grip was invisible (Carlton: strands only seemed
-    /// to show on the left); feet crossing the border line by
-    /// this much read on all four edges while the body itself
-    /// still hugs at hugGap.
-    static let strandFootReach: Double = 16
-
-    /// Sprite coordinate of an attached strand foot: past the
-    /// edge line, on the side toward the window border.
-    static func strandAnchorOffset(edge: AttachEdge,
-                                   side: AttachSide,
-                                   spriteSize: PetSize) -> Double {
-        anchorOffset(edge: edge, side: side, spriteSize: spriteSize)
-            + feelerDirection(edge: edge, side: side)
-            * strandFootReach
-    }
-
-    /// Unit direction from body centre toward the gripped
-    /// border (strands / squash / head side-turn). The border
-    /// is on the pet's side facing that edge — never fixed to
-    /// the pet's left.
-    static func gripDirection(edge: AttachEdge,
-                              side: AttachSide) -> PetPoint {
-        let outward: PetPoint
-        switch edge {
-        case .left: outward = PetPoint(x: 1, y: 0)
-        case .right: outward = PetPoint(x: -1, y: 0)
-        case .top: outward = PetPoint(x: 0, y: -1)
-        case .bottom: outward = PetPoint(x: 0, y: 1)
-        }
-        return side == .inside ? outward * -1 : outward
-    }
-
-    /// Unit direction toward the window *content* (face / arm
-    /// / char-grab look this way on both perches).
-    static func contentDirection(edge: AttachEdge) -> PetPoint {
-        gripDirection(edge: edge, side: .outside)
     }
 
     /// Windows smaller than this are palettes/utilities, not targets.
@@ -282,16 +242,6 @@ enum AttachGeometry {
                 let distance = distanceFromCentre(of: spriteFrame,
                                                   to: edge, of: candidate.frame)
                 guard distance <= snapThreshold else { continue }
-                // Deep inside a window is free placement, not a
-                // snap: the wide magnet range applies from
-                // outside / near the border only.
-                let centreInside = spriteFrame.midX > candidate.frame.minX
-                    && spriteFrame.midX < candidate.frame.maxX
-                    && spriteFrame.midY > candidate.frame.minY
-                    && spriteFrame.midY < candidate.frame.maxY
-                if centreInside, distance > bodyRadius + 22 {
-                    continue
-                }
                 let score = distance + Double(candidate.zIndex) * zIndexPenalty
                 if let current = best, score >= current.score { continue }
                 let ratio = alongRatio(spriteFrame: spriteFrame,

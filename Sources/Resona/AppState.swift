@@ -512,11 +512,12 @@ final class AppState: ObservableObject {
             question: question, contextSegments: contextSegments, recordingID: recordingID)
     }
 
-    /// "问问它": ask the pet about the attached window. Context
-    /// is the latest OCR frame (through the screen-text-to-LLM
-    /// gate in Intelligence) plus live transcript when recording;
-    /// the answer lands in the pet bubble + live/daily record.
-    /// Suggestion only — never fills or sends anything.
+    /// "问问它": ask the pet about the attached window, in the
+    /// chat panel beside it. Context is the latest OCR frame
+    /// (through the screen-text-to-LLM gate in Intelligence)
+    /// plus live transcript when recording; the answer lands
+    /// in the chat stream + live/daily record. Suggestion
+    /// only — never fills or sends anything.
     func askPetAboutAttachedWindow(_ question: String) {
         let live = session.isActive || session.isFinalizing
         // Only a fresh frame of the currently attached window
@@ -535,12 +536,15 @@ final class AppState: ObservableObject {
                 record.startedAt, Date(), calendar: .current)
                 ? record.id : nil
         }
-        intelligence.askCopilot(
+        intelligence.askPetChat(
             question: question,
             contextSegments: live ? session.segments : [],
             recordingID: live ? session.currentRecording?.id
                 : todayDaily,
-            attachedScreenEntry: entry)
+            attachedScreenEntry: entry,
+            // A different attached window starts a fresh
+            // conversation; the old one's Q&A never carries.
+            contextKey: perception.attached?.sourceLabel ?? "")
     }
 
 
