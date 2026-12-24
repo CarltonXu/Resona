@@ -403,6 +403,29 @@ final class WindowAttachService {
         return try await Self.recognizeText(in: image)
     }
 
+    /// One transient frame for the attach jelly ceremony
+    /// (Tako Enchant.shudder): shown rippling for 0.85 s in
+    /// the border panel, never stored or uploaded. Only
+    /// when screen capture is already authorized.
+    func captureWindowImage(windowID: UInt32) async -> CGImage? {
+        guard screenCaptureAuthorized else { return nil }
+        guard let content = try? await SCShareableContent
+            .excludingDesktopWindows(false, onScreenWindowsOnly: true),
+              let window = content.windows.first(where: {
+                  $0.windowID == windowID
+              }), window.frame.width > 0, window.frame.height > 0
+        else { return nil }
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let configuration = SCStreamConfiguration()
+        let scale = min(1.0, 1600 / window.frame.width,
+                        1600 / window.frame.height)
+        configuration.width = max(1, Int(window.frame.width * scale))
+        configuration.height = max(1, Int(window.frame.height * scale))
+        configuration.showsCursor = false
+        return try? await SCScreenshotManager.captureImage(
+            contentFilter: filter, configuration: configuration)
+    }
+
     private static func recognizeText(in image: CGImage) async throws -> [String] {
         try await withCheckedThrowingContinuation { continuation in
             // perform() can throw after the completion handler has

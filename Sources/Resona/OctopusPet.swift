@@ -411,6 +411,26 @@ final class OctopusPetController: NSObject, ObservableObject,
                 self.stackCheckForced = true
                 self.lastAttachedWindowFrame = nil
                 self.applyPanelLevels(appState: appState)
+                // Attach ceremony (Tako Enchant): ink spreads
+                // from the grip, window picture jellies.
+                if appState.perception.isAttached {
+                    self.updateBorderPanel(appState: appState)
+                    let grip = PetAttachCeremony.gripFraction(
+                        edge: appState.perception.attachedEdge ?? .left,
+                        along: appState.perception.attachedAlongRatio,
+                        width: Double(appState.perception
+                            .attachedWindowFrame?.width ?? 800),
+                        height: Double(appState.perception
+                            .attachedWindowFrame?.height ?? 600))
+                    Task { @MainActor [weak self] in
+                        let image = await appState.perception
+                            .captureAttachedImage()
+                        self?.borderView?.startCeremony(
+                            grip: grip, image: image)
+                    }
+                } else {
+                    self.borderView?.peel()
+                }
                 if !appState.perception.isAttached,
                    self.panel?.isVisible == true {
                     self.panel?.orderFrontRegardless()
@@ -1847,7 +1867,7 @@ final class OctopusPetController: NSObject, ObservableObject,
             return l.t("pet.outfitWhale")
         case .outfitNone:
             return l.t("pet.outfitNone")
-        case .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitChildren, .outfitDragonBoat, .outfitMidAutumn, .outfitHalloween, .outfitBirthday:
+        case .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitWomensDay, .outfitLabour, .outfitChildren, .outfitDragonBoat, .outfitQixi, .outfitMidAutumn, .outfitNationalDay, .outfitHalloween, .outfitThanksgiving, .outfitBirthday:
             return l.t("pet." + id.rawValue)
         case .activity:
             return l.t("pet.activity")
@@ -1942,7 +1962,7 @@ final class OctopusPetController: NSObject, ObservableObject,
         case .outfitSanta: symbol = "party.popper"
         case .outfitWhale: symbol = "fish.fill"
         case .outfitNone: symbol = "circle.slash"
-        case .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitChildren, .outfitDragonBoat, .outfitMidAutumn, .outfitHalloween, .outfitBirthday: symbol = "party.popper"
+        case .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitWomensDay, .outfitLabour, .outfitChildren, .outfitDragonBoat, .outfitQixi, .outfitMidAutumn, .outfitNationalDay, .outfitHalloween, .outfitThanksgiving, .outfitBirthday: symbol = "party.popper"
         case .activity: symbol = "figure.walk"
         case .activityQuiet: symbol = "moon.zzz"
         case .activityLively: symbol = "hare.fill"
@@ -2038,7 +2058,7 @@ final class OctopusPetController: NSObject, ObservableObject,
         case .outfitNone:
             appState.settings.petOutfitChoice =
                 PetOutfitChoice.none.rawValue
-        case .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitChildren, .outfitDragonBoat, .outfitMidAutumn, .outfitHalloween, .outfitBirthday:
+        case .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitWomensDay, .outfitLabour, .outfitChildren, .outfitDragonBoat, .outfitQixi, .outfitMidAutumn, .outfitNationalDay, .outfitHalloween, .outfitThanksgiving, .outfitBirthday:
             let raw = String(id.rawValue.dropFirst("outfit".count))
             appState.settings.petOutfitChoice =
                 raw.prefix(1).lowercased() + raw.dropFirst()
@@ -2248,10 +2268,12 @@ final class OctopusPetController: NSObject, ObservableObject,
             : perception.isOCRRunning
                 || appState.session.isRecording ? .active
             : .watching)
+        // 16 pt margin: ink band swell/drips live outside
+        // the window edge (Tako Enchant margin).
         let frame = NSRect(
-            x: windowFrame.origin.x - 4, y: windowFrame.origin.y - 4,
-            width: windowFrame.size.width + 8,
-            height: windowFrame.size.height + 8)
+            x: windowFrame.origin.x - 16, y: windowFrame.origin.y - 16,
+            width: windowFrame.size.width + 32,
+            height: windowFrame.size.height + 32)
         if borderPanel.frame != frame {
             // Same-frame follow: exact frame, implicit layer
             // animations disabled (Tako's Enchant.sync), so the

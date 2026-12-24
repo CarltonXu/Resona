@@ -2943,25 +2943,60 @@ do {
                                 month: 12, day: 25,
                                 birthdayMonth: 12, birthdayDay: 25),
                .birthday, "wardrobe: birthday beats Santa")
-    // Deleted outfits (2026-12-24 cut) never auto-wear and a
-    // stored choice naming one falls back to occasions.
-    for (m, d, name) in [(3, 8, "flower"), (4, 5, "Qingming"),
-                         (5, 1, "labour"), (8, 8, "Qixi"),
-                         (10, 1, "National Day"),
-                         (11, 25, "Thanksgiving")] {
+    // Deep redesign: labour/national/women's/qixi/
+    // thanksgiving back with silhouette forms; Qingming
+    // stays deleted (solemn) and falls back to occasions.
+    for (m, d, want, name) in [
+        (3, 8, PetOutfit.womensDay, "Women's Day bouquet"),
+        (5, 1, .labour, "Labour workwear"),
+        (8, 8, .qixi, "Qixi magpie bridge"),
+        (10, 1, .nationalDay, "National Day flag"),
+        (11, 25, .thanksgiving, "Thanksgiving harvest"),
+    ] as [(Int, Int, PetOutfit, String)] {
         checkEqual(PetWardrobe.pick(choice: .occasions,
                                     year: 2027, month: m, day: d),
+                   want, "wardrobe: \(name)")
+    }
+    checkEqual(PetWardrobe.thanksgivingDay(year: 2027), 25,
+               "wardrobe: Thanksgiving 4th Thursday 2027")
+    checkEqual(PetWardrobe.pick(choice: .occasions,
+                                year: 2027, month: 4, day: 5),
                    Optional<PetOutfit>.none,
-                   "wardrobe: deleted \(name) stays bare")
-    }
-    for raw in ["flower", "qingming", "labour", "qixi",
-                "nationalDay", "thanksgiving"] {
-        checkEqual(PetOutfitChoice.from(rawValue: raw),
-                   .occasions,
-                   "wardrobe: stored deleted \(raw) -> occasions")
-    }
-    checkEqual(PetOutfit.allCases.count, 11,
-               "wardrobe: Tako three + eight festival outfits")
+                   "wardrobe: Qingming stays bare")
+    checkEqual(PetOutfitChoice.from(rawValue: "qingming"),
+               .occasions,
+               "wardrobe: stored qingming -> occasions")
+    checkEqual(PetOutfit.allCases.count, 16,
+               "wardrobe: Tako three + thirteen festival outfits")
+    // Santa loose-part physics (Tako Christmas constants).
+    check(PetSantaPhysics.bendGoal(sleeping: true, sorry: false,
+          pop: 0, happy: false, grabbed: false) > 1,
+          "santa: sleeping bend droops")
+    check(PetSantaPhysics.swingGoal(velocityX: 800, thinking: false,
+          listening: false, working: false, clock: 0) < -0.4,
+          "santa: swing lags drag direction")
+    check(PetSantaPhysics.bellGoal(swing: 0.4, velocityX: 0) < 0,
+          "santa: bell counter-swings")
+    check(PetSantaPhysics.joltImpulse(accelerationY: 100).bell == 0
+          && PetSantaPhysics.joltImpulse(
+              accelerationY: 10000).bell > 0,
+          "santa: jolt flicks bell only when hard")
+    // Whale water particles.
+    checkEqual(PetWhaleWater.splashDrops(count: 6).count, 6,
+               "whale: splash drops both sides")
+    check(PetWhaleWater.ripple(index: 0, elapsed: 0.4) != nil
+          && PetWhaleWater.ripple(index: 2, elapsed: 0.1) == nil,
+          "whale: ripples stagger")
+    check(PetWhaleWater.spoutDrop(lane: 0, phase: 0.5,
+          height: 1)!.y > PetWhaleWater.spoutDrop(
+              lane: 0, phase: 0.05, height: 1)!.y,
+          "whale: spout droplets arc up then fall")
+    // Attach ceremony (Tako Enchant parameters).
+    check(PetAttachCeremony.jellyScale(elapsed: 0) < -0.2
+          && PetAttachCeremony.jellyScale(elapsed: 0.85) == 0,
+          "ceremony: jelly ripple decays and ends")
+    checkEqual(PetAttachCeremony.spreadDuration, 0.75,
+               "ceremony: ink spread 0.75s")
     // Explicit choice always wins, any day.
     checkEqual(PetWardrobe.pick(choice: .whale,
                                 year: 2026, month: 12, day: 25),

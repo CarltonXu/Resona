@@ -1751,10 +1751,15 @@ enum PetMenuItemID: String, Equatable, CaseIterable {
     case outfitSpringFestival
     case outfitLantern
     case outfitValentine
+    case outfitWomensDay
+    case outfitLabour
     case outfitChildren
     case outfitDragonBoat
+    case outfitQixi
     case outfitMidAutumn
+    case outfitNationalDay
     case outfitHalloween
+    case outfitThanksgiving
     case outfitBirthday
     case outfitNone
     case activity             // submenu
@@ -1901,10 +1906,15 @@ enum PetNativeMenu {
             (.outfitSpringFestival, .springFestival),
             (.outfitLantern, .lantern),
             (.outfitValentine, .valentine),
+            (.outfitWomensDay, .womensDay),
+            (.outfitLabour, .labour),
             (.outfitChildren, .children),
             (.outfitDragonBoat, .dragonBoat),
+            (.outfitQixi, .qixi),
             (.outfitMidAutumn, .midAutumn),
+            (.outfitNationalDay, .nationalDay),
             (.outfitHalloween, .halloween),
+            (.outfitThanksgiving, .thanksgiving),
             (.outfitBirthday, .birthday),
             (.outfitNone, .none),
         ]
@@ -2276,10 +2286,15 @@ enum PetOutfit: String, Equatable, CaseIterable {
     case springFestival
     case lantern
     case valentine
+    case womensDay
+    case labour
     case children
     case dragonBoat
+    case qixi
     case midAutumn
+    case nationalDay
     case halloween
+    case thanksgiving
     case birthday
 }
 
@@ -2291,10 +2306,15 @@ enum PetOutfitChoice: String, Equatable, CaseIterable {
     case springFestival
     case lantern
     case valentine
+    case womensDay
+    case labour
     case children
     case dragonBoat
+    case qixi
     case midAutumn
+    case nationalDay
     case halloween
+    case thanksgiving
     case birthday
     case none
 
@@ -2337,13 +2357,16 @@ enum PetWardrobe {
         return gone >= 0 && gone < corgiDebutDays
     }
 
-    // Festival calendar for the outfits that survived the
-    // 2026-12-24 wardrobe cut (Carlton: an outfit that cannot
-    // be drawn at Tako fidelity is deleted, not kept crude —
-    // flower/Qingming/labour/Qixi/National Day/Thanksgiving
-    // went; a stored choice naming one falls back to
-    // occasions via PetOutfitChoice.from). Lunar dates
-    // (Spring Festival, Lantern, Dragon Boat, Mid-Autumn) use
+    // Festival calendar, deep-redesigned 2026-12-24 late
+    // (Carlton: not all hats — each outfit changes the
+    // silhouette: lion dance, held lantern, cupid wings,
+    // bouquet, workwear+tools, dragon-boat paddle, magpie
+    // bridge, moon-cloud, flag+fireworks, cape, harvest
+    // cornucopia). Labour/National Day/Women's/Qixi/
+    // Thanksgiving are back with distinct forms; Qingming
+    // stays deleted (solemn, not a cute-pet occasion; a
+    // stored "qingming" falls back to occasions). Lunar
+    // dates (Spring, Lantern, Dragon Boat, Qixi, Mid-Autumn) use
     // a 2026-2030 table; after 2030 those four simply stop
     // auto-wearing until the table is extended (manual choice
     // always works).
@@ -2352,14 +2375,26 @@ enum PetWardrobe {
         .springFestival: [2026:(2,17),2027:(2,6),2028:(1,26),2029:(2,13),2030:(2,3)],
         .lantern: [2026:(3,3),2027:(2,20),2028:(2,9),2029:(2,27),2030:(2,17)],
         .dragonBoat: [2026:(6,19),2027:(6,9),2028:(5,28),2029:(6,16),2030:(6,5)],
+        .qixi: [2026:(8,19),2027:(8,8),2028:(7,28),2029:(8,16),2030:(8,5)],
         .midAutumn: [2026:(9,25),2027:(9,15),2028:(10,3),2029:(9,22),2030:(9,12)],
     ]
     /// (outfit, month, day, daysBefore, daysAfter) fixed dates.
     static let fixedTable: [(PetOutfit, Int, Int, Int, Int)] = [
         (.valentine, 2, 14, 2, 0),
+        (.womensDay, 3, 8, 1, 0),
+        (.labour, 5, 1, 1, 1),
         (.children, 6, 1, 1, 0),
+        (.nationalDay, 10, 1, 1, 2),
         (.halloween, 10, 31, 1, 0),
     ]
+    /// Thanksgiving: fourth Thursday of November.
+    static func thanksgivingDay(year: Int) -> Int {
+        // Weekday of Nov 1 via daysFromCivil (1970-01-01 Thu).
+        let z = daysFromCivil(year: year, month: 11, day: 1)
+        let weekday = ((z + 4) % 7 + 7) % 7  // 0 Sun ... 4 Thu
+        let firstThursday = 1 + (4 - weekday + 7) % 7
+        return firstThursday + 21
+    }
     static func inWindow(year: Int, month: Int, day: Int,
                          center: (Int, Int, Int),
                          before: Int, after: Int) -> Bool {
@@ -2380,7 +2415,8 @@ enum PetWardrobe {
         }
         let lunarWindows: [(PetOutfit, Int, Int)] = [
             (.springFestival, 2, 6), (.lantern, 1, 1),
-            (.dragonBoat, 1, 1), (.midAutumn, 1, 1),
+            (.dragonBoat, 1, 1), (.qixi, 1, 1),
+            (.midAutumn, 1, 1),
         ]
         for (outfit, before, after) in lunarWindows {
             if let md = lunarTable[outfit]?[year],
@@ -2399,6 +2435,11 @@ enum PetWardrobe {
                        center: (year, m, d),
                        before: before, after: after) {
             return outfit
+        }
+        if inWindow(year: year, month: month, day: day,
+                    center: (year, 11, thanksgivingDay(year: year)),
+                    before: 1, after: 0) {
+            return .thanksgiving
         }
         return nil
     }
@@ -2518,6 +2559,123 @@ enum PetOutfitEntrance {
         }
         let fall = petClamp((length - elapsed) / 0.35, 0, 1)
         return fall * fall * (3 - 2 * fall)
+    }
+}
+
+/// Santa loose-part physics after Tako Christmas.swift:
+/// hat bend/swing, bell and scarf tails are separate springs
+/// driven by body velocity and vertical jolt, so dragging
+/// makes the tip lag, the bell ring on its own phase and the
+/// scarf stream behind — never one rigid rotation.
+enum PetSantaPhysics {
+    static func bendGoal(sleeping: Bool, sorry: Bool,
+                         pop: Double, happy: Bool,
+                         grabbed: Bool) -> Double {
+        if sleeping { return 1.05 }
+        if sorry { return 1.12 }
+        if pop > 0.3 { return 0.45 }
+        if happy { return 0.62 }
+        if grabbed { return 0.95 }
+        return 0.86
+    }
+    static func swingGoal(velocityX: Double, thinking: Bool,
+                          listening: Bool, working: Bool,
+                          clock: Double) -> Double {
+        var goal = petClamp(-velocityX / 800, -0.55, 0.55)
+        if thinking { goal += 0.12 * sin(clock * 1.3) }
+        if listening { goal += 0.10 * sin(clock * 3.4) }
+        if working { goal += 0.05 * sin(clock * 7) }
+        return goal
+    }
+    static func bellGoal(swing: Double, velocityX: Double) -> Double {
+        -swing * 0.5 + petClamp(-velocityX / 1200, -0.6, 0.6)
+    }
+    static func scarfGoal(velocityX: Double, velocityY: Double) -> Double {
+        petClamp(-velocityX / 700, -0.7, 0.7)
+            + petClamp(velocityY / 2500, -0.3, 0.3)
+    }
+    /// A hop/landing jolt flicks bend and bell (Tako thresholds).
+    static func joltImpulse(accelerationY: Double)
+        -> (bend: Double, bell: Double) {
+        guard abs(accelerationY) > 2500 else { return (0, 0) }
+        let j = petClamp(accelerationY, -30000, 30000)
+        return (j * 0.00012, j * 0.0003)
+    }
+}
+
+/// Whale water as particles, not solid shapes (Tako Whale):
+/// splash = expanding ripple rings + crown arcs + drops
+/// thrown to both sides under gravity; spout = several
+/// arcing streams whose droplets rise, separate and fall.
+enum PetWhaleWater {
+    struct DropSpec: Equatable {
+        var side: Double; var delay: Double
+        var vx: Double; var vy: Double; var radius: Double
+    }
+    static func splashDrops(count: Int) -> [DropSpec] {
+        (0..<max(0, count)).map { i in
+            let side: Double = i % 2 == 0 ? -1 : 1
+            let f = Double(i / 2)
+            return DropSpec(side: side, delay: f * 0.035,
+                            vx: side * (0.65 + 0.28 * f),
+                            vy: 3.4 + 0.45 * Double(i % 4),
+                            radius: 0.10 + 0.012 * Double(i % 3))
+        }
+    }
+    /// Ripple ring i: radius/alpha over the 0.8 s splash life.
+    static func ripple(index: Int, elapsed: Double)
+        -> (scale: Double, alpha: Double)? {
+        let start = Double(index) * 0.14
+        guard elapsed >= start, elapsed < 0.8 else { return nil }
+        let u = (elapsed - start) / (0.8 - start)
+        return (0.35 + 0.85 * u, (1 - u) * 0.75)
+    }
+    /// Spout stream droplet: parabolic arc from the crown.
+    /// lane -2...2, phase 0...1 along its flight.
+    static func spoutDrop(lane: Int, phase: Double,
+                          height: Double)
+        -> (x: Double, y: Double, r: Double, alpha: Double)? {
+        guard height > 0.01, phase >= 0, phase <= 1 else { return nil }
+        let spread = Double(lane) * 0.34
+        let x = spread * phase
+        let y = height * (1.25 * phase - 0.85 * phase * phase)
+        return (x, y, 0.055 + 0.035 * phase,
+                min(1, height * 2.5) * (1 - phase * 0.55))
+    }
+}
+
+/// Attach ceremony after Tako Enchant: ink spreads both
+/// ways from the grip (0.75 s), the window picture ripples
+/// like jelly from the grip (0.85 s, bump scale decaying
+/// -0.24*exp(-5.2t)*cos(17t)), peel runs back in 0.32 s.
+enum PetAttachCeremony {
+    static let spreadDuration: Double = 0.75
+    static let jellyDuration: Double = 0.85
+    static let peelDuration: Double = 0.32
+    static func jellyScale(elapsed: Double) -> Double {
+        guard elapsed >= 0, elapsed < jellyDuration else { return 0 }
+        return -0.24 * exp(-elapsed * 5.2) * cos(elapsed * 17)
+    }
+    static func jellyRadius(elapsed: Double,
+                            windowLongSide: Double) -> Double {
+        windowLongSide * 0.42 * (1 + max(0, elapsed) * 1.2)
+    }
+    /// Grip position as a fraction along the border path
+    /// (path starts at grip height on the left edge, Tako).
+    static func gripFraction(edge: AttachEdge, along: Double,
+                             width: Double, height: Double) -> Double {
+        let perimeter = 2 * (width + height)
+        guard perimeter > 0 else { return 0.5 }
+        let a = petClamp(along, 0, 1)
+        let distance: Double
+        switch edge {
+        case .left: distance = 0
+        case .top: distance = height * (1 - a) + width * a
+        case .right: distance = height + width + height * a
+        case .bottom: distance = height + 2 * width + height
+            + width * (1 - a) - height
+        }
+        return petClamp(distance / perimeter, 0, 1)
     }
 }
 

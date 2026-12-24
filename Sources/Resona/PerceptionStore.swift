@@ -1,4 +1,5 @@
 import Combine
+import CoreGraphics
 import Foundation
 
 /// Perception store (blueprint §2.9): sole owner of the attach
@@ -185,6 +186,13 @@ final class PerceptionStore: ObservableObject {
 
     /// Layer-0 z-order above the attached window, front-to-back
     /// with the target last — the stack keeper's input.
+    var attachedAlongRatio: Double { alongRatio }
+    func captureAttachedImage() async -> CGImage? {
+        guard screenCaptureAuthorized, let id = attachedWindowID
+        else { return nil }
+        return await service.captureWindowImage(windowID: id)
+    }
+
     func attachedZOrder() -> [Int]? {
         guard let windowID = attachedWindowID else { return nil }
         return service.zOrderAbove(windowID: windowID)
