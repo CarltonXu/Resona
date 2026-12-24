@@ -2,27 +2,27 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleIdentifier</key>
-	<string>com.carlton.resona</string>
-	<key>CFBundleName</key>
-	<string>Resona</string>
 	<key>CFBundleDisplayName</key>
 	<string>Resona</string>
 	<key>CFBundleExecutable</key>
 	<string>Resona</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.carlton.resona</string>
+	<key>CFBundleName</key>
+	<string>Resona</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.14.0</string>
+	<string>0.14.1</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
-	<key>CFBundleIconFile</key>
-	<string>AppIcon</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.4</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Resona records your microphone as a separate track for bilingual meeting captions and notes.</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Resona records system or meeting-app audio as a separate track for bilingual meeting captions and notes.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Resona records your microphone as a separate track for bilingual meeting captions and notes.</string>
 </dict>
 </plist>
