@@ -50,6 +50,9 @@ final class SessionStore: ObservableObject {
     /// Mic device-change notice shown in the UI (recovered / lost).
     /// Device failures are never silent (blueprint §2.1 P1-6).
     @Published var deviceNotice: String?
+    /// Speaker-echo dedup notice ("检测到外放，已自动去重"),
+    /// throttled and auto-expiring; see CrossTrackEchoFilter.
+    @Published var echoNotice: String?
     /// Mic track is down (device lost, recovery pending/failed)
     /// while the session itself continues.
     @Published var micTrackInterrupted: Bool = false
@@ -128,6 +131,8 @@ final class SessionStore: ObservableObject {
     private var deviceEventTask: Task<Void, Never>?
     private var micRestartInFlight = false
     private var deviceCancellables: Set<AnyCancellable> = []
+    private var lastEchoNoticeAt: Date?
+    private var echoNoticeTask: Task<Void, Never>?
     private var defaultInputListener: AudioObjectPropertyListenerBlock?
 
     init(settings: AppSettings, setup: SetupStore, store: RecordingStore,
@@ -274,6 +279,10 @@ final class SessionStore: ObservableObject {
         whisperLatestPartial = ""
         deviceNotice = nil
         micTrackInterrupted = false
+        echoNoticeTask?.cancel()
+        echoNoticeTask = nil
+        echoNotice = nil
+        lastEchoNoticeAt = nil
 
         let tracks = captureTracks(for: kind)
         guard tracks.mic else {
@@ -540,6 +549,9 @@ final class SessionStore: ObservableObject {
         }
         sessionEmbeddings.removeAll()
         systemLevelReset()
+        echoNoticeTask?.cancel()
+        echoNoticeTask = nil
+        echoNotice = nil
         partialSegments = [:]
         partialTracker.reset()
         viewingLiveSession = false
@@ -743,13 +755,35 @@ final class SessionStore: ObservableObject {
         if isWhisperListening && segment.track == .mic {
             // Whisper is an annotation on the live transcript, not a
             // diversion: the same speech must still reach the record.
-            whisperLatestPartial = segment.text
+            // Speaker echo of the remote side is not the user's
+            // question, though — keep it out of the whisper buffer.
+            whisperLatestPartial = CrossTrackEchoFilter.isEcho(
+                mic: segment,
+                reference: systemReferenceSegments(around: segment.start))
+                ? "" : segment.text
         }
         let (newlyCommitted, remaining) = partialTracker.processPartial(segment)
         if !newlyCommitted.isEmpty {
             commitFinalSegments(newlyCommitted)
         }
-        partialSegments[segment.track] = remaining
+        var displayRemaining = remaining
+        if segment.track == .mic, let remaining,
+           CrossTrackEchoFilter.isEcho(
+               mic: remaining,
+               reference: systemReferenceSegments(around: remaining.start)) {
+            // Echo preview row: hide it instead of showing the
+            // remote sentence a second time while it streams.
+            displayRemaining = nil
+        }
+        partialSegments[segment.track] = displayRemaining
+        if segment.track == .system, let micPartial = partialSegments[.mic],
+           CrossTrackEchoFilter.isEcho(
+               mic: micPartial,
+               reference: systemReferenceSegments(around: micPartial.start)) {
+            // The system partial just revealed the mic preview as
+            // echo (mic preview arrived first).
+            partialSegments[.mic] = nil
+        }
     }
 
     private func append(_ segment: Segment, sessionID: UUID) {
@@ -760,7 +794,13 @@ final class SessionStore: ObservableObject {
         ) else { return }
         if isWhisperListening && segment.track == .mic {
             let clean = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !clean.isEmpty { whisperBuffer.append(clean) }
+            // Speaker echo must not become part of the question.
+            if !clean.isEmpty,
+               !CrossTrackEchoFilter.isEcho(
+                   mic: segment,
+                   reference: systemReferenceSegments(around: segment.start)) {
+                whisperBuffer.append(clean)
+            }
             whisperLatestPartial = ""
             // Fall through: whisper speech is also transcript speech.
         }
@@ -770,7 +810,83 @@ final class SessionStore: ObservableObject {
         commitFinalSegments(finalSentences)
     }
 
+    /// Recent committed system sentences plus the live system
+    /// partial — the authoritative reference for echo dedup.
+    /// Empty when no system track is captured (memo / mic-only),
+    /// which makes the filter a no-op.
+    private func systemReferenceSegments(around start: Double) -> [Segment] {
+        // Window around the mic start: long system utterances may
+        // have started well before it, and the 2–3 sentence joins
+        // need system sentences that start after it (mic VAD
+        // merged what the system track split). Keep the nearest
+        // 24 so a late mic final is not crowded out by newer
+        // system sentences that cannot be its source.
+        var reference: [Segment] = []
+        var scanned = 0
+        for segment in segments.reversed() {
+            // segments is sorted by start; everything further is older.
+            if segment.start < start - 90 { break }
+            scanned += 1
+            if scanned > 400 { break }
+            if segment.track == .system, segment.start <= start + 30 {
+                reference.append(segment)
+            }
+        }
+        if reference.count > 24 {
+            reference = Array(reference
+                .sorted { abs($0.start - start) < abs($1.start - start) }
+                .prefix(24))
+        }
+        reference.sort { $0.start < $1.start }
+        if let systemPartial = partialSegments[.system] {
+            reference.append(systemPartial)
+        }
+        return reference
+    }
+
+    /// First echo suppression shows the notice; repeats within the
+    /// throttle window stay silent. Auto-expires so it never goes
+    /// stale on screen (e.g. after switching to headphones).
+    private func noteEchoSuppressed() {
+        let now = Date()
+        guard CrossTrackEchoFilter.shouldShowNotice(
+            lastShownAt: lastEchoNoticeAt, now: now) else { return }
+        lastEchoNoticeAt = now
+        echoNotice = settings.l10n.t("session.echoDeduped")
+        echoNoticeTask?.cancel()
+        echoNoticeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(12))
+            guard !Task.isCancelled else { return }
+            self?.echoNotice = nil
+        }
+    }
+
+    func dismissEchoNotice() {
+        echoNoticeTask?.cancel()
+        echoNoticeTask = nil
+        echoNotice = nil
+    }
+
     private func commitFinalSegments(_ incoming: [Segment]) {
+        var incoming = incoming
+        guard let first = incoming.first else { return }
+        // Reference snapshot before this batch lands, shared by the
+        // mic-suppression and system-retro-removal paths below.
+        // Batches are single-track today (split from one segment),
+        // but neither path assumes it.
+        let reference = systemReferenceSegments(
+            around: incoming.map { $0.start }.min() ?? first.start)
+        if incoming.contains(where: { $0.track == .mic }),
+           !reference.isEmpty {
+            // Speaker echo: suppress before voiceprint resolution,
+            // persistence, event bus, minutes/translation/Scout —
+            // a suppressed sentence reaches none of them.
+            let (kept, suppressed) = CrossTrackEchoFilter.partitionMicSegments(
+                incoming, reference: reference)
+            if !suppressed.isEmpty { noteEchoSuppressed() }
+            incoming = kept
+            guard !incoming.isEmpty else { return }
+        }
         var resolved = incoming
         if settings.voiceprintEnabled {
             let isChinese = settings.l10n.isChinese
@@ -796,6 +912,37 @@ final class SessionStore: ObservableObject {
         }
         segments.append(contentsOf: resolved)
         segments.sort { $0.start < $1.start }
+        if resolved.contains(where: { $0.track == .system }) {
+            // The mic final sometimes wins the race against the
+            // system final for the same remote sentence. Remove
+            // the just-committed mic echo from the live transcript
+            // and re-persist below; past sessions are untouched.
+            let windowStart = (resolved.map { $0.start }.min() ?? first.start) - 1
+            let windowEnd = (resolved.map { $0.end }.max() ?? first.end)
+                + CrossTrackEchoFilter.maxEchoStartLagSeconds
+            let recentMic = segments.filter {
+                $0.track == .mic && $0.start >= windowStart && $0.start <= windowEnd
+            }
+            let echoIDs = CrossTrackEchoFilter.echoSegmentIDs(
+                in: recentMic, reference: reference + resolved)
+            if !echoIDs.isEmpty {
+                let removed = segments.filter { echoIDs.contains($0.id) }
+                segments.removeAll { echoIDs.contains($0.id) }
+                for id in echoIDs { sessionEmbeddings[id] = nil }
+                // The echo may have reached the whisper buffer
+                // before the system final revealed it; it is not
+                // the user's question.
+                whisperBuffer.removeAll {
+                    CrossTrackEchoFilter.isMostlyEchoText(
+                        $0, removed: removed)
+                }
+                if CrossTrackEchoFilter.isMostlyEchoText(
+                    whisperLatestPartial, removed: removed) {
+                    whisperLatestPartial = ""
+                }
+                noteEchoSuppressed()
+            }
+        }
         schedulePersist()
         if let recID = currentRecording?.id {
             eventBus.publish(.transcriptCommitted(segments: resolved, recordingID: recID))

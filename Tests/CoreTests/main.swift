@@ -1671,6 +1671,158 @@ do {
           "compat: markdown export carries source line")
 }
 
+// MARK: - Cross-track echo dedup （外放回声）
+
+do {
+    let sys = final("我们需要在周五之前完成容灾演练。", track: .system, start: 10, end: 13)
+
+    // Identical echo, mic lagging the system track slightly.
+    check(CrossTrackEchoFilter.isEcho(
+        mic: final("我们需要在周五之前完成容灾演练。", track: .mic, start: 10.3, end: 13.2),
+        reference: [sys]),
+        "echo: identical mic sentence suppressed")
+
+    // Punctuation / casing differences normalize away.
+    let sysEN = final("We need the failover drill done by Friday.",
+                      track: .system, start: 10, end: 13)
+    check(CrossTrackEchoFilter.isEcho(
+        mic: final("we need the failover drill done by friday",
+                   track: .mic, start: 10.2, end: 13.1),
+        reference: [sysEN]),
+        "echo: punctuation/case-only difference suppressed")
+    checkEqual(CrossTrackEchoFilter.similarity(
+        "We need the drill, by Friday!", "we need the drill by friday"),
+        1.0, "echo: normalized similarity ignores punctuation/case")
+
+    // Degraded echo ASR: homophone substitution + dropped tail.
+    check(CrossTrackEchoFilter.isEcho(
+        mic: final("这个方案的风险主要在数据同步延时和网络带宽两个方",
+                   track: .mic, start: 10.4, end: 15.2),
+        reference: [final("这个方案的风险主要在数据同步延迟和网络带宽两个方面。",
+                          track: .system, start: 10, end: 15)]),
+        "echo: degraded ASR echo suppressed")
+
+    // Partial overlap: mic fragment contained in a longer system
+    // utterance (live system partial as reference).
+    check(CrossTrackEchoFilter.isEcho(
+        mic: final("接下来看演练结果", track: .mic, start: 5, end: 7),
+        reference: [partial("今天我们讨论容灾方案。接下来看演练结果，最后确认时间",
+                            track: .system, start: 0, end: 12)]),
+        "echo: mic fragment of system utterance suppressed")
+
+    // Partial overlap with shifted boundaries / extra tail words.
+    check(CrossTrackEchoFilter.isEcho(
+        mic: final("需要在周五之前完成演练确认一下", track: .mic, start: 10.2, end: 13.4),
+        reference: [final("我们需要在周五之前完成演练", track: .system, start: 10, end: 13)]),
+        "echo: shifted partial overlap suppressed")
+
+    // Mic VAD merged two sentences the system track split.
+    check(CrossTrackEchoFilter.isEcho(
+        mic: final("我们先看演练结果然后确认下一步安排", track: .mic, start: 10.3, end: 14.2),
+        reference: [
+            final("我们先看演练结果", track: .system, start: 10, end: 12),
+            final("然后确认下一步安排", track: .system, start: 12.2, end: 14),
+        ]),
+        "echo: mic-merged system sentences suppressed")
+
+    // Real person speaking different words at the same time: kept.
+    check(!CrossTrackEchoFilter.isEcho(
+        mic: final("演练的时间我觉得可以推迟到下周再安排", track: .mic, start: 10.5, end: 13),
+        reference: [sys]),
+        "echo: simultaneous different speech kept")
+
+    // Short backchannel over the remote speaker: kept even though
+    // the words appear in the system sentence.
+    check(!CrossTrackEchoFilter.isEcho(
+        mic: final("好的没问题", track: .mic, start: 10.5, end: 11.2),
+        reference: [final("好的没问题那我们就按这个方案继续推进下去",
+                          track: .system, start: 10, end: 14)]),
+        "echo: short backchannel kept")
+
+    // Person repeating the remote words after they finished
+    // (outside the echo window): kept.
+    check(!CrossTrackEchoFilter.isEcho(
+        mic: final("我们需要在周五之前完成容灾演练。", track: .mic, start: 17, end: 20),
+        reference: [sys]),
+        "echo: repeat after window kept")
+
+    // Mic sentence before the system sentence cannot be its echo.
+    check(!CrossTrackEchoFilter.isEcho(
+        mic: final("我们需要在周五之前完成容灾演练。", track: .mic, start: 5, end: 8),
+        reference: [sys]),
+        "echo: mic leading system kept")
+
+    // Headphones / no system track: no reference, zero impact.
+    let ownSpeech = final("我先说一下我的想法和接下来的安排", track: .mic, start: 10, end: 13)
+    check(!CrossTrackEchoFilter.isEcho(mic: ownSpeech, reference: []),
+          "echo: no reference is a no-op")
+    checkEqual(CrossTrackEchoFilter.partitionMicSegments(
+        [ownSpeech], reference: []).kept.map { $0.text },
+        [ownSpeech.text], "echo: mic-only session keeps everything")
+
+    // Mic segment containing the echo plus the user's own words:
+    // kept whole rather than eating real speech.
+    check(!CrossTrackEchoFilter.isEcho(
+        mic: final("演练结果已经出来了我们明天再确认细节", track: .mic, start: 10.2, end: 14),
+        reference: [final("演练结果已经出来了", track: .system, start: 10, end: 12)]),
+        "echo: echo plus own words kept")
+
+    // System segments themselves are never suppressed.
+    checkEqual(CrossTrackEchoFilter.partitionMicSegments(
+        [sys], reference: [sys]).kept.count, 1,
+        "echo: system track passes through")
+
+    // Mixed mic batch: echo dropped, own sentence kept, order kept.
+    let echoSeg = final("我们需要在周五之前完成容灾演练。", track: .mic, start: 10.3, end: 13.2)
+    let ownSeg = final("我补充一个关于网络带宽的问题", track: .mic, start: 13.5, end: 15)
+    let partitioned = CrossTrackEchoFilter.partitionMicSegments(
+        [echoSeg, ownSeg], reference: [sys])
+    checkEqual(partitioned.kept.map { $0.text }, [ownSeg.text],
+               "echo: mixed batch keeps own sentence")
+    checkEqual(partitioned.suppressed.map { $0.text }, [echoSeg.text],
+               "echo: mixed batch suppresses echo sentence")
+
+    // Retro-removal: mic echo committed before the system final.
+    let retroIDs = CrossTrackEchoFilter.echoSegmentIDs(
+        in: [echoSeg, ownSeg, sys], reference: [sys])
+    checkEqual(retroIDs, [echoSeg.id],
+               "echo: retro removal targets only the mic echo")
+
+    // A tiny verbatim slice of a long system utterance may be
+    // the user saying a common phrase: kept (containment ratio).
+    check(!CrossTrackEchoFilter.isEcho(
+        mic: final("下周三之前完成交付", track: .mic, start: 10.5, end: 12),
+        reference: [final("我们先回顾上周的进展然后确认下周三之前完成交付这个目标有没有风险以及需要哪些支持",
+                          track: .system, start: 10, end: 18)]),
+        "echo: tiny contained phrase kept")
+
+    // Whisper purge: entries the removed echo dominates go, the
+    // user's own words around it stay.
+    check(CrossTrackEchoFilter.isMostlyEchoText(
+        "我们需要在周五之前完成容灾演练。", removed: [echoSeg]),
+        "echo: whisper entry that is the echo purged")
+    check(!CrossTrackEchoFilter.isMostlyEchoText(
+        "我想问一下我们需要在周五之前完成容灾演练这个安排能不能推迟一周再确认",
+        removed: [echoSeg]),
+        "echo: whisper entry with own words kept")
+
+    // Notice throttling.
+    let t0 = Date(timeIntervalSince1970: 1_000_000)
+    check(CrossTrackEchoFilter.shouldShowNotice(lastShownAt: nil, now: t0),
+          "echo: first notice shows")
+    check(!CrossTrackEchoFilter.shouldShowNotice(
+        lastShownAt: t0, now: t0.addingTimeInterval(30)),
+        "echo: notice throttled within window")
+    check(CrossTrackEchoFilter.shouldShowNotice(
+        lastShownAt: t0, now: t0.addingTimeInterval(61)),
+        "echo: notice re-shows after throttle window")
+
+    // Similarity sanity: different sentences score far below threshold.
+    check(CrossTrackEchoFilter.similarity(
+        "我们需要在周五之前完成容灾演练", "演练的时间我觉得可以推迟到下周再安排") < 0.5,
+        "echo: different sentences score low")
+}
+
 // MARK: - Result
 
 if failures.isEmpty {
