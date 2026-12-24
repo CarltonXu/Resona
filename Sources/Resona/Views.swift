@@ -2746,11 +2746,28 @@ struct SettingsView: View {
                     Toggle(l.t("pet.autoPeek"), isOn: $settings.petAutoPeek)
                     Picker(l.t("pet.outfit"),
                            selection: $settings.petOutfitChoice) {
-                        Text(l.t("pet.outfitOccasions")).tag("occasions")
-                        Text(l.t("pet.outfitCorgi")).tag("corgi")
-                        Text(l.t("pet.outfitSanta")).tag("santa")
-                        Text(l.t("pet.outfitWhale")).tag("whale")
-                        Text(l.t("pet.outfitNone")).tag("none")
+                        ForEach(PetOutfitChoice.allCases,
+                                id: \.rawValue) { choice in
+                            Text(l.t("pet.outfit"
+                                + choice.rawValue.prefix(1).uppercased()
+                                + choice.rawValue.dropFirst()))
+                                .tag(choice.rawValue)
+                        }
+                    }
+                    Picker(l.t("pet.birthdayMonth"),
+                           selection: $settings.petBirthdayMonth) {
+                        Text(l.t("pet.birthdayUnset")).tag(0)
+                        ForEach(1...12, id: \.self) { m in
+                            Text("\(m)").tag(m)
+                        }
+                    }
+                    if settings.petBirthdayMonth != 0 {
+                        Picker(l.t("pet.birthdayDay"),
+                               selection: $settings.petBirthdayDay) {
+                            ForEach(1...31, id: \.self) { d in
+                                Text("\(d)").tag(d)
+                            }
+                        }
                     }
                     Text(l.t("pet.outfitHint"))
                         .font(.caption)

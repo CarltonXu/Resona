@@ -183,6 +183,13 @@ final class AppSettings: ObservableObject {
     @Published var petOutfitChoice: String {
         didSet { UserDefaults.standard.set(petOutfitChoice, forKey: "petOutfitChoice") }
     }
+    /// Owner birthday for the wardrobe cake hat; 0 = unset.
+    @Published var petBirthdayMonth: Int {
+        didSet { UserDefaults.standard.set(petBirthdayMonth, forKey: "petBirthdayMonth") }
+    }
+    @Published var petBirthdayDay: Int {
+        didSet { UserDefaults.standard.set(petBirthdayDay, forKey: "petBirthdayDay") }
+    }
     @Published var proactiveScoutEnabled: Bool {
         didSet { UserDefaults.standard.set(proactiveScoutEnabled, forKey: "proactiveScoutEnabled") }
     }
@@ -292,6 +299,8 @@ final class AppSettings: ObservableObject {
             ?? PetOutfitChoice.migrated(
                 fromHatStyle: defaults.string(forKey: "petHatStyle"))?.rawValue
             ?? PetOutfitChoice.occasions.rawValue
+        petBirthdayMonth = defaults.integer(forKey: "petBirthdayMonth")
+        petBirthdayDay = defaults.integer(forKey: "petBirthdayDay")
         proactiveScoutEnabled = defaults.object(forKey: "proactiveScoutEnabled") as? Bool ?? true
         historySourceEnabled = defaults.object(forKey: "historySourceEnabled") as? Bool ?? true
         notionEnabled = defaults.object(forKey: "notionEnabled") as? Bool ?? false

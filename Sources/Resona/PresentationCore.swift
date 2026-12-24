@@ -1748,6 +1748,20 @@ enum PetMenuItemID: String, Equatable, CaseIterable {
     case outfitCorgi
     case outfitSanta
     case outfitWhale
+    case outfitSpringFestival
+    case outfitLantern
+    case outfitValentine
+    case outfitFlower
+    case outfitQingming
+    case outfitLabour
+    case outfitChildren
+    case outfitDragonBoat
+    case outfitQixi
+    case outfitMidAutumn
+    case outfitNationalDay
+    case outfitHalloween
+    case outfitThanksgiving
+    case outfitBirthday
     case outfitNone
     case activity             // submenu
     case activityQuiet
@@ -1890,11 +1904,25 @@ enum PetNativeMenu {
             (.outfitCorgi, .corgi),
             (.outfitSanta, .santa),
             (.outfitWhale, .whale),
+            (.outfitSpringFestival, .springFestival),
+            (.outfitLantern, .lantern),
+            (.outfitValentine, .valentine),
+            (.outfitFlower, .flower),
+            (.outfitQingming, .qingming),
+            (.outfitLabour, .labour),
+            (.outfitChildren, .children),
+            (.outfitDragonBoat, .dragonBoat),
+            (.outfitQixi, .qixi),
+            (.outfitMidAutumn, .midAutumn),
+            (.outfitNationalDay, .nationalDay),
+            (.outfitHalloween, .halloween),
+            (.outfitThanksgiving, .thanksgiving),
+            (.outfitBirthday, .birthday),
             (.outfitNone, .none),
         ]
         var outfitChildren: [PetMenuEntry] = []
         for (index, pair) in outfitIDs.enumerated() {
-            if index == 1 || index == 4 {
+            if index == 1 || index == outfitIDs.count - 1 {
                 outfitChildren.append(.separator)
             }
             outfitChildren.append(.item(
@@ -2222,6 +2250,20 @@ enum PetOutfit: String, Equatable, CaseIterable {
     case corgi
     case santa
     case whale
+    case springFestival
+    case lantern
+    case valentine
+    case flower
+    case qingming
+    case labour
+    case children
+    case dragonBoat
+    case qixi
+    case midAutumn
+    case nationalDay
+    case halloween
+    case thanksgiving
+    case birthday
 }
 
 enum PetOutfitChoice: String, Equatable, CaseIterable {
@@ -2229,6 +2271,20 @@ enum PetOutfitChoice: String, Equatable, CaseIterable {
     case corgi
     case santa
     case whale
+    case springFestival
+    case lantern
+    case valentine
+    case flower
+    case qingming
+    case labour
+    case children
+    case dragonBoat
+    case qixi
+    case midAutumn
+    case nationalDay
+    case halloween
+    case thanksgiving
+    case birthday
     case none
 
     static func from(rawValue: String?) -> PetOutfitChoice {
@@ -2248,12 +2304,7 @@ enum PetOutfitChoice: String, Equatable, CaseIterable {
     }
 
     var outfit: PetOutfit? {
-        switch self {
-        case .corgi: return .corgi
-        case .santa: return .santa
-        case .whale: return .whale
-        case .occasions, .none: return nil
-        }
+        PetOutfit(rawValue: rawValue)
     }
 }
 
@@ -2275,24 +2326,98 @@ enum PetWardrobe {
         return gone >= 0 && gone < corgiDebutDays
     }
 
-    /// What occasions mode puts on today. Santa outranks corgi
-    /// if the windows ever overlap.
-    static func occasion(year: Int, month: Int, day: Int)
-        -> PetOutfit? {
+    // Full-year festival calendar. Lunar dates (Spring
+    // Festival, Lantern, Dragon Boat, Qixi, Mid-Autumn) use a
+    // 2026-2030 table; after 2030 those five simply stop
+    // auto-wearing until the table is extended (manual choice
+    // always works). Qingming follows the solar term table.
+    // Windows are inclusive offsets around the festival day.
+    static let lunarTable: [PetOutfit: [Int: (Int, Int)]] = [
+        .springFestival: [2026:(2,17),2027:(2,6),2028:(1,26),2029:(2,13),2030:(2,3)],
+        .lantern: [2026:(3,3),2027:(2,20),2028:(2,9),2029:(2,27),2030:(2,17)],
+        .qingming: [2026:(4,5),2027:(4,5),2028:(4,4),2029:(4,4),2030:(4,5)],
+        .dragonBoat: [2026:(6,19),2027:(6,9),2028:(5,28),2029:(6,16),2030:(6,5)],
+        .qixi: [2026:(8,19),2027:(8,8),2028:(8,26),2029:(8,16),2030:(8,5)],
+        .midAutumn: [2026:(9,25),2027:(9,15),2028:(10,3),2029:(9,22),2030:(9,12)],
+    ]
+    /// (outfit, month, day, daysBefore, daysAfter) fixed dates.
+    static let fixedTable: [(PetOutfit, Int, Int, Int, Int)] = [
+        (.valentine, 2, 14, 2, 0),
+        (.flower, 3, 8, 1, 0),
+        (.labour, 5, 1, 1, 1),
+        (.children, 6, 1, 1, 0),
+        (.nationalDay, 10, 1, 1, 2),
+        (.halloween, 10, 31, 1, 0),
+    ]
+    static func inWindow(year: Int, month: Int, day: Int,
+                         center: (Int, Int, Int),
+                         before: Int, after: Int) -> Bool {
+        let d = daysFromCivil(year: year, month: month, day: day)
+            - daysFromCivil(year: center.0, month: center.1,
+                            day: center.2)
+        return d >= -before && d <= after
+    }
+    /// US Thanksgiving: fourth Thursday of November.
+    static func thanksgivingDay(year: Int) -> Int {
+        // daysFromCivil epoch 1970-01-01 was a Thursday.
+        let nov1 = daysFromCivil(year: year, month: 11, day: 1)
+        let weekday = ((nov1 % 7) + 7) % 7  // 0 = Thursday
+        let firstThursday = 1 + (7 - weekday) % 7
+        return firstThursday + 21
+    }
+    /// What occasions mode puts on today. Priority: the
+    /// owner's birthday, then lunar festivals, Santa/corgi,
+    /// then fixed-date festivals (so Mid-Autumn beats
+    /// National Day when they collide, e.g. 2028-10-03).
+    static func occasion(year: Int, month: Int, day: Int,
+                         birthdayMonth: Int = 0,
+                         birthdayDay: Int = 0) -> PetOutfit? {
+        if birthdayMonth == month && birthdayDay == day
+            && birthdayMonth != 0 {
+            return .birthday
+        }
+        let lunarWindows: [(PetOutfit, Int, Int)] = [
+            (.springFestival, 2, 6), (.lantern, 1, 1),
+            (.qingming, 1, 1), (.dragonBoat, 1, 1),
+            (.qixi, 1, 1), (.midAutumn, 1, 1),
+        ]
+        for (outfit, before, after) in lunarWindows {
+            if let md = lunarTable[outfit]?[year],
+               inWindow(year: year, month: month, day: day,
+                        center: (year, md.0, md.1),
+                        before: before, after: after) {
+                return outfit
+            }
+        }
         if isSantaDay(month: month, day: day) { return .santa }
         if isCorgiDay(year: year, month: month, day: day) {
             return .corgi
+        }
+        if inWindow(year: year, month: month, day: day,
+                    center: (year, 11, thanksgivingDay(year: year)),
+                    before: 1, after: 0) {
+            return .thanksgiving
+        }
+        for (outfit, m, d, before, after) in fixedTable
+        where inWindow(year: year, month: month, day: day,
+                       center: (year, m, d),
+                       before: before, after: after) {
+            return outfit
         }
         return nil
     }
 
     static func pick(choice: PetOutfitChoice,
-                     year: Int, month: Int, day: Int) -> PetOutfit? {
+                     year: Int, month: Int, day: Int,
+                     birthdayMonth: Int = 0,
+                     birthdayDay: Int = 0) -> PetOutfit? {
         switch choice {
         case .none: return nil
         case .occasions:
-            return occasion(year: year, month: month, day: day)
-        case .corgi, .santa, .whale: return choice.outfit
+            return occasion(year: year, month: month, day: day,
+                            birthdayMonth: birthdayMonth,
+                            birthdayDay: birthdayDay)
+        default: return choice.outfit
         }
     }
 

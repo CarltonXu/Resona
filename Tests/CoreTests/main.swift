@@ -2634,7 +2634,8 @@ do {
                .detailSummary, .detailPrivacy, .viewScreenRecord,
                .pauseResumeWatching, .continuousToggle, .detach,
                .outfit, .outfitOccasions, .outfitCorgi,
-               .outfitSanta, .outfitWhale, .outfitNone,
+               .outfitSanta, .outfitWhale, .outfitSpringFestival,
+               .outfitBirthday, .outfitNone,
                .activity, .activityQuiet, .activityLively,
                .openMain] {
         check(idleAttached.contains(id),
@@ -2772,6 +2773,40 @@ do {
     checkEqual(PetWardrobe.pick(choice: .occasions,
                                 year: 2028, month: 7, day: 1),
                Optional<PetOutfit>.none, "wardrobe: whale never automatic, summer bare")
+    // Full-year festival calendar (lunar table 2026-2030).
+    for (y, m, d, want, name) in [
+        (2027, 2, 5, PetOutfit.springFestival, "Spring eve window"),
+        (2027, 2, 6, .springFestival, "Spring Festival 2027"),
+        (2027, 2, 12, .springFestival, "Spring +6"),
+        (2027, 2, 20, .lantern, "Lantern 2027"),
+        (2027, 2, 14, .valentine, "Valentine"),
+        (2027, 3, 8, .flower, "Women's Day flower"),
+        (2027, 4, 5, .qingming, "Qingming 2027"),
+        (2027, 5, 1, .labour, "Labour Day"),
+        (2027, 6, 1, .children, "Children's Day"),
+        (2027, 6, 9, .dragonBoat, "Dragon Boat 2027"),
+        (2027, 8, 8, .qixi, "Qixi 2027"),
+        (2027, 9, 15, .midAutumn, "Mid-Autumn 2027"),
+        (2027, 10, 1, .nationalDay, "National Day"),
+        (2028, 10, 3, .midAutumn, "Mid-Autumn beats National"),
+        (2027, 10, 31, .halloween, "Halloween"),
+        (2027, 11, 25, .thanksgiving, "Thanksgiving 2027"),
+        (2030, 2, 3, .springFestival, "Spring Festival 2030"),
+    ] as [(Int, Int, Int, PetOutfit, String)] {
+        checkEqual(PetWardrobe.pick(choice: .occasions,
+                                    year: y, month: m, day: d),
+                   want, "wardrobe: \(name)")
+    }
+    checkEqual(PetWardrobe.pick(choice: .occasions, year: 2027,
+                                month: 7, day: 20,
+                                birthdayMonth: 7, birthdayDay: 20),
+               .birthday, "wardrobe: birthday cake hat")
+    checkEqual(PetWardrobe.pick(choice: .occasions, year: 2027,
+                                month: 12, day: 25,
+                                birthdayMonth: 12, birthdayDay: 25),
+               .birthday, "wardrobe: birthday beats Santa")
+    checkEqual(PetWardrobe.thanksgivingDay(year: 2026), 26,
+               "wardrobe: Thanksgiving 2026-11-26")
     // Explicit choice always wins, any day.
     checkEqual(PetWardrobe.pick(choice: .whale,
                                 year: 2026, month: 12, day: 25),

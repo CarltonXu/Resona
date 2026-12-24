@@ -1771,6 +1771,8 @@ final class OctopusPetController: NSObject, ObservableObject,
             return l.t("pet.outfitWhale")
         case .outfitNone:
             return l.t("pet.outfitNone")
+        case .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitFlower, .outfitQingming, .outfitLabour, .outfitChildren, .outfitDragonBoat, .outfitQixi, .outfitMidAutumn, .outfitNationalDay, .outfitHalloween, .outfitThanksgiving, .outfitBirthday:
+            return l.t("pet." + id.rawValue)
         case .activity:
             return l.t("pet.activity")
         case .activityQuiet:
@@ -1864,6 +1866,7 @@ final class OctopusPetController: NSObject, ObservableObject,
         case .outfitSanta: symbol = "party.popper"
         case .outfitWhale: symbol = "fish.fill"
         case .outfitNone: symbol = "circle.slash"
+        case .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitFlower, .outfitQingming, .outfitLabour, .outfitChildren, .outfitDragonBoat, .outfitQixi, .outfitMidAutumn, .outfitNationalDay, .outfitHalloween, .outfitThanksgiving, .outfitBirthday: symbol = "party.popper"
         case .activity: symbol = "figure.walk"
         case .activityQuiet: symbol = "moon.zzz"
         case .activityLively: symbol = "hare.fill"
@@ -1959,6 +1962,10 @@ final class OctopusPetController: NSObject, ObservableObject,
         case .outfitNone:
             appState.settings.petOutfitChoice =
                 PetOutfitChoice.none.rawValue
+        case .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitFlower, .outfitQingming, .outfitLabour, .outfitChildren, .outfitDragonBoat, .outfitQixi, .outfitMidAutumn, .outfitNationalDay, .outfitHalloween, .outfitThanksgiving, .outfitBirthday:
+            let raw = String(id.rawValue.dropFirst("outfit".count))
+            appState.settings.petOutfitChoice =
+                raw.prefix(1).lowercased() + raw.dropFirst()
         case .activityQuiet:
             appState.settings.petActivityLevel =
                 PetActivityLevel.quiet.rawValue
@@ -2365,7 +2372,9 @@ private struct OctopusPetContainerView: View {
                             rawValue: settings.petOutfitChoice),
                         year: parts.year ?? 2026,
                         month: parts.month ?? 1,
-                        day: parts.day ?? 1)
+                        day: parts.day ?? 1,
+                        birthdayMonth: settings.petBirthdayMonth,
+                        birthdayDay: settings.petBirthdayDay)
                 }(),
                 charGrabSeq: perception.charGrabSeq,
                 charGrabSample: perception.charGrabSample,
