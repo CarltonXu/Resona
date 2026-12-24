@@ -319,3 +319,220 @@ final class PartialCommitTracker {
         return Array(split.dropFirst(committed.count))
     }
 }
+
+/// Cross-track echo dedup for speaker playback （外放）.
+///
+/// With speakers on, the microphone hears the same meeting audio the
+/// system tap captures, so both tracks transcribe it and the live
+/// transcript shows every remote sentence twice. The system track is
+/// authoritative (clean digital tap); a mic sentence that is a
+/// near-copy of a system sentence sounding at the same time is echo
+/// and is suppressed before commit — it never reaches persistence,
+/// minutes, translation, Scout, or the whisper question. Already
+/// persisted history is never rewritten; the only retroactive step
+/// is removing a mic sentence committed seconds earlier in the live
+/// session when the matching system sentence commits after it
+/// (downstream consumers may already have seen that one; holding
+/// every mic commit to prevent that would delay the user's own
+/// speech, which is the worse trade).
+///
+/// Decision rules (all must hold):
+/// - Time: the mic sentence starts no earlier than
+///   `maxStartLeadSeconds` before the system sentence (echo cannot
+///   precede its source; the allowance is ASR/VAD timestamp jitter)
+///   and no later than `maxEchoStartLagSeconds` after the system
+///   sentence ends (acoustic delay is milliseconds; the allowance
+///   covers VAD segmentation offsets between the two tracks). A
+///   person repeating the remote speaker's words after they finish
+///   starts outside this window and is kept.
+/// - Length: normalized text shorter than
+///   `minimumNormalizedLength` is never suppressed, so backchannels
+///   （好的 / 对 / "okay") spoken over the remote speaker survive.
+/// - Text: either the mic text is contained in the system text
+///   (a fragment of a longer system utterance — its content is
+///   already on the system track), or character-bigram Dice
+///   similarity on normalized text (lowercased, punctuation and
+///   whitespace stripped) reaches `similarityThreshold` with a
+///   length ratio of at least 0.6. The reverse containment (mic
+///   text containing the system sentence plus the user's own words)
+///   is deliberately kept: suppressing it would eat real speech.
+///
+/// Threshold calibration: degraded echo ASR (homophone
+/// substitutions, dropped tail) scores Dice ≈0.87–0.95, a shifted
+/// partial overlap ≈0.77, while different sentences on the same
+/// topic score ≤0.45. 0.75 sits in the empty band, biased toward
+/// keeping speech: a missed echo leaves one duplicate line, a
+/// false suppression silently deletes something the user said.
+/// With headphones (or no system track) there is no matching
+/// reference text, so the filter is a no-op.
+///
+/// Why not audio-layer AEC first: the mic path is AVAudioEngine's
+/// input node and the system path is a Core Audio process tap on a
+/// private aggregate device — separate devices/clocks with no
+/// shared render reference. VoiceProcessingIO / input-node voice
+/// processing cancels what *this app* renders to the output device;
+/// Resona renders nothing (the meeting app does), so it has no
+/// reference signal for the echo that matters, and enabling it
+/// would still impose AGC/noise-suppression colouring, format
+/// changes, and Bluetooth HFP interactions on the mic recording.
+/// A custom reference-based AEC (e.g. WebRTC AEC3 fed by the tap)
+/// is possible in principle — the reference PCM exists — but needs
+/// cross-clock delay/drift estimation for the speaker→room→mic
+/// path, double-talk handling that risks eating the user's own
+/// simultaneous speech, a vendored C++ DSP dependency, and a
+/// decision on whether mic.m4a itself is cleaned. Text dedup has
+/// none of those failure modes and is device/delay independent;
+/// revisit AEC only if echo is shown to corrupt ASR of the user's
+/// own double-talk speech, starting with offline evaluation on
+/// recorded dual-track pairs.
+enum CrossTrackEchoFilter {
+    /// Dice similarity at or above which a mic sentence counts as
+    /// a copy of a system sentence (see calibration note above).
+    static let similarityThreshold = 0.75
+    /// Normalized characters below which nothing is suppressed
+    /// (backchannel protection).
+    static let minimumNormalizedLength = 8
+    /// Mic start may lag the system sentence's end by this much
+    /// and still be echo (VAD segmentation offset allowance).
+    static let maxEchoStartLagSeconds = 2.0
+    /// Mic start may lead the system sentence's start by this much
+    /// (ASR timestamp jitter); more than that is not echo.
+    static let maxStartLeadSeconds = 0.5
+    /// The "speaker echo deduped" notice re-shows at most this
+    /// often, however many sentences are suppressed.
+    static let noticeThrottleSeconds = 60.0
+
+    /// Lowercased, punctuation/whitespace/symbols stripped —
+    /// letters (incl. CJK) and digits only, so ASR punctuation and
+    /// casing differences between tracks disappear.
+    static func normalized(_ text: String) -> String {
+        var result = ""
+        for scalar in text.lowercased().unicodeScalars
+        where CharacterSet.alphanumerics.contains(scalar) {
+            result.unicodeScalars.append(scalar)
+        }
+        return result
+    }
+
+    /// Character-bigram Dice similarity of the normalized texts,
+    /// 0...1. Explainable and order-sensitive enough for CJK
+    /// (no word boundaries) and English alike.
+    static func similarity(_ lhs: String, _ rhs: String) -> Double {
+        dice(Array(normalized(lhs)), Array(normalized(rhs)))
+    }
+
+    private static func dice(_ a: [Character], _ b: [Character]) -> Double {
+        guard a.count >= 2, b.count >= 2 else {
+            return (!a.isEmpty && a == b) ? 1.0 : 0.0
+        }
+        var counts: [String: Int] = [:]
+        for i in 0..<(a.count - 1) {
+            counts[String([a[i], a[i + 1]]), default: 0] += 1
+        }
+        var intersection = 0
+        for i in 0..<(b.count - 1) {
+            let key = String([b[i], b[i + 1]])
+            if let count = counts[key], count > 0 {
+                counts[key] = count - 1
+                intersection += 1
+            }
+        }
+        return Double(2 * intersection) / Double((a.count - 1) + (b.count - 1))
+    }
+
+    private static func isWithinEchoWindow(mic: Segment, reference: Segment) -> Bool {
+        mic.start >= reference.start - maxStartLeadSeconds
+            && mic.start <= reference.end + maxEchoStartLagSeconds
+    }
+
+    /// Reference candidates: the system segments themselves plus
+    /// joins of 2–3 near-contiguous consecutive ones, because the
+    /// mic track's VAD may merge sentences the system track split
+    /// (and vice versa — that direction is the containment rule).
+    private static func candidates(from reference: [Segment]) -> [Segment] {
+        let sorted = reference
+            .filter { $0.track == .system }
+            .sorted { $0.start < $1.start }
+        var result = sorted
+        guard sorted.count > 1 else { return result }
+        for width in 2...3 where sorted.count >= width {
+            for i in 0...(sorted.count - width) {
+                let group = Array(sorted[i..<(i + width)])
+                var contiguous = true
+                for j in 1..<group.count
+                where group[j].start - group[j - 1].end > 3.0 {
+                    contiguous = false
+                }
+                guard contiguous, let first = group.first, let last = group.last
+                else { continue }
+                let text = group.map { $0.text }.joined()
+                result.append(Segment(
+                    track: .system, start: first.start, end: last.end,
+                    language: first.language, rawText: text, text: text))
+            }
+        }
+        return result
+    }
+
+    /// Is this mic segment echo of any reference system segment?
+    /// `reference` is recent committed system sentences plus the
+    /// live system partial, supplied by the session store.
+    static func isEcho(mic: Segment, reference: [Segment]) -> Bool {
+        guard mic.track == .mic else { return false }
+        let micText = normalized(mic.text)
+        guard micText.count >= minimumNormalizedLength else { return false }
+        for candidate in candidates(from: reference) {
+            guard isWithinEchoWindow(mic: mic, reference: candidate)
+            else { continue }
+            let refText = normalized(candidate.text)
+            guard refText.count >= minimumNormalizedLength else { continue }
+            // Fragment of a longer system utterance: content is
+            // already on the authoritative track.
+            if refText.contains(micText) { return true }
+            let shorter = min(micText.count, refText.count)
+            let longer = max(micText.count, refText.count)
+            guard Double(shorter) / Double(longer) >= 0.6 else { continue }
+            if dice(Array(micText), Array(refText)) >= similarityThreshold {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Split an incoming mic batch into kept vs suppressed echo.
+    /// Non-mic segments always pass through.
+    static func partitionMicSegments(
+        _ segments: [Segment], reference: [Segment]
+    ) -> (kept: [Segment], suppressed: [Segment]) {
+        var kept: [Segment] = []
+        var suppressed: [Segment] = []
+        for segment in segments {
+            if isEcho(mic: segment, reference: reference) {
+                suppressed.append(segment)
+            } else {
+                kept.append(segment)
+            }
+        }
+        return (kept, suppressed)
+    }
+
+    /// IDs of already-committed mic segments that a newly
+    /// committed system batch reveals as echo (the mic final won
+    /// the race). Caller removes them from the live transcript
+    /// and re-persists; persisted history of past sessions is
+    /// never touched.
+    static func echoSegmentIDs(
+        in existing: [Segment], reference: [Segment]
+    ) -> Set<UUID> {
+        Set(existing
+            .filter { isEcho(mic: $0, reference: reference) }
+            .map { $0.id })
+    }
+
+    /// Notice throttling: first suppression shows, repeats within
+    /// the throttle window stay silent.
+    static func shouldShowNotice(lastShownAt: Date?, now: Date) -> Bool {
+        guard let lastShownAt else { return true }
+        return now.timeIntervalSince(lastShownAt) >= noticeThrottleSeconds
+    }
+}

@@ -93,6 +93,9 @@ struct MainView: View {
                         if let notice = session.deviceNotice {
                             deviceNoticeBanner(notice)
                         }
+                        if let notice = session.echoNotice {
+                            echoNoticeBanner(notice)
+                        }
                         if let error = appState.lastError {
                             errorBanner(error)
                         }
@@ -700,6 +703,27 @@ struct MainView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background((session.micTrackInterrupted ? Color.orange : Theme.accent)
             .opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    /// Speaker-echo dedup notice: throttled, auto-expiring,
+    /// dismissible; neutral accent (nothing is broken).
+    private func echoNoticeBanner(_ notice: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "speaker.wave.2.fill")
+            Text(notice).font(.callout)
+            Spacer()
+            Button {
+                session.dismissEchoNotice()
+            } label: {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.plain)
+        }
+        .foregroundStyle(Theme.accent)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.accent.opacity(0.08),
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
