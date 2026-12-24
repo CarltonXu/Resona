@@ -45,7 +45,7 @@ final class AttachBorderView: NSView {
         wantsLayer = true
         layer?.isOpaque = false
         layer?.backgroundColor = NSColor.clear.cgColor
-        layer?.usesCoreImageFilters = true
+        layerUsesCoreImageFilters = true
 
         jelly.isHidden = true
         jelly.contentsGravity = .resize
@@ -245,8 +245,8 @@ final class AttachBorderView: NSView {
             let (p, n) = Self.pointOnRoundedRect(
                 rect: rect, radius: r,
                 distance: perimeter * CGFloat(t))
-            var width = 1.15 + 0.5 * sin(t * 37 + phase1)
-                * sin(t * 11 + phase2) + 0.3 * sin(t * 89 + phase2)
+            var width = CGFloat(1.15 + 0.5 * sin(t * 37 + phase1)
+                * sin(t * 11 + phase2) + 0.3 * sin(t * 89 + phase2))
             let toGrip = hypot(p.x - grip.x, p.y - grip.y)
             width += 4.5 * exp(-(toGrip * toGrip) / (70 * 70))
             if n.y < -0.5 {
@@ -256,8 +256,8 @@ final class AttachBorderView: NSView {
                 }
             }
             width = max(0.55, width)
-            outer.append(CGPoint(x: p.x + n.x * CGFloat(width),
-                                 y: p.y + n.y * CGFloat(width)))
+            outer.append(CGPoint(x: p.x + n.x * width,
+                                 y: p.y + n.y * width))
             inner.append(p)
         }
         let path = CGMutablePath()
