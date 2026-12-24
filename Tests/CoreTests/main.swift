@@ -2297,20 +2297,23 @@ do {
           "magnet: zero strength at threshold")
     check(AttachGeometry.magnetStrength(distance: 0) == 1,
           "magnet: full strength on edge")
-    check(AttachGeometry.magnetStrength(distance: 38) > 0.49
-          && AttachGeometry.magnetStrength(distance: 38) < 0.51,
+    check(AttachGeometry.magnetStrength(distance: 56) > 0.49
+          && AttachGeometry.magnetStrength(distance: 56) < 0.51,
           "magnet: half strength halfway")
-    check(AttachGeometry.magnetPull(distance: 76) >= 0.15,
-          "magnet: lean at threshold")
-    check(AttachGeometry.magnetPull(distance: 0) > 0.5
+    check(AttachGeometry.snapThreshold >= 104,
+          "magnet: wide trigger range")
+    check(AttachGeometry.magnetPull(
+            distance: AttachGeometry.snapThreshold) >= 0.25,
+          "magnet: clear lean at threshold")
+    check(AttachGeometry.magnetPull(distance: 0) > 0.85
           && AttachGeometry.magnetPull(distance: 0) < 1,
-          "magnet: clear pull up close, cursor still in charge")
+          "magnet: strong pull up close, cursor still in charge")
     check(AttachGeometry.magnetPull(distance: 20)
           > AttachGeometry.magnetPull(distance: 60),
           "magnet: pull grows nearer")
-    check(AttachGeometry.feelerReach(strength: 0) >= 16,
+    check(AttachGeometry.feelerReach(strength: 0) >= 24,
           "magnet: feelers visible at first trigger")
-    check(AttachGeometry.feelerReach(strength: 1) >= 40,
+    check(AttachGeometry.feelerReach(strength: 1) >= 60,
           "magnet: feelers stretch far up close")
     check(AttachGeometry.feelerReach(strength: 1)
           > AttachGeometry.hugGap * 10,
@@ -3074,6 +3077,80 @@ do {
     }
     check(findEntry(checked, .replySproutToggle)?.checked == true,
           "reply: menu toggle checked state")
+}
+
+
+// MARK: - Attach feel v2 (magnet / direction / top hug / ask)
+
+do {
+    let sprite = PetSize(width: 160, height: 140)
+    let c = AttachGeometry.bodyCentre(spriteSize: sprite)
+    // Grip direction faces the border on every edge/side —
+    // never fixed to the pet's left.
+    let expected: [(AttachEdge, AttachSide, PetPoint)] = [
+        (.left, .outside, PetPoint(x: 1, y: 0)),
+        (.left, .inside, PetPoint(x: -1, y: 0)),
+        (.right, .outside, PetPoint(x: -1, y: 0)),
+        (.right, .inside, PetPoint(x: 1, y: 0)),
+        (.top, .outside, PetPoint(x: 0, y: -1)),
+        (.top, .inside, PetPoint(x: 0, y: 1)),
+        (.bottom, .outside, PetPoint(x: 0, y: 1)),
+        (.bottom, .inside, PetPoint(x: 0, y: -1)),
+    ]
+    for (edge, side, want) in expected {
+        checkEqual(AttachGeometry.gripDirection(edge: edge, side: side),
+                   want, "direction: \(edge)/\(side) grip faces border")
+        // Strand foot crosses the edge line toward the border,
+        // so the bridge is visible on all four edges.
+        let foot = AttachGeometry.strandAnchorOffset(
+            edge: edge, side: side, spriteSize: sprite)
+        let line = AttachGeometry.anchorOffset(
+            edge: edge, side: side, spriteSize: sprite)
+        let dir = AttachGeometry.feelerDirection(edge: edge, side: side)
+        check((foot - line) * dir
+              == AttachGeometry.strandFootReach,
+              "direction: \(edge)/\(side) foot past border line")
+        let centre = (edge == .left || edge == .right) ? c.x : c.y
+        check(abs(foot - centre)
+              > AttachGeometry.bodyRadius + AttachGeometry.hugGap + 10,
+              "direction: \(edge)/\(side) strand bridge visible")
+    }
+    // Content direction is side-independent.
+    checkEqual(AttachGeometry.contentDirection(edge: .left),
+               PetPoint(x: 1, y: 0), "direction: content right of left edge")
+    checkEqual(AttachGeometry.contentDirection(edge: .top),
+               PetPoint(x: 0, y: -1), "direction: content below top edge")
+    // Top-inside follow: window flush with screen top under a
+    // 37pt menu bar; dome stays hugGap below the window top,
+    // no visible-frame rescue clamp pulls it down.
+    let screen = PetRect(origin: .zero,
+                         size: PetSize(width: 1440, height: 900))
+    let flushTop = PetRect(origin: PetPoint(x: 0, y: 0),
+                           size: PetSize(width: 1440, height: 863))
+    let follow = AttachGeometry.followOrigin(
+        edge: .top, side: .inside, ratio: 0.5,
+        spriteSize: sprite, window: flushTop, screens: [screen])
+    let domeGap = flushTop.maxY
+        - (follow.y + c.y + AttachGeometry.bodyRadius)
+    check(abs(domeGap - AttachGeometry.hugGap) < 0.001,
+          "top: inside follow dome hugs window top edge")
+    // Ask-pet menu row only while attached.
+    func ids(_ flags: PetMenuFlags) -> [PetMenuItemID] {
+        PetNativeMenu.entries(flags: flags).flatMap(\.allIDs)
+    }
+    check(ids(PetMenuFlags(attached: true,
+                           askPetAvailable: true)).contains(.askPet),
+          "ask: menu row while attached")
+    check(!ids(PetMenuFlags(askPetAvailable: true)).contains(.askPet),
+          "ask: no menu row while free")
+    // Char grab is big enough to notice.
+    check(PetCharGrab.maxCharacters >= 8
+          && PetCharGrab.totalDuration >= 1.4,
+          "grab: more characters, longer flight")
+    check(PetCharGrab.grabPoint(center: PetPoint(x: 80, y: 64),
+                                direction: PetPoint(x: 0, y: 1),
+                                radius: 30).y > 64 + 70,
+          "grab: tentacle reaches far toward content")
 }
 
 // MARK: - Result

@@ -512,6 +512,37 @@ final class AppState: ObservableObject {
             question: question, contextSegments: contextSegments, recordingID: recordingID)
     }
 
+    /// "问问它": ask the pet about the attached window. Context
+    /// is the latest OCR frame (through the screen-text-to-LLM
+    /// gate in Intelligence) plus live transcript when recording;
+    /// the answer lands in the pet bubble + live/daily record.
+    /// Suggestion only — never fills or sends anything.
+    func askPetAboutAttachedWindow(_ question: String) {
+        let live = session.isActive || session.isFinalizing
+        // Only a fresh frame of the currently attached window
+        // counts as "current context" — never a stale frame
+        // from a previous contact/window or before a pause.
+        var entry: ScreenTextEntry?
+        if !perception.watchingPaused,
+           let attached = perception.attached,
+           let latest = perception.latestScreenEntry,
+           latest.appName == attached.appName,
+           Date().timeIntervalSince(latest.capturedAt) < 120 {
+            entry = latest
+        }
+        let todayDaily = dailyScreenRecord.flatMap { record in
+            ScreenWatchDailyPolicy.isSameDay(
+                record.startedAt, Date(), calendar: .current)
+                ? record.id : nil
+        }
+        intelligence.askCopilot(
+            question: question,
+            contextSegments: live ? session.segments : [],
+            recordingID: live ? session.currentRecording?.id
+                : todayDaily,
+            attachedScreenEntry: entry)
+    }
+
 
     func tagSpeaker(
         for segment: Segment,

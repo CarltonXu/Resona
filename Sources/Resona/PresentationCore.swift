@@ -1728,6 +1728,7 @@ enum PetMenuItemID: String, Equatable, CaseIterable {
     case startMemo
     case importMedia
     case watchingHeader       // disabled "正在看 …" header
+    case askPet               // ask about the attached window
     case viewScreenRecord     // open 所见记录 (daily / live minutes)
     case perceptionDetails    // submenu: summary/privacy/hints
     case detailSummary        // disabled lines inside details
@@ -1806,6 +1807,8 @@ struct PetMenuFlags: Equatable {
     var canViewScreenRecord = false
     /// Reply sprout enabled (draft + bubble, copy-only).
     var replySprout = false
+    /// LLM configured: the pet can be asked about the window.
+    var askPetAvailable = false
     var outfitChoice: PetOutfitChoice = .occasions
     var activityLevel: PetActivityLevel = .lively
 }
@@ -1836,6 +1839,8 @@ enum PetNativeMenu {
         // Group 2: the attached window (or how to attach).
         if flags.attached {
             out.append(.item(.watchingHeader, enabled: false))
+            out.append(.item(.askPet,
+                             enabled: flags.askPetAvailable))
             var details: [PetMenuEntry] = []
             if flags.continuousWatching {
                 details.append(.item(.detailSummary, enabled: false))
@@ -2322,11 +2327,11 @@ enum ScreenCapturePromptPolicy {
 // instead of disappearing, since meetings are when it reads.
 
 enum PetCharGrab {
-    static let reachDuration: Double = 0.38
-    static let flyDuration: Double = 0.85
+    static let reachDuration: Double = 0.45
+    static let flyDuration: Double = 1.05
     static var totalDuration: Double { reachDuration + flyDuration }
-    static let maxCharacters = 6
-    static let recordingMaxCharacters = 3
+    static let maxCharacters = 8
+    static let recordingMaxCharacters = 4
 
     /// Whether a grab may play at all.
     static func shouldPlay(activityLively: Bool,
@@ -2391,9 +2396,9 @@ enum PetCharGrab {
         let t = (elapsed - start) / duration
         guard t <= 1 else { return nil }
         let dir = direction.unit
-        let grab = center + dir * (radius * 2.1)
+        let grab = center + dir * (radius * 2.45)
             + dir.normal * (Double(index)
-                            - Double(max(0, count - 1)) / 2) * 13
+                            - Double(max(0, count - 1)) / 2) * 16
         // Quadratic arc: control point lifted off the chord so
         // characters swoop instead of sliding straight in.
         let control = petMix(grab, center, 0.5)
@@ -2403,7 +2408,7 @@ enum PetCharGrab {
         let a = petMix(grab, control, eased)
         let b = petMix(control, center, eased)
         let position = petMix(a, b, eased)
-        let scale = petMix(1, 0.25, eased)
+        let scale = petMix(1.15, 0.3, eased)
         let alpha = t < 0.12 ? t / 0.12
             : (t > 0.85 ? (1 - t) / 0.15 : 1)
         return (position, scale, alpha)
@@ -2413,6 +2418,6 @@ enum PetCharGrab {
     static func grabPoint(center: PetPoint,
                           direction: PetPoint,
                           radius: Double) -> PetPoint {
-        center + direction.unit * (radius * 2.1)
+        center + direction.unit * (radius * 2.45)
     }
 }

@@ -162,14 +162,15 @@ final class ProactiveScoutTentacle: ResonaTentacle {
     /// Returns the item on success; throws on LLM failure so the
     /// store can surface it in the Copilot card.
     func answerCopilot(
-        question: String, recentSegments: [Segment], recordingID: String?
+        question: String, recentSegments: [Segment], recordingID: String?,
+        screenContextOverride: String? = nil
     ) async throws -> LiveSproutItem {
         let report = await context.search(question, recordingID, 4)
         let hits = report.hits
         var contextText = recentSegments.isEmpty
             ? "（当前无正在进行的会议上下文）"
             : InsightService.formatTranscript(Array(recentSegments.suffix(15)))
-        let screen = context.screenContext()
+        let screen = screenContextOverride ?? context.screenContext()
         if !screen.isEmpty {
             contextText += "\n\n" + screen
         }
@@ -180,7 +181,8 @@ final class ProactiveScoutTentacle: ResonaTentacle {
         let client = context.makeClient()
         let system = """
         你是 Resona 桌面智能助手（八爪鱼中枢）。用户在开会或工作时向你私密提问或下达指令。\
-        请结合「当前会议上下文」与「多数据源检索结果」，简洁、结构化、直接地回答用户的问题或生成方案雏形。
+        请结合「当前会议上下文」（含吸附窗口画面文字，如有）与「多数据源检索结果」，简洁、结构化、直接地回答用户的问题或生成方案雏形。\
+        若用户问该怎么回复某条消息，站在用户立场给出可直接复制的回复文本（可附一两条备选），只建议、绝不声称已填入或发送。
         """
         let user = "用户问题/指令：\(question)\n\n会议上下文：\n\(contextText)\n\n多数据源检索：\n\(hitsText)"
         let answer = try await client.chat(system: system, user: user, temperature: 0.2)

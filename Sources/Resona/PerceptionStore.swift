@@ -55,6 +55,10 @@ final class PerceptionStore: ObservableObject {
     /// "What I currently see" one-liner for the pet menu, and
     /// when it was captured. Nil until the first frame lands.
     @Published private(set) var latestScreenSummary: String?
+    /// Latest OCR frame in full (for "问问它" context; the
+    /// summary above is only a menu one-liner). Transient.
+    @Published private(set) var latestScreenEntry: ScreenTextEntry?
+    private var lastGrabText = ""
     @Published private(set) var latestScreenTextAt: Date?
     /// Watch progress for the menu status line: frames read and
     /// material entries minted under this attachment, and when
@@ -294,6 +298,8 @@ final class PerceptionStore: ObservableObject {
         }
         watchingPaused = false
         latestScreenSummary = nil
+        latestScreenEntry = nil
+        lastGrabText = ""
         latestScreenTextAt = nil
         framesReadThisAttach = 0
         entriesThisAttach = 0
@@ -322,6 +328,8 @@ final class PerceptionStore: ObservableObject {
         stopContinuousWatching()
         watchingPaused = false
         latestScreenSummary = nil
+        latestScreenEntry = nil
+        lastGrabText = ""
         latestScreenTextAt = nil
         framesReadThisAttach = 0
         entriesThisAttach = 0
@@ -442,6 +450,10 @@ final class PerceptionStore: ObservableObject {
             do {
                 let lines = try await self.service
                     .captureScreenTextLines(windowID: windowID)
+                // Binding moved while OCR ran: drop the frame.
+                guard self.isAttached,
+                      self.attachedWindowID == windowID,
+                      !self.watchingPaused else { return }
                 self.framesReadThisAttach += 1
                 self.consecutiveCaptureFailures = 0
                 let text = OCRTextCleaner.clean(lines: lines)
@@ -453,6 +465,7 @@ final class PerceptionStore: ObservableObject {
                 let entry = ScreenTextEntry(
                     capturedAt: Date(), appName: context.appName,
                     windowTitle: context.windowTitle, text: text)
+                self.latestScreenEntry = entry
                 let isNew = self.onScreenText?(entry, false)
                     ?? self.queuePendingScreenText(entry)
                 if isNew {
@@ -515,6 +528,8 @@ final class PerceptionStore: ObservableObject {
     func pauseWatching() {
         guard isAttached, !watchingPaused else { return }
         watchingPaused = true
+        latestScreenEntry = nil
+        lastGrabText = ""
         onWatchingInterrupted?()
         showNotice(l.t("attach.watchingPaused"))
     }
@@ -624,6 +639,19 @@ final class PerceptionStore: ObservableObject {
             let text = OCRTextCleaner.clean(lines: lines)
             guard !text.isEmpty else { return }
             noteSummary(of: text)
+            latestScreenEntry = ScreenTextEntry(
+                capturedAt: Date(), appName: context.appName,
+                windowTitle: attached?.windowTitle
+                    ?? context.windowTitle,
+                text: text)
+            // Any visible change plucks characters home, not
+            // only material entries — the grab is how the user
+            // sees it reading (Carlton: effect was imperceptible).
+            if OCRTextCleaner.comparisonKey(text)
+                != OCRTextCleaner.comparisonKey(lastGrabText) {
+                emitCharGrab(text: text)
+            }
+            lastGrabText = text
             guard ContinuousWatchPolicy.isMaterialChange(
                 previous: lastContinuousText, next: text)
             else {
@@ -643,7 +671,6 @@ final class PerceptionStore: ObservableObject {
                 return
             }
             lastContinuousText = text
-            emitCharGrab(text: text)
             let entry = ScreenTextEntry(
                 capturedAt: Date(), appName: context.appName,
                 windowTitle: attached?.windowTitle

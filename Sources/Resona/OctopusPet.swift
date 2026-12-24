@@ -623,7 +623,12 @@ final class OctopusPetController: NSObject, ObservableObject,
         // Near an edge the body also leans into its place there, so
         // letting go feels like it was pulled in (Tako's magnet).
         if let appState, let panel {
-            if let snap = appState.perception.previewSnap(
+            if strandAnchor != nil, !strandDetached {
+                // Pulling off an attached pet: no magnet fight;
+                // strands stretch and snap, then magnet resumes.
+                dragSpringTarget = dragTargetOrigin
+                appState.perception.clearPreview()
+            } else if let snap = appState.perception.previewSnap(
                 spriteFrame: spriteScreenFrame(panel: panel,
                                                origin: dragTargetOrigin),
                 ownPID: ProcessInfo.processInfo.processIdentifier,
@@ -955,6 +960,11 @@ final class OctopusPetController: NSObject, ObservableObject,
         if strandAnchor != nil, !strandDetached {
             spring.step(dt: dt, target: PetPoint(x: target.x, y: target.y),
                         stiffness: 110, damping: 18)
+        } else if appState?.perception.previewEdge != nil {
+            // In magnet range: stiffer spring so the body is
+            // visibly sucked toward the snap spot, not drifting.
+            spring.step(dt: dt, target: PetPoint(x: target.x, y: target.y),
+                        stiffness: 520, damping: 34)
         } else {
             spring.step(dt: dt, target: PetPoint(x: target.x, y: target.y))
         }
@@ -1475,6 +1485,8 @@ final class OctopusPetController: NSObject, ObservableObject,
             ocrRunning: appState.perception.isOCRRunning,
             canViewScreenRecord: appState.hasScreenRecordToView,
             replySprout: appState.settings.replySproutEnabled,
+            askPetAvailable: appState.intelligence.isConfigured
+                && !appState.intelligence.state(for: .copilot).isRunning,
             outfitChoice: PetOutfitChoice.from(
                 rawValue: appState.settings.petOutfitChoice),
             activityLevel: PetActivityLevel.from(
@@ -1570,6 +1582,8 @@ final class OctopusPetController: NSObject, ObservableObject,
             return l.t("import.button")
         case .watchingHeader:
             return watchStatusTitle(appState: appState)
+        case .askPet:
+            return l.t("askPet.menu")
         case .viewScreenRecord:
             return l.t("attach.viewRecord")
         case .perceptionDetails:
@@ -1698,6 +1712,7 @@ final class OctopusPetController: NSObject, ObservableObject,
         case .startMemo: symbol = "waveform.badge.mic"
         case .importMedia: symbol = "square.and.arrow.down"
         case .watchingHeader: symbol = "eye.fill"
+        case .askPet: symbol = "bubble.left.and.text.bubble.right"
         case .viewScreenRecord: symbol = "doc.text.magnifyingglass"
         case .perceptionDetails: symbol = "info.circle"
         case .detailSummary, .detailPrivacy,
@@ -1773,6 +1788,8 @@ final class OctopusPetController: NSObject, ObservableObject,
         case .importMedia:
             openMainWindow()
             session.chooseAndImportMedia()
+        case .askPet:
+            askPetPrompt(appState: appState)
         case .viewScreenRecord:
             appState.openScreenRecord()
             openMainWindow()
@@ -1825,6 +1842,35 @@ final class OctopusPetController: NSObject, ObservableObject,
              .attachHint, .outfit, .activity:
             break
         }
+    }
+
+    /// "问问它": one-line question about the attached window,
+    /// answered by Copilot with the latest OCR context (gate
+    /// permitting) in the pet bubble. Suggestion only.
+    private func askPetPrompt(appState: AppState) {
+        let l = appState.settings.l10n
+        let alert = NSAlert()
+        alert.messageText = l.t("askPet.title")
+        alert.informativeText = l.t(
+            appState.settings.screenTextToLLMEnabled
+                && !appState.perception.watchingPaused
+                && appState.perception.latestScreenEntry != nil
+                ? "askPet.hintOn" : "askPet.hintOff")
+        let field = NSTextField(
+            frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.placeholderString = l.t("askPet.placeholder")
+        alert.accessoryView = field
+        alert.addButton(withTitle: l.t("askPet.ask"))
+        alert.addButton(withTitle: l.t("askPet.cancel"))
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            return
+        }
+        let question = field.stringValue
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty else { return }
+        appState.askPetAboutAttachedWindow(question)
     }
 
     /// Confirm-stop as a native menu at the pet (double-click

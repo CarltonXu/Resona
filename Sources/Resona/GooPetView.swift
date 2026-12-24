@@ -498,7 +498,7 @@ final class GooPetView: NSView {
         guard !chars.isEmpty else { return }
         grabChars = chars
         grabDirection = contentDirection(edge)
-        grabScale = newState.isRecording ? 0.72 : 1
+        grabScale = newState.isRecording ? 0.85 : 1
         grabStart = clock
     }
 
@@ -526,23 +526,14 @@ final class GooPetView: NSView {
     /// sits left of it and reaches right, and so on.
     private func edgeDirection(_ edge: AttachEdge?,
                                side: AttachSide = .outside) -> PetPoint {
-        let outward: PetPoint
-        switch edge ?? .left {
-        case .left: outward = PetPoint(x: 1, y: 0)
-        case .right: outward = PetPoint(x: -1, y: 0)
-        case .top: outward = PetPoint(x: 0, y: -1)
-        case .bottom: outward = PetPoint(x: 0, y: 1)
-        }
-        // Perched inside the window, the edge it grips lies
-        // the other way (strands/squash use this).
-        return side == .inside ? outward * -1 : outward
+        AttachGeometry.gripDirection(edge: edge ?? .left, side: side)
     }
 
     /// Direction of the window *content* it watches: face and
     /// arm look this way on both perches (inside the left edge,
     /// content is to the right even though the grip is left).
     private func contentDirection(_ edge: AttachEdge?) -> PetPoint {
-        edgeDirection(edge, side: .outside)
+        AttachGeometry.contentDirection(edge: edge ?? .left)
     }
 
     private func poked() {
@@ -1294,8 +1285,10 @@ final class GooPetView: NSView {
         let e = edge ?? .left
         let anchor: Double
         if state.isWatching {
-            // Attached: feet exactly on the edge line.
-            anchor = AttachGeometry.anchorOffset(
+            // Attached: feet grip past the edge line so the
+            // strand bridge reads on every edge (body hugGap
+            // alone fused invisibly into the goo).
+            anchor = AttachGeometry.strandAnchorOffset(
                 edge: e, side: side,
                 spriteSize: PetSize(width: Double(bounds.width),
                                     height: Double(bounds.height)))
@@ -1350,7 +1343,7 @@ final class GooPetView: NSView {
         let neck = petClamp(r * 0.32 * (22 / max(22, length)), 1.7, r * 0.32)
         let gripped = strands.stuck[i] ? strands.reach[i]
             : strands.reach[i] * 0.3
-        let foot = (i == 1 ? r * 0.34 : r * 0.24) * gripped + neck * 0.5
+        let foot = (i == 1 ? r * 0.44 : r * 0.34) * gripped + neck * 0.5
         let root = r * (i == 1 ? 0.55 : 0.42)
         // A gripping foot lies flat along the window edge.
         let edgeDir = edgeDirection(edge, side: state.isWatching ? state.attachedSide : state.previewSide)
@@ -1888,9 +1881,9 @@ final class GooPetView: NSView {
                 + dir.normal * (sin(clock * 9) * 3)
                 + PetPoint(x: 0, y: -ext * 4)
             let path = CGMutablePath()
-            taper([root, mid, tip], r * 0.30, r * 0.16,
-                  r * 0.20, into: path)
-            path.addPath(ellipse(tip, r * 0.20, r * 0.20))
+            taper([root, mid, tip], r * 0.44, r * 0.24,
+                  r * 0.30, into: path)
+            path.addPath(ellipse(tip, r * 0.30, r * 0.30))
             grabLayer.path = path
         } else {
             grabLayer.path = nil
@@ -1906,12 +1899,17 @@ final class GooPetView: NSView {
             }
             let scale = particle.scale * grabScale
             glyph.string = String(grabChars[index])
-            glyph.fontSize = 14 * scale
+            glyph.fontSize = 20 * scale
             glyph.contentsScale = window?.backingScaleFactor ?? 2
-            let w = 22 * scale, h = 17 * scale
+            let w = 32 * scale, h = 25 * scale
+            // Keep glyphs inside the sprite on every edge
+            // (top attach grabs downward past the bottom).
+            let gx = petClamp(particle.position.x, w / 2 + 2,
+                              Double(bounds.width) - w / 2 - 2)
+            let gy = petClamp(particle.position.y, h / 2 + 2,
+                              Double(bounds.height) - h / 2 - 2)
             glyph.frame = CGRect(
-                x: particle.position.x - w / 2,
-                y: particle.position.y - h / 2,
+                x: gx - w / 2, y: gy - h / 2,
                 width: w, height: h)
             glyph.opacity = Float(particle.alpha)
             glyph.setAffineTransform(CGAffineTransform(

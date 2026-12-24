@@ -941,7 +941,9 @@ final class IntelligenceStore: ObservableObject {
 
     // MARK: - Copilot + sprouts
 
-    func askCopilot(question: String, contextSegments: [Segment], recordingID: String?) {
+    func askCopilot(question: String, contextSegments: [Segment],
+                    recordingID: String?,
+                    attachedScreenEntry: ScreenTextEntry? = nil) {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !state(for: .copilot).isRunning else { return }
         guard isConfigured else {
@@ -952,9 +954,24 @@ final class IntelligenceStore: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self, let scout = self.scout else { return }
             do {
+                // "问问它": the latest attached-window frame,
+                // only through the screen-text-to-LLM gate.
+                // Explicit context (possibly empty): the ask-pet
+                // path must never fall back to accumulated
+                // session screen texts — paused / gate-off /
+                // no fresh frame means no screen text is sent.
+                let override = attachedScreenEntry.map { entry in
+                    self.settings.screenTextToLLMEnabled
+                        ? MinutesSourceComposer.contextBlock(
+                            source: self.attachedSource,
+                            screenTexts: [entry],
+                            isChinese: self.settings.l10n.isChinese)
+                        : ""
+                } ?? ""
                 let item = try await scout.answerCopilot(
                     question: trimmed, recentSegments: contextSegments,
-                    recordingID: recordingID)
+                    recordingID: recordingID,
+                    screenContextOverride: override)
                 self.receiveSprout(item, recordingID: recordingID)
                 self.transition(.copilot, .succeed)
             } catch {
