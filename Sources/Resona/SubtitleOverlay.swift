@@ -114,6 +114,11 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
             )
             // Prevent SwiftUI intrinsic size changes from shifting NSPanel origin/width.
             hosting.sizingOptions = []
+            // Autoresizing only, no Auto Layout participation: a
+            // graph change must never post a constraint update for
+            // this window (layout-recursion crash class, 2026-12-24).
+            hosting.translatesAutoresizingMaskIntoConstraints = true
+            hosting.autoresizingMask = [.width, .height]
             hosting.wantsLayer = true
             hosting.layer?.masksToBounds = true
             panel.contentView = hosting
@@ -130,7 +135,13 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
                 }
             settingsCancellable = appState.settings.objectWillChange
                 .receive(on: DispatchQueue.main)
-                .sink { [weak self] _ in self?.resizeToFit() }
+                .sink { [weak self] _ in
+                    // Defer out of the publishing/layout cycle:
+                    // resizing the panel synchronously inside a
+                    // SwiftUI graph change can re-enter AppKit's
+                    // constraint update pass.
+                    DispatchQueue.main.async { self?.resizeToFit() }
+                }
         }
         if let panel {
             // Never re-show off-screen (dragged away / display gone).
