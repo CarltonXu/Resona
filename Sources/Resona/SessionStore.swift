@@ -815,16 +815,29 @@ final class SessionStore: ObservableObject {
     /// Empty when no system track is captured (memo / mic-only),
     /// which makes the filter a no-op.
     private func systemReferenceSegments(around start: Double) -> [Segment] {
+        // Window around the mic start: long system utterances may
+        // have started well before it, and the 2–3 sentence joins
+        // need system sentences that start after it (mic VAD
+        // merged what the system track split). Keep the nearest
+        // 24 so a late mic final is not crowded out by newer
+        // system sentences that cannot be its source.
         var reference: [Segment] = []
+        var scanned = 0
         for segment in segments.reversed() {
             // segments is sorted by start; everything further is older.
-            if segment.start < start - 30 { break }
-            if segment.track == .system {
+            if segment.start < start - 90 { break }
+            scanned += 1
+            if scanned > 400 { break }
+            if segment.track == .system, segment.start <= start + 30 {
                 reference.append(segment)
-                if reference.count >= 16 { break }
             }
         }
-        reference.reverse()
+        if reference.count > 24 {
+            reference = Array(reference
+                .sorted { abs($0.start - start) < abs($1.start - start) }
+                .prefix(24))
+        }
+        reference.sort { $0.start < $1.start }
         if let systemPartial = partialSegments[.system] {
             reference.append(systemPartial)
         }
@@ -859,8 +872,12 @@ final class SessionStore: ObservableObject {
         guard let first = incoming.first else { return }
         // Reference snapshot before this batch lands, shared by the
         // mic-suppression and system-retro-removal paths below.
-        let reference = systemReferenceSegments(around: first.start)
-        if first.track == .mic, !reference.isEmpty {
+        // Batches are single-track today (split from one segment),
+        // but neither path assumes it.
+        let reference = systemReferenceSegments(
+            around: incoming.map { $0.start }.min() ?? first.start)
+        if incoming.contains(where: { $0.track == .mic }),
+           !reference.isEmpty {
             // Speaker echo: suppress before voiceprint resolution,
             // persistence, event bus, minutes/translation/Scout —
             // a suppressed sentence reaches none of them.
@@ -895,7 +912,7 @@ final class SessionStore: ObservableObject {
         }
         segments.append(contentsOf: resolved)
         segments.sort { $0.start < $1.start }
-        if first.track == .system {
+        if resolved.contains(where: { $0.track == .system }) {
             // The mic final sometimes wins the race against the
             // system final for the same remote sentence. Remove
             // the just-committed mic echo from the live transcript
@@ -909,8 +926,20 @@ final class SessionStore: ObservableObject {
             let echoIDs = CrossTrackEchoFilter.echoSegmentIDs(
                 in: recentMic, reference: reference + resolved)
             if !echoIDs.isEmpty {
+                let removed = segments.filter { echoIDs.contains($0.id) }
                 segments.removeAll { echoIDs.contains($0.id) }
                 for id in echoIDs { sessionEmbeddings[id] = nil }
+                // The echo may have reached the whisper buffer
+                // before the system final revealed it; it is not
+                // the user's question.
+                whisperBuffer.removeAll {
+                    CrossTrackEchoFilter.isMostlyEchoText(
+                        $0, removed: removed)
+                }
+                if CrossTrackEchoFilter.isMostlyEchoText(
+                    whisperLatestPartial, removed: removed) {
+                    whisperLatestPartial = ""
+                }
                 noteEchoSuppressed()
             }
         }

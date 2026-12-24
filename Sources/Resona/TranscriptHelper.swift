@@ -349,8 +349,10 @@ final class PartialCommitTracker {
 ///   `minimumNormalizedLength` is never suppressed, so backchannels
 ///   （好的 / 对 / "okay") spoken over the remote speaker survive.
 /// - Text: either the mic text is contained in the system text
-///   (a fragment of a longer system utterance — its content is
-///   already on the system track), or character-bigram Dice
+///   as a substantial fragment (`minimumContainmentRatio` — a
+///   tiny verbatim slice of a long system utterance may be the
+///   user saying a common phrase, and survives), or
+///   character-bigram Dice
 ///   similarity on normalized text (lowercased, punctuation and
 ///   whitespace stripped) reaches `similarityThreshold` with a
 ///   length ratio of at least 0.6. The reverse containment (mic
@@ -401,6 +403,12 @@ enum CrossTrackEchoFilter {
     /// The "speaker echo deduped" notice re-shows at most this
     /// often, however many sentences are suppressed.
     static let noticeThrottleSeconds = 60.0
+    /// Containment alone is not enough when the mic text is a
+    /// tiny slice of a very long system utterance: a person
+    /// saying a common phrase verbatim while the remote side
+    /// talks at length must survive. Real fragments (mic VAD
+    /// splitting a system sentence) are a substantial slice.
+    static let minimumContainmentRatio = 0.25
 
     /// Lowercased, punctuation/whitespace/symbols stripped —
     /// letters (incl. CJK) and digits only, so ASR punctuation and
@@ -488,7 +496,9 @@ enum CrossTrackEchoFilter {
             guard refText.count >= minimumNormalizedLength else { continue }
             // Fragment of a longer system utterance: content is
             // already on the authoritative track.
-            if refText.contains(micText) { return true }
+            if refText.contains(micText),
+               Double(micText.count) / Double(refText.count)
+                   >= minimumContainmentRatio { return true }
             let shorter = min(micText.count, refText.count)
             let longer = max(micText.count, refText.count)
             guard Double(shorter) / Double(longer) >= 0.6 else { continue }
@@ -527,6 +537,28 @@ enum CrossTrackEchoFilter {
         Set(existing
             .filter { isEcho(mic: $0, reference: reference) }
             .map { $0.id })
+    }
+
+    /// Is a buffered whisper entry mostly one of the mic segments
+    /// just retro-removed as echo? The whisper buffer stores
+    /// whole final-utterance text, which may carry a sentence or
+    /// two around the echo; only entries the echo dominates are
+    /// purged, so the user's own words in the same utterance
+    /// survive.
+    static func isMostlyEchoText(_ text: String,
+                                 removed: [Segment]) -> Bool {
+        let entry = normalized(text)
+        guard entry.count >= minimumNormalizedLength else { return false }
+        for segment in removed {
+            let echo = normalized(segment.text)
+            guard echo.count >= minimumNormalizedLength else { continue }
+            if entry == echo { return true }
+            if entry.contains(echo),
+               Double(echo.count) / Double(entry.count) >= 0.6 {
+                return true
+            }
+        }
+        return false
     }
 
     /// Notice throttling: first suppression shows, repeats within

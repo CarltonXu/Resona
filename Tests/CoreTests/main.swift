@@ -1788,6 +1788,24 @@ do {
     checkEqual(retroIDs, [echoSeg.id],
                "echo: retro removal targets only the mic echo")
 
+    // A tiny verbatim slice of a long system utterance may be
+    // the user saying a common phrase: kept (containment ratio).
+    check(!CrossTrackEchoFilter.isEcho(
+        mic: final("下周三之前完成交付", track: .mic, start: 10.5, end: 12),
+        reference: [final("我们先回顾上周的进展然后确认下周三之前完成交付这个目标有没有风险以及需要哪些支持",
+                          track: .system, start: 10, end: 18)]),
+        "echo: tiny contained phrase kept")
+
+    // Whisper purge: entries the removed echo dominates go, the
+    // user's own words around it stay.
+    check(CrossTrackEchoFilter.isMostlyEchoText(
+        "我们需要在周五之前完成容灾演练。", removed: [echoSeg]),
+        "echo: whisper entry that is the echo purged")
+    check(!CrossTrackEchoFilter.isMostlyEchoText(
+        "我想问一下我们需要在周五之前完成容灾演练这个安排能不能推迟一周再确认",
+        removed: [echoSeg]),
+        "echo: whisper entry with own words kept")
+
     // Notice throttling.
     let t0 = Date(timeIntervalSince1970: 1_000_000)
     check(CrossTrackEchoFilter.shouldShowNotice(lastShownAt: nil, now: t0),
