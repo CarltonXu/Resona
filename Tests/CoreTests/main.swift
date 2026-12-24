@@ -2155,8 +2155,9 @@ do {
     let elements = PetMenuLayout.elements(
         flags: PetMenuFlags(attached: true, permissionNeeded: true))
     checkEqual(elements,
-               [.row, .row, .row, .divider, .hint, .row, .row,
-                .row, .row, .divider, .row],
+               [PetMenuElement.row, .row, .row, .divider, .hint,
+                .row, .row, .privacy, .row, .row, .row, .divider,
+                .row],
                "menu: attached element list")
     checkEqual(menuSize.width, 232, "menu: fixed aux width")
     check(menuSize.height > 310,
