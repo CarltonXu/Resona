@@ -2757,8 +2757,31 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                     Toggle(l.t("settings.continuousWatching"),
                            isOn: $settings.continuousWatchingEnabled)
+                        .onChange(
+                            of: settings.continuousWatchingEnabled) {
+                            if !settings.continuousWatchingEnabled {
+                                appState.intelligence
+                                    .replyWatchingInterrupted()
+                            }
+                        }
                     Toggle(l.t("settings.screenTextToLLM"),
                            isOn: $settings.screenTextToLLMEnabled)
+                        .onChange(
+                            of: settings.screenTextToLLMEnabled) {
+                            if !settings.screenTextToLLMEnabled {
+                                appState.intelligence
+                                    .replyWatchingInterrupted()
+                            }
+                        }
+                    Toggle(l.t("settings.replySprout"),
+                           isOn: $settings.replySproutEnabled)
+                        .onChange(of: settings.replySproutEnabled) {
+                            appState.intelligence
+                                .replySproutSettingChanged()
+                        }
+                    Text(l.t("settings.replySproutHint"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Text(l.t("settings.screenTextPrivacy"))
                         .font(.caption)
                         .foregroundStyle(.secondary)

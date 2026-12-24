@@ -842,3 +842,160 @@ enum ScreenWatchDailyPolicy {
             : Array(entries.suffix(maxEntriesPerDay))
     }
 }
+
+// MARK: - Reply sprout (拟回复发芽)
+//
+// Carlton's ask: attached to a chat window (WeChat or any
+// other), the pet watches the conversation and, when a new
+// message from the other side looks unanswered, sprouts in
+// the background and bubbles "要我帮你拟回复吗？可以这样回：…".
+// Hard boundary, unchanged from his earlier rejection of
+// computer-use / replying on his behalf: the suggestion is
+// copy-only. It is never typed into the input box and never
+// sent — the send key stays with the user.
+//
+// Trigger discipline (this policy, pure + tested):
+// - The first material frame after attach is a baseline, never
+//   a trigger: attaching to an old conversation must not
+//   immediately draft a reply to history.
+// - A later material change arms a pending candidate; it only
+//   fires after the content has been stable for
+//   `stabilityDelay` (debounce: a newer material change
+//   supersedes and re-arms, so the user typing / replying /
+//   the other side still sending all cancel the stale draft).
+//   A hard cap (`maxStabilityWait`) stops a busy chat from
+//   deferring forever.
+// - Cooldown between bubbles, and a longer snooze after the
+//   user dismisses one: default-on but restrained.
+// - Whether the change is even a chat awaiting a reply is the
+//   LLM's judgement at generation time (needed=false = silent);
+//   this policy only decides *when* asking is allowed.
+// Gates (reply-sprout toggle, screen-text-to-LLM master gate,
+// LLM configured) are checked by the store before any text
+// leaves the machine; recording/quiet mode suppress the
+// bubble but still record the sprout.
+
+struct ReplySuggestion: Identifiable, Equatable {
+    var id: UUID = UUID()
+    var sourceLabel: String
+    /// The one recommended reply (copy target).
+    var reply: String
+    /// Up to two alternatives, different tone/length.
+    var alternatives: [String] = []
+    var createdAt: Date = Date()
+}
+
+enum ReplySproutPolicy {
+    /// Content must be unchanged this long before generating.
+    /// Longer than the 10 s OCR interval, so at least one
+    /// confirming frame lands before generating: if the user
+    /// replied meanwhile, that frame supersedes the candidate.
+    static let stabilityDelay: Double = 12
+    /// Debounce cap: fire at most this long after first arm.
+    static let maxStabilityWait: Double = 32
+    /// Minimum seconds between two bubbles.
+    static let cooldown: Double = 90
+    /// After a needed=false verdict or a failed request, do
+    /// not ask again this long: a non-chat window that keeps
+    /// changing must not re-send its text every OCR cycle.
+    static let negativeCooldown: Double = 240
+    /// A suggestion bubbles at most this long; after that it
+    /// is stale (recording/quiet suppression must not turn
+    /// into a delayed bubble minutes later).
+    static let bubbleLifetime: Double = 180
+    /// After the user dismisses a bubble, stay quiet this long.
+    static let dismissSnooze: Double = 600
+    /// OCR text handed to the LLM is capped (latest lines win
+    /// upstream; this is the hard bound).
+    static let maxContextCharacters = 4000
+
+    enum Decision: Equatable {
+        /// First frame after attach: remember, never trigger.
+        case baseline
+        /// Arm/re-arm the stability timer; fire after `delay`.
+        case arm(delay: Double)
+        /// Cooldown/snooze: keep the candidate, re-check then.
+        case suppressed(until: Date)
+    }
+
+    /// Decide on one material screen-text change.
+    /// `hasBaseline` false = first frame of this attachment.
+    /// `pendingSince` = when the current candidate first armed
+    /// (nil = no candidate pending).
+    static func decide(hasBaseline: Bool,
+                       now: Date,
+                       pendingSince: Date?,
+                       suppressedUntil: Date?) -> Decision {
+        guard hasBaseline else { return .baseline }
+        if let suppressedUntil, now < suppressedUntil {
+            return .suppressed(until: suppressedUntil)
+        }
+        if let pendingSince {
+            let waited = now.timeIntervalSince(pendingSince)
+            if waited >= maxStabilityWait - stabilityDelay {
+                // Busy chat kept changing: fire on the cap
+                // instead of deferring forever.
+                return .arm(delay: max(0, maxStabilityWait - waited))
+            }
+        }
+        return .arm(delay: stabilityDelay)
+    }
+
+    /// Whether a fired timer may still generate (suppression
+    /// may have started while it slept).
+    static func mayGenerate(now: Date,
+                            suppressedUntil: Date?) -> Bool {
+        guard let suppressedUntil else { return true }
+        return now >= suppressedUntil
+    }
+
+    /// Latest-lines context for the LLM, bounded. Chat replies
+    /// hinge on the tail of the conversation, not its head.
+    static func contextText(from screenText: String) -> String {
+        let trimmed = screenText.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        guard trimmed.count > maxContextCharacters else {
+            return trimmed
+        }
+        return String(trimmed.suffix(maxContextCharacters))
+    }
+}
+
+/// Parse the LLM's reply-draft verdict. Strict: anything that
+/// is not an explicit needed=true with a non-empty reply is
+/// "do not disturb" (nil). Alternatives are deduped against
+/// the recommendation and capped at two.
+enum ReplySuggestionParser {
+    static func parse(_ raw: String, sourceLabel: String,
+                      now: Date = Date()) -> ReplySuggestion? {
+        var text = raw.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if let s = text.firstIndex(of: "{"),
+           let e = text.lastIndex(of: "}"), s < e {
+            text = String(text[s...e])
+        }
+        guard let data = text.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data)
+                as? [String: Any],
+              (obj["needed"] as? Bool) == true,
+              let reply = (obj["reply"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              !reply.isEmpty, reply.count <= 300
+        else { return nil }
+        var alternatives: [String] = []
+        if let rawAlts = obj["alternatives"] as? [Any] {
+            for rawAlt in rawAlts {
+                guard let alt = (rawAlt as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                      !alt.isEmpty, alt.count <= 200, alt != reply,
+                      !alternatives.contains(alt)
+                else { continue }
+                alternatives.append(alt)
+                if alternatives.count >= 2 { break }
+            }
+        }
+        return ReplySuggestion(
+            sourceLabel: sourceLabel, reply: reply,
+            alternatives: alternatives, createdAt: now)
+    }
+}

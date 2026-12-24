@@ -2888,6 +2888,108 @@ do {
           "daily: live kinds unchanged")
 }
 
+// MARK: - Reply sprout policy + parser + menu
+
+do {
+    let t0 = Date(timeIntervalSince1970: 1_767_225_600)
+    // First frame after attach is baseline, never a trigger.
+    checkEqual(ReplySproutPolicy.decide(
+        hasBaseline: false, now: t0, pendingSince: nil,
+        suppressedUntil: nil),
+        .baseline, "reply: first frame is baseline")
+    // Material change arms the stability timer.
+    checkEqual(ReplySproutPolicy.decide(
+        hasBaseline: true, now: t0, pendingSince: nil,
+        suppressedUntil: nil),
+        .arm(delay: ReplySproutPolicy.stabilityDelay),
+        "reply: change arms stability timer")
+    // Busy chat: debounce caps at maxStabilityWait.
+    checkEqual(ReplySproutPolicy.decide(
+        hasBaseline: true,
+        now: t0.addingTimeInterval(30),
+        pendingSince: t0,
+        suppressedUntil: nil),
+        .arm(delay: 2), "reply: debounce capped")
+    // Cooldown and dismiss-snooze suppress.
+    checkEqual(ReplySproutPolicy.decide(
+        hasBaseline: true, now: t0, pendingSince: nil,
+        suppressedUntil: t0.addingTimeInterval(60)),
+        .suppressed(until: t0.addingTimeInterval(60)),
+        "reply: cooldown suppresses but keeps candidate")
+    check(!ReplySproutPolicy.mayGenerate(
+        now: t0,
+        suppressedUntil: t0.addingTimeInterval(10)),
+        "reply: mayGenerate respects suppression")
+    check(ReplySproutPolicy.mayGenerate(
+        now: t0, suppressedUntil: t0.addingTimeInterval(-1)),
+        "reply: mayGenerate after suppression")
+    check(ReplySproutPolicy.negativeCooldown
+          > ReplySproutPolicy.cooldown,
+          "reply: negative verdict cools down longer")
+    // Context keeps the tail, bounded.
+    let long = String(repeating: "旧", count: 5000) + "最新消息"
+    let ctx = ReplySproutPolicy.contextText(from: long)
+    check(ctx.count == ReplySproutPolicy.maxContextCharacters
+          && ctx.hasSuffix("最新消息"),
+          "reply: context bounded to tail")
+
+    // Parser: explicit needed + reply only; anything else nil.
+    let ok = ReplySuggestionParser.parse(
+        #"{"needed": true, "reply": "好的，我确认下时间", "alternatives": ["收到，稍后回复你", "好的，我确认下时间", "可以，就这么定", "第四条"]}"#,
+        sourceLabel: "微信 · 张三", now: t0)
+    checkEqual(ok?.reply, "好的，我确认下时间",
+               "reply: parser recommendation")
+    checkEqual(ok?.alternatives, ["收到，稍后回复你", "可以，就这么定"],
+               "reply: parser alternatives deduped+capped")
+    check(ReplySuggestionParser.parse(
+        #"{"needed": false}"#, sourceLabel: "微信") == nil,
+        "reply: needed=false is silent")
+    check(ReplySuggestionParser.parse(
+        "不是 JSON", sourceLabel: "微信") == nil,
+        "reply: garbage is silent")
+    check(ReplySuggestionParser.parse(
+        #"{"needed": true, "reply": "  "}"#,
+        sourceLabel: "微信") == nil,
+        "reply: empty reply is silent")
+    let fenced = ReplySuggestionParser.parse(
+        "```json\n{\"needed\": true, \"reply\": \"行\"}\n```",
+        sourceLabel: "微信", now: t0)
+    checkEqual(fenced?.reply, "行", "reply: fenced JSON parsed")
+    let longReply = String(repeating: "长", count: 301)
+    check(ReplySuggestionParser.parse(
+        "{\"needed\": true, \"reply\": \"" + longReply + "\"}",
+        sourceLabel: "微信") == nil,
+        "reply: overlong reply rejected")
+
+    // Menu: toggle present+checked while attached+continuous.
+    func menuIDs(_ flags: PetMenuFlags) -> [PetMenuItemID] {
+        PetNativeMenu.entries(flags: flags).flatMap(\.allIDs)
+    }
+    let attachedIDs = menuIDs(PetMenuFlags(
+        attached: true, continuousWatching: true,
+        replySprout: true))
+    check(attachedIDs.contains(.replySproutToggle)
+          && attachedIDs.contains(.detailReplyHint),
+          "reply: menu toggle+hint while attached")
+    let freeIDs2 = menuIDs(PetMenuFlags())
+    check(!freeIDs2.contains(.replySproutToggle),
+          "reply: no toggle while free")
+    let checked = PetNativeMenu.entries(flags: PetMenuFlags(
+        attached: true, continuousWatching: true,
+        replySprout: true))
+    func findEntry(_ entries: [PetMenuEntry],
+                   _ id: PetMenuItemID) -> PetMenuEntry? {
+        for e in entries {
+            if e.id == id { return e }
+            if case .submenu(let kids) = e.kind,
+               let hit = findEntry(kids, id) { return hit }
+        }
+        return nil
+    }
+    check(findEntry(checked, .replySproutToggle)?.checked == true,
+          "reply: menu toggle checked state")
+}
+
 // MARK: - Result
 
 if failures.isEmpty {

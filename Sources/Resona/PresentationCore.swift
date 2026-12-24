@@ -1733,6 +1733,8 @@ enum PetMenuItemID: String, Equatable, CaseIterable {
     case detailSummary        // disabled lines inside details
     case detailPrivacy
     case detailPermissionHint
+    case detailReplyHint      // disabled: reply-sprout state/gate
+    case replySproutToggle    // checked: draft replies while attached
     case pauseResumeWatching
     case lookOnce
     case continuousToggle
@@ -1802,6 +1804,8 @@ struct PetMenuFlags: Equatable {
     /// A screen-text record exists to open (today's daily
     /// 所见 record, or the live session's minutes section).
     var canViewScreenRecord = false
+    /// Reply sprout enabled (draft + bubble, copy-only).
+    var replySprout = false
     var outfitChoice: PetOutfitChoice = .occasions
     var activityLevel: PetActivityLevel = .lively
 }
@@ -1836,6 +1840,7 @@ enum PetNativeMenu {
             if flags.continuousWatching {
                 details.append(.item(.detailSummary, enabled: false))
                 details.append(.item(.detailPrivacy, enabled: false))
+                details.append(.item(.detailReplyHint, enabled: false))
             }
             if flags.permissionNeeded {
                 if !details.isEmpty { details.append(.separator) }
@@ -1855,6 +1860,10 @@ enum PetNativeMenu {
             }
             out.append(.item(.continuousToggle,
                              checked: flags.continuousWatching))
+            if flags.continuousWatching {
+                out.append(.item(.replySproutToggle,
+                                 checked: flags.replySprout))
+            }
             if flags.permissionNeeded {
                 out.append(.item(.openPermissionSettings))
                 out.append(.item(.restartApp,
@@ -1906,6 +1915,10 @@ enum PetAuxContentSize {
         width: PetAuxGeometry.width, height: 44 + 16)
     static let bubble = PetSize(
         width: PetAuxGeometry.width, height: 84 + 16)
+    /// Reply-sprout bubble: recommendation + alternatives +
+    /// copy/dismiss. Fixed size like every aux variant.
+    static let replyBubble = PetSize(
+        width: PetAuxGeometry.width, height: 196 + 16)
     /// Card width inside the aux panel (panel width minus the
     /// shadow margins on both sides).
     static var cardWidth: Double {

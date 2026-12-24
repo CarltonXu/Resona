@@ -95,8 +95,18 @@ final class PerceptionStore: ObservableObject {
 
     /// Composition-root hooks (blueprint §2.8).
     var onBindingChanged: ((AttachedWindowContext?) -> Void)?
-    /// Returns whether the entry was new (false = duplicate frame).
-    var onScreenText: ((ScreenTextEntry) -> Bool)?
+    /// Returns whether the entry was new (false = duplicate
+    /// frame). Second argument: continuous-watching frame
+    /// (manual look-once is false and never triggers the
+    /// reply sprout).
+    var onScreenText: ((ScreenTextEntry, Bool) -> Bool)?
+    /// Smaller-than-material continuous change (e.g. one new
+    /// chat message in a dense window): reply-sprout candidate
+    /// only — no entry is minted, nothing is persisted here.
+    var onReplyCandidateFrame: ((ScreenTextEntry) -> Void)?
+    /// Pause / continuous-off / resume: reply sprout must stop
+    /// and rebuild its baseline (privacy copy: pause stops now).
+    var onWatchingInterrupted: (() -> Void)?
 
     private let settings: AppSettings
     private let service = WindowAttachService()
@@ -443,7 +453,7 @@ final class PerceptionStore: ObservableObject {
                 let entry = ScreenTextEntry(
                     capturedAt: Date(), appName: context.appName,
                     windowTitle: context.windowTitle, text: text)
-                let isNew = self.onScreenText?(entry)
+                let isNew = self.onScreenText?(entry, false)
                     ?? self.queuePendingScreenText(entry)
                 if isNew {
                     self.entriesThisAttach += 1
@@ -505,12 +515,17 @@ final class PerceptionStore: ObservableObject {
     func pauseWatching() {
         guard isAttached, !watchingPaused else { return }
         watchingPaused = true
+        onWatchingInterrupted?()
         showNotice(l.t("attach.watchingPaused"))
     }
 
     func resumeWatching() {
         guard isAttached, watchingPaused else { return }
         watchingPaused = false
+        // Baseline rebuild: changes accumulated while paused
+        // are history; the first frame back is not a trigger.
+        lastContinuousText = ""
+        onWatchingInterrupted?()
         lastContinuousCaptureAt = nil
         showNotice(l.t("attach.watchingResumed"))
         stopContinuousWatching()
@@ -537,9 +552,12 @@ final class PerceptionStore: ObservableObject {
 
     private func continuousSettingChanged() {
         if settings.continuousWatchingEnabled {
+            lastContinuousText = ""
+            onWatchingInterrupted?()
             startContinuousWatchingIfNeeded()
         } else {
             stopContinuousWatching()
+            onWatchingInterrupted?()
         }
     }
 
@@ -608,7 +626,22 @@ final class PerceptionStore: ObservableObject {
             noteSummary(of: text)
             guard ContinuousWatchPolicy.isMaterialChange(
                 previous: lastContinuousText, next: text)
-            else { return }
+            else {
+                // Below the entry threshold, but new lines in a
+                // chat window are exactly the reply-sprout
+                // trigger: forward as candidate only.
+                if Self.hasAddedLines(
+                    previous: lastContinuousText, next: text) {
+                    lastContinuousText = text
+                    onReplyCandidateFrame?(ScreenTextEntry(
+                        capturedAt: Date(),
+                        appName: context.appName,
+                        windowTitle: attached?.windowTitle
+                            ?? context.windowTitle,
+                        text: text))
+                }
+                return
+            }
             lastContinuousText = text
             emitCharGrab(text: text)
             let entry = ScreenTextEntry(
@@ -616,7 +649,7 @@ final class PerceptionStore: ObservableObject {
                 windowTitle: attached?.windowTitle
                     ?? context.windowTitle,
                 text: text)
-            let isNew = onScreenText?(entry)
+            let isNew = onScreenText?(entry, true)
                 ?? queuePendingScreenText(entry)
             if isNew { entriesThisAttach += 1 }
         } catch PerceptionServiceError.screenCaptureDenied {
@@ -642,6 +675,18 @@ final class PerceptionStore: ObservableObject {
                     showNotice(l.t("attach.ocrFailed"), duration: 10)
                 }
             }
+        }
+    }
+
+    private static func hasAddedLines(previous: String,
+                                      next: String) -> Bool {
+        guard !previous.isEmpty else { return false }
+        let prev = Set(previous.split(separator: "\n").map {
+            OCRTextCleaner.comparisonKey(String($0))
+        })
+        return next.split(separator: "\n").contains {
+            let key = OCRTextCleaner.comparisonKey(String($0))
+            return !key.isEmpty && !prev.contains(key)
         }
     }
 

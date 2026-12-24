@@ -300,7 +300,8 @@ final class OctopusPetController: NSObject, ObservableObject,
     /// above the pet) vs transient alerts that float.
     private func auxIsStacked(kind: PetAuxKind,
                               attached: Bool) -> Bool {
-        attached && (kind == .chipWatching || kind == .chipNotice)
+        attached && (kind == .chipWatching || kind == .chipNotice
+                         || kind == .replyBubble)
     }
 
     private func applyPanelLevels(appState: AppState) {
@@ -1389,8 +1390,16 @@ final class OctopusPetController: NSObject, ObservableObject,
         } else if perception.notice != nil {
             kind = .chipNotice
             contentSize = PetAuxContentSize.chip
+        } else if let suggestion
+                    = appState.intelligence.replySuggestion,
+                  Date().timeIntervalSince(suggestion.createdAt)
+                    < ReplySproutPolicy.bubbleLifetime,
+                  !replyBubbleSuppressed(appState: appState) {
+            kind = .replyBubble
+            contentSize = PetAuxContentSize.replyBubble
         } else if let latest = appState.intelligence.liveSprouts.first,
-                  dismissedSproutID != latest.id {
+                  dismissedSproutID != latest.id,
+                  !latest.isReplySprout {
             kind = .bubble
             contentSize = PetAuxContentSize.bubble
         } else if perception.isAttached {
@@ -1446,6 +1455,15 @@ final class OctopusPetController: NSObject, ObservableObject,
         }
     }
 
+    /// Recording or quiet mode: the reply sprout is recorded
+    /// but never bubbles (Carlton's restraint rule).
+    private func replyBubbleSuppressed(appState: AppState) -> Bool {
+        appState.session.isActive || appState.session.isFinalizing
+            || PetActivityLevel.from(
+                rawValue: appState.settings.petActivityLevel)
+                == .quiet
+    }
+
     private func menuFlags(appState: AppState) -> PetMenuFlags {
         PetMenuFlags(
             isActive: appState.session.isActive,
@@ -1463,6 +1481,7 @@ final class OctopusPetController: NSObject, ObservableObject,
             watchingPaused: appState.perception.watchingPaused,
             ocrRunning: appState.perception.isOCRRunning,
             canViewScreenRecord: appState.hasScreenRecordToView,
+            replySprout: appState.settings.replySproutEnabled,
             outfitChoice: PetOutfitChoice.from(
                 rawValue: appState.settings.petOutfitChoice),
             activityLevel: PetActivityLevel.from(
@@ -1577,6 +1596,14 @@ final class OctopusPetController: NSObject, ObservableObject,
                             : l.t("attach.llmOff"))
         case .detailPermissionHint:
             return l.t("attach.permissionHint")
+        case .detailReplyHint:
+            if !appState.settings.screenTextToLLMEnabled {
+                return l.t("reply.gateOffHint")
+            }
+            return appState.settings.replySproutEnabled
+                ? l.t("reply.onHint") : l.t("reply.offHint")
+        case .replySproutToggle:
+            return l.t("reply.toggle")
         case .pauseResumeWatching:
             return perception.watchingPaused
                 ? l.t("attach.resumeWatching")
@@ -1681,13 +1708,14 @@ final class OctopusPetController: NSObject, ObservableObject,
         case .viewScreenRecord: symbol = "doc.text.magnifyingglass"
         case .perceptionDetails: symbol = "info.circle"
         case .detailSummary, .detailPrivacy,
-             .detailPermissionHint, .attachHint:
+             .detailPermissionHint, .detailReplyHint, .attachHint:
             symbol = nil
         case .pauseResumeWatching:
             symbol = appState.perception.watchingPaused
                 ? "eye.fill" : "eye.slash.fill"
         case .lookOnce: symbol = "text.viewfinder"
         case .continuousToggle: symbol = "eye.fill"
+        case .replySproutToggle: symbol = "text.bubble"
         case .openPermissionSettings: symbol = "lock.shield"
         case .restartApp: symbol = "arrow.clockwise"
         case .detach: symbol = "pin.slash"
@@ -1725,6 +1753,8 @@ final class OctopusPetController: NSObject, ObservableObject,
             return l.t("pet.activityLively")
         case .continuousToggle:
             return l.t("settings.screenTextPrivacy")
+        case .replySproutToggle:
+            return l.t("reply.toggleHint")
         default:
             return nil
         }
@@ -1764,6 +1794,9 @@ final class OctopusPetController: NSObject, ObservableObject,
         case .continuousToggle:
             perception.setContinuousWatchingEnabled(
                 !perception.continuousWatchingEnabled)
+        case .replySproutToggle:
+            appState.settings.replySproutEnabled.toggle()
+            appState.intelligence.replySproutSettingChanged()
         case .openPermissionSettings:
             perception.openScreenCaptureSettings()
         case .restartApp:
@@ -1795,6 +1828,7 @@ final class OctopusPetController: NSObject, ObservableObject,
             openMainWindow()
         case .sessionStatus, .watchingHeader, .perceptionDetails,
              .detailSummary, .detailPrivacy, .detailPermissionHint,
+             .detailReplyHint,
              .attachHint, .outfit, .activity:
             break
         }
@@ -1902,6 +1936,7 @@ final class OctopusPetController: NSObject, ObservableObject,
 /// quick menu and confirm-stop are native NSMenus now.
 enum PetAuxKind: Equatable {
     case none, chipPreview, chipNotice, chipWatching, bubble
+    case replyBubble
 }
 
 /// Aux hosting view: the transparent shadow ring around the
@@ -2205,6 +2240,10 @@ private struct PetAuxContainerView: View {
             if let latest = intelligence.liveSprouts.first {
                 sproutBubble(latest)
             }
+        case .replyBubble:
+            if let suggestion = intelligence.replySuggestion {
+                replyBubble(suggestion)
+            }
         case .none:
             Color.clear
         }
@@ -2232,6 +2271,89 @@ private struct PetAuxContainerView: View {
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
             .stroke(Theme.hairline, lineWidth: 1))
         .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+        .padding(CGFloat(PetAuxGeometry.shadowMargin))
+    }
+
+    /// Reply-sprout bubble: "要我帮你拟回复吗？可以这样回：…"
+    /// Copy-only by design — no fill, no send, ever. Dismiss
+    /// snoozes (ReplySproutPolicy); alternatives copy on tap.
+    private func replyBubble(
+        _ suggestion: ReplySuggestion) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "text.bubble.fill")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(Theme.accent)
+                Text(l.t("reply.bubbleTitle"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Button {
+                    controller.dismissedSproutID = suggestion.id
+                    intelligence.dismissReplySuggestion()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .help(l.t("reply.dismissHint"))
+            }
+            Text(suggestion.reply)
+                .font(.callout)
+                .foregroundStyle(.primary)
+                .lineLimit(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(suggestion.alternatives, id: \.self) { alt in
+                Button {
+                    intelligence.copyReplySuggestion(alt)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName:
+                            intelligence.replyCopiedText == alt
+                                ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 9, weight: .bold))
+                        Text(alt).lineLimit(2)
+                        Spacer(minLength: 0)
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            HStack(spacing: 8) {
+                Button {
+                    intelligence.copyReplySuggestion(suggestion.reply)
+                } label: {
+                    Label(
+                        intelligence.replyCopiedText
+                            == suggestion.reply
+                            ? l.t("reply.copied")
+                            : l.t("reply.copy"),
+                        systemImage:
+                            intelligence.replyCopiedText
+                                == suggestion.reply
+                                ? "checkmark" : "doc.on.doc")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                Text(l.t("reply.copyOnlyShort"))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(width: cardWidth, height: 196, alignment: .topLeading)
+        .background(.regularMaterial,
+                    in: RoundedRectangle(cornerRadius: 14,
+                                         style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .stroke(Theme.accentBorder, lineWidth: 1))
+        .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
         .padding(CGFloat(PetAuxGeometry.shadowMargin))
     }
 

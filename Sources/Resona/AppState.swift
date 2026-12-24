@@ -191,7 +191,7 @@ final class AppState: ObservableObject {
             self.intelligence.setAttachedSource(source)
             self.session.updateAttachedSource(source)
         }
-        perception.onScreenText = { [weak self] entry in
+        perception.onScreenText = { [weak self] entry, isContinuous in
             guard let self else { return false }
             if (self.session.isActive || self.session.isFinalizing),
                let recording = self.session.currentRecording,
@@ -204,6 +204,10 @@ final class AppState: ObservableObject {
                         segments: self.session.segments,
                         directory: directory)
                 }
+                if isNew, isContinuous {
+                    self.intelligence.noteScreenTextForReplySprout(
+                        entry, recordingID: recording.id)
+                }
                 return isNew
             }
             // Not recording: the entry's durable home is today's
@@ -211,8 +215,32 @@ final class AppState: ObservableObject {
             // also queues in memory so attach-then-record still
             // joins the imminent session, as before.
             let isNew = self.perception.queuePendingScreenText(entry)
-            if isNew { self.appendToDailyScreenRecord(entry) }
+            if isNew {
+                let dailyID = self.appendToDailyScreenRecord(entry)
+                if isContinuous {
+                    self.intelligence.noteScreenTextForReplySprout(
+                        entry, recordingID: dailyID)
+                }
+            }
             return isNew
+        }
+        perception.onReplyCandidateFrame = { [weak self] entry in
+            guard let self else { return }
+            let recordingID = (self.session.isActive
+                || self.session.isFinalizing)
+                ? self.session.currentRecording?.id
+                : self.dailyScreenRecord?.id
+            self.intelligence.noteScreenTextForReplySprout(
+                entry, recordingID: recordingID)
+        }
+        perception.onWatchingInterrupted = { [weak self] in
+            self?.intelligence.replyWatchingInterrupted()
+        }
+        intelligence.replyWatchingAllowed = { [weak self] in
+            guard let self else { return false }
+            return self.perception.isAttached
+                && !self.perception.watchingPaused
+                && self.perception.continuousWatchingEnabled
         }
         session.selectedRecordingIDProvider = { [weak self] in
             self?.library.selectedRecordingID
@@ -322,7 +350,11 @@ final class AppState: ObservableObject {
             : dailyScreenRecord != nil
     }
 
-    private func appendToDailyScreenRecord(_ entry: ScreenTextEntry) {
+    /// Returns the daily record's id (reply-sprout records
+    /// persist there), nil when creation failed.
+    @discardableResult
+    private func appendToDailyScreenRecord(
+        _ entry: ScreenTextEntry) -> String? {
         let calendar = Calendar.current
         var recording = library.recordings.first {
             $0.kind == .screenWatch
@@ -341,7 +373,7 @@ final class AppState: ObservableObject {
                 "attach.dailyTitle",
                 formatter.string(from: entry.capturedAt))
             guard let created = try? store.create(
-                kind: .screenWatch, title: title) else { return }
+                kind: .screenWatch, title: title) else { return nil }
             recording = created.recording
             directory = created.directory
             // Refresh at once on creation (once a day): the
@@ -351,7 +383,7 @@ final class AppState: ObservableObject {
             lastDailyRefreshAt = Date()
             library.refresh()
         }
-        guard var record = recording else { return }
+        guard var record = recording else { return nil }
         let merged = OCRTextCleaner.merging(
             entry, into: store.loadScreenTexts(in: directory))
         let all = ScreenWatchDailyPolicy.cappedDaily(
@@ -389,6 +421,7 @@ final class AppState: ObservableObject {
             lastDailyRefreshAt = Date()
             library.refresh()
         }
+        return record.id
     }
 
     /// 查看所见记录: recording -> live minutes (its 画面文字

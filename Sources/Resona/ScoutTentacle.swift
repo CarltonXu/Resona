@@ -3,7 +3,7 @@ import Foundation
 /// A proactive insight ("sprout") or private Copilot answer generated during
 /// a meeting by combining live transcript context with connected data sources.
 struct LiveSproutItem: Identifiable, Equatable {
-    let id = UUID()
+    var id: UUID = UUID()
     let title: String
     let answer: String
     let sources: [SourceHit]
@@ -12,6 +12,10 @@ struct LiveSproutItem: Identifiable, Equatable {
     var failureNote: String? = nil
     let createdAt: Date = Date()
     let isCopilotAnswer: Bool
+    /// Reply-sprout record: shown only via its own copy-only
+    /// bubble; the generic sprout bubble must never re-show it
+    /// (recording/quiet/dismissed/detached suppression).
+    var isReplySprout: Bool = false
 }
 
 /// Narrow context the Scout tentacle is allowed to see (blueprint
