@@ -977,6 +977,46 @@ do {
     check(spring.value > 0 && spring.value < 20, "spring: lags behind target")
     for _ in 0..<300 { spring.step(dt: 1.0 / 60.0, target: 20) }
     check(abs(spring.value - 20) < 0.5, "spring: converges on target")
+
+    // Drag spring: carried pet lags the cursor, then settles on it.
+    var drag = PetDragSpring(position: .zero)
+    drag.step(dt: 1.0 / 60.0, target: PetPoint(x: 200, y: 0))
+    check(drag.position.x > 0 && drag.position.x < 200,
+          "drag spring: lags behind cursor")
+    for _ in 0..<240 { drag.step(dt: 1.0 / 60.0, target: PetPoint(x: 200, y: 0)) }
+    check(abs(drag.position.x - 200) < 1, "drag spring: settles on cursor")
+
+    // Face slosh: acceleration shoves the face, bounded, then settles.
+    var slosh = PetFaceSlosh()
+    for _ in 0..<30 {
+        slosh.step(dt: 1.0 / 60.0, bodyAcceleration: PetPoint(x: 4000, y: 0))
+    }
+    check(slosh.offset.x < 0, "slosh: face lags against acceleration")
+    check(hypot(slosh.offset.x, slosh.offset.y) <= PetFaceSlosh.maxOffset + 0.001,
+          "slosh: offset bounded inside dome")
+    for _ in 0..<600 { slosh.step(dt: 1.0 / 60.0, bodyAcceleration: .zero) }
+    check(slosh.isSettled, "slosh: settles back to centre")
+
+    // Tentacle field: tips ripple with different phases, converge.
+    var field = PetTentacleField()
+    for _ in 0..<10 { field.step(dt: 1.0 / 60.0, targets: Array(repeating: 12.0, count: 6)) }
+    check(field.offset(0) != field.offset(2),
+          "tentacles: outer and inner tips move at different rates")
+    for _ in 0..<600 { field.step(dt: 1.0 / 60.0, targets: Array(repeating: 12.0, count: 6)) }
+    check(abs(field.offset(0) - 12) < 0.5 && abs(field.offset(5) - 12) < 0.5,
+          "tentacles: all tips converge")
+
+    // Easing: latch overshoots then lands exactly; crawl profile humps.
+    check(PetEasing.easeOutBack(0) == 0 && PetEasing.easeOutBack(1) == 1,
+          "easing: easeOutBack endpoints exact")
+    check(PetEasing.easeOutBack(0.8) > 1, "easing: easeOutBack overshoots")
+    check(PetEasing.crawlSpeedFactor(progress: 0.5)
+          > PetEasing.crawlSpeedFactor(progress: 0),
+          "easing: crawl cruises faster than it starts")
+
+    // Blink: mostly open, dips shut smoothly.
+    check(PetBlink.lidFactor(time: 1.0) == 1, "blink: open between blinks")
+    check(PetBlink.lidFactor(time: 3.56) < 0.3, "blink: lids close")
 }
 
 // MARK: - Presentation slice: pet behaviour machine
@@ -1115,13 +1155,13 @@ do {
                                              isHovered: false, isDropTargeted: false),
                1.0 / 60.0, "frames: thrown runs at 60fps")
     check(PetFramePolicy.canvasInterval(behaviour: .idle, isRecording: false,
-                                        isHovered: false, isDropTargeted: false) >= 1.0 / 12.0,
-          "frames: idle drops to <=12fps")
+                                        isHovered: false, isDropTargeted: false) >= 1.0 / 20.0,
+          "frames: idle drops to <=20fps")
     check(PetFramePolicy.canvasInterval(behaviour: .sleeping, isRecording: false,
-                                        isHovered: false, isDropTargeted: false) >= 1.0 / 6.0,
-          "frames: sleeping drops to <=6fps")
-    checkEqual(PetFramePolicy.tickInterval(behaviour: .idle), 1.0 / 10.0,
-               "frames: idle tick is 10Hz")
+                                        isHovered: false, isDropTargeted: false) >= 1.0 / 10.0,
+          "frames: sleeping drops to <=10fps")
+    checkEqual(PetFramePolicy.tickInterval(behaviour: .idle), 1.0 / 20.0,
+               "frames: idle tick is 20Hz")
 
     checkEqual(PetDoubleClickPolicy.decide(isActive: false, isFinalizing: false),
                .startRecording, "double-click: idle starts recording")
@@ -1451,7 +1491,7 @@ do {
     check(action != .fallAsleep && machine.state == .idle,
           "attach: attached pet does not fall asleep")
     checkEqual(PetFramePolicy.tickInterval(behaviour: .idle, isAttached: true),
-               1.0 / 15.0, "attach: follow tick cadence")
+               1.0 / 30.0, "attach: follow tick cadence")
 }
 
 // MARK: - Perception: window matching / normalization

@@ -196,9 +196,9 @@ struct PetPhysicsState: Equatable {
     var squashVelocity: Double = 0
     var isResting = true
 
-    static let gravity: Double = -2600        // pt/s^2
-    static let wallRestitution: Double = 0.55
-    static let floorRestitution: Double = 0.48
+    static let gravity: Double = -1900        // pt/s^2 (goo falls, not drops)
+    static let wallRestitution: Double = 0.42
+    static let floorRestitution: Double = 0.36
     static let floorFriction: Double = 0.72   // horizontal keep factor per bounce
     static let restSpeed: Double = 90         // below this a bounce settles
     static let maxStep: Double = 1.0 / 30.0
@@ -256,8 +256,8 @@ struct PetPhysicsState: Equatable {
     /// Squash is a damped spring back to 1 (landing squash-and-stretch).
     private mutating func stepSquashSpring(dt: Double) {
         guard dt > 0 else { return }
-        let stiffness = 190.0
-        let damping = 13.0
+        let stiffness = 300.0
+        let damping = 13.5   // under-damped: squash overshoots into a wobble
         let accel = -stiffness * (squash - 1) - damping * squashVelocity
         squashVelocity += accel * dt
         squash += squashVelocity * dt
@@ -283,6 +283,133 @@ struct TentacleSpring: Equatable {
         let accel = -stiffness * (value - target) - damping * velocity
         velocity += accel * dt
         value += velocity * dt
+    }
+}
+
+// MARK: - Soft-body feel (goo redesign)
+//
+// The stiff look came from rigid transforms: the panel tracked the
+// cursor 1:1, the face was glued to the dome, tentacles shared one
+// lag value. These springs give the body its own motion: the panel
+// chases the cursor on a spring while carried, the face sloshes
+// inside the dome under acceleration, and each tentacle tip chases
+// its anchor with its own phase. Parameters are tuned constants —
+// adjust here, not in the view.
+
+/// Panel-origin spring used while dragging: the pet is carried, not
+/// teleported — it lags, stretches toward the cursor and settles
+/// with a small overshoot on release.
+struct PetDragSpring: Equatable {
+    var position: PetPoint
+    var velocity: PetPoint = .zero
+    static let stiffness: Double = 260
+    static let damping: Double = 26   // zeta ~0.8: quick, slight overshoot
+
+    mutating func step(dt rawDt: Double, target: PetPoint) {
+        let dt = min(max(rawDt, 0), PetPhysicsState.maxStep)
+        guard dt > 0 else { return }
+        // Sub-step so a 60Hz frame stays stable at this stiffness.
+        let steps = 2
+        let h = dt / Double(steps)
+        for _ in 0..<steps {
+            velocity.x += ((target.x - position.x) * Self.stiffness
+                           - velocity.x * Self.damping) * h
+            velocity.y += ((target.y - position.y) * Self.stiffness
+                           - velocity.y * Self.damping) * h
+            position.x += velocity.x * h
+            position.y += velocity.y * h
+        }
+    }
+}
+
+/// Face slosh: offset of the face inside the dome, driven by the
+/// body's acceleration (drag, throw, landing). Bounded so the face
+/// never leaves the body.
+struct PetFaceSlosh: Equatable {
+    var offset: PetPoint = .zero
+    var velocity: PetPoint = .zero
+    static let stiffness: Double = 240
+    static let damping: Double = 15
+    static let maxOffset: Double = 7
+
+    mutating func step(dt rawDt: Double, bodyAcceleration: PetPoint) {
+        let dt = min(max(rawDt, 0), PetPhysicsState.maxStep)
+        guard dt > 0 else { return }
+        let drive = 0.012
+        velocity.x += (-Self.stiffness * offset.x - Self.damping * velocity.x
+                       - bodyAcceleration.x * drive) * dt
+        velocity.y += (-Self.stiffness * offset.y - Self.damping * velocity.y
+                       - bodyAcceleration.y * drive) * dt
+        offset.x += velocity.x * dt
+        offset.y += velocity.y * dt
+        let length = hypot(offset.x, offset.y)
+        if length > Self.maxOffset {
+            offset.x *= Self.maxOffset / length
+            offset.y *= Self.maxOffset / length
+        }
+    }
+
+    var isSettled: Bool {
+        abs(offset.x) < 0.05 && abs(offset.y) < 0.05
+            && abs(velocity.x) < 0.5 && abs(velocity.y) < 0.5
+    }
+}
+
+/// Per-tentacle tip springs: each tip chases its sway anchor with a
+/// phase-shifted spring, so tentacles ripple instead of swinging
+/// as one rigid fan.
+struct PetTentacleField: Equatable {
+    static let count = 6
+    var springs: [TentacleSpring] = Array(repeating: TentacleSpring(), count: count)
+
+    mutating func step(dt: Double, targets: [Double]) {
+        for i in springs.indices {
+            let target = i < targets.count ? targets[i] : 0
+            // Outer tentacles are floppier than inner ones.
+            let edge = abs(Double(i) - 2.5) / 2.5
+            springs[i].step(dt: dt, target: target,
+                            stiffness: 130 - edge * 55,
+                            damping: 10.5 - edge * 2.5)
+        }
+    }
+
+    func offset(_ index: Int) -> Double {
+        springs.indices.contains(index) ? springs[index].value : 0
+    }
+}
+
+enum PetEasing {
+    /// Overshoot ease for the attach latch: slides in, settles a
+    /// touch past the spot, comes back — the "it grabbed on" feel.
+    static func easeOutBack(_ t: Double, overshoot: Double = 1.4) -> Double {
+        let x = min(max(t, 0), 1) - 1
+        return 1 + (overshoot + 1) * x * x * x + overshoot * x * x
+    }
+
+    static func smoothstep(_ t: Double) -> Double {
+        let x = min(max(t, 0), 1)
+        return x * x * (3 - 2 * x)
+    }
+
+    /// Crawl speed profile: ease in, cruise, ease out (fraction of
+    /// the way to the target), replacing constant-speed gliding.
+    static func crawlSpeedFactor(progress: Double) -> Double {
+        let p = min(max(progress, 0), 1)
+        return 0.25 + 0.75 * sin(p * .pi)
+    }
+}
+
+/// Smooth eyelid factor (1 = open, 0 = shut) with an irregular blink
+/// rhythm, replacing the hard periodic blink toggle.
+enum PetBlink {
+    static func lidFactor(time t: Double) -> Double {
+        // One blink per 3.7s cycle, lids sweeping shut and open.
+        let cycle = 3.7
+        let phase = t.truncatingRemainder(dividingBy: cycle)
+        let blinkStart = 3.42
+        guard phase > blinkStart else { return 1 }
+        let u = (phase - blinkStart) / (cycle - blinkStart)  // 0...1
+        return abs(cos(u * .pi))
     }
 }
 
@@ -571,11 +698,11 @@ enum PetFramePolicy {
         case .dragged, .thrown, .crawling, .reacting:
             return 1.0 / 60.0
         case .sleeping:
-            return 1.0 / 6.0
+            return 1.0 / 10.0
         case .idle, .perched:
-            if isDropTargeted || isHovered { return 1.0 / 30.0 }
+            if isDropTargeted || isHovered { return 1.0 / 60.0 }
             if isRecording { return 1.0 / 30.0 }
-            return 1.0 / 12.0
+            return 1.0 / 20.0   // breathing/sway stays fluid, still cheap
         }
     }
 
@@ -588,9 +715,9 @@ enum PetFramePolicy {
         case .dragged, .thrown, .crawling:
             return 1.0 / 60.0
         case .reacting:
-            return 1.0 / 30.0
+            return 1.0 / 60.0
         case .idle, .perched, .sleeping:
-            return isAttached ? 1.0 / 15.0 : 1.0 / 10.0
+            return isAttached ? 1.0 / 30.0 : 1.0 / 20.0
         }
     }
 }
