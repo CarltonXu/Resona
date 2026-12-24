@@ -44,6 +44,15 @@ final class PerceptionStore: ObservableObject {
     /// switching back resumes in place. Only close/minimize/
     /// hide detaches. See AttachedWindowPresence.
     @Published private(set) var attachedOffSpace = false
+    /// A compositor transition (Space swipe, tiling/zoom
+    /// animation, Mission Control) is transforming the
+    /// target's reported bounds: the follow gate is holding
+    /// the last stable frame and the controller freezes
+    /// pet/border/chip/chat placement and stack ordering
+    /// until it settles (AttachTransitionPolicy). Binding
+    /// and OCR state are untouched — this is geometry only.
+    private(set) var followHeld = false
+    private var frameGate = AttachFrameGate()
     /// Drag-preview target label ("松手吸附到 …"), nil when the
     /// current drag position would not snap.
     @Published private(set) var previewLabel: String?
@@ -287,6 +296,21 @@ final class PerceptionStore: ObservableObject {
     /// and restores them with their Space.
     func noteActiveSpaceChanged() {
         lastSpaceChangeAt = Date()
+        // Recovery must not wait out the idle poll throttle:
+        // the first tick after a switch re-reads the target
+        // (and the frame gate accepts a returned-to-stable
+        // frame that same poll).
+        lastPollAt = .distantPast
+    }
+
+    /// An app was activated (window switch, Mission Control
+    /// exit onto a window, Cmd-Tab): same un-throttling as a
+    /// Space change, so pet/border/stack re-assert in the
+    /// same beat as the window coming forward instead of up
+    /// to an idle-poll later — the "detached just before and
+    /// after switching" lag.
+    func noteAppActivated() {
+        lastPollAt = .distantPast
     }
 
     /// Bind to the previewed window. Title enrichment: CGWindowList
@@ -306,6 +330,8 @@ final class PerceptionStore: ObservableObject {
         attachedOffSpace = false
         offSpaceSince = nil
         missingSince = nil
+        frameGate.reset()
+        followHeld = false
         lastPresentAt = Date()
         alongRatio = placement.alongRatio
         clearPreview()
@@ -376,6 +402,8 @@ final class PerceptionStore: ObservableObject {
         attachedOffSpace = false
         offSpaceSince = nil
         missingSince = nil
+        frameGate.reset()
+        followHeld = false
         lastPresentAt = nil
         clearPreview()
         switch reason {
@@ -408,6 +436,7 @@ final class PerceptionStore: ObservableObject {
     /// minimized/hidden while away" (detach).
     func pollFollow(spriteSize: PetSize, screens: [PetRect],
                     busy: Bool = false,
+                    mousePressed: Bool = false,
                     panelOnActiveSpace: Bool = true) -> FollowAction {
         guard let windowID = attachedWindowID, let edge = attachedEdge
         else { return .none }
@@ -472,6 +501,27 @@ final class PerceptionStore: ObservableObject {
             guard let candidate else { return .none }
             missingSince = nil
             lastPresentAt = now
+            // Compositor-transition gate: a transformed sample
+            // (Mission Control thumbnail, desktop-swipe offset,
+            // tiling/zoom intermediate) must not move the pet
+            // or border — they already ride the same Space as
+            // the window, so following the transformed bounds
+            // would apply the transform twice. Hold the stable
+            // frame; the gate accepts the landing frame once
+            // it settles, or the stable frame the poll it
+            // returns. The gate also runs on the switch-back
+            // poll (still flagged off-Space): a mid-swipe
+            // sample must not end the suspension at a
+            // transformed position.
+            if let stable = attachedWindowFrame,
+               !frameGate.decide(
+                   stable: stable, sample: candidate.frame,
+                   mousePressed: mousePressed, screens: screens,
+                   now: now.timeIntervalSinceReferenceDate) {
+                followHeld = true
+                return .none
+            }
+            followHeld = false
             if attachedOffSpace { exitOffSpace() }
             refreshTitleIfNeeded(candidate: candidate, now: now)
             if attachedWindowFrame != candidate.frame {
@@ -498,6 +548,8 @@ final class PerceptionStore: ObservableObject {
     /// No notice — the chip is on the target's Space with the
     /// pet; there is nobody on this desktop to tell.
     private func enterOffSpace(now: Date) {
+        frameGate.reset()
+        followHeld = false
         attachedOffSpace = true
         offSpaceSince = now
         missingSince = nil
@@ -509,6 +561,8 @@ final class PerceptionStore: ObservableObject {
     /// baseline and restart the continuous loop if a capture
     /// racing the switch stopped it as windowNotFound.
     private func exitOffSpace() {
+        frameGate.reset()
+        followHeld = false
         attachedOffSpace = false
         offSpaceSince = nil
         lastContinuousText = ""

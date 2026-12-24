@@ -49,6 +49,7 @@ final class OctopusPetController: NSObject, ObservableObject,
     private var cancellables: Set<AnyCancellable> = []
     private var screenObserver: NSObjectProtocol?
     private var spaceObserver: NSObjectProtocol?
+    private var appActivationObserver: NSObjectProtocol?
     /// Last active-Space change, for AttachSpacePolicy settle
     /// timing (re-pin). The store keeps its own copy for the
     /// suspend/resume decision.
@@ -196,7 +197,8 @@ final class OctopusPetController: NSObject, ObservableObject,
             // the screen; attached, ordinary level ordered
             // immediately above the target window. Start free.
             panel.level = Self.level(for: .freeTop)
-            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            panel.collectionBehavior = Self.collectionBehavior(
+            joinsAllSpaces: true)
             panel.isOpaque = false
             panel.backgroundColor = .clear
             panel.hasShadow = false
@@ -324,6 +326,25 @@ final class OctopusPetController: NSObject, ObservableObject,
                          || kind == .replyBubble)
     }
 
+    /// Map the pure panel-behaviour policy to AppKit flags.
+    /// Every pet panel is transient + ignoresCycle (hidden in
+    /// Mission Control, out of Cmd-` cycling) at every level —
+    /// see AttachPanelBehaviorPolicy for the jumping root
+    /// cause this fixes.
+    static func collectionBehavior(joinsAllSpaces: Bool)
+        -> NSWindow.CollectionBehavior {
+        let policy = AttachPanelBehaviorPolicy.behavior(
+            joinsAllSpaces: joinsAllSpaces)
+        var behavior: NSWindow.CollectionBehavior = []
+        if policy.joinsAllSpaces { behavior.insert(.canJoinAllSpaces) }
+        if policy.transient { behavior.insert(.transient) }
+        if policy.ignoresCycle { behavior.insert(.ignoresCycle) }
+        if policy.fullScreenAuxiliary {
+            behavior.insert(.fullScreenAuxiliary)
+        }
+        return behavior
+    }
+
     private func applyPanelLevels(appState: AppState) {
         let attached = appState.perception.isAttached
         if let panel {
@@ -331,11 +352,9 @@ final class OctopusPetController: NSObject, ObservableObject,
                 attached: attached, dragging: isDragging)
             let level = Self.level(for: kind)
             if panel.level != level { panel.level = level }
-            let behavior: NSWindow.CollectionBehavior =
-                AttachLevelPolicy.petJoinsAllSpaces(
-                    attached: attached, dragging: isDragging)
-                ? [.canJoinAllSpaces, .fullScreenAuxiliary]
-                : [.fullScreenAuxiliary]
+            let behavior = Self.collectionBehavior(
+                joinsAllSpaces: AttachLevelPolicy.petJoinsAllSpaces(
+                    attached: attached, dragging: isDragging))
             if panel.collectionBehavior != behavior {
                 panel.collectionBehavior = behavior
             }
@@ -346,8 +365,8 @@ final class OctopusPetController: NSObject, ObservableObject,
             if borderPanel.level != .normal {
                 borderPanel.level = .normal
             }
-            let behavior: NSWindow.CollectionBehavior =
-                [.fullScreenAuxiliary]
+            let behavior = Self.collectionBehavior(
+                joinsAllSpaces: false)
             if borderPanel.collectionBehavior != behavior {
                 borderPanel.collectionBehavior = behavior
             }
@@ -358,9 +377,8 @@ final class OctopusPetController: NSObject, ObservableObject,
             let level = Self.level(
                 for: stacked ? .attachedNormal : .floating)
             if auxPanel.level != level { auxPanel.level = level }
-            let behavior: NSWindow.CollectionBehavior = stacked
-                ? [.fullScreenAuxiliary]
-                : [.canJoinAllSpaces, .fullScreenAuxiliary]
+            let behavior = Self.collectionBehavior(
+                joinsAllSpaces: !stacked)
             if auxPanel.collectionBehavior != behavior {
                 auxPanel.collectionBehavior = behavior
             }
@@ -371,11 +389,9 @@ final class OctopusPetController: NSObject, ObservableObject,
             // desktops hides/restores it with the attachment
             // instead of leaving it floating beside an invisible
             // pet); free, it joins all Spaces with the pet.
-            let behavior: NSWindow.CollectionBehavior =
-                AttachLevelPolicy.petJoinsAllSpaces(
-                    attached: attached, dragging: isDragging)
-                ? [.canJoinAllSpaces, .fullScreenAuxiliary]
-                : [.fullScreenAuxiliary]
+            let behavior = Self.collectionBehavior(
+                joinsAllSpaces: AttachLevelPolicy.petJoinsAllSpaces(
+                    attached: attached, dragging: isDragging))
             if chatPanel.collectionBehavior != behavior {
                 chatPanel.collectionBehavior = behavior
             }
@@ -414,8 +430,13 @@ final class OctopusPetController: NSObject, ObservableObject,
         // relative to a window on a different desktop — that is
         // what dragged the pet onto the switched-to Space. The
         // forced flag survives until switch-back re-asserts.
+        // While the frame gate holds (Mission Control /
+        // transition), ordering panels relative to a
+        // transformed thumbnail is what re-laid-out the
+        // Mission Control cards and made the pet jump.
         guard appState.perception.isAttached,
               !appState.perception.attachedOffSpace,
+              !appState.perception.followHeld,
               let targetID = appState.perception.attachedWindowIDValue
         else { return }
         let busy = wasPressed || now < stackBusyUntil
@@ -524,9 +545,49 @@ final class OctopusPetController: NSObject, ObservableObject,
                     self.lastSpaceChangeAt = Date()
                     self.repinAttempted = false
                     self.stackCheckForced = true
+                    // Display-rate follow through the landing:
+                    // the window may still be settling (or the
+                    // frame gate holding a transformed sample),
+                    // and recovery must land in the same beat,
+                    // not an idle-poll later.
+                    let now = Date()
+                    self.attachBusyUntil = now.addingTimeInterval(0.6)
+                    self.stackBusyUntil = now.addingTimeInterval(0.6)
                     self.appState?.perception.noteActiveSpaceChanged()
+                    self.ensureTickRate()
                 }
             }
+        // App activation (Cmd-Tab, clicking another window,
+        // Mission Control exit onto a window): the target may
+        // come forward or finish a switch animation — same
+        // display-rate landing as a Space change. Without
+        // this, follow/stack idled at 0.1 s / 0.4 s through
+        // exactly the moment the owner was watching, which
+        // read as the pet/border detaching around the switch.
+        if appActivationObserver == nil {
+            appActivationObserver = NSWorkspace.shared
+                .notificationCenter.addObserver(
+                    forName: NSWorkspace
+                        .didActivateApplicationNotification,
+                    object: nil, queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self,
+                              self.appState?.perception
+                                  .isAttached == true
+                        else { return }
+                        let now = Date()
+                        self.attachBusyUntil =
+                            now.addingTimeInterval(0.6)
+                        self.stackBusyUntil =
+                            now.addingTimeInterval(0.6)
+                        self.stackCheckForced = true
+                        self.appState?.perception
+                            .noteAppActivated()
+                        self.ensureTickRate()
+                    }
+                }
+        }
     }
 
     /// Display set changed (unplug/rearrange): never leave the pet
@@ -968,6 +1029,10 @@ final class OctopusPetController: NSObject, ObservableObject,
         updateLatch(panel: panel)
         updatePeek(appState: appState)
         updateAttachFollow(appState: appState, panel: panel, now: now)
+        // Border in the same beat as the pet's follow move,
+        // before gaze/aux/chat work: pet and runner frame are
+        // one glued unit and must never be a tick apart.
+        updateBorderPanel(appState: appState)
         // Suspended on another Space: freeze everything else.
         // No gaze/hover/click-through from the cursor on this
         // desktop, no aux/border/chat placement, no ordering —
@@ -984,7 +1049,6 @@ final class OctopusPetController: NSObject, ObservableObject,
         updateClickThrough(panel: panel, appState: appState)
         updateAuxPanel(appState: appState, panel: panel)
         updateChatPanel(panel: panel)
-        updateBorderPanel(appState: appState)
         updateAttachStack(appState: appState, now: now)
         if isPatting && now >= patUntil { isPatting = false }
         ensureTickRate()
@@ -1012,6 +1076,7 @@ final class OctopusPetController: NSObject, ObservableObject,
             spriteSize: PetSize(width: Double(Self.spriteWidth),
                                 height: Double(Self.spriteHeight)),
             screens: screens, busy: attachBusy,
+            mousePressed: wasPressed,
             panelOnActiveSpace: panel.isOnActiveSpace)
         if wasOffSpace, !appState.perception.attachedOffSpace,
            appState.perception.isAttached {
@@ -1074,6 +1139,7 @@ final class OctopusPetController: NSObject, ObservableObject,
         for panel in panels {
             let restore = panel.collectionBehavior
             panel.collectionBehavior = [.moveToActiveSpace,
+                                        .transient, .ignoresCycle,
                                         .fullScreenAuxiliary]
             panel.orderFrontRegardless()
             panel.collectionBehavior = restore
@@ -1139,6 +1205,13 @@ final class OctopusPetController: NSObject, ObservableObject,
             machine.beginThrow()
             behaviour = machine.state
             ensureTickRate()
+            return
+        }
+        // Mission Control / transition thumbnail rect: stand
+        // still on the real window top, never chase the card.
+        if AttachTransitionPolicy.isTransformSuspect(
+            stable: standing.frame, sample: frame,
+            mousePressed: wasPressed) {
             return
         }
         let dx = frame.minX - standing.frame.minX
@@ -1451,7 +1524,8 @@ final class OctopusPetController: NSObject, ObservableObject,
             backing: .buffered, defer: false)
         panel.isFloatingPanel = true
         panel.level = .floating
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.collectionBehavior = Self.collectionBehavior(
+            joinsAllSpaces: true)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
@@ -1488,7 +1562,8 @@ final class OctopusPetController: NSObject, ObservableObject,
         // ordered immediately above the attached window, never
         // floated over everything (applyPanelLevels).
         panel.level = .normal
-        panel.collectionBehavior = [.fullScreenAuxiliary]
+        panel.collectionBehavior = Self.collectionBehavior(
+            joinsAllSpaces: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
@@ -1510,6 +1585,7 @@ final class OctopusPetController: NSObject, ObservableObject,
         // Suspended: leave the chip/bubble exactly as it was on
         // the target's Space; switch-back re-places it.
         guard !appState.perception.attachedOffSpace,
+              !appState.perception.followHeld,
               let auxPanel else { return }
         let perception = appState.perception
         let kind: PetAuxKind
@@ -1771,7 +1847,7 @@ final class OctopusPetController: NSObject, ObservableObject,
             return l.t("pet.outfitWhale")
         case .outfitNone:
             return l.t("pet.outfitNone")
-        case .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitFlower, .outfitQingming, .outfitLabour, .outfitChildren, .outfitDragonBoat, .outfitQixi, .outfitMidAutumn, .outfitNationalDay, .outfitHalloween, .outfitThanksgiving, .outfitBirthday:
+        case .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitChildren, .outfitDragonBoat, .outfitMidAutumn, .outfitHalloween, .outfitBirthday:
             return l.t("pet." + id.rawValue)
         case .activity:
             return l.t("pet.activity")
@@ -1866,7 +1942,7 @@ final class OctopusPetController: NSObject, ObservableObject,
         case .outfitSanta: symbol = "party.popper"
         case .outfitWhale: symbol = "fish.fill"
         case .outfitNone: symbol = "circle.slash"
-        case .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitFlower, .outfitQingming, .outfitLabour, .outfitChildren, .outfitDragonBoat, .outfitQixi, .outfitMidAutumn, .outfitNationalDay, .outfitHalloween, .outfitThanksgiving, .outfitBirthday: symbol = "party.popper"
+        case .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitChildren, .outfitDragonBoat, .outfitMidAutumn, .outfitHalloween, .outfitBirthday: symbol = "party.popper"
         case .activity: symbol = "figure.walk"
         case .activityQuiet: symbol = "moon.zzz"
         case .activityLively: symbol = "hare.fill"
@@ -1962,7 +2038,7 @@ final class OctopusPetController: NSObject, ObservableObject,
         case .outfitNone:
             appState.settings.petOutfitChoice =
                 PetOutfitChoice.none.rawValue
-        case .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitFlower, .outfitQingming, .outfitLabour, .outfitChildren, .outfitDragonBoat, .outfitQixi, .outfitMidAutumn, .outfitNationalDay, .outfitHalloween, .outfitThanksgiving, .outfitBirthday:
+        case .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitChildren, .outfitDragonBoat, .outfitMidAutumn, .outfitHalloween, .outfitBirthday:
             let raw = String(id.rawValue.dropFirst("outfit".count))
             appState.settings.petOutfitChoice =
                 raw.prefix(1).lowercased() + raw.dropFirst()
@@ -2038,8 +2114,8 @@ final class OctopusPetController: NSObject, ObservableObject,
         // with it; ordered out on close/hide, never stacked
         // into the attach z-order.
         panel.level = .floating
-        panel.collectionBehavior = [.canJoinAllSpaces,
-                                    .fullScreenAuxiliary]
+        panel.collectionBehavior = Self.collectionBehavior(
+            joinsAllSpaces: true)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
@@ -2082,7 +2158,8 @@ final class OctopusPetController: NSObject, ObservableObject,
     /// window (or is carried); size never changes.
     private func updateChatPanel(panel: NSPanel) {
         guard chatOpen, chatPanel?.isVisible == true,
-              appState?.perception.attachedOffSpace != true else {
+              appState?.perception.attachedOffSpace != true,
+              appState?.perception.followHeld != true else {
             return
         }
         positionChatPanel(panel: panel)
@@ -2152,7 +2229,11 @@ final class OctopusPetController: NSObject, ObservableObject,
     private func updateBorderPanel(appState: AppState) {
         // Suspended: border waits on the target's Space with
         // its frozen frame; never order it in here.
+        // Held by the frame gate (Mission Control /
+        // transition): the border frame is already the stable
+        // one; never move or order it in against a thumbnail.
         guard !appState.perception.attachedOffSpace,
+              !appState.perception.followHeld,
               let borderPanel, let borderView else { return }
         guard appState.perception.isAttached,
               let windowFrame = appState.perception.attachedWindowFrame

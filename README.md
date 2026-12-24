@@ -146,4 +146,4 @@ open build/Resona.app
 
 [Apache License 2.0](LICENSE) © 2026 Carlton Xu
 
-桌宠的 goo 软体形态、吸附丝、表情与闲置动效、流光监控边框与可切换帽子的设计想法改编自开源项目 [Tako](https://github.com/JoeSangAI/Tako)（JoeSangAI），按其 MIT License 使用，版权与许可全文见 [NOTICE](NOTICE)。
+桌宠的 goo 软体形态、吸附丝、表情与闲置动效、流光监控边框与装扮设计（柯基帽、圣诞装、鲸鱼娘三套为近距离改编：形态、入场节拍、弹簧动效与落地水花）改编自开源项目 [Tako](https://github.com/JoeSangAI/Tako)（JoeSangAI），按其 MIT License 使用，版权与许可全文见 [NOTICE](NOTICE)。

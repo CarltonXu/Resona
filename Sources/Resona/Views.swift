@@ -4342,7 +4342,10 @@ struct RichMarkdownView: View {
         return labels[s] ?? s
     }
 
-    private static func parseBlocks(_ md: String) -> [Block] {
+    // Pure text parsing, run in a detached task: nonisolated
+    // so the Swift 6 language mode accepts the call.
+    private nonisolated static func parseBlocks(
+        _ md: String) -> [Block] {
         let lines = md.components(separatedBy: "\n")
         var blocks: [Block] = []
         var i = 0
@@ -4436,7 +4439,7 @@ struct RichMarkdownView: View {
         return blocks
     }
 
-    private static func splitTableRow(_ line: String) -> [String] {
+    private nonisolated static func splitTableRow(_ line: String) -> [String] {
         var s = line.trimmingCharacters(in: .whitespaces)
         if s.hasPrefix("|") { s.removeFirst() }
         if s.hasSuffix("|") { s.removeLast() }

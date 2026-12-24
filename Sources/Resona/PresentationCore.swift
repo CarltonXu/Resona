@@ -1751,16 +1751,10 @@ enum PetMenuItemID: String, Equatable, CaseIterable {
     case outfitSpringFestival
     case outfitLantern
     case outfitValentine
-    case outfitFlower
-    case outfitQingming
-    case outfitLabour
     case outfitChildren
     case outfitDragonBoat
-    case outfitQixi
     case outfitMidAutumn
-    case outfitNationalDay
     case outfitHalloween
-    case outfitThanksgiving
     case outfitBirthday
     case outfitNone
     case activity             // submenu
@@ -1907,16 +1901,10 @@ enum PetNativeMenu {
             (.outfitSpringFestival, .springFestival),
             (.outfitLantern, .lantern),
             (.outfitValentine, .valentine),
-            (.outfitFlower, .flower),
-            (.outfitQingming, .qingming),
-            (.outfitLabour, .labour),
             (.outfitChildren, .children),
             (.outfitDragonBoat, .dragonBoat),
-            (.outfitQixi, .qixi),
             (.outfitMidAutumn, .midAutumn),
-            (.outfitNationalDay, .nationalDay),
             (.outfitHalloween, .halloween),
-            (.outfitThanksgiving, .thanksgiving),
             (.outfitBirthday, .birthday),
             (.outfitNone, .none),
         ]
@@ -2069,6 +2057,41 @@ enum AttachLevelPolicy {
     static func petJoinsAllSpaces(attached: Bool,
                                   dragging: Bool) -> Bool {
         !(attached && !dragging)
+    }
+}
+
+/// Collection behaviour for every pet panel (pet, border, aux,
+/// chat), as pure flags the controller maps to
+/// NSWindow.CollectionBehavior.
+///
+/// `transient` is the Mission Control fix (Carlton,
+/// 2026-12-24: the pet jumped without stopping in Mission
+/// Control): unspecified, AppKit derives the Exposé behaviour
+/// from the window level — attached panels sit at .normal, so
+/// they defaulted to *managed* and Mission Control laid each
+/// one out as its own thumbnail card, while the follow poll
+/// chased the target's thumbnail rect and the stack keeper
+/// re-ordered them, re-laying-out the cards every tick.
+/// Transient windows are hidden by Exposé/Mission Control and
+/// otherwise behave like ordinary windows (Space association
+/// still comes from `joinsAllSpaces` alone), so the panels
+/// simply are not there while the owner picks a window, and
+/// reappear in place — still attached — on exit. The free pet
+/// (above-menu-bar level) was already transient by default;
+/// stating it keeps that true at every level. `ignoresCycle`
+/// keeps the panels out of Cmd-` window cycling for the same
+/// reason: they are not windows the owner switches between.
+struct AttachPanelBehavior: Equatable {
+    var joinsAllSpaces: Bool
+    var transient: Bool = true
+    var ignoresCycle: Bool = true
+    var fullScreenAuxiliary: Bool = true
+}
+
+enum AttachPanelBehaviorPolicy {
+    static func behavior(joinsAllSpaces: Bool)
+        -> AttachPanelBehavior {
+        AttachPanelBehavior(joinsAllSpaces: joinsAllSpaces)
     }
 }
 
@@ -2253,16 +2276,10 @@ enum PetOutfit: String, Equatable, CaseIterable {
     case springFestival
     case lantern
     case valentine
-    case flower
-    case qingming
-    case labour
     case children
     case dragonBoat
-    case qixi
     case midAutumn
-    case nationalDay
     case halloween
-    case thanksgiving
     case birthday
 }
 
@@ -2274,16 +2291,10 @@ enum PetOutfitChoice: String, Equatable, CaseIterable {
     case springFestival
     case lantern
     case valentine
-    case flower
-    case qingming
-    case labour
     case children
     case dragonBoat
-    case qixi
     case midAutumn
-    case nationalDay
     case halloween
-    case thanksgiving
     case birthday
     case none
 
@@ -2326,27 +2337,27 @@ enum PetWardrobe {
         return gone >= 0 && gone < corgiDebutDays
     }
 
-    // Full-year festival calendar. Lunar dates (Spring
-    // Festival, Lantern, Dragon Boat, Qixi, Mid-Autumn) use a
-    // 2026-2030 table; after 2030 those five simply stop
+    // Festival calendar for the outfits that survived the
+    // 2026-12-24 wardrobe cut (Carlton: an outfit that cannot
+    // be drawn at Tako fidelity is deleted, not kept crude —
+    // flower/Qingming/labour/Qixi/National Day/Thanksgiving
+    // went; a stored choice naming one falls back to
+    // occasions via PetOutfitChoice.from). Lunar dates
+    // (Spring Festival, Lantern, Dragon Boat, Mid-Autumn) use
+    // a 2026-2030 table; after 2030 those four simply stop
     // auto-wearing until the table is extended (manual choice
-    // always works). Qingming follows the solar term table.
+    // always works).
     // Windows are inclusive offsets around the festival day.
     static let lunarTable: [PetOutfit: [Int: (Int, Int)]] = [
         .springFestival: [2026:(2,17),2027:(2,6),2028:(1,26),2029:(2,13),2030:(2,3)],
         .lantern: [2026:(3,3),2027:(2,20),2028:(2,9),2029:(2,27),2030:(2,17)],
-        .qingming: [2026:(4,5),2027:(4,5),2028:(4,4),2029:(4,4),2030:(4,5)],
         .dragonBoat: [2026:(6,19),2027:(6,9),2028:(5,28),2029:(6,16),2030:(6,5)],
-        .qixi: [2026:(8,19),2027:(8,8),2028:(8,26),2029:(8,16),2030:(8,5)],
         .midAutumn: [2026:(9,25),2027:(9,15),2028:(10,3),2029:(9,22),2030:(9,12)],
     ]
     /// (outfit, month, day, daysBefore, daysAfter) fixed dates.
     static let fixedTable: [(PetOutfit, Int, Int, Int, Int)] = [
         (.valentine, 2, 14, 2, 0),
-        (.flower, 3, 8, 1, 0),
-        (.labour, 5, 1, 1, 1),
         (.children, 6, 1, 1, 0),
-        (.nationalDay, 10, 1, 1, 2),
         (.halloween, 10, 31, 1, 0),
     ]
     static func inWindow(year: Int, month: Int, day: Int,
@@ -2357,18 +2368,9 @@ enum PetWardrobe {
                             day: center.2)
         return d >= -before && d <= after
     }
-    /// US Thanksgiving: fourth Thursday of November.
-    static func thanksgivingDay(year: Int) -> Int {
-        // daysFromCivil epoch 1970-01-01 was a Thursday.
-        let nov1 = daysFromCivil(year: year, month: 11, day: 1)
-        let weekday = ((nov1 % 7) + 7) % 7  // 0 = Thursday
-        let firstThursday = 1 + (7 - weekday) % 7
-        return firstThursday + 21
-    }
     /// What occasions mode puts on today. Priority: the
     /// owner's birthday, then lunar festivals, Santa/corgi,
-    /// then fixed-date festivals (so Mid-Autumn beats
-    /// National Day when they collide, e.g. 2028-10-03).
+    /// then fixed-date festivals.
     static func occasion(year: Int, month: Int, day: Int,
                          birthdayMonth: Int = 0,
                          birthdayDay: Int = 0) -> PetOutfit? {
@@ -2378,8 +2380,7 @@ enum PetWardrobe {
         }
         let lunarWindows: [(PetOutfit, Int, Int)] = [
             (.springFestival, 2, 6), (.lantern, 1, 1),
-            (.qingming, 1, 1), (.dragonBoat, 1, 1),
-            (.qixi, 1, 1), (.midAutumn, 1, 1),
+            (.dragonBoat, 1, 1), (.midAutumn, 1, 1),
         ]
         for (outfit, before, after) in lunarWindows {
             if let md = lunarTable[outfit]?[year],
@@ -2392,11 +2393,6 @@ enum PetWardrobe {
         if isSantaDay(month: month, day: day) { return .santa }
         if isCorgiDay(year: year, month: month, day: day) {
             return .corgi
-        }
-        if inWindow(year: year, month: month, day: day,
-                    center: (year, 11, thanksgivingDay(year: year)),
-                    before: 1, after: 0) {
-            return .thanksgiving
         }
         for (outfit, m, d, before, after) in fixedTable
         where inWindow(year: year, month: month, day: day,
@@ -2443,6 +2439,85 @@ enum PetOutfitPolicy {
                      sleeping: Bool) -> Double {
         petClamp(turn * 0.45 + leanX * 0.5
                  + (sleeping ? 0.18 : 0), -0.55, 0.55)
+    }
+}
+
+/// Putting an outfit on is a little show, Tako's showOff
+/// (MIT): the whale girl lands with a splash round her feet,
+/// her apron pops on, her tail springs out, she spouts and
+/// celebrates; the corgi dashes (zoomies — here, ear-flap
+/// happy wiggle in place, the panel is fixed); Santa's hat
+/// drops on with a bell swing and a puff of stars/snow; the
+/// festival outfits pop on with their motif particles. Pure
+/// timeline so the beats are unit-tested; GooPetView renders.
+enum PetOutfitEntrance {
+    /// Seconds the entrance stays "busy" (full frame rate).
+    static func duration(outfit: PetOutfit) -> Double {
+        switch outfit {
+        case .whale: return 2.0
+        case .corgi: return 1.6
+        case .santa: return 1.8
+        default: return 1.2
+        }
+    }
+
+    /// 0 until `at` seconds in, then a springy 0 -> 1 with a
+    /// little overshoot (Tako's popIn, overshoot 2.6).
+    static func popIn(elapsed: Double, at: Double) -> Double {
+        guard elapsed > at else { return 0 }
+        let u = (elapsed - at) / 0.4
+        return u >= 1 ? 1 : PetEasing.easeOutBack(u, overshoot: 2.6)
+    }
+
+    /// Whale beats (Tako dressUp/drawWhale): splash at 0,
+    /// apron pops at 0.35, tail springs at 0.7, spout at
+    /// 1.15, celebrate at 1.6.
+    static let whaleSplashAt: Double = 0
+    static let whaleApronAt: Double = 0.35
+    static let whaleTailAt: Double = 0.7
+    static let whaleSpoutAt: Double = 1.15
+    static let whaleCelebrateAt: Double = 1.6
+
+    /// Splash crown shape over its 0.8 s life (Tako drawSea):
+    /// grows with overshoot, then falls back and fades.
+    /// Returns (widthScale, heightScale, opacity).
+    static func splash(elapsed: Double)
+        -> (width: Double, height: Double, opacity: Double)? {
+        guard elapsed >= 0, elapsed < 0.8 else { return nil }
+        let u = elapsed / 0.8
+        let grow = u < 0.25
+            ? PetEasing.easeOutBack(u / 0.25, overshoot: 1.4) : 1
+        let fall = u > 0.55 ? (u - 0.55) / 0.45 : 0
+        return (width: 0.75 + 0.25 * grow,
+                height: max(0.05, (0.3 + 0.7 * grow)
+                            * (1 - 0.6 * fall)),
+                opacity: 1 - fall)
+    }
+
+    /// Landing splash size for the whale girl coming down
+    /// from a height (Tako landsInWater): nothing under a
+    /// gentle landing, wider and more drops the harder she
+    /// hits. `speed` is the impact speed in points/second.
+    static func landingSplash(speed: Double)
+        -> (widthRadii: Double, drops: Int)? {
+        guard speed > 450 else { return nil }
+        return (widthRadii: 2.2 + min(1.2, (speed - 450) / 800),
+                drops: 4 + min(4, Int((speed - 450) / 200)))
+    }
+
+    /// Spout height 0...~1.1 (Tako spoutHeight): shoots up
+    /// fast with overshoot, holds, sinks back. `power` 1 is
+    /// the big happy spout.
+    static func spoutHeight(elapsed: Double,
+                            power: Double) -> Double {
+        let length = 0.9 + 0.7 * power
+        guard elapsed > 0, elapsed < length else { return 0 }
+        if elapsed < 0.24 {
+            return PetEasing.easeOutBack(elapsed / 0.24,
+                                         overshoot: 1.8)
+        }
+        let fall = petClamp((length - elapsed) / 0.35, 0, 1)
+        return fall * fall * (3 - 2 * fall)
     }
 }
 

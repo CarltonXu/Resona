@@ -98,10 +98,21 @@ final class AttachBorderView: NSView {
         let rect = bounds.insetBy(dx: 2, dy: 2)
         let path = CGPath(roundedRect: rect, cornerWidth: 11,
                           cornerHeight: 11, transform: nil)
+        // No implicit layer animation: layout runs in the
+        // display pass, outside the controller's
+        // CATransaction, so a bare frame assignment eased the
+        // runner/base layers toward the new bounds over
+        // ~0.25 s — the border visibly trailing the window
+        // through every resize/switch animation even though
+        // the panel itself had already landed (Tako's
+        // Enchant.sync disables actions the same way).
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         baseStroke.frame = bounds
         baseStroke.path = path
         runner.frame = bounds
         runner.path = path
+        CATransaction.commit()
         updateAnimation()
     }
 
