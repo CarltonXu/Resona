@@ -6,8 +6,9 @@ import ScreenCaptureKit
 import Vision
 
 /// Platform layer for perception (blueprint §2.9): read-only window
-/// enumeration/geometry/title, and one manually-triggered frame of
-/// the attached window OCR'd locally with Vision.
+/// enumeration/geometry/title, and frames of the one attached
+/// window OCR'd locally with Vision (manual look-once, plus
+/// throttled continuous watching while attached).
 ///
 /// No-hands boundary: Accessibility is used only to *read* window
 /// titles when CGWindowList cannot provide them (no Screen
@@ -184,12 +185,15 @@ final class WindowAttachService {
             + abs(Double(size.height) - appKitFrame.size.height)
     }
 
-    // MARK: One-frame capture + local OCR (manual trigger only)
+    // MARK: Frame capture + local OCR (attached window only)
 
     /// Capture exactly the attached window, OCR locally, return
     /// recognized lines in reading order. The image never leaves
-    /// this function.
-    func captureScreenTextLines(windowID: UInt32) async throws -> [String] {
+    /// this function. Continuous watching passes a smaller cap:
+    /// it runs every few seconds and only needs change-level
+    /// fidelity; look-once keeps the sharper frame.
+    func captureScreenTextLines(windowID: UInt32,
+                                maxWidth: Double = 2560) async throws -> [String] {
         guard screenCaptureAuthorized else {
             throw PerceptionServiceError.screenCaptureDenied
         }
@@ -209,7 +213,7 @@ final class WindowAttachService {
         let configuration = SCStreamConfiguration()
         // Cap resolution: OCR gains nothing past ~2560px wide and
         // Vision cost scales with pixels.
-        let scale = min(2.0, 2560 / max(window.frame.width, 1))
+        let scale = min(2.0, maxWidth / max(window.frame.width, 1))
         configuration.width = max(1, Int(window.frame.width * scale))
         configuration.height = max(1, Int(window.frame.height * scale))
         configuration.showsCursor = false

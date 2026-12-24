@@ -1689,7 +1689,7 @@ enum PetMenuElement: Equatable {
         case .divider: return 9
         case .hint: return 36
         case .summary: return 52
-        case .privacy: return 40
+        case .privacy: return 56
         case .title: return 24
         }
     }
@@ -1704,7 +1704,6 @@ struct PetMenuFlags: Equatable {
     /// summary, privacy boundary, hat row.
     var continuousWatching = false
     var watchingPaused = false
-    var hasScreenSummary = false
     var hatRow = false
 }
 
@@ -1729,11 +1728,12 @@ enum PetMenuLayout {
         if flags.attached {
             out.append(.hint)            // watching label
             if flags.continuousWatching {
-                if flags.hasScreenSummary { out.append(.summary) }
+                out.append(.summary)     // current-screen summary
                 out.append(.row)         // pause / resume watching
                 out.append(.privacy)
             } else {
                 out.append(.row)         // look once
+                out.append(.row)         // enable continuous
             }
             if flags.permissionNeeded { out.append(.row) }
             out.append(.row)             // detach
@@ -1820,7 +1820,9 @@ enum PetLeanPolicy {
     static func vector(cursorOffset: PetPoint,
                        gazeOffset: PetPoint) -> PetPoint {
         let distance = cursorOffset.length
-        guard distance > 3, distance < 210 else {
+        // No dead zone: the distance fade below already brings
+        // the lean to zero at the centre; a cutoff would jump.
+        guard distance > 0.5, distance < 210 else {
             return PetPoint(
                 x: petClamp(gazeOffset.x * 0.045, -0.22, 0.22),
                 y: petClamp(-gazeOffset.y * 0.035, -0.12, 0.12))
@@ -1847,5 +1849,55 @@ enum PetHoverLook {
         let envelope = sin(t * .pi)          // 0 -> 1 -> 0, smooth
         let side = cursorSide >= 0 ? -1.0 : 1.0
         return PetPoint(x: side * envelope, y: -0.1 * envelope)
+    }
+}
+
+// MARK: - Pet hat (Tako-style switchable hat, Christmas edition)
+//
+// Switchable hat adapted from Tako's hat toggle (MIT, see
+// NOTICE); the Christmas hat is Resona's own drawing. Style is
+// persisted: "auto" wears it through the Christmas season
+// (Dec 1 – Jan 6) and not otherwise, "christmas" always,
+// "none" never. More styles can join the enum later.
+
+enum PetHatStyle: String, Equatable {
+    case auto
+    case christmas
+    case none
+
+    static func from(rawValue: String?) -> PetHatStyle {
+        PetHatStyle(rawValue: rawValue ?? "") ?? .auto
+    }
+
+    var next: PetHatStyle {
+        switch self {
+        case .auto: return .christmas
+        case .christmas: return .none
+        case .none: return .auto
+        }
+    }
+}
+
+enum PetHatPolicy {
+    static func isChristmasSeason(month: Int, day: Int) -> Bool {
+        (month == 12 && day >= 1) || (month == 1 && day <= 6)
+    }
+
+    static func wearsHat(style: PetHatStyle,
+                         month: Int, day: Int) -> Bool {
+        switch style {
+        case .christmas: return true
+        case .none: return false
+        case .auto: return isChristmasSeason(month: month, day: day)
+        }
+    }
+
+    /// Hat tilt follows the head: side turn toward the held
+    /// window, lean, and a sleepy extra flop. Bounded so the
+    /// hat never detaches visually from the dome.
+    static func tilt(turn: Double, leanX: Double,
+                     sleeping: Bool) -> Double {
+        petClamp(turn * 0.45 + leanX * 0.5
+                 + (sleeping ? 0.18 : 0), -0.55, 0.55)
     }
 }

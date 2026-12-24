@@ -526,9 +526,10 @@ enum MinutesSourceComposer {
                                                isChinese: isChinese) {
             body = body.isEmpty ? header : header + "\n\n" + body
         }
-        let entries = OCRTextCleaner.deduped(screenTexts)
-            .filter { !$0.text.trimmingCharacters(
-                in: .whitespacesAndNewlines).isEmpty }
+        let entries = OCRTextCleaner.capped(
+            OCRTextCleaner.deduped(screenTexts)
+                .filter { !$0.text.trimmingCharacters(
+                    in: .whitespacesAndNewlines).isEmpty })
         guard !entries.isEmpty else { return body }
         var section = [screenTextMarker,
                        isChinese ? "## 画面文字" : "## Screen Text", ""]
@@ -582,16 +583,28 @@ enum MinutesSourceComposer {
                 ? "来源窗口：\(source.sourceLabel)"
                 : "Source window: \(source.sourceLabel)")
         }
-        let entries = OCRTextCleaner.deduped(screenTexts)
-            .filter { !$0.text.isEmpty }
+        // Latest entries within a character budget: continuous
+        // watching can accrue many frames; prompts stay bounded
+        // and the freshest screen state wins.
+        var entries: [ScreenTextEntry] = []
+        var budget = 12000
+        for entry in OCRTextCleaner.deduped(screenTexts)
+            .filter({ !$0.text.isEmpty }).reversed() {
+            if entry.text.count > budget, !entries.isEmpty { break }
+            budget -= entry.text.count
+            entries.insert(entry, at: 0)
+            if budget <= 0 { break }
+        }
         if !entries.isEmpty {
             let heading = isChinese
-                ? "画面文字（用户手动触发的本地 OCR，可能有识别误差）："
-                : "Screen text (local OCR, manually triggered by the user; may contain recognition errors):"
+                ? "画面文字（吸附期间持续本地 OCR，可能有识别误差；与逐字稿一起理解）："
+                : "Screen text (continuous local OCR while attached; may contain recognition errors; read together with the transcript):"
             let body = entries.map { entry -> String in
-                entry.sourceLabel.isEmpty
-                    ? entry.text
-                    : "[\(entry.sourceLabel)]\n\(entry.text)"
+                let stamp = timestamp(entry.capturedAt,
+                                      timeZone: .current)
+                return entry.sourceLabel.isEmpty
+                    ? "[\(stamp)]\n\(entry.text)"
+                    : "[\(entry.sourceLabel) · \(stamp)]\n\(entry.text)"
             }.joined(separator: "\n---\n")
             parts.append(heading + "\n" + body)
         }
@@ -604,5 +617,99 @@ enum MinutesSourceComposer {
         formatter.timeZone = timeZone
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
         return formatter.string(from: date)
+    }
+}
+
+// MARK: - Continuous watching (sustained perception)
+//
+// Carlton's product upgrade: attaching is not "look once" any
+// more. While attached (and not paused, and Screen Recording
+// granted), the attached window is OCR'd locally on a throttled
+// cadence; only material changes become screen-text entries, so
+// a static slide costs one entry and a changing chat/document
+// accrues timestamped context for minutes/Scout/Copilot. The
+// image is still never persisted or uploaded; only cleaned OCR
+// text is kept, and whether that text may join LLM context is
+// a separate user setting (see AppSettings.screenTextToLLM).
+// Generic attached-window OCR only — no per-app (e.g. WeChat)
+// scraping, no Accessibility content reads, no hands.
+
+enum ContinuousWatchPolicy {
+    /// Seconds between captures while attached. OCR is local
+    /// Vision on a capped frame; 10s keeps CPU negligible while
+    /// still tracking slides/chat closely enough for minutes.
+    static let interval: Double = 10
+    /// First capture happens this soon after attach/resume so
+    /// the summary chip is useful immediately.
+    static let initialDelay: Double = 1.5
+    /// Consecutive capture failures before degrading to
+    /// listen-only with a notice (permission loss stops at once).
+    static let maxConsecutiveFailures = 3
+    /// Session screen-text entries kept (latest wins).
+    static let maxSessionEntries = 60
+
+    static func shouldCapture(now: Date, lastCaptureAt: Date?,
+                              attached: Bool, paused: Bool,
+                              enabled: Bool,
+                              authorized: Bool) -> Bool {
+        guard attached, enabled, authorized, !paused else { return false }
+        guard let lastCaptureAt else { return true }
+        return now.timeIntervalSince(lastCaptureAt) >= interval
+    }
+
+    /// Material change between two cleaned OCR texts: enough
+    /// new lines (by comparison key) that this is a new slide /
+    /// new messages, not a clock tick or cursor blink. A first
+    /// frame is always material; an empty frame never is.
+    static func isMaterialChange(previous: String, next: String) -> Bool {
+        let nextLines = lineKeys(next)
+        guard !nextLines.isEmpty else { return false }
+        let previousLines = lineKeys(previous)
+        guard !previousLines.isEmpty else { return true }
+        if previousLines == nextLines { return false }
+        let added = nextLines.subtracting(previousLines)
+        let removed = previousLines.subtracting(nextLines)
+        let churn = Double(added.count + removed.count)
+            / Double(max(previousLines.count, nextLines.count))
+        // One genuinely new line in a small frame counts; in a
+        // dense frame require proportional churn so timestamps
+        // and read-receipts do not mint entries.
+        if nextLines.count <= 6, !added.isEmpty { return true }
+        return churn >= 0.22
+    }
+
+    private static func lineKeys(_ text: String) -> Set<String> {
+        Set(text.split(separator: "\n").map {
+            OCRTextCleaner.comparisonKey(String($0))
+        }.filter { !$0.isEmpty })
+    }
+
+    /// One-line "what I currently see" for the pet menu.
+    static func summary(of text: String, maxCharacters: Int = 84) -> String {
+        let lines = text.split(separator: "\n")
+            .map { WindowMatching.cleaned(String($0)) }
+            .filter { !$0.isEmpty }
+        var out = ""
+        for line in lines {
+            let candidate = out.isEmpty ? line : out + " · " + line
+            if candidate.count > maxCharacters {
+                if out.isEmpty {
+                    out = String(line.prefix(maxCharacters))
+                }
+                break
+            }
+            out = candidate
+        }
+        return out
+    }
+}
+
+extension OCRTextCleaner {
+    /// Keep only the latest `max` entries (continuous watching
+    /// over a long session must not grow without bound).
+    static func capped(_ entries: [ScreenTextEntry],
+                       max: Int = ContinuousWatchPolicy.maxSessionEntries)
+        -> [ScreenTextEntry] {
+        entries.count <= max ? entries : Array(entries.suffix(max))
     }
 }

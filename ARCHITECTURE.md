@@ -50,7 +50,7 @@
 | 连接器 Connectors | 历史/Notion/飞书/自定义 HTTP 统一检索；描述符注册制；统一超时与失败语义 | 无长驻状态，按设置快照构造源 | 结果类型在 `IntelligenceCore` | `ConnectorService`（`KnowledgeSource` ×4 + `ConnectorRegistry`） |
 | 呈现面 Presentation | 主窗口、字幕浮窗、桌宠、菜单栏、设置、向导；只渲染与转发手势 | `SubtitleOverlayController`、`OctopusPetController`（组合根持有注入，无单例） | `PresentationCore`（浮窗几何/滚动策略/桌宠物理与行为机） | `Views`、`SubtitleOverlay`、`OctopusPet`、`OnboardingView`、`ResonaApp`、`Theme`、`L10n` |
 | 平台层 Platform | 权限、全局热键、自动更新、引擎/模型安装、密钥、偏好 | `UpdateService`（更新状态机）、`SetupStore`（向导/安装状态）、`AppSettings`（偏好 + 钥匙串） | `UpdateCore`（版本/校验/决策）、`SetupCore`（资产 pin/校验/就绪判定） | `HotKeyManager`、`UpdateService`、`SetupService` |
-| 感知 Perception（新增） | 吸附绑定（注意力指向 + 来源上下文）、贴边跟随、手动一帧本地 OCR、权限降级 | `PerceptionStore` | `PerceptionCore`（吸附几何/窗口匹配/OCR 去重/纪要来源与画面文字合成） | `WindowAttachService`（CGWindowList / Accessibility 只读 / ScreenCaptureKit / Vision） |
+| 感知 Perception（新增） | 吸附绑定（注意力指向 + 来源上下文）、贴边跟随（内/外侧）、持续本地 OCR、权限降级 | `PerceptionStore` | `PerceptionCore`（吸附几何/窗口匹配/OCR 去重/纪要来源与画面文字合成） | `WindowAttachService`（CGWindowList / Accessibility 只读 / ScreenCaptureKit / Vision） |
 
 组合根是 `AppState`：只创建各 Store、注入依赖、接线跨领域钩子
 （会话结束 → 刷新资料库 + 自动标题/摘要/纪要；segment 提交 →
@@ -143,23 +143,32 @@ Scout 只拿窄上下文（设置/会话事实、连接器检索、LLM、产物�
   能爬也能反应（爬行、站窗口顶、抛掷弹跳撞墙贴住、眼睛追鼠标、
   摸头/戳、录音律动、发芽、闲置小动作），活动程度开关分安静/
   活泼，录制中不自主爬行，透明区点击穿透，双击停录需确认。
-  面板固定 240×310，hosting view `sizingOptions = []`，桌宠绘制
-  永不参与尺寸协商（v0.14.2 约束重入崩溃的根因防线）。
+  桌宠面板固定紧凑 240×168（本体居中、身体感知钳制，透明边距可
+  出屏，本体可贴屏幕四边）；菜单/气泡/提示在独立固定尺寸辅助
+  面板（纯几何放置：完整入屏、不盖桌宠）；吸附窗口四边流光边框
+  明示正在看（点击穿透、深浅色跟随、暂停变暗）。hosting view
+  `sizingOptions = []` + autoresizing-only，永不参与尺寸协商
+  （v0.14.2 约束重入崩溃的根因防线）。桌宠可戴圣诞帽
+  （auto/常戴/不戴，持久化；帽子切换想法改编自 Tako MIT）。
 - **吸附 = 注意力指向 + 上下文绑定**：拖到窗口边缘松手才绑定
   （默认不吸附、启动不恢复）；目标 App 名 + 窗口标题经组合根
   接缝进入 Session（`Recording.sourceContext` 落盘）与
   Intelligence（纪要/洞察上下文），不直达 `AppState` 后门。
-  跟随窗口移动/缩放；关闭/最小化/离开 Space 明确摘下并提示；
-  拖走或菜单随时摘；吸附状态在耳机环/气泡明示看的是哪个窗口。
-- **手动一帧 OCR**：仅用户点「看一眼画面文字」触发；
-  ScreenCaptureKit 只截吸附窗口，Vision 本地识别，图片不落盘；
-  文字去重清洗（`PerceptionCore` 纯逻辑）后存 `screen-text.json`，
-  纪要以受管段落呈现、重生成替换不叠加。无连续截帧、无吸附即
-  自动 OCR；周期感知须另行拍板并重过隐私评审。
+  跟随窗口移动/缩放/跨屏；窗口贴屏幕边缘时趴内容内侧、外侧有
+  空间时趴外侧（迟滞防抖）；关闭/最小化/离开 Space 明确摘下并
+  提示；拖走或菜单随时摘；流光边框 + 气泡明示看的是哪个窗口。
+- **持续陪伴感知**：吸附期间（默认开、可关、可暂停）每约 10 秒
+  ScreenCaptureKit 只截吸附窗口、Vision 本地识别，图片不落盘；
+  实质变化才去重清洗（`PerceptionCore` 纯逻辑）存
+  `screen-text.json`，纪要「画面文字」受管段持续更新（时间戳/
+  来源、重生成替换不叠加），并进入 Scout/Copilot 上下文；
+  菜单明示当前所见摘要与隐私边界。画面文字发 LLM 由单独设置
+  控制（同 Scout 边界类）；关持续感知后保留手动「看一眼」。
+  未授权屏幕录制降级纯听并明示，不自动弹窗、不阻塞录制。
 - **不动手通路不存在**：`WindowAttachService` 的 Accessibility
   只读标题/几何，不写 AX 属性、不执行 AX 动作；感知层没有点击、
-  键入、滚动、发送的代码路径。聊天吸附未实现，原因与前置条件
-  见蓝图 §2.9（授权粒度、消息级去重、不发送红线复核）。
+  键入、滚动、发送的代码路径。通用吸附窗口 OCR，不做微信等
+  单 App 的消息级抓取。
 
 ## 隐私与数据出境
 
@@ -170,7 +179,7 @@ Scout 只拿窄上下文（设置/会话事实、连接器检索、LLM、产物�
 | 逐字稿全文/节选 | 已配置 LLM | 纪要/洞察/问答/日报周报 |
 | 最近几句逐字稿 + 检索片段（含历史命中片段） | 已配置 LLM | Scout（**默认开，可关**）/ Copilot 提问 |
 | 检索关键词 | Notion / 飞书 / 自定义 HTTP 端点 | Scout/Copilot 检索或连接测试，且该源已启用 |
-| 吸附来源（App/标题）+ OCR 文字 | 随纪要/洞察上下文发已配置 LLM；同时存本机记录 | 已吸附且生成纪要/洞察；OCR 另需手动触发 |
+| 吸附来源（App/标题）+ OCR 文字 | 存本机记录；画面文字随纪要/洞察/Scout/Copilot 上下文发已配置 LLM（单独设置可关） | 已吸附且持续感知开启（可暂停/摘下即停）；发 LLM 另需该设置开启 |
 | 模型/更新包下载 | GitHub（或用户选的镜像）拉取 | 向导安装 / 检查更新；下载后校验，见下 |
 
 密钥（LLM API Key、Notion token、飞书 App Secret、自定义连接器

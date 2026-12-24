@@ -24,6 +24,10 @@ struct ScoutContext {
     var isConfigured: () -> Bool
     var isMeeting: () -> Bool
     var recentSegments: () -> [Segment]
+    /// Attached-window source + screen text (already gated by
+    /// the user's screen-text-to-LLM setting); empty when
+    /// unattached or gated off.
+    var screenContext: () -> String = { "" }
     var search: (String, String?, Int) async -> ConnectorSearchReport<SourceHit>
     var makeClient: () -> LLMChatClient
     var failureNote: (ConnectorSearchReport<SourceHit>) -> String?
@@ -84,7 +88,11 @@ final class ProactiveScoutTentacle: ResonaTentacle {
 
     private func runScout(recentSegments: [Segment], recordingID: String) async {
         guard !recentSegments.isEmpty else { return }
-        let contextText = InsightService.formatTranscript(recentSegments)
+        var contextText = InsightService.formatTranscript(recentSegments)
+        let screen = context.screenContext()
+        if !screen.isEmpty {
+            contextText += "\n\n" + screen
+        }
         let client = context.makeClient()
 
         // Step 1: Detect if there is a concrete question/topic worth researching.
@@ -154,9 +162,13 @@ final class ProactiveScoutTentacle: ResonaTentacle {
     ) async throws -> LiveSproutItem {
         let report = await context.search(question, recordingID, 4)
         let hits = report.hits
-        let contextText = recentSegments.isEmpty
+        var contextText = recentSegments.isEmpty
             ? "（当前无正在进行的会议上下文）"
             : InsightService.formatTranscript(Array(recentSegments.suffix(15)))
+        let screen = context.screenContext()
+        if !screen.isEmpty {
+            contextText += "\n\n" + screen
+        }
         let hitsText = hits.isEmpty
             ? "（未从历史记录/Notion/飞书检索到额外文档）"
             : hits.map { "[\($0.sourceName)] \($0.title)：\($0.snippet)" }.joined(separator: "\n")

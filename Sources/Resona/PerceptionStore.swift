@@ -49,6 +49,13 @@ final class PerceptionStore: ObservableObject {
     /// "watching" chip is rendered from `attached` itself.
     @Published private(set) var notice: String?
     @Published private(set) var isOCRRunning = false
+    /// Continuous watching paused by the user (per attachment;
+    /// detach/reset clears it). Paused = border muted, no OCR.
+    @Published private(set) var watchingPaused = false
+    /// "What I currently see" one-liner for the pet menu, and
+    /// when it was captured. Nil until the first frame lands.
+    @Published private(set) var latestScreenSummary: String?
+    @Published private(set) var latestScreenTextAt: Date?
     @Published private(set) var screenCaptureAuthorized = false
     @Published private(set) var accessibilityTrusted = false
 
@@ -67,6 +74,12 @@ final class PerceptionStore: ObservableObject {
     private var lastPollAt: Date = .distantPast
     private var lastTitleRefreshAt: Date = .distantPast
     private var noticeTask: Task<Void, Never>?
+    private var continuousTask: Task<Void, Never>?
+    private var lastContinuousCaptureAt: Date?
+    private var lastContinuousText = ""
+    private var continuousFailures = 0
+    private var continuousNoticeShown = false
+    private var settingsCancellable: AnyCancellable?
     /// OCR taken while no session is live; the composition root
     /// hands these to Intelligence when the next session begins.
     private(set) var pendingScreenTexts: [ScreenTextEntry] = []
@@ -74,6 +87,18 @@ final class PerceptionStore: ObservableObject {
     init(settings: AppSettings) {
         self.settings = settings
         refreshPermissions()
+        // Settings toggle while attached starts/stops the loop.
+        settingsCancellable = settings.$continuousWatchingEnabled
+            .dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.continuousSettingChanged()
+                }
+            }
+    }
+
+    var continuousWatchingEnabled: Bool {
+        settings.continuousWatchingEnabled
     }
 
     private var l: L10n { settings.l10n }
@@ -82,6 +107,12 @@ final class PerceptionStore: ObservableObject {
     func refreshPermissions() {
         screenCaptureAuthorized = service.screenCaptureAuthorized
         accessibilityTrusted = service.accessibilityTrusted
+        // Permission granted in System Settings while attached:
+        // continuous watching picks up on the next refresh
+        // (menu open) instead of waiting for a re-attach.
+        if screenCaptureAuthorized {
+            startContinuousWatchingIfNeeded()
+        }
     }
 
     // MARK: Drag preview + attach/detach
@@ -166,16 +197,34 @@ final class PerceptionStore: ObservableObject {
         alongRatio = placement.alongRatio
         clearPreview()
         refreshPermissions()
+        watchingPaused = false
+        latestScreenSummary = nil
+        latestScreenTextAt = nil
+        lastContinuousText = ""
+        lastContinuousCaptureAt = nil
+        continuousFailures = 0
+        continuousNoticeShown = false
         if context.windowTitle.isEmpty {
             showNotice(l.t("attach.titleUnavailable"))
+        } else if settings.continuousWatchingEnabled
+                    && !screenCaptureAuthorized {
+            // Continuous watching is on but ungranted: say so,
+            // degrade to listen-only, never prompt unprompted.
+            showNotice(l.t("attach.permissionNeeded"), duration: 10)
         } else {
             showNotice(l.tf("attach.attached", context.sourceLabel))
         }
         onBindingChanged?(context)
+        startContinuousWatchingIfNeeded()
     }
 
     func detach(reason: DetachReason) {
         guard attached != nil else { return }
+        stopContinuousWatching()
+        watchingPaused = false
+        latestScreenSummary = nil
+        latestScreenTextAt = nil
+        lastContinuousText = ""
         attached = nil
         attachedEdge = nil
         attachedSide = .outside
@@ -303,7 +352,7 @@ final class PerceptionStore: ObservableObject {
     @discardableResult
     func queuePendingScreenText(_ entry: ScreenTextEntry) -> Bool {
         let merged = OCRTextCleaner.merging(entry, into: pendingScreenTexts)
-        pendingScreenTexts = merged.entries
+        pendingScreenTexts = OCRTextCleaner.capped(merged.entries)
         return merged.changed
     }
 
@@ -315,6 +364,133 @@ final class PerceptionStore: ObservableObject {
 
     func openScreenCaptureSettings() {
         service.openScreenCaptureSettings()
+    }
+
+    // MARK: Continuous watching (sustained perception)
+    //
+    // While attached + enabled + authorized + not paused, OCR
+    // the attached window every ContinuousWatchPolicy.interval.
+    // Only material changes mint entries (change detection in
+    // PerceptionCore); the summary chip updates on every frame
+    // that has text. Permission loss / repeated failure degrade
+    // to listen-only with one visible notice — recording and
+    // the attach binding are never blocked by the eye.
+
+    func pauseWatching() {
+        guard isAttached, !watchingPaused else { return }
+        watchingPaused = true
+        showNotice(l.t("attach.watchingPaused"))
+    }
+
+    func resumeWatching() {
+        guard isAttached, watchingPaused else { return }
+        watchingPaused = false
+        lastContinuousCaptureAt = nil
+        showNotice(l.t("attach.watchingResumed"))
+        stopContinuousWatching()
+        startContinuousWatchingIfNeeded()
+    }
+
+    func setContinuousWatchingEnabled(_ enabled: Bool) {
+        settings.continuousWatchingEnabled = enabled
+        continuousSettingChanged()
+        if enabled, isAttached, !screenCaptureAuthorized {
+            // Explicit user trigger from the menu: the one place
+            // a permission prompt may appear.
+            let granted = service.requestScreenCapture()
+            refreshPermissions()
+            if granted && screenCaptureAuthorized {
+                startContinuousWatchingIfNeeded()
+            } else {
+                showNotice(l.t("attach.permissionNeeded"), duration: 10)
+            }
+        }
+    }
+
+    private func continuousSettingChanged() {
+        if settings.continuousWatchingEnabled {
+            startContinuousWatchingIfNeeded()
+        } else {
+            stopContinuousWatching()
+        }
+    }
+
+    private func startContinuousWatchingIfNeeded() {
+        guard isAttached, settings.continuousWatchingEnabled,
+              continuousTask == nil else { return }
+        refreshPermissions()
+        guard screenCaptureAuthorized else { return }
+        continuousTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(
+                for: .seconds(ContinuousWatchPolicy.initialDelay))
+            while !Task.isCancelled {
+                guard let self, self.isAttached else { break }
+                await self.continuousCaptureOnce()
+                try? await Task.sleep(
+                    for: .seconds(ContinuousWatchPolicy.interval))
+            }
+            self?.continuousTask = nil
+        }
+    }
+
+    private func stopContinuousWatching() {
+        continuousTask?.cancel()
+        continuousTask = nil
+    }
+
+    private func continuousCaptureOnce() async {
+        guard let context = attached, let windowID = attachedWindowID,
+              ContinuousWatchPolicy.shouldCapture(
+                now: Date(), lastCaptureAt: lastContinuousCaptureAt,
+                attached: isAttached, paused: watchingPaused,
+                enabled: settings.continuousWatchingEnabled,
+                authorized: screenCaptureAuthorized)
+        else { return }
+        lastContinuousCaptureAt = Date()
+        do {
+            let lines = try await service.captureScreenTextLines(
+                windowID: windowID, maxWidth: 1600)
+            continuousFailures = 0
+            // The binding may have moved while OCR ran; a frame
+            // from a detached/rebound window is dropped, never
+            // attributed to the new binding.
+            guard isAttached, attachedWindowID == windowID,
+                  !watchingPaused else { return }
+            let text = OCRTextCleaner.clean(lines: lines)
+            guard !text.isEmpty else { return }
+            latestScreenSummary = ContinuousWatchPolicy.summary(of: text)
+            latestScreenTextAt = Date()
+            guard ContinuousWatchPolicy.isMaterialChange(
+                previous: lastContinuousText, next: text)
+            else { return }
+            lastContinuousText = text
+            let entry = ScreenTextEntry(
+                capturedAt: Date(), appName: context.appName,
+                windowTitle: attached?.windowTitle
+                    ?? context.windowTitle,
+                text: text)
+            _ = onScreenText?(entry) ?? queuePendingScreenText(entry)
+        } catch PerceptionServiceError.screenCaptureDenied {
+            refreshPermissions()
+            stopContinuousWatching()
+            if !continuousNoticeShown {
+                continuousNoticeShown = true
+                showNotice(l.t("attach.permissionNeeded"), duration: 10)
+            }
+        } catch PerceptionServiceError.windowNotFound {
+            // Follow poll owns detach; just stop capturing.
+            stopContinuousWatching()
+        } catch {
+            continuousFailures += 1
+            if continuousFailures
+                >= ContinuousWatchPolicy.maxConsecutiveFailures {
+                stopContinuousWatching()
+                if !continuousNoticeShown {
+                    continuousNoticeShown = true
+                    showNotice(l.t("attach.ocrFailed"), duration: 10)
+                }
+            }
+        }
     }
 
     // MARK: Notice

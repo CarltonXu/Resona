@@ -378,6 +378,7 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func beginDrag() {
+        peekActive = false
         latchFrom = nil; latchTo = nil; latchStart = nil
         splatUntil = nil
         standingPlatform = nil
@@ -1219,10 +1220,9 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
                 && appState.intelligence.isConfigured,
             attached: appState.perception.isAttached,
             permissionNeeded: !appState.perception.screenCaptureAuthorized,
-            continuousWatching: false,
-            watchingPaused: false,
-            hasScreenSummary: false,
-            hatRow: false)
+            continuousWatching: appState.perception.continuousWatchingEnabled,
+            watchingPaused: appState.perception.watchingPaused,
+            hatRow: true)
     }
 
     /// Flowing border on the attached window's four edges.
@@ -1235,7 +1235,8 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
             if borderPanel.isVisible { borderPanel.orderOut(nil) }
             return
         }
-        borderView.setMode(.watching)
+        borderView.setMode(appState.perception.watchingPaused
+                           ? .paused : .watching)
         let frame = NSRect(
             x: windowFrame.origin.x - 4, y: windowFrame.origin.y - 4,
             width: windowFrame.size.width + 8,
@@ -1261,7 +1262,7 @@ enum PetAuxKind: Equatable {
 
 /// Aux hosting view: the transparent shadow ring around the
 /// card must not swallow clicks meant for the window beneath.
-private final class PetAuxHostingView: NSHostingView<PetAuxContainerView> {
+private final class PetAuxHostingView<Content: View>: NSHostingView<Content> {
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
         let inset = CGFloat(PetAuxGeometry.shadowMargin)
@@ -1423,6 +1424,14 @@ private struct OctopusPetContainerView: View {
                 crawlPhase: controller.crawlPhase,
                 controller: controller,
                 perception: perception,
+                wearsHat: {
+                    let parts = Calendar.current.dateComponents(
+                        [.month, .day], from: Date())
+                    return PetHatPolicy.wearsHat(
+                        style: PetHatStyle.from(
+                            rawValue: settings.petHatStyle),
+                        month: parts.month ?? 1, day: parts.day ?? 1)
+                }(),
                 activityLively: PetActivityLevel.from(
                     rawValue: settings.petActivityLevel) == .lively
             )
@@ -1492,6 +1501,13 @@ private struct PetAuxContainerView: View {
     @ObservedObject var perception: PerceptionStore
 
     private var l: L10n { settings.l10n }
+    private var hatStyleLabel: String {
+        switch PetHatStyle.from(rawValue: settings.petHatStyle) {
+        case .auto: return l.t("pet.hatAuto")
+        case .christmas: return l.t("pet.hatChristmas")
+        case .none: return l.t("pet.hatNone")
+        }
+    }
     private var cardWidth: CGFloat { CGFloat(PetMenuLayout.cardWidth) }
     private var cardHeight: CGFloat {
         controller.auxSize.height
@@ -1526,9 +1542,12 @@ private struct PetAuxContainerView: View {
                 text: perception.notice ?? "")
         case .chipWatching:
             attachChip(
-                icon: "eye.fill",
+                icon: perception.watchingPaused
+                    ? "eye.slash.fill" : "eye.fill",
                 text: perception.attached.map {
-                    l.tf("attach.watching", $0.sourceLabel)
+                    l.tf(perception.watchingPaused
+                         ? "attach.pausedWatching" : "attach.watching",
+                         $0.sourceLabel)
                 } ?? "")
         case .bubble:
             if let latest = intelligence.liveSprouts.first {
@@ -1753,14 +1772,62 @@ private struct PetAuxContainerView: View {
                 }
                 .padding(.horizontal, 8)
                 .frame(height: CGFloat(PetMenuElement.hint.height))
-                petMenuRow(
-                    title: perception.isOCRRunning
-                        ? l.t("attach.ocrRunning") : l.t("attach.ocr"),
-                    icon: "text.viewfinder",
-                    color: Theme.accent,
-                    disabled: perception.isOCRRunning
-                ) {
-                    perception.captureScreenText()
+                if perception.continuousWatchingEnabled {
+                    // What it currently sees + privacy boundary,
+                    // always visible while continuously watching.
+                    Text(perception.latestScreenSummary
+                         ?? l.t("attach.screenSummaryEmpty"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                        .padding(.horizontal, 8)
+                        .frame(maxWidth: .infinity,
+                               minHeight: CGFloat(
+                                   PetMenuElement.summary.height),
+                               alignment: .leading)
+                    petMenuRow(
+                        title: perception.watchingPaused
+                            ? l.t("attach.resumeWatching")
+                            : l.t("attach.pauseWatching"),
+                        icon: perception.watchingPaused
+                            ? "eye.fill" : "eye.slash.fill",
+                        color: Theme.accent
+                    ) {
+                        if perception.watchingPaused {
+                            perception.resumeWatching()
+                        } else {
+                            perception.pauseWatching()
+                        }
+                    }
+                    Text(l.tf("attach.privacyContinuous",
+                              settings.screenTextToLLMEnabled
+                              ? l.t("attach.llmOn")
+                              : l.t("attach.llmOff")))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(4)
+                        .padding(.horizontal, 8)
+                        .frame(maxWidth: .infinity,
+                               minHeight: CGFloat(
+                                   PetMenuElement.privacy.height),
+                               alignment: .leading)
+                } else {
+                    petMenuRow(
+                        title: perception.isOCRRunning
+                            ? l.t("attach.ocrRunning") : l.t("attach.ocr"),
+                        icon: "text.viewfinder",
+                        color: Theme.accent,
+                        disabled: perception.isOCRRunning
+                    ) {
+                        perception.captureScreenText()
+                    }
+                    petMenuRow(
+                        title: l.t("attach.enableContinuous"),
+                        icon: "eye.fill",
+                        color: Theme.accent
+                    ) {
+                        perception.setContinuousWatchingEnabled(true)
+                    }
                 }
                 if !perception.screenCaptureAuthorized {
                     petMenuRow(
@@ -1792,6 +1859,14 @@ private struct PetAuxContainerView: View {
                 menuDivider()
             }
 
+            petMenuRow(
+                title: l.tf("pet.hatRow", hatStyleLabel),
+                icon: "party.popper",
+                color: .red
+            ) {
+                settings.petHatStyle = PetHatStyle.from(
+                    rawValue: settings.petHatStyle).next.rawValue
+            }
             petMenuRow(
                 title: l.t("pet.openMain"),
                 icon: "macwindow",
@@ -1855,6 +1930,7 @@ private struct OctopusSpriteView: View {
     let crawlPhase: Double
     @ObservedObject var controller: OctopusPetController
     @ObservedObject var perception: PerceptionStore
+    var wearsHat: Bool = false
     let activityLively: Bool
 
     var body: some View {
@@ -1876,8 +1952,8 @@ private struct OctopusSpriteView: View {
             isWatching: isWatching,
             attachedEdge: attachedEdge,
             attachedSide: perception.attachedSide,
-            previewSide: perception.previewSide,
             previewEdge: perception.previewEdge,
+            previewSide: perception.previewSide,
             previewStrength: max(0, 1 - perception.previewDistance / 150),
             strandLengths: controller.strandLengths,
             strandDirection: controller.strandDirection,
@@ -1891,6 +1967,7 @@ private struct OctopusSpriteView: View {
             cursorOffset: controller.cursorOffset,
             activityLively: activityLively,
             isMenuOpen: controller.isMenuOpen || controller.confirmStop,
+            wearsHat: wearsHat,
             pokeCount: controller.pokeCount,
             patCount: controller.patCount,
             impactCount: controller.impactCount,

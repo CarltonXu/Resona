@@ -2156,7 +2156,7 @@ do {
         flags: PetMenuFlags(attached: true, permissionNeeded: true))
     checkEqual(elements,
                [.row, .row, .row, .divider, .hint, .row, .row,
-                .row, .divider, .row],
+                .row, .row, .divider, .row],
                "menu: attached element list")
     checkEqual(menuSize.width, 232, "menu: fixed aux width")
     check(menuSize.height > 310,
@@ -2309,6 +2309,151 @@ do {
           "glance: quiet before the glance window")
     check(PetHoverLook.look(hoverTime: 2.0, cursorSide: 40) == nil,
           "glance: back to gaze following after")
+}
+
+
+// MARK: - Continuous watching policy (feedback 3)
+
+do {
+    let t0 = Date(timeIntervalSince1970: 1_000_000)
+    check(ContinuousWatchPolicy.shouldCapture(
+        now: t0, lastCaptureAt: nil, attached: true, paused: false,
+        enabled: true, authorized: true),
+        "continuous: first capture after attach")
+    check(!ContinuousWatchPolicy.shouldCapture(
+        now: t0.addingTimeInterval(5), lastCaptureAt: t0,
+        attached: true, paused: false, enabled: true,
+        authorized: true),
+        "continuous: throttled inside interval")
+    check(ContinuousWatchPolicy.shouldCapture(
+        now: t0.addingTimeInterval(ContinuousWatchPolicy.interval),
+        lastCaptureAt: t0, attached: true, paused: false,
+        enabled: true, authorized: true),
+        "continuous: captures at interval")
+    for (name, paused, enabled, authorized, attached) in [
+        ("paused", true, true, true, true),
+        ("disabled", false, false, true, true),
+        ("unauthorized degrades listen-only", false, true, false, true),
+        ("detached", false, true, true, false),
+    ] {
+        check(!ContinuousWatchPolicy.shouldCapture(
+            now: t0, lastCaptureAt: nil, attached: attached,
+            paused: paused, enabled: enabled, authorized: authorized),
+            "continuous: no capture when \(name)")
+    }
+
+    // Material change: new slide / new messages yes; clock tick
+    // in a dense frame no; identical/empty no.
+    let slide1 = (1...10).map { "第\($0)行内容" }.joined(separator: "\n")
+    check(ContinuousWatchPolicy.isMaterialChange(
+        previous: "", next: slide1),
+        "continuous: first frame is material")
+    check(!ContinuousWatchPolicy.isMaterialChange(
+        previous: slide1, next: slide1),
+        "continuous: identical frame is not material")
+    check(!ContinuousWatchPolicy.isMaterialChange(
+        previous: slide1, next: ""),
+        "continuous: empty frame is not material")
+    let clockTick = slide1.replacingOccurrences(
+        of: "第10行内容", with: "12:46")
+    check(!ContinuousWatchPolicy.isMaterialChange(
+        previous: slide1, next: clockTick),
+        "continuous: one-line churn in dense frame is noise")
+    let slide2 = (11...20).map { "第\($0)行内容" }.joined(separator: "\n")
+    check(ContinuousWatchPolicy.isMaterialChange(
+        previous: slide1, next: slide2),
+        "continuous: new slide is material")
+    check(ContinuousWatchPolicy.isMaterialChange(
+        previous: "你好\n在吗", next: "你好\n在吗\n明天十点开会"),
+        "continuous: new chat line in small frame is material")
+
+    // Summary one-liner.
+    checkEqual(ContinuousWatchPolicy.summary(
+        of: "容灾演练计划\nRTO 30 分钟\nRPO 5 分钟"),
+        "容灾演练计划 · RTO 30 分钟 · RPO 5 分钟",
+        "continuous: summary joins lines")
+    check(ContinuousWatchPolicy.summary(
+        of: String(repeating: "长", count: 300)).count <= 84,
+        "continuous: summary bounded")
+
+    // Entry cap keeps the latest.
+    let many = (0..<80).map {
+        ScreenTextEntry(capturedAt: t0.addingTimeInterval(Double($0)),
+                        appName: "A", windowTitle: "T",
+                        text: "frame \($0)")
+    }
+    let capped = OCRTextCleaner.capped(many)
+    checkEqual(capped.count, ContinuousWatchPolicy.maxSessionEntries,
+               "continuous: session entries capped")
+    checkEqual(capped.last?.text, "frame 79",
+               "continuous: cap keeps latest")
+
+    // Context block: continuous wording, timestamps, budget.
+    let entry = ScreenTextEntry(
+        capturedAt: Date(timeIntervalSince1970: 1_767_225_600),
+        appName: "微信", windowTitle: "项目群", text: "明天十点开会")
+    let block = MinutesSourceComposer.contextBlock(
+        source: AttachedWindowContext(appName: "微信",
+                                      windowTitle: "项目群"),
+        screenTexts: [entry], isChinese: true)
+    check(block.contains("持续本地 OCR"),
+          "continuous: context block states continuous local OCR")
+    check(block.contains("微信 · 项目群 · 2026-"),
+          "continuous: context entries carry source + timestamp")
+    let huge = (0..<40).map {
+        ScreenTextEntry(capturedAt: t0, appName: "A", windowTitle: "T",
+                        text: String(repeating: "字", count: 1000)
+                            + " \($0)")
+    }
+    check(MinutesSourceComposer.contextBlock(
+        source: nil, screenTexts: huge, isChinese: true).count < 14000,
+        "continuous: context block stays within prompt budget")
+
+    // Menu layout with continuous watching + hat row.
+    let elements = PetMenuLayout.elements(flags: PetMenuFlags(
+        attached: true, continuousWatching: true, hatRow: true))
+    checkEqual(elements,
+               [.row, .row, .row, .divider, .hint, .summary, .row,
+                .privacy, .row, .divider, .row, .row],
+               "menu: continuous + hat element list")
+    let offElements = PetMenuLayout.elements(flags: PetMenuFlags(
+        attached: true, hatRow: true))
+    checkEqual(offElements,
+               [.row, .row, .row, .divider, .hint, .row, .row,
+                .row, .divider, .row, .row],
+               "menu: look-once + enable element list")
+}
+
+// MARK: - Pet hat policy (feedback 6)
+
+do {
+    check(PetHatPolicy.isChristmasSeason(month: 12, day: 24),
+          "hat: Christmas Eve is in season")
+    check(PetHatPolicy.isChristmasSeason(month: 1, day: 6),
+          "hat: Jan 6 still in season")
+    check(!PetHatPolicy.isChristmasSeason(month: 1, day: 7),
+          "hat: Jan 7 out of season")
+    check(!PetHatPolicy.isChristmasSeason(month: 11, day: 30),
+          "hat: Nov 30 out of season")
+    check(PetHatPolicy.wearsHat(style: .auto, month: 12, day: 24),
+          "hat: auto wears in season")
+    check(!PetHatPolicy.wearsHat(style: .auto, month: 7, day: 1),
+          "hat: auto bare out of season")
+    check(PetHatPolicy.wearsHat(style: .christmas, month: 7, day: 1),
+          "hat: explicit christmas always")
+    check(!PetHatPolicy.wearsHat(style: .none, month: 12, day: 24),
+          "hat: explicit none never")
+    checkEqual(PetHatStyle.auto.next, .christmas, "hat: cycle auto->christmas")
+    checkEqual(PetHatStyle.christmas.next, .none, "hat: cycle christmas->none")
+    checkEqual(PetHatStyle.none.next, .auto, "hat: cycle none->auto")
+    checkEqual(PetHatStyle.from(rawValue: "bogus"), .auto,
+               "hat: unknown persisted value falls back to auto")
+    check(PetHatPolicy.tilt(turn: 0.55, leanX: 0, sleeping: false) > 0,
+          "hat: tilt follows side turn")
+    check(PetHatPolicy.tilt(turn: -0.55, leanX: 0, sleeping: false) < 0,
+          "hat: tilt flips with attach side")
+    check(abs(PetHatPolicy.tilt(turn: 5, leanX: 5, sleeping: true)) <= 0.55,
+          "hat: tilt bounded")
 }
 
 // MARK: - Result

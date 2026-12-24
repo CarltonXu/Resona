@@ -152,6 +152,25 @@ final class AppSettings: ObservableObject {
     @Published var voiceprintEnabled: Bool {
         didSet { UserDefaults.standard.set(voiceprintEnabled, forKey: "voiceprintEnabled") }
     }
+    /// Continuous watching while attached: throttled local OCR
+    /// of the attached window only. Default on — attaching is
+    /// the explicit opt-in, pause/detach stops it instantly,
+    /// and without Screen Recording permission it degrades to
+    /// listen-only. See PerceptionStore.
+    @Published var continuousWatchingEnabled: Bool {
+        didSet { UserDefaults.standard.set(continuousWatchingEnabled, forKey: "continuousWatchingEnabled") }
+    }
+    /// Whether OCR screen text may join LLM context (minutes /
+    /// insight / QA / Scout / Copilot), same boundary class as
+    /// the Scout toggle. Off = screen text stays local (still
+    /// shown in the minutes' screen-text section on-device).
+    @Published var screenTextToLLMEnabled: Bool {
+        didSet { UserDefaults.standard.set(screenTextToLLMEnabled, forKey: "screenTextToLLMEnabled") }
+    }
+    /// Pet hat style: "auto" (Christmas season) | "christmas" | "none".
+    @Published var petHatStyle: String {
+        didSet { UserDefaults.standard.set(petHatStyle, forKey: "petHatStyle") }
+    }
     @Published var proactiveScoutEnabled: Bool {
         didSet { UserDefaults.standard.set(proactiveScoutEnabled, forKey: "proactiveScoutEnabled") }
     }
@@ -254,6 +273,9 @@ final class AppSettings: ObservableObject {
         petActivityLevel = defaults.string(forKey: "petActivityLevel") ?? "lively"
         speakerModelPath = defaults.string(forKey: "speakerModelPath") ?? ""
         voiceprintEnabled = defaults.object(forKey: "voiceprintEnabled") as? Bool ?? true
+        continuousWatchingEnabled = defaults.object(forKey: "continuousWatchingEnabled") as? Bool ?? true
+        screenTextToLLMEnabled = defaults.object(forKey: "screenTextToLLMEnabled") as? Bool ?? true
+        petHatStyle = defaults.string(forKey: "petHatStyle") ?? "auto"
         proactiveScoutEnabled = defaults.object(forKey: "proactiveScoutEnabled") as? Bool ?? true
         historySourceEnabled = defaults.object(forKey: "historySourceEnabled") as? Bool ?? true
         notionEnabled = defaults.object(forKey: "notionEnabled") as? Bool ?? false

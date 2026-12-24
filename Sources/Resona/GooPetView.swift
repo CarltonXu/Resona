@@ -67,6 +67,8 @@ struct GooPetState: Equatable {
     var cursorOffset: CGSize = .zero
     var activityLively = true
     var isMenuOpen = false
+    /// Effective hat (style + season resolved by the view).
+    var wearsHat = false
     // Event counters: a change is one event (poke, pat, impact…).
     var pokeCount = 0
     var patCount = 0
@@ -130,6 +132,9 @@ final class GooPetView: NSView {
     private let blushL = CAShapeLayer(), blushR = CAShapeLayer()
     private let mouth = CAShapeLayer()
     private let sprout = CAShapeLayer()
+    private let hatCone = CAShapeLayer()
+    private let hatBrim = CAShapeLayer()
+    private let hatPom = CAShapeLayer()
     private let badge = CAShapeLayer()
     private let bitsLayer = CAShapeLayer()
     private let inkLayer = CAShapeLayer()
@@ -254,6 +259,17 @@ final class GooPetView: NSView {
         cupR.fillColor = Self.cyan
         cyanLiquid.addSublayer(cupL)
         cyanLiquid.addSublayer(cupR)
+
+        // Christmas hat (Tako-style switchable hat, Resona's
+        // drawing): red cone, white brim and pompom, above the
+        // headphone band, below the face details.
+        hatCone.fillColor = NSColor(
+            srgbRed: 0.85, green: 0.16, blue: 0.20, alpha: 1).cgColor
+        hatBrim.fillColor = NSColor.white.cgColor
+        hatPom.fillColor = NSColor.white.cgColor
+        root.addSublayer(hatCone)
+        root.addSublayer(hatBrim)
+        root.addSublayer(hatPom)
 
         // Radial light from upper-left, masked to body+limbs.
         shade.type = .radial
@@ -438,9 +454,16 @@ final class GooPetView: NSView {
         case .top: outward = PetPoint(x: 0, y: -1)
         case .bottom: outward = PetPoint(x: 0, y: 1)
         }
-        // Perched inside the window, the edge (and the content
-        // it watches) lies the other way.
+        // Perched inside the window, the edge it grips lies
+        // the other way (strands/squash use this).
         return side == .inside ? outward * -1 : outward
+    }
+
+    /// Direction of the window *content* it watches: face and
+    /// arm look this way on both perches (inside the left edge,
+    /// content is to the right even though the grip is left).
+    private func contentDirection(_ edge: AttachEdge?) -> PetPoint {
+        edgeDirection(edge, side: .outside)
     }
 
     private func poked() {
@@ -611,7 +634,7 @@ final class GooPetView: NSView {
         // the crawl direction, facing out otherwise.
         let turnGoal: Double
         if state.isWatching, let edge = state.attachedEdge {
-            turnGoal = edgeDirection(edge, side: state.attachedSide).x * PetFaceTurn.sideTurn
+            turnGoal = contentDirection(edge).x * PetFaceTurn.sideTurn
         } else if isCrawling {
             turnGoal = crawlDirection * 0.25
         } else {
@@ -698,7 +721,7 @@ final class GooPetView: NSView {
         case .attachedPat:
             armPatUntil = clock + 1.1
             if let edge = state.attachedEdge {
-                let dir = edgeDirection(edge, side: state.attachedSide)
+                let dir = contentDirection(edge)
                 let along = dir.normal
                 armPatGoal = center + dir * (radius * 1.7)
                     + along * Double.random(in: -24...24)
@@ -750,7 +773,7 @@ final class GooPetView: NSView {
         }
         if state.isWhispering { return PetPoint(x: -0.8, y: 0.2) }
         if let edge = state.previewEdge, isDragged {
-            return edgeDirection(edge, side: state.previewSide)
+            return contentDirection(edge)
         }
         if armOut > 6 {
             let to = armTip - center
@@ -758,12 +781,12 @@ final class GooPetView: NSView {
         }
         if state.isWatching && state.isRecording, let edge = state.attachedEdge {
             // Reading the window it holds, scanning a little.
-            let dir = edgeDirection(edge, side: state.attachedSide)
+            let dir = contentDirection(edge)
             return dir + dir.normal * (sin(clock * 2) * 0.4)
         }
         if mood.isLookingAside {
             if state.isWatching, let edge = state.attachedEdge {
-                return edgeDirection(edge, side: state.attachedSide)
+                return contentDirection(edge)
             }
             return mood.lookDirection
         }
@@ -795,7 +818,7 @@ final class GooPetView: NSView {
 
     private func armRest() -> PetPoint {
         if state.isWatching, let edge = state.attachedEdge {
-            return center + edgeDirection(edge, side: state.attachedSide) * (radius * 0.55)
+            return center + contentDirection(edge) * (radius * 0.55)
         }
         return legPoints(armLeg)[2]
     }
@@ -817,13 +840,13 @@ final class GooPetView: NSView {
            state.activityLively, !state.isRecording { return goal }
         if state.isWatching, state.isRecording, let edge = state.attachedEdge {
             // Working the window: a limb in it, feeling about.
-            let dir = edgeDirection(edge, side: state.attachedSide)
+            let dir = contentDirection(edge)
             return center + dir * (radius * 1.9)
                 + dir.normal * (sin(clock * 2.3) * 26
                                 + cos(clock * 1.7) * 18)
         }
         if state.isWatching, state.isThinking, let edge = state.attachedEdge {
-            let dir = edgeDirection(edge, side: state.attachedSide)
+            let dir = contentDirection(edge)
             return center + dir * (radius * 1.6)
                 + dir.normal * (sin(clock * 0.9) * 14)
         }
@@ -1312,6 +1335,7 @@ final class GooPetView: NSView {
         gloss.path = highlight(pts)
         rim.path = rimLight(pts)
         drawHeadphone()
+        drawHat()
         drawFace()
         drawBitsAndScenes()
         drawSproutAndBadge()
@@ -1424,6 +1448,58 @@ final class GooPetView: NSView {
         cyanLiquid.shadowRadius = glow
         cyanLiquid.shadowOpacity = (state.isRecording && !state.isPaused)
             || state.isWhispering ? 0.95 : 0.55
+    }
+
+    /// Santa hat following the skin: base rides the dome
+    /// (squash/breath via center), width squeezes with the
+    /// side turn, tip flops away from the turn/lean, puddle
+    /// and sleep flatten/tilt it. Attached side therefore
+    /// flips the flop with the head.
+    private func drawHat() {
+        guard state.wearsHat else {
+            hatCone.path = nil
+            hatBrim.path = nil
+            hatPom.path = nil
+            return
+        }
+        let c = center, r = radius
+        let squashY = state.squash * (mood.isPuddle ? 0.55 : 1)
+        let tilt = PetHatPolicy.tilt(turn: turn,
+                                     leanX: leanCurrent.x,
+                                     sleeping: isSleeping)
+        let squeeze = petClamp(cos(turn), 0.72, 1)
+        let baseY = c.y + r * 0.78 * squashY
+        let baseX = c.x + turn * r * 0.30
+        let halfWidth = r * 0.78 * squeeze
+        let height = r * 1.05 * (0.75 + 0.25 * squashY)
+        // Tip flops to the side opposite the tilt, drooping.
+        let tip = PetPoint(
+            x: baseX + sin(tilt) * height - r * 0.42 * squeeze,
+            y: baseY + cos(tilt) * height * 0.82)
+        let left = PetPoint(x: baseX - halfWidth, y: baseY)
+        let right = PetPoint(x: baseX + halfWidth, y: baseY)
+        let cone = CGMutablePath()
+        cone.move(to: pt(left))
+        cone.addQuadCurve(
+            to: pt(tip),
+            control: pt(PetPoint(x: baseX - halfWidth * 0.55
+                                 + sin(tilt) * height * 0.4,
+                                 y: baseY + height * 0.72)))
+        cone.addQuadCurve(
+            to: pt(right),
+            control: pt(PetPoint(x: baseX + halfWidth * 0.35
+                                 + sin(tilt) * height * 0.5,
+                                 y: baseY + height * 0.55)))
+        cone.closeSubpath()
+        hatCone.path = cone
+        // Brim: white band across the dome, tilted with the hat.
+        let brimCenter = PetPoint(x: baseX, y: baseY + r * 0.04)
+        hatBrim.path = ellipse(brimCenter, halfWidth * 1.08, r * 0.20)
+        hatBrim.setAffineTransform(CGAffineTransform(
+            translationX: brimCenter.x, y: brimCenter.y)
+            .rotated(by: -tilt * 0.6)
+            .translatedBy(x: -brimCenter.x, y: -brimCenter.y))
+        hatPom.path = ellipse(tip, r * 0.21, r * 0.21)
     }
 
     // MARK: - Face (Tako's looks, Resona's colours)

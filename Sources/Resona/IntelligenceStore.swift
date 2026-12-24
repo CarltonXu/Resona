@@ -108,6 +108,7 @@ final class IntelligenceStore: ObservableObject {
             isConfigured: { [weak self] in self?.isConfigured ?? false },
             isMeeting: { [weak self] in self?.sessionIsMeeting() ?? false },
             recentSegments: { [weak self] in self?.liveSegmentsProvider() ?? [] },
+            screenContext: { [weak self] in self?.scoutScreenContext() ?? "" },
             search: { [weak self] query, recordingID, limit in
                 guard let self else { return ConnectorSearchReport() }
                 return await self.searchConnectors(
@@ -194,7 +195,8 @@ final class IntelligenceStore: ObservableObject {
             do {
                 let insight = try await self.insightService.generate(
                     recording: snapshot.recording, segments: snapshot.segments,
-                    screenTexts: self.mergedScreenTexts(directory: snapshot.directory))
+                    screenTexts: self.llmScreenTexts(
+                        directory: snapshot.directory))
                 let updatedList = try self.store.appendInsight(
                     insight, in: snapshot.directory)
                 self.library.applyInsights(updatedList, for: recording.id)
@@ -252,7 +254,8 @@ final class IntelligenceStore: ObservableObject {
                 let answer = try await self.insightService.ask(
                     question: question, recording: snapshot.recording,
                     segments: snapshot.segments,
-                    screenTexts: self.mergedScreenTexts(directory: snapshot.directory))
+                    screenTexts: self.llmScreenTexts(
+                        directory: snapshot.directory))
                 let entry = QAEntry(
                     question: question, answer: answer,
                     createdAt: Date(), model: model)
@@ -284,7 +287,7 @@ final class IntelligenceStore: ObservableObject {
     func appendScreenText(_ entry: ScreenTextEntry,
                           directory: URL?) -> Bool {
         let merged = OCRTextCleaner.merging(entry, into: screenTexts)
-        screenTexts = merged.entries
+        screenTexts = OCRTextCleaner.capped(merged.entries)
         if let directory {
             let onDisk = store.loadScreenTexts(in: directory)
             let all = OCRTextCleaner.deduped(onDisk + screenTexts)
@@ -306,15 +309,41 @@ final class IntelligenceStore: ObservableObject {
                 + (isLiveDirectory ? screenTexts : []))
     }
 
+    /// Screen texts allowed into LLM prompts (user boundary
+    /// setting). The local minutes section always keeps them.
+    func llmScreenTexts(directory: URL) -> [ScreenTextEntry] {
+        settings.screenTextToLLMEnabled
+            ? mergedScreenTexts(directory: directory) : []
+    }
+
+    /// Attached-window context for Scout/Copilot: source plus
+    /// (when allowed) the latest screen text, so sprouts are
+    /// based on what was heard *and* seen.
+    func scoutScreenContext() -> String {
+        MinutesSourceComposer.contextBlock(
+            source: attachedSource,
+            screenTexts: settings.screenTextToLLMEnabled
+                ? screenTexts : [],
+            isChinese: settings.l10n.isChinese)
+    }
+
     /// OCR landed during a live session: fold it into the minutes
     /// now. With an LLM and enough transcript that is a normal
     /// (queued) minutes pass; otherwise the deterministic
     /// header + screen-text section alone becomes the draft, so
     /// the frame is visible even in listen-only/no-LLM mode and a
     /// later LLM pass strips and re-applies it.
+    private var lastScreenMinutesLLMAt: Date = .distantPast
+
     func noteScreenTextForMinutes(recording: Recording,
                                   segments: [Segment], directory: URL) {
-        if isConfigured, settings.autoMinutesOnStop, segments.count >= 4 {
+        // Continuous watching can mint an entry every ~10s;
+        // the deterministic screen-text section refreshes every
+        // time, but an LLM minutes pass at most once a minute
+        // from screen changes alone.
+        if isConfigured, settings.autoMinutesOnStop, segments.count >= 4,
+           Date().timeIntervalSince(lastScreenMinutesLLMAt) >= 60 {
+            lastScreenMinutesLLMAt = Date()
             lastMinutesSegmentCount = segments.count
             lastMinutesUpdateAt = Date()
             runMinutes(recording: recording, segments: segments,
@@ -456,7 +485,8 @@ final class IntelligenceStore: ObservableObject {
                     ? MinutesSourceComposer.strippingManaged(from: existing)
                     : "",
                 isFinal: isFinal,
-                source: source, screenTexts: texts)
+                source: source,
+                screenTexts: settings.screenTextToLLMEnabled ? texts : [])
             guard !rawMD.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw CaptureError.message(settings.l10n.t("minutes.emptyReply"))
             }
