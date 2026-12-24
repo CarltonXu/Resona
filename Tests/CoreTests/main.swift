@@ -3685,6 +3685,53 @@ do {
           "seen: cache negative result")
 }
 
+
+// MARK: - Seen 300 + main window layout (2026-12-25)
+
+do {
+    let day = Date(timeIntervalSince1970: 1_767_225_600)
+    let many = (0..<400).map { i in
+        ScreenTextEntry(
+            capturedAt: day.addingTimeInterval(Double(i * 60)),
+            appName: "App\(i % 5)", windowTitle: "",
+            text: "unique screen entry number \(i) with enough text")
+    }
+    let composed = MinutesSourceComposer.applying(
+        source: nil, screenTexts: many, to: "", isChinese: true,
+        timeZone: TimeZone(identifier: "Asia/Shanghai")!)
+    checkEqual(SeenTimelineParser.parse(composed)?.entries.count, 300,
+               "seen300: timeline shows full 300 entries")
+    checkEqual(MinutesSourceComposer.maxSectionEntries, 300,
+               "seen300: section cap is 300")
+    // LLM context stays character-budgeted despite 300 entries.
+    let block = MinutesSourceComposer.contextBlock(
+        source: nil, screenTexts: many, isChinese: true)
+    check(block.count < 20000,
+          "seen300: LLM context remains budget-bounded")
+
+    check(MainWindowLayoutPolicy.sidebarCollapsed(windowWidth: 720),
+          "layout: narrow window collapses sidebar")
+    check(!MainWindowLayoutPolicy.sidebarCollapsed(windowWidth: 1200),
+          "layout: wide window keeps sidebar")
+    checkEqual(MainWindowLayoutPolicy.detailPadding(detailWidth: 500), 12,
+               "layout: narrow detail tightens padding")
+    checkEqual(MainWindowLayoutPolicy.detailPadding(detailWidth: 900), 20,
+               "layout: wide detail keeps padding")
+    check(MainWindowLayoutPolicy.panelPlacement(
+            detailWidth: 668, panelWidth: 356) == .overlay,
+          "layout: inspector overlays instead of squeezing at 940 window")
+    check(MainWindowLayoutPolicy.panelPlacement(
+            detailWidth: 1100, panelWidth: 356) == .side,
+          "layout: inspector sits beside on wide detail")
+    check(MainWindowLayoutPolicy.overlayPanelWidth(
+            detailWidth: 500, panelWidth: 356) <= 468,
+          "layout: overlay panel fits detail width")
+    check(MainWindowLayoutPolicy.minWindowWidth
+            - MainWindowLayoutPolicy.detailPadding(detailWidth: 720) * 2
+            >= MainWindowLayoutPolicy.mainColumnMinWidth,
+          "layout: minimum window fits main column")
+}
+
 // MARK: - Result
 
 if failures.isEmpty {

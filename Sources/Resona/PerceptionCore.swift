@@ -1079,6 +1079,13 @@ enum OCRTextCleaner {
 
 enum MinutesSourceComposer {
     static let screenTextMarker = "<!-- resona:screen-text -->"
+    /// Entries kept in the composed 画面文字 section. Carlton
+    /// (2026-12-25): the 所见 timeline must show the full day —
+    /// screen-text.json keeps 300, so the section does too
+    /// (it used to cap at the 60-entry session window). LLM
+    /// context stays bounded separately by contextBlock's
+    /// character budget, so this cannot blow up prompts.
+    static let maxSectionEntries = ScreenWatchDailyPolicy.maxEntriesPerDay
 
     static func headerLine(source: AttachedWindowContext,
                            isChinese: Bool) -> String? {
@@ -1103,7 +1110,8 @@ enum MinutesSourceComposer {
         let entries = OCRTextCleaner.capped(
             OCRTextCleaner.deduped(screenTexts)
                 .filter { !$0.text.trimmingCharacters(
-                    in: .whitespacesAndNewlines).isEmpty })
+                    in: .whitespacesAndNewlines).isEmpty },
+            max: maxSectionEntries)
         guard !entries.isEmpty else { return body }
         var section = [screenTextMarker,
                        isChinese ? "## 画面文字" : "## Screen Text", ""]

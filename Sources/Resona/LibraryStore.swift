@@ -293,8 +293,7 @@ final class LibraryStore: ObservableObject {
         }
         // A daily 所见 record never takes the synchronous path,
         // whatever its size: minutes.md is the day's OCR stream
-        // (record keeps 300 entries; the composed section the
-        // latest 60), and reading + decoding it
+        // (record and composed section both keep 300 entries), and reading + decoding it
         // in the click beat is what made summoning the main
         // window feel slow (Carlton, 2026-12-25). It loads
         // off-main below, timeline pre-parsed, and swaps in one
@@ -305,8 +304,10 @@ final class LibraryStore: ObservableObject {
             selectedInsights = store.loadInsights(in: directory)
             selectedInsightIndex = 0
             selectedQAs = store.loadQAs(in: directory)
-            selectedMinutesMarkdown =
-                store.loadMinutesMarkdown(in: directory)
+            selectedMinutesMarkdown = Self.recomposedMinutes(
+                store: store, directory: directory,
+                source: recording.sourceContext,
+                isChinese: settings.l10n.isChinese)
             isLoadingSelection = false
             loadedRecordingID = recording.id
             cacheArtifacts(for: recording.id)
@@ -324,9 +325,13 @@ final class LibraryStore: ObservableObject {
         // on the main thread, freezing the click that selected it.
         isLoadingSelection = true
         let store = self.store
+        let source = recording.sourceContext
+        let isChinese = settings.l10n.isChinese
         Task { [weak self] in
             let loaded = await Task.detached(priority: .userInitiated) {
-                let minutes = store.loadMinutesMarkdown(in: directory)
+                let minutes = Self.recomposedMinutes(
+                    store: store, directory: directory,
+                    source: source, isChinese: isChinese)
                 // Pre-parse the 所见 timeline off-main so the
                 // swap frame only builds the visible cards.
                 _ = MinutesTimelineCache.shared.timeline(for: minutes)
@@ -365,6 +370,25 @@ final class LibraryStore: ObservableObject {
             self.playback.load(
                 directory: directory, segments: self.selectedSegments)
         }
+    }
+
+    /// Minutes for display, backfilled from screen-text.json:
+    /// records composed before the 300-entry section cap carry
+    /// only the latest 60 OCR entries in minutes.md while the
+    /// entry file holds the full day. Recomposing the managed
+    /// section from the entry file (LLM body preserved by the
+    /// composer's strip/re-apply) makes the timeline show all
+    /// 300 without a storage migration. No entry file (the
+    /// common case) returns minutes.md untouched.
+    nonisolated static func recomposedMinutes(
+        store: RecordingStore, directory: URL,
+        source: AttachedWindowContext?, isChinese: Bool) -> String {
+        let minutes = store.loadMinutesMarkdown(in: directory)
+        let entries = store.loadScreenTexts(in: directory)
+        guard !entries.isEmpty else { return minutes }
+        return MinutesSourceComposer.applying(
+            source: source, screenTexts: entries, to: minutes,
+            isChinese: isChinese)
     }
 
     // MARK: - Intelligence write-backs (artifacts for the selection)

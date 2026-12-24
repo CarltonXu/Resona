@@ -312,9 +312,13 @@ final class OctopusPetController: NSObject, ObservableObject,
     func openMainWindow() {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        if let win = NSApp.windows.first(where: {
+        let mains = NSApp.windows.filter {
             $0.identifier?.rawValue == "resona-main"
-        }) {
+        }
+        if let win = mains.first {
+            // Belt and braces for windows restored from a
+            // multi-window build: keep one, close the rest.
+            for extra in mains.dropFirst() { extra.close() }
             if win.isMiniaturized { win.deminiaturize(nil) }
             win.makeKeyAndOrderFront(nil)
             win.orderFrontRegardless()

@@ -2952,3 +2952,59 @@ enum PetCharGrab {
         center + direction.unit * (radius * 2.45)
     }
 }
+
+// MARK: - Main window responsive layout
+//
+// Carlton (2026-12-25): in a small main window the four edges
+// clipped and the middle content / input boxes squeezed and
+// deformed. Root cause: sidebar min 250 + fixed 330/356 side
+// panels + fixed 20pt padding left the detail column a few
+// hundred points, and SwiftUI compressed/clipped instead of
+// reflowing. Policy: a real minimum window, a narrower
+// flexible sidebar that auto-collapses when narrow, tighter
+// padding when narrow, and side panels that overlay (never
+// squeeze) when the detail column cannot give the main
+// column its minimum readable width.
+
+enum MainWindowLayoutPolicy {
+    static let minWindowWidth: Double = 720
+    static let minWindowHeight: Double = 520
+    static let sidebarMinWidth: Double = 210
+    static let sidebarIdealWidth: Double = 252
+    static let sidebarMaxWidth: Double = 300
+    /// Below this window width the sidebar auto-collapses so
+    /// the detail column keeps a usable width; crossing back
+    /// restores it. Manual toggles inside a band are kept.
+    static let sidebarCollapseBelow: Double = 840
+    /// Minimum width the main detail column must keep; a side
+    /// panel only sits beside it when both fit.
+    static let mainColumnMinWidth: Double = 520
+
+    static func sidebarCollapsed(windowWidth: Double) -> Bool {
+        windowWidth < sidebarCollapseBelow
+    }
+
+    static func detailPadding(detailWidth: Double) -> Double {
+        detailWidth < 640 ? 12 : 20
+    }
+
+    enum PanelPlacement: Equatable {
+        case side
+        case overlay
+    }
+
+    static func panelPlacement(detailWidth: Double,
+                               panelWidth: Double) -> PanelPlacement {
+        let needed = mainColumnMinWidth + panelWidth + 14
+            + detailPadding(detailWidth: detailWidth) * 2
+        return detailWidth >= needed ? .side : .overlay
+    }
+
+    /// Overlay panel width: full panel width when it fits with
+    /// a margin, never wider than the detail column minus a
+    /// sliver of content showing behind it.
+    static func overlayPanelWidth(detailWidth: Double,
+                                  panelWidth: Double) -> Double {
+        min(panelWidth, max(280, detailWidth - 32))
+    }
+}

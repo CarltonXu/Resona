@@ -7,7 +7,11 @@ struct ResonaApp: App {
     @StateObject private var appState = AppState()
 
     var body: some Scene {
-        WindowGroup("Resona", id: "main") {
+        // Singular Window scene (not WindowGroup): the main
+        // window is a singleton — Cmd-N / openWindow(id:) /
+        // Dock reopen all reuse the one window instead of
+        // minting duplicates (Carlton, 2026-12-25).
+        Window("Resona", id: "main") {
             MainView(setup: appState.setup)
                 .background(OpenMainWindowCapturer(appState: appState))
                 .environmentObject(appState)

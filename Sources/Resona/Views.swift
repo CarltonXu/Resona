@@ -21,6 +21,8 @@ struct MainView: View {
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
     @ObservedObject var setup: SetupStore
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var wasNarrowWindow: Bool?
 
     private var l: L10n { settings.l10n }
 
@@ -35,15 +37,24 @@ struct MainView: View {
                 mainWorkspace
             }
         }
-        .frame(minWidth: 940, minHeight: 620)
+        .frame(minWidth: MainWindowLayoutPolicy.minWindowWidth,
+               minHeight: MainWindowLayoutPolicy.minWindowHeight)
         .background(MainWindowConfigurator())
     }
 
     private var mainWorkspace: some View {
-        NavigationSplitView {
-            sidebar
-        } detail: {
-            detailContent
+        GeometryReader { geo in
+            NavigationSplitView(columnVisibility: $columnVisibility) {
+                sidebar
+            } detail: {
+                GeometryReader { detailGeo in
+                    detailContent(width: detailGeo.size.width)
+                }
+            }
+            .onAppear { applySidebarBand(windowWidth: geo.size.width) }
+            .onChange(of: geo.size.width) { _, width in
+                applySidebarBand(windowWidth: width)
+            }
         }
         .navigationSplitViewStyle(.balanced)
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
@@ -84,9 +95,28 @@ struct MainView: View {
         }
     }
 
-    private var detailContent: some View {
-        Group {
+    /// Auto-collapse/restore the sidebar only when the window
+    /// crosses the narrow band, so a manual toggle inside a
+    /// band is never fought by the resize handler.
+    private func applySidebarBand(windowWidth: Double) {
+        let narrow = MainWindowLayoutPolicy.sidebarCollapsed(
+            windowWidth: windowWidth)
+        guard wasNarrowWindow != narrow else { return }
+        wasNarrowWindow = narrow
+        columnVisibility = narrow ? .detailOnly : .all
+    }
+
+    private func detailContent(width: Double) -> some View {
+        let pad = MainWindowLayoutPolicy.detailPadding(
+            detailWidth: width)
+        return Group {
             if session.isActive && session.viewingLiveSession {
+                let showSprouts = !intelligence.liveSprouts.isEmpty
+                    || intelligence.state(for: .copilot).isRunning
+                    || intelligence.scoutFailureNotice != nil
+                let placement = MainWindowLayoutPolicy.panelPlacement(
+                    detailWidth: width, panelWidth: 330)
+                ZStack(alignment: .trailing) {
                 HStack(spacing: 14) {
                     VStack(spacing: 14) {
                         StatusCard(settings: settings, setup: setup)
@@ -103,21 +133,35 @@ struct MainView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
-                    if !intelligence.liveSprouts.isEmpty
-                        || intelligence.state(for: .copilot).isRunning
-                        || intelligence.scoutFailureNotice != nil {
+                    if showSprouts && placement == .side {
                         LiveSproutPanel()
                             .frame(width: 330)
                             .frame(maxHeight: .infinity)
                             .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
-                .padding(.horizontal, 20)
+                if showSprouts && placement == .overlay {
+                    LiveSproutPanel()
+                        .frame(width: MainWindowLayoutPolicy
+                            .overlayPanelWidth(detailWidth: width,
+                                               panelWidth: 330))
+                        .frame(maxHeight: .infinity)
+                        .shadow(color: .black.opacity(0.18),
+                                radius: 18, x: -6, y: 0)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+                }
+                .padding(.horizontal, pad)
                 .padding(.top, 10)
                 .padding(.bottom, 20)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(Theme.window)
             } else if let recording = library.selectedRecording {
+                let showInspector = appState.insightExpanded
+                    || appState.qaExpanded
+                let placement = MainWindowLayoutPolicy.panelPlacement(
+                    detailWidth: width, panelWidth: 356)
+                ZStack(alignment: .trailing) {
                 HStack(spacing: 14) {
                     VStack(spacing: 14) {
                         topActionHeader
@@ -133,14 +177,25 @@ struct MainView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
-                    if appState.insightExpanded || appState.qaExpanded {
+                    if showInspector && placement == .side {
                         AIInspectorPanel()
                             .frame(width: 356)
                             .frame(maxHeight: .infinity)
                             .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
-                .padding(.horizontal, 20)
+                if showInspector && placement == .overlay {
+                    AIInspectorPanel()
+                        .frame(width: MainWindowLayoutPolicy
+                            .overlayPanelWidth(detailWidth: width,
+                                               panelWidth: 356))
+                        .frame(maxHeight: .infinity)
+                        .shadow(color: .black.opacity(0.18),
+                                radius: 18, x: -6, y: 0)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+                }
+                .padding(.horizontal, pad)
                 .padding(.top, 10)
                 .padding(.bottom, 20)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -157,7 +212,7 @@ struct MainView: View {
                             errorBanner(error)
                         }
                     }
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, pad)
                     .padding(.top, 10)
                     .padding(.bottom, 20)
                 }
@@ -545,7 +600,10 @@ struct MainView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .navigationTitle(l.t("library.title"))
-        .navigationSplitViewColumnWidth(min: 250, ideal: 272, max: 340)
+        .navigationSplitViewColumnWidth(
+                min: MainWindowLayoutPolicy.sidebarMinWidth,
+                ideal: MainWindowLayoutPolicy.sidebarIdealWidth,
+                max: MainWindowLayoutPolicy.sidebarMaxWidth)
     }
 
     private var groupedRecordings: [(group: LibraryGroup, items: [Recording])] {
@@ -3799,6 +3857,23 @@ private struct MainWindowConfigurator: NSViewRepresentable {
             // for the main window.
             window.identifier =
                 NSUserInterfaceItemIdentifier("resona-main")
+            // Real floor so a restored/tiny frame can never
+            // squeeze the workspace into clipping/deforming;
+            // grow a too-small restored frame once, anchored
+            // at its top-left.
+            window.contentMinSize = NSSize(
+                width: MainWindowLayoutPolicy.minWindowWidth,
+                height: MainWindowLayoutPolicy.minWindowHeight)
+            let minSize = window.contentMinSize
+            if window.frame.width < minSize.width
+                || window.frame.height < minSize.height {
+                var frame = window.frame
+                frame.origin.y += frame.height
+                    - max(frame.height, minSize.height)
+                frame.size.width = max(frame.width, minSize.width)
+                frame.size.height = max(frame.height, minSize.height)
+                window.setFrame(frame, display: true)
+            }
             DispatchQueue.main.async {
                 window.makeFirstResponder(nil)
             }
