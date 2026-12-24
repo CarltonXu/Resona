@@ -88,6 +88,25 @@ final class WindowAttachService {
         return (parse(dict, zIndex: 0), presence)
     }
 
+    /// Layer-0 window numbers strictly above `windowID`,
+    /// front-to-back, for the attach stack keeper
+    /// (AttachStackPolicy). Only the windows above the target
+    /// are asked for — cheap enough at the keeper's cadence,
+    /// and floating panels (layer > 0) never break the
+    /// border/pet adjacency to the target. Geometry/identity
+    /// only, like the rest of this service.
+    func zOrderAbove(windowID: UInt32) -> [Int] {
+        guard let info = CGWindowListCopyWindowInfo(
+            [.optionOnScreenAboveWindow], windowID)
+            as? [[String: Any]] else { return [] }
+        return info.compactMap { dict in
+            guard (dict[kCGWindowLayer as String] as? Int) == 0,
+                  let number = dict[kCGWindowNumber as String] as? Int
+            else { return nil }
+            return number
+        }
+    }
+
     private func parse(_ dict: [String: Any], zIndex: Int) -> WindowCandidate? {
         guard let windowID = dict[kCGWindowNumber as String] as? UInt32,
               let pid = dict[kCGWindowOwnerPID as String] as? Int32,

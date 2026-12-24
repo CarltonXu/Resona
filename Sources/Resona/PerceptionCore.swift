@@ -750,3 +750,95 @@ extension OCRTextCleaner {
         entries.count <= max ? entries : Array(entries.suffix(max))
     }
 }
+
+// MARK: - Screen-watch status + daily record (所见记录)
+//
+// Carlton's follow-up: the menu said "正在看，画面文字马上就来…"
+// forever, and screen text collected while *not* recording had
+// no visible home. Two fixes, both pure logic here:
+//
+// 1. Status is explicit: waiting-for-first-frame (with since
+//    when), seen (summary + when it last updated + how many
+//    entries this attachment minted), no-text-yet (frames read,
+//    nothing recognized, last attempt), paused, unauthorized,
+//    failed. "马上就来" is only ever the first-frame state and
+//    always carries its start time, so a stuck state is visible
+//    as a stuck state instead of a promise.
+//
+// 2. Non-recording screen text lands in a daily 所见 record: a
+//    Recording of kind .screenWatch in the library (one per
+//    local day), screen-text.json + the deterministic 画面文字
+//    minutes section, deletable like any recording, kept until
+//    the user deletes it. It is local-only: nothing is sent to
+//    an LLM from it unless the user explicitly generates
+//    minutes/insight/QA on it *and* the screen-text-to-LLM
+//    setting is on. Entries taken just before a recording still
+//    also queue in memory and join that session, as before.
+
+enum ScreenWatchStatus: Equatable {
+    case notAttached
+    case paused
+    case unauthorized
+    /// Attached + authorized, no frame read yet.
+    case waitingFirstFrame(since: Date)
+    /// Frames read but no text recognized yet.
+    case noTextYet(framesRead: Int, lastAttemptAt: Date)
+    /// Latest recognized summary and when it last changed/was
+    /// confirmed; entries = material entries this attachment.
+    case seen(summary: String, updatedAt: Date, entries: Int)
+    /// Capture is failing (degraded to listen-only).
+    case failed(lastAttemptAt: Date)
+
+    static func decide(attached: Bool, paused: Bool,
+                       authorized: Bool, continuousEnabled: Bool,
+                       attachedAt: Date?,
+                       summary: String?, summaryAt: Date?,
+                       entriesThisAttach: Int,
+                       framesRead: Int,
+                       lastAttemptAt: Date?,
+                       consecutiveFailures: Int) -> ScreenWatchStatus {
+        guard attached else { return .notAttached }
+        if paused { return .paused }
+        if !authorized { return .unauthorized }
+        if let summary, !summary.isEmpty, let summaryAt {
+            return .seen(summary: summary, updatedAt: summaryAt,
+                         entries: entriesThisAttach)
+        }
+        if consecutiveFailures
+            >= ContinuousWatchPolicy.maxConsecutiveFailures,
+           let lastAttemptAt {
+            return .failed(lastAttemptAt: lastAttemptAt)
+        }
+        if framesRead > 0, let lastAttemptAt {
+            return .noTextYet(framesRead: framesRead,
+                              lastAttemptAt: lastAttemptAt)
+        }
+        // Continuous off: no frame is coming until the user asks
+        // for one — still "waiting", anchored at attach time so
+        // the menu can say since when, not "马上".
+        _ = continuousEnabled
+        return .waitingFirstFrame(since: attachedAt ?? Date())
+    }
+}
+
+enum ScreenWatchDailyPolicy {
+    /// Latest entries kept per day. At one material entry per
+    /// ~10 s of continuous change this is hours of watching;
+    /// older same-day entries roll off rather than growing the
+    /// record without bound.
+    static let maxEntriesPerDay = 300
+
+    /// One daily record per local calendar day: reuse the
+    /// screenWatch recording started on the entry's day.
+    static func isSameDay(_ a: Date, _ b: Date,
+                          calendar: Calendar) -> Bool {
+        calendar.isDate(a, inSameDayAs: b)
+    }
+
+    static func cappedDaily(
+        _ entries: [ScreenTextEntry]) -> [ScreenTextEntry] {
+        entries.count <= maxEntriesPerDay
+            ? entries
+            : Array(entries.suffix(maxEntriesPerDay))
+    }
+}

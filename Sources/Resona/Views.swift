@@ -9,6 +9,7 @@ extension RecordingKind {
         case .meeting: return Theme.accent
         case .memo: return Theme.memoAccent
         case .imported: return Theme.accent.opacity(0.65)
+        case .screenWatch: return Theme.accentSecondary
         }
     }
 }

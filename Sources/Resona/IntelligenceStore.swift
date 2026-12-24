@@ -536,7 +536,7 @@ final class IntelligenceStore: ObservableObject {
             ? calendar.date(byAdding: .day, value: -7, to: Date())!
             : calendar.startOfDay(for: Date())
         let entries = library.recordings
-            .filter { $0.startedAt >= start }
+            .filter { $0.startedAt >= start && $0.kind != .screenWatch }
             .sorted { $0.startedAt < $1.startedAt }
             .map { recording in
                 let snapshot = library.snapshot(for: recording)

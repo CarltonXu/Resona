@@ -88,7 +88,7 @@ struct CaptureTrackPlan: Equatable {
             return CaptureTrackPlan(
                 system: captureSystem,
                 mic: captureMic && hasMicrophoneDevice)
-        case .imported:
+        case .imported, .screenWatch:
             return CaptureTrackPlan(system: false, mic: false)
         }
     }

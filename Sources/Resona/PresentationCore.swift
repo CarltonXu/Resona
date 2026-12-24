@@ -1463,15 +1463,28 @@ enum PetFramePolicy {
 
     /// Controller tick (behaviour + gaze + click-through polling).
     /// Attached follow polling needs a steadier cadence so the pet
-    /// tracks a moving window without visible lag.
+    /// tracks a moving window without visible lag. While the
+    /// attached window may be moving under the user's hand
+    /// (`attachBusy`: a mouse button is down, or the window moved
+    /// a moment ago) the tick runs at display rate, Tako-style:
+    /// its frame loop refreshes the target window every frame
+    /// while pressed/moving and only a few times a second
+    /// otherwise. The old fixed 30 Hz tick + 15 Hz follow poll
+    /// let the border trail a dragged window by up to ~66 ms
+    /// (tens of points at drag speed) before snapping back.
     static func tickInterval(behaviour: PetBehaviour,
-                             isAttached: Bool = false) -> Double {
+                             isAttached: Bool = false,
+                             attachBusy: Bool = false) -> Double {
         switch behaviour {
         case .dragged, .thrown, .crawling:
             return 1.0 / 60.0
         case .reacting:
             return 1.0 / 60.0
         case .idle, .perched, .sleeping:
+            // attachBusy is only raised by the controller while
+            // attached or standing on a window, i.e. exactly
+            // when a window under the user's hand carries the pet.
+            if attachBusy { return 1.0 / 120.0 }
             return isAttached ? 1.0 / 30.0 : 1.0 / 20.0
         }
     }
@@ -1690,119 +1703,327 @@ enum PetAuxGeometry {
     }
 }
 
-// MARK: - Pet menu layout (deterministic element heights)
+// MARK: - Pet native menu model (right-click NSMenu)
 //
-// The aux panel is fixed-size per menu variant, so the menu's
-// height is computed here from the same element list the view
-// renders, with fixed element heights. No measuring, no size
-// negotiation, nothing clips: if a row is added to the view it
-// must be added here, and the tests pin the arithmetic.
+// The quick menu used to be a SwiftUI card in the aux panel: a
+// long flat list with paragraph-length hint/privacy/summary
+// blocks inline. It is now a native NSMenu (Tako's right-click
+// menu is the model, MIT): grouped with separators, common
+// actions first, wardrobe/activity as submenus with checkmarks,
+// long explanations folded into a details submenu or tooltips,
+// system appearance/icons/shortcut presentation for free, and
+// AppKit's own on-screen placement at screen edges. The aux
+// panel keeps only chips and the sprout bubble.
+//
+// This model is the pure structure; OctopusPet.swift maps each
+// id to its localized title, SF Symbol and action. Tests pin
+// the grouping and that no existing entry is lost in any state.
 
-enum PetMenuElement: Equatable {
-    case row            // one tappable menu row
-    case header         // recording status header
-    case divider
-    case hint           // two-line hint text
-    case summary        // current-screen summary block
-    case privacy        // two-line privacy boundary note
-    case title          // confirm-stop title
+enum PetMenuItemID: String, Equatable, CaseIterable {
+    case sessionStatus        // disabled header while recording
+    case pauseResumeSession
+    case stopSession
+    case whisper
+    case startMeeting
+    case startMemo
+    case importMedia
+    case watchingHeader       // disabled "正在看 …" header
+    case viewScreenRecord     // open 所见记录 (daily / live minutes)
+    case perceptionDetails    // submenu: summary/privacy/hints
+    case detailSummary        // disabled lines inside details
+    case detailPrivacy
+    case detailPermissionHint
+    case pauseResumeWatching
+    case lookOnce
+    case continuousToggle
+    case openPermissionSettings
+    case restartApp
+    case detach
+    case attachHint           // disabled short hint, unattached
+    case outfit               // submenu
+    case outfitOccasions
+    case outfitCorgi
+    case outfitSanta
+    case outfitWhale
+    case outfitNone
+    case activity             // submenu
+    case activityQuiet
+    case activityLively
+    case openMain
+}
 
-    var height: Double {
-        switch self {
-        case .row: return 32
-        case .header: return 36
-        case .divider: return 9
-        case .hint: return 36
-        case .summary: return 52
-        case .privacy: return 56
-        case .title: return 24
+struct PetMenuEntry: Equatable {
+    enum Kind: Equatable {
+        case item
+        case separator
+        case submenu([PetMenuEntry])
+    }
+    var id: PetMenuItemID?
+    var kind: Kind = .item
+    var enabled = true
+    var checked = false
+
+    static func item(_ id: PetMenuItemID, enabled: Bool = true,
+                     checked: Bool = false) -> PetMenuEntry {
+        PetMenuEntry(id: id, kind: .item,
+                     enabled: enabled, checked: checked)
+    }
+    static var separator: PetMenuEntry {
+        PetMenuEntry(id: nil, kind: .separator)
+    }
+    static func submenu(_ id: PetMenuItemID,
+                        _ children: [PetMenuEntry]) -> PetMenuEntry {
+        PetMenuEntry(id: id, kind: .submenu(children))
+    }
+
+    /// Every id in this entry, itself and submenu descendants.
+    var allIDs: [PetMenuItemID] {
+        var out: [PetMenuItemID] = id.map { [$0] } ?? []
+        if case .submenu(let children) = kind {
+            out += children.flatMap(\.allIDs)
         }
+        return out
     }
 }
 
 struct PetMenuFlags: Equatable {
     var isActive = false
+    var isPaused = false
+    var isFinalizing = false
     var whisperAvailable = false
+    var whisperListening = false
+    var hasMicrophone = true
+    var canImport = true
     var attached = false
     var permissionNeeded = false
-    /// Continuous watching (commit B): pause/resume row, current
-    /// summary, privacy boundary, hat row.
     var continuousWatching = false
     var watchingPaused = false
-    /// Wardrobe row; expanded shows the five choice rows
-    /// (occasions / corgi / santa / whale / none) under it.
-    var outfitRow = false
-    var outfitExpanded = false
+    var ocrRunning = false
+    /// A screen-text record exists to open (today's daily
+    /// 所见 record, or the live session's minutes section).
+    var canViewScreenRecord = false
+    var outfitChoice: PetOutfitChoice = .occasions
+    var activityLevel: PetActivityLevel = .lively
 }
 
-enum PetMenuLayout {
-    static let spacing: Double = 4
-    static let padding: Double = 10
+enum PetNativeMenu {
+    static func entries(flags: PetMenuFlags) -> [PetMenuEntry] {
+        var out: [PetMenuEntry] = []
+        // Group 1: the session — what the pet is for, first.
+        if flags.isActive {
+            out.append(.item(.sessionStatus, enabled: false))
+            out.append(.item(.pauseResumeSession))
+            out.append(.item(.stopSession))
+            if flags.whisperAvailable {
+                out.append(.item(.whisper,
+                                 checked: flags.whisperListening))
+            }
+        } else {
+            out.append(.item(.startMeeting,
+                             enabled: !flags.isFinalizing))
+            out.append(.item(.startMemo,
+                             enabled: flags.hasMicrophone
+                                 && !flags.isFinalizing))
+            out.append(.item(.importMedia,
+                             enabled: flags.canImport
+                                 && !flags.isFinalizing))
+        }
+        out.append(.separator)
+        // Group 2: the attached window (or how to attach).
+        if flags.attached {
+            out.append(.item(.watchingHeader, enabled: false))
+            var details: [PetMenuEntry] = []
+            if flags.continuousWatching {
+                details.append(.item(.detailSummary, enabled: false))
+                details.append(.item(.detailPrivacy, enabled: false))
+            }
+            if flags.permissionNeeded {
+                if !details.isEmpty { details.append(.separator) }
+                details.append(.item(.detailPermissionHint,
+                                     enabled: false))
+            }
+            if !details.isEmpty {
+                out.append(.submenu(.perceptionDetails, details))
+            }
+            out.append(.item(.viewScreenRecord,
+                             enabled: flags.canViewScreenRecord))
+            if flags.continuousWatching {
+                out.append(.item(.pauseResumeWatching))
+            } else {
+                out.append(.item(.lookOnce,
+                                 enabled: !flags.ocrRunning))
+            }
+            out.append(.item(.continuousToggle,
+                             checked: flags.continuousWatching))
+            if flags.permissionNeeded {
+                out.append(.item(.openPermissionSettings))
+                out.append(.item(.restartApp,
+                                 enabled: !flags.isActive))
+            }
+            out.append(.item(.detach))
+        } else {
+            out.append(.item(.attachHint, enabled: false))
+            if flags.canViewScreenRecord {
+                out.append(.item(.viewScreenRecord))
+            }
+        }
+        out.append(.separator)
+        // Group 3: the pet itself — wardrobe and activity as
+        // checked submenus (Tako's outfit submenu shape:
+        // occasions, separator, outfits, separator, none).
+        let outfitIDs: [(PetMenuItemID, PetOutfitChoice)] = [
+            (.outfitOccasions, .occasions),
+            (.outfitCorgi, .corgi),
+            (.outfitSanta, .santa),
+            (.outfitWhale, .whale),
+            (.outfitNone, .none),
+        ]
+        var outfitChildren: [PetMenuEntry] = []
+        for (index, pair) in outfitIDs.enumerated() {
+            if index == 1 || index == 4 {
+                outfitChildren.append(.separator)
+            }
+            outfitChildren.append(.item(
+                pair.0, checked: flags.outfitChoice == pair.1))
+        }
+        out.append(.submenu(.outfit, outfitChildren))
+        out.append(.submenu(.activity, [
+            .item(.activityQuiet,
+                  checked: flags.activityLevel == .quiet),
+            .item(.activityLively,
+                  checked: flags.activityLevel == .lively),
+        ]))
+        out.append(.item(.openMain))
+        return out
+    }
+}
+
+/// Fixed aux-panel content sizes (chip / sprout bubble). The
+/// panel is fixed-size per variant — no SwiftUI size
+/// negotiation, preserving the v0.14.2 crash fix.
+enum PetAuxContentSize {
+    static let chip = PetSize(
+        width: PetAuxGeometry.width, height: 44 + 16)
+    static let bubble = PetSize(
+        width: PetAuxGeometry.width, height: 84 + 16)
     /// Card width inside the aux panel (panel width minus the
     /// shadow margins on both sides).
     static var cardWidth: Double {
         PetAuxGeometry.width - PetAuxGeometry.shadowMargin * 2
     }
+}
 
-    static func elements(flags: PetMenuFlags) -> [PetMenuElement] {
-        var out: [PetMenuElement] = []
-        if flags.isActive {
-            out.append(.header)
-            if flags.whisperAvailable { out.append(.row) }
-        } else {
-            out.append(contentsOf: [.row, .row, .row])
-        }
-        out.append(.divider)
-        if flags.attached {
-            out.append(.hint)            // watching label
-            if flags.continuousWatching {
-                out.append(.summary)     // current-screen summary
-                out.append(.row)         // pause / resume watching
-                out.append(.privacy)
-            } else {
-                out.append(.row)         // look once
-                out.append(.row)         // enable continuous
+// MARK: - Attach stacking + follow cadence (Tako Windows.swift)
+//
+// Carlton's field feedback: attached, the pet (mainMenu+1) and
+// the border (.floating) floated above *every* normal window,
+// so a newly opened window got the border/pet stamped over it.
+// Tako's answer, adopted here: attached panels drop to .normal
+// level and are ordered *immediately* above the target window
+// (border, then pet, then the watching chip), re-asserted
+// whenever the z-order says they slipped; windows in front of
+// the target then cover them like any other window, and
+// bringing the target forward restores them on top of it.
+// Free (or carried) the pet keeps its above-the-menu-bar level
+// so it can hug the top edge of the screen.
+
+enum AttachPanelLevel: Equatable {
+    /// Free/carried pet: one step above the menu bar.
+    case freeTop
+    /// Attached to a window: ordinary window level, stacked
+    /// immediately above the target by ordering, not level.
+    case attachedNormal
+    /// Aux chip/bubble that is not part of the attachment.
+    case floating
+}
+
+enum AttachLevelPolicy {
+    static func petLevel(attached: Bool,
+                         dragging: Bool) -> AttachPanelLevel {
+        attached && !dragging ? .attachedNormal : .freeTop
+    }
+
+    /// Whether the pet joins all Spaces. Attached it belongs to
+    /// the target window's Space only (Tako drops
+    /// canJoinAllSpaces while attached); free it is on the glass
+    /// everywhere.
+    static func petJoinsAllSpaces(attached: Bool,
+                                  dragging: Bool) -> Bool {
+        !(attached && !dragging)
+    }
+}
+
+/// One re-ordering the stack keeper must perform, back to front.
+enum AttachStackOrder: Equatable {
+    case borderAboveTarget
+    case petAboveBorderOrTarget
+    case auxAbovePetOrBorderOrTarget
+}
+
+enum AttachStackPolicy {
+    /// Decide re-orderings from the layer-0 z-order above the
+    /// target, front-to-back, with the target itself last
+    /// (CGWindowList .optionOnScreenAboveWindow + target).
+    /// `border`/`pet`/`aux` are window numbers, nil when that
+    /// panel is hidden or not part of the stack (pet while
+    /// carried). A panel already immediately above its anchor
+    /// is left alone — in particular a new window opened in
+    /// front of everything does *not* trigger a re-order, so
+    /// it correctly covers the border and pet. A panel missing
+    /// from the list sits below the target (target was brought
+    /// forward) and must be lifted back above it; lifting one
+    /// panel invalidates the adjacency read for the panels
+    /// above it, so they are re-ordered too (Tako's inkMoved).
+    static func orders(zOrderFrontToBack: [Int], target: Int,
+                       border: Int?, pet: Int?,
+                       aux: Int?) -> [AttachStackOrder] {
+        var out: [AttachStackOrder] = []
+        var anchor = target
+        var anchorMoved = false
+        func check(_ window: Int?, _ order: AttachStackOrder) {
+            guard let window else { return }
+            let windowIndex = zOrderFrontToBack.firstIndex(of: window)
+            let anchorIndex = zOrderFrontToBack.firstIndex(of: anchor)
+            let immediatelyAbove = windowIndex != nil
+                && anchorIndex != nil
+                && windowIndex! + 1 == anchorIndex!
+            if anchorMoved || !immediatelyAbove {
+                out.append(order)
+                anchorMoved = true
             }
-            if flags.permissionNeeded {
-                out.append(.privacy)     // permission + restart note
-                out.append(.row)         // open System Settings
-                out.append(.row)         // restart Resona
-            }
-            out.append(.row)             // detach
-            out.append(.divider)
-        } else {
-            out.append(.hint)            // attach hint
-            out.append(.divider)
+            anchor = window
         }
-        if flags.outfitRow {
-            out.append(.row)             // wardrobe header
-            if flags.outfitExpanded {
-                out.append(contentsOf: [.row, .row, .row, .row, .row])
-            }
-        }
-        out.append(.row)                 // open main window
+        check(border, .borderAboveTarget)
+        check(pet, .petAboveBorderOrTarget)
+        check(aux, .auxAbovePetOrBorderOrTarget)
         return out
     }
+}
 
-    static func confirmElements() -> [PetMenuElement] {
-        [.title, .row, .row]
+enum AttachFollowPolicy {
+    /// Seconds between target-window geometry polls. Zero while
+    /// busy (button down / window just moved): poll every tick
+    /// so border and pet move in the same frame as the window.
+    /// Idle, a few times a second is enough to notice a
+    /// keyboard-driven move/resize (Tako refreshes at 0.1 s,
+    /// 1 s at a slow pace).
+    static func pollInterval(busy: Bool) -> Double {
+        busy ? 0 : 0.1
     }
 
-    /// Aux panel content size for an element list (card + shadow
-    /// margins). The card itself is `cardWidth` wide.
-    static func contentSize(elements: [PetMenuElement]) -> PetSize {
-        let inner = elements.reduce(0) { $0 + $1.height }
-            + spacing * Double(max(0, elements.count - 1))
-            + padding * 2
-        return PetSize(
-            width: PetAuxGeometry.width,
-            height: inner + PetAuxGeometry.shadowMargin * 2)
-    }
+    /// How long after the last observed window move the follow
+    /// stays at display rate (Tako keeps `moving` for 20 frames
+    /// after a change; a drag's pauses between moves are
+    /// shorter than this, so the border never drops cadence
+    /// mid-drag).
+    static let busyTail: Double = 0.35
 
-    static let chipContentSize = PetSize(
-        width: PetAuxGeometry.width, height: 44 + 16)
-    static let bubbleContentSize = PetSize(
-        width: PetAuxGeometry.width, height: 84 + 16)
+    /// Z-order re-check cadence when nothing is pressed (Tako
+    /// scans at 0.4 s; while pressed or just after a press
+    /// change it checks every frame, because a click brings a
+    /// window forward on the press, not the release).
+    static let stackCheckInterval: Double = 0.4
+    static let stackBusyTail: Double = 0.5
 }
 
 // MARK: - Hover stability (no left-right jitter)

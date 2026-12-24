@@ -56,6 +56,29 @@ final class PerceptionStore: ObservableObject {
     /// when it was captured. Nil until the first frame lands.
     @Published private(set) var latestScreenSummary: String?
     @Published private(set) var latestScreenTextAt: Date?
+    /// Watch progress for the menu status line: frames read and
+    /// material entries minted under this attachment, and when
+    /// a capture was last attempted. Reset on attach/detach.
+    @Published private(set) var framesReadThisAttach = 0
+    @Published private(set) var entriesThisAttach = 0
+    @Published private(set) var lastCaptureAttemptAt: Date?
+    @Published private(set) var consecutiveCaptureFailures = 0
+
+    /// Explicit watch status (ScreenWatchStatus): the menu
+    /// never promises "马上就来" without a since-when.
+    var watchStatus: ScreenWatchStatus {
+        ScreenWatchStatus.decide(
+            attached: isAttached, paused: watchingPaused,
+            authorized: screenCaptureAuthorized,
+            continuousEnabled: continuousWatchingEnabled,
+            attachedAt: attached?.attachedAt,
+            summary: latestScreenSummary,
+            summaryAt: latestScreenTextAt,
+            entriesThisAttach: entriesThisAttach,
+            framesRead: framesReadThisAttach,
+            lastAttemptAt: lastCaptureAttemptAt,
+            consecutiveFailures: consecutiveCaptureFailures)
+    }
     @Published private(set) var screenCaptureAuthorized = false
     /// One character-grab event per materially changed OCR
     /// frame (manual look included): sequence + a short sample
@@ -92,8 +115,10 @@ final class PerceptionStore: ObservableObject {
     private var continuousFailures = 0
     private var continuousNoticeShown = false
     private var settingsCancellable: AnyCancellable?
-    /// OCR taken while no session is live; the composition root
-    /// hands these to Intelligence when the next session begins.
+    /// OCR taken while no session is live. The composition root
+    /// persists each entry to the daily 所见 record at once, and
+    /// also queues it here so attaching-then-recording still
+    /// joins the imminent session's minutes (drained on begin).
     private(set) var pendingScreenTexts: [ScreenTextEntry] = []
 
     init(settings: AppSettings) {
@@ -111,6 +136,19 @@ final class PerceptionStore: ObservableObject {
 
     var continuousWatchingEnabled: Bool {
         settings.continuousWatchingEnabled
+    }
+
+    /// Session-local id of the attached window, for the pet
+    /// controller's stack keeper (ordering border/pet directly
+    /// above it). Never persisted.
+    var attachedWindowIDValue: UInt32? { attachedWindowID }
+
+    /// Layer-0 z-order above the attached window, front-to-back
+    /// with the target last — the stack keeper's input.
+    func attachedZOrder() -> [Int]? {
+        guard let windowID = attachedWindowID else { return nil }
+        return service.zOrderAbove(windowID: windowID)
+            + [Int(windowID)]
     }
 
     private var l: L10n { settings.l10n }
@@ -247,6 +285,10 @@ final class PerceptionStore: ObservableObject {
         watchingPaused = false
         latestScreenSummary = nil
         latestScreenTextAt = nil
+        framesReadThisAttach = 0
+        entriesThisAttach = 0
+        lastCaptureAttemptAt = nil
+        consecutiveCaptureFailures = 0
         lastContinuousText = ""
         lastContinuousCaptureAt = nil
         continuousFailures = 0
@@ -271,6 +313,10 @@ final class PerceptionStore: ObservableObject {
         watchingPaused = false
         latestScreenSummary = nil
         latestScreenTextAt = nil
+        framesReadThisAttach = 0
+        entriesThisAttach = 0
+        lastCaptureAttemptAt = nil
+        consecutiveCaptureFailures = 0
         lastContinuousText = ""
         attached = nil
         attachedEdge = nil
@@ -291,11 +337,20 @@ final class PerceptionStore: ObservableObject {
 
     // MARK: Follow poll (driven by the pet tick while attached)
 
-    func pollFollow(spriteSize: PetSize, screens: [PetRect]) -> FollowAction {
+    /// `busy` (a mouse button is down, or the window moved a
+    /// moment ago) polls every call — the controller ticks at
+    /// display rate then, so border and pet move in the same
+    /// frame as the dragged window. Idle polls throttle to
+    /// AttachFollowPolicy.pollInterval. The old flat 66 ms
+    /// throttle was the visible border lag during window drags.
+    func pollFollow(spriteSize: PetSize, screens: [PetRect],
+                    busy: Bool = false) -> FollowAction {
         guard let windowID = attachedWindowID, let edge = attachedEdge
         else { return .none }
         let now = Date()
-        guard now.timeIntervalSince(lastPollAt) >= 0.066 else { return .none }
+        guard now.timeIntervalSince(lastPollAt)
+                >= AttachFollowPolicy.pollInterval(busy: busy)
+        else { return .none }
         lastPollAt = now
         let (candidate, presence) = service.snapshot(windowID: windowID)
         switch presence {
@@ -369,6 +424,7 @@ final class PerceptionStore: ObservableObject {
             startContinuousWatchingIfNeeded()
         }
         isOCRRunning = true
+        lastCaptureAttemptAt = Date()
         showNotice(l.t("attach.ocrRunning"), duration: 30)
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -376,17 +432,23 @@ final class PerceptionStore: ObservableObject {
             do {
                 let lines = try await self.service
                     .captureScreenTextLines(windowID: windowID)
+                self.framesReadThisAttach += 1
+                self.consecutiveCaptureFailures = 0
                 let text = OCRTextCleaner.clean(lines: lines)
                 guard !text.isEmpty else {
                     self.showNotice(self.l.t("attach.ocrEmpty"))
                     return
                 }
+                self.noteSummary(of: text)
                 let entry = ScreenTextEntry(
                     capturedAt: Date(), appName: context.appName,
                     windowTitle: context.windowTitle, text: text)
                 let isNew = self.onScreenText?(entry)
                     ?? self.queuePendingScreenText(entry)
-                if isNew { self.emitCharGrab(text: text) }
+                if isNew {
+                    self.entriesThisAttach += 1
+                    self.emitCharGrab(text: text)
+                }
                 self.showNotice(isNew
                     ? self.l.tf("attach.ocrDone", text.count)
                     : self.l.t("attach.ocrDuplicate"))
@@ -395,9 +457,21 @@ final class PerceptionStore: ObservableObject {
                 self.showNotice(self.l.t("attach.permissionNeeded"),
                                 duration: 10)
             } catch {
+                self.consecutiveCaptureFailures += 1
                 self.showNotice(self.l.t("attach.ocrFailed"))
             }
         }
+    }
+
+    /// Latest-summary bookkeeping: the timestamp moves only
+    /// when the summary actually changes, so the menu's
+    /// "updated HH:mm" is the last *new* content time, not
+    /// the last poll of an unchanged screen.
+    private func noteSummary(of text: String) {
+        let summary = ContinuousWatchPolicy.summary(of: text)
+        guard summary != latestScreenSummary else { return }
+        latestScreenSummary = summary
+        latestScreenTextAt = Date()
     }
 
     /// Queue OCR taken outside a live session for the next one.
@@ -517,10 +591,13 @@ final class PerceptionStore: ObservableObject {
                 authorized: screenCaptureAuthorized)
         else { return }
         lastContinuousCaptureAt = Date()
+        lastCaptureAttemptAt = Date()
         do {
             let lines = try await service.captureScreenTextLines(
                 windowID: windowID, maxWidth: 1600)
             continuousFailures = 0
+            consecutiveCaptureFailures = 0
+            framesReadThisAttach += 1
             // The binding may have moved while OCR ran; a frame
             // from a detached/rebound window is dropped, never
             // attributed to the new binding.
@@ -528,8 +605,7 @@ final class PerceptionStore: ObservableObject {
                   !watchingPaused else { return }
             let text = OCRTextCleaner.clean(lines: lines)
             guard !text.isEmpty else { return }
-            latestScreenSummary = ContinuousWatchPolicy.summary(of: text)
-            latestScreenTextAt = Date()
+            noteSummary(of: text)
             guard ContinuousWatchPolicy.isMaterialChange(
                 previous: lastContinuousText, next: text)
             else { return }
@@ -540,7 +616,9 @@ final class PerceptionStore: ObservableObject {
                 windowTitle: attached?.windowTitle
                     ?? context.windowTitle,
                 text: text)
-            _ = onScreenText?(entry) ?? queuePendingScreenText(entry)
+            let isNew = onScreenText?(entry)
+                ?? queuePendingScreenText(entry)
+            if isNew { entriesThisAttach += 1 }
         } catch PerceptionServiceError.screenCaptureDenied {
             // Stop first, then leaf-read state: a refresh here
             // must not restart the loop we just degraded.
@@ -555,6 +633,7 @@ final class PerceptionStore: ObservableObject {
             stopContinuousWatching()
         } catch {
             continuousFailures += 1
+            consecutiveCaptureFailures = continuousFailures
             if continuousFailures
                 >= ContinuousWatchPolicy.maxConsecutiveFailures {
                 stopContinuousWatching()

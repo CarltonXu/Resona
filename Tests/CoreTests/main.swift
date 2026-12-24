@@ -2086,23 +2086,22 @@ do {
     checkEqual(bounds.minX, left.x, "panel: origin bounds left = clamp")
     checkEqual(bounds.maxX, right.x, "panel: origin bounds right = clamp")
 
-    // Menu placement: attached at the top edge, the menu goes
-    // below the pet, fully on-screen, not covering it.
-    let menuSize = PetMenuLayout.contentSize(
-        elements: PetMenuLayout.elements(
-            flags: PetMenuFlags(attached: true,
-                                permissionNeeded: true)))
+    // Aux placement: attached at the top edge, the card goes
+    // below the pet, fully on-screen, not covering it. (The
+    // menu itself is a native NSMenu now; AppKit places it.)
+    let menuSize = PetSize(width: PetAuxGeometry.width,
+                           height: 340)
     let topSprite = PetRect(origin: PetPoint(x: 640, y: 746),
                             size: sprite)
     let below = PetAuxGeometry.place(contentSize: menuSize,
                                      sprite: topSprite,
                                      screens: [screen])
-    checkEqual(below.side, .below, "aux: top-edge pet menu opens below")
+    checkEqual(below.side, .below, "aux: top-edge card opens below")
     checkEqual(below.frame.intersectionArea(with: topSprite), 0,
-               "aux: menu does not cover the pet")
+               "aux: card does not cover the pet")
     check(below.frame.minX >= 8 && below.frame.maxX <= 1440 - 8
           && below.frame.minY >= 8 && below.frame.maxY <= 900 - 8,
-          "aux: menu fully inside visible screen")
+          "aux: card fully inside visible screen")
 
     // Bottom edge: menu above. Left/right edges: clamped in,
     // still no pet overlap.
@@ -2111,9 +2110,9 @@ do {
     let above = PetAuxGeometry.place(contentSize: menuSize,
                                      sprite: bottomSprite,
                                      screens: [screen])
-    checkEqual(above.side, .above, "aux: bottom-edge pet menu opens above")
+    checkEqual(above.side, .above, "aux: bottom-edge card opens above")
     checkEqual(above.frame.intersectionArea(with: bottomSprite), 0,
-               "aux: above menu does not cover the pet")
+               "aux: above card does not cover the pet")
     for (name, origin) in [("left", PetPoint(x: -36, y: 380)),
                            ("right", PetPoint(x: 1316, y: 380)),
                            ("corner", PetPoint(x: 1316, y: 746))] {
@@ -2121,10 +2120,10 @@ do {
         let placed = PetAuxGeometry.place(contentSize: menuSize,
                                           sprite: s, screens: [screen])
         checkEqual(placed.frame.intersectionArea(with: s), 0,
-                   "aux: \(name)-edge menu avoids the pet")
+                   "aux: \(name)-edge card avoids the pet")
         check(placed.frame.minX >= 8 && placed.frame.maxX <= 1432
               && placed.frame.minY >= 8 && placed.frame.maxY <= 892,
-              "aux: \(name)-edge menu fully on-screen")
+              "aux: \(name)-edge card fully on-screen")
     }
 
     // Multi-screen: pet on the second display keeps its menu
@@ -2138,7 +2137,7 @@ do {
                                    screens: [screen, second])
     check(far.frame.minX >= 1440 && far.frame.maxX <= 2720 - 8
           && far.frame.maxY <= 800 - 8,
-          "aux: menu stays on the pet's screen")
+          "aux: card stays on the pet's screen")
 
     // Small screen: capped + scrollable instead of clipped.
     let tiny = PetRect(origin: .zero,
@@ -2147,21 +2146,14 @@ do {
         contentSize: menuSize,
         sprite: PetRect(origin: PetPoint(x: 320, y: 90), size: sprite),
         screens: [tiny])
-    check(capped.scrollable, "aux: oversize menu scrolls on small screen")
+    check(capped.scrollable, "aux: oversize card scrolls on small screen")
     check(capped.frame.size.height <= 320 - 16,
-          "aux: capped menu fits visible height")
+          "aux: capped card fits visible height")
 
-    // Menu layout arithmetic: attached+permission variant.
-    let elements = PetMenuLayout.elements(
-        flags: PetMenuFlags(attached: true, permissionNeeded: true))
-    checkEqual(elements,
-               [PetMenuElement.row, .row, .row, .divider, .hint,
-                .row, .row, .privacy, .row, .row, .row, .divider,
-                .row],
-               "menu: attached element list")
-    checkEqual(menuSize.width, 232, "menu: fixed aux width")
-    check(menuSize.height > 310,
-          "menu: taller than the old in-panel space (the clip bug)")
+    checkEqual(PetAuxContentSize.chip.width, 232,
+               "aux: fixed chip width")
+    checkEqual(PetAuxContentSize.cardWidth, 216,
+               "aux: card width inside shadow margins")
 }
 
 // MARK: - Attach inside/outside perch (feedback 4)
@@ -2437,39 +2429,83 @@ do {
         source: nil, screenTexts: huge, isChinese: true).count < 14000,
         "continuous: context block stays within prompt budget")
 
-    // Menu layout with continuous watching + outfit row.
-    let elements = PetMenuLayout.elements(flags: PetMenuFlags(
-        attached: true, continuousWatching: true, outfitRow: true))
-    checkEqual(elements,
-               [.row, .row, .row, .divider, .hint, .summary, .row,
-                .privacy, .row, .divider, .row, .row],
-               "menu: continuous + outfit element list")
-    let offElements = PetMenuLayout.elements(flags: PetMenuFlags(
-        attached: true, outfitRow: true))
-    checkEqual(offElements,
-               [.row, .row, .row, .divider, .hint, .row, .row,
-                .row, .divider, .row, .row],
-               "menu: look-once + enable element list")
-    // Expanded wardrobe adds exactly the five choice rows.
-    let expanded = PetMenuLayout.elements(flags: PetMenuFlags(
+    // Native menu model: grouped, no entry lost in any state.
+    func menuIDs(_ flags: PetMenuFlags) -> [PetMenuItemID] {
+        PetNativeMenu.entries(flags: flags).flatMap(\.allIDs)
+    }
+    let idleAttached = menuIDs(PetMenuFlags(
         attached: true, continuousWatching: true,
-        outfitRow: true, outfitExpanded: true))
-    checkEqual(expanded.count, elements.count + 5,
-               "menu: expanded wardrobe adds five rows")
-    checkEqual(
-        PetMenuLayout.contentSize(elements: expanded).height
-            - PetMenuLayout.contentSize(elements: elements).height,
-        5 * (PetMenuElement.row.height + PetMenuLayout.spacing),
-        "menu: expanded height grows by five rows + spacing")
-    // Un-authorized: hint + settings row + restart row.
-    let permElements = PetMenuLayout.elements(flags: PetMenuFlags(
+        canViewScreenRecord: true))
+    checkEqual(Array(idleAttached.prefix(3)),
+               [.startMeeting, .startMemo, .importMedia],
+               "menu: session group first")
+    for id in [PetMenuItemID.watchingHeader, .perceptionDetails,
+               .detailSummary, .detailPrivacy, .viewScreenRecord,
+               .pauseResumeWatching, .continuousToggle, .detach,
+               .outfit, .outfitOccasions, .outfitCorgi,
+               .outfitSanta, .outfitWhale, .outfitNone,
+               .activity, .activityQuiet, .activityLively,
+               .openMain] {
+        check(idleAttached.contains(id),
+              "menu: attached continuous keeps \(id)")
+    }
+    check(!idleAttached.contains(.lookOnce),
+          "menu: continuous on hides look-once (pause instead)")
+    let lookOnceIDs = menuIDs(PetMenuFlags(attached: true))
+    check(lookOnceIDs.contains(.lookOnce)
+          && lookOnceIDs.contains(.continuousToggle)
+          && !lookOnceIDs.contains(.pauseResumeWatching),
+          "menu: continuous off keeps look-once + toggle")
+    let permIDs = menuIDs(PetMenuFlags(
         attached: true, permissionNeeded: true,
-        continuousWatching: true, outfitRow: true))
-    checkEqual(permElements,
-               [PetMenuElement.row, .row, .row, .divider, .hint, .summary, .row,
-                .privacy, .privacy, .row, .row, .row, .divider,
-                .row, .row],
-               "menu: permission guidance element list")
+        continuousWatching: true))
+    check(permIDs.contains(.detailPermissionHint)
+          && permIDs.contains(.openPermissionSettings)
+          && permIDs.contains(.restartApp),
+          "menu: permission guidance folded into details + rows")
+    let activeIDs = menuIDs(PetMenuFlags(
+        isActive: true, whisperAvailable: true, attached: true,
+        continuousWatching: true, canViewScreenRecord: true))
+    checkEqual(Array(activeIDs.prefix(4)),
+               [.sessionStatus, .pauseResumeSession,
+                .stopSession, .whisper],
+               "menu: recording group first with whisper")
+    check(!activeIDs.contains(.startMemo),
+          "menu: recording hides start rows")
+    let freeIDs = menuIDs(PetMenuFlags(canViewScreenRecord: true))
+    check(freeIDs.contains(.attachHint)
+          && freeIDs.contains(.viewScreenRecord)
+          && !freeIDs.contains(.detach),
+          "menu: unattached hint + record entry, no detach")
+    // Checked state: outfit + activity + continuous.
+    let checkedEntries = PetNativeMenu.entries(flags: PetMenuFlags(
+        attached: true, continuousWatching: true,
+        outfitChoice: .whale, activityLevel: .quiet))
+    func findEntry(_ id: PetMenuItemID,
+                   in entries: [PetMenuEntry]) -> PetMenuEntry? {
+        for entry in entries {
+            if entry.id == id { return entry }
+            if case .submenu(let children) = entry.kind,
+               let found = findEntry(id, in: children) {
+                return found
+            }
+        }
+        return nil
+    }
+    check(findEntry(.outfitWhale, in: checkedEntries)?.checked == true
+          && findEntry(.outfitCorgi, in: checkedEntries)?.checked == false,
+          "menu: outfit checkmark follows choice")
+    check(findEntry(.activityQuiet, in: checkedEntries)?.checked == true
+          && findEntry(.activityLively, in: checkedEntries)?.checked == false,
+          "menu: activity checkmark follows level")
+    check(findEntry(.continuousToggle, in: checkedEntries)?.checked == true,
+          "menu: continuous toggle checked when on")
+    // Separators group the menu (session / attach / pet).
+    let separatorCount = PetNativeMenu.entries(
+        flags: PetMenuFlags(attached: true,
+                            continuousWatching: true))
+        .filter { $0.kind == .separator }.count
+    checkEqual(separatorCount, 2, "menu: two group separators")
 }
 
 // MARK: - Pet wardrobe / border runner / char grab / prompt
@@ -2682,6 +2718,174 @@ do {
                                   elapsed: early, center: center,
                                   direction: dir, radius: 30) == nil,
           "grab: characters stagger")
+}
+
+
+// MARK: - Attach stacking / follow cadence / watch status /
+// daily screen record (Carlton's three-point + 所见 follow-up)
+
+do {
+    // Levels: attached+not dragging is ordinary level in the
+    // target's Space; free or carried is above the menu bar,
+    // all Spaces.
+    checkEqual(AttachLevelPolicy.petLevel(attached: true,
+                                          dragging: false),
+               .attachedNormal, "stack: attached pet normal level")
+    checkEqual(AttachLevelPolicy.petLevel(attached: true,
+                                          dragging: true),
+               .freeTop, "stack: carried pet back on top")
+    checkEqual(AttachLevelPolicy.petLevel(attached: false,
+                                          dragging: false),
+               .freeTop, "stack: free pet keeps top level")
+    check(!AttachLevelPolicy.petJoinsAllSpaces(attached: true,
+                                               dragging: false),
+          "stack: attached pet stays in target Space")
+    check(AttachLevelPolicy.petJoinsAllSpaces(attached: false,
+                                              dragging: false),
+          "stack: free pet joins all Spaces")
+
+    // Z-order front-to-back above target (target last):
+    // [newWindow, aux, pet, border, target] is already correct
+    // — the new window covers border/pet, no re-order (the
+    // stamped-trace bug).
+    checkEqual(AttachStackPolicy.orders(
+        zOrderFrontToBack: [900, 30, 20, 10, 1], target: 1,
+        border: 10, pet: 20, aux: 30),
+        [], "stack: new front window covers, no re-order")
+    // Target brought forward: border/pet/aux fell below it
+    // (absent from above-list) — lift all three, back to front.
+    checkEqual(AttachStackPolicy.orders(
+        zOrderFrontToBack: [1], target: 1,
+        border: 10, pet: 20, aux: 30),
+        [.borderAboveTarget, .petAboveBorderOrTarget,
+         .auxAbovePetOrBorderOrTarget],
+        "stack: target forward lifts border/pet/chip")
+    // Another window slipped between target and border.
+    checkEqual(AttachStackPolicy.orders(
+        zOrderFrontToBack: [30, 20, 10, 900, 1], target: 1,
+        border: 10, pet: 20, aux: 30),
+        [.borderAboveTarget, .petAboveBorderOrTarget,
+         .auxAbovePetOrBorderOrTarget],
+        "stack: interloper under border re-stacks all")
+    // Only the pet slipped below the border.
+    checkEqual(AttachStackPolicy.orders(
+        zOrderFrontToBack: [30, 10, 1], target: 1,
+        border: 10, pet: 20, aux: 30),
+        [.petAboveBorderOrTarget,
+         .auxAbovePetOrBorderOrTarget],
+        "stack: pet below border lifted, chip follows")
+    // Carried pet (nil) leaves the border stacked alone.
+    checkEqual(AttachStackPolicy.orders(
+        zOrderFrontToBack: [10, 1], target: 1,
+        border: 10, pet: nil, aux: nil),
+        [], "stack: carried pet does not disturb border")
+    checkEqual(AttachStackPolicy.orders(
+        zOrderFrontToBack: [1], target: 1,
+        border: 10, pet: nil, aux: nil),
+        [.borderAboveTarget],
+        "stack: border alone lifted over target")
+
+    // Follow cadence: busy polls every tick, idle throttles;
+    // tick is display-rate only while attached+busy.
+    checkEqual(AttachFollowPolicy.pollInterval(busy: true), 0,
+               "follow: busy polls every tick")
+    checkEqual(AttachFollowPolicy.pollInterval(busy: false), 0.1,
+               "follow: idle poll throttled")
+    checkEqual(PetFramePolicy.tickInterval(
+        behaviour: .idle, isAttached: true, attachBusy: true),
+        1.0 / 120.0, "follow: attached busy tick display-rate")
+    checkEqual(PetFramePolicy.tickInterval(
+        behaviour: .idle, isAttached: true, attachBusy: false),
+        1.0 / 30.0, "follow: attached idle tick 30Hz")
+    checkEqual(PetFramePolicy.tickInterval(
+        behaviour: .idle, isAttached: false, attachBusy: false),
+        1.0 / 20.0, "follow: free idle tick unchanged")
+
+    // Watch status: explicit states with timestamps.
+    let t0 = Date(timeIntervalSince1970: 1_767_225_600)
+    checkEqual(ScreenWatchStatus.decide(
+        attached: true, paused: false, authorized: true,
+        continuousEnabled: true, attachedAt: t0,
+        summary: nil, summaryAt: nil, entriesThisAttach: 0,
+        framesRead: 0, lastAttemptAt: nil,
+        consecutiveFailures: 0),
+        .waitingFirstFrame(since: t0),
+        "status: waiting carries since-when")
+    checkEqual(ScreenWatchStatus.decide(
+        attached: true, paused: false, authorized: true,
+        continuousEnabled: true, attachedAt: t0,
+        summary: nil, summaryAt: nil, entriesThisAttach: 0,
+        framesRead: 4, lastAttemptAt: t0,
+        consecutiveFailures: 0),
+        .noTextYet(framesRead: 4, lastAttemptAt: t0),
+        "status: frames read, no text yet")
+    checkEqual(ScreenWatchStatus.decide(
+        attached: true, paused: false, authorized: true,
+        continuousEnabled: true, attachedAt: t0,
+        summary: "应用程序", summaryAt: t0, entriesThisAttach: 2,
+        framesRead: 9, lastAttemptAt: t0,
+        consecutiveFailures: 0),
+        .seen(summary: "应用程序", updatedAt: t0, entries: 2),
+        "status: seen with update time + entry count")
+    checkEqual(ScreenWatchStatus.decide(
+        attached: true, paused: true, authorized: true,
+        continuousEnabled: true, attachedAt: t0,
+        summary: "x", summaryAt: t0, entriesThisAttach: 1,
+        framesRead: 1, lastAttemptAt: t0,
+        consecutiveFailures: 0),
+        .paused, "status: paused wins")
+    checkEqual(ScreenWatchStatus.decide(
+        attached: true, paused: false, authorized: false,
+        continuousEnabled: true, attachedAt: t0,
+        summary: nil, summaryAt: nil, entriesThisAttach: 0,
+        framesRead: 0, lastAttemptAt: nil,
+        consecutiveFailures: 0),
+        .unauthorized, "status: unauthorized listen-only")
+    checkEqual(ScreenWatchStatus.decide(
+        attached: true, paused: false, authorized: true,
+        continuousEnabled: true, attachedAt: t0,
+        summary: nil, summaryAt: nil, entriesThisAttach: 0,
+        framesRead: 0, lastAttemptAt: t0,
+        consecutiveFailures: 3),
+        .failed(lastAttemptAt: t0),
+        "status: repeated failure is explicit")
+    checkEqual(ScreenWatchStatus.decide(
+        attached: false, paused: false, authorized: true,
+        continuousEnabled: true, attachedAt: nil,
+        summary: nil, summaryAt: nil, entriesThisAttach: 0,
+        framesRead: 0, lastAttemptAt: nil,
+        consecutiveFailures: 0),
+        .notAttached, "status: unattached")
+
+    // Daily 所见 record: same-day reuse + bounded entries.
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+    let morning = Date(timeIntervalSince1970: 1_767_225_600)
+    check(ScreenWatchDailyPolicy.isSameDay(
+        morning, morning.addingTimeInterval(3600),
+        calendar: calendar),
+        "daily: same local day reuses record")
+    check(!ScreenWatchDailyPolicy.isSameDay(
+        morning, morning.addingTimeInterval(86400),
+        calendar: calendar),
+        "daily: next day is a new record")
+    let manyEntries = (0..<400).map {
+        ScreenTextEntry(capturedAt: morning,
+                        appName: "A", windowTitle: "T",
+                        text: "entry \($0)")
+    }
+    let cappedDaily = ScreenWatchDailyPolicy.cappedDaily(manyEntries)
+    checkEqual(cappedDaily.count,
+               ScreenWatchDailyPolicy.maxEntriesPerDay,
+               "daily: entries bounded per day")
+    checkEqual(cappedDaily.last?.text, "entry 399",
+               "daily: cap keeps latest")
+    check(!RecordingKind.screenWatch.isLiveCaptureKind,
+          "daily: screenWatch never starts capture")
+    check(RecordingKind.meeting.isLiveCaptureKind
+          && RecordingKind.memo.isLiveCaptureKind
+          && !RecordingKind.imported.isLiveCaptureKind,
+          "daily: live kinds unchanged")
 }
 
 // MARK: - Result

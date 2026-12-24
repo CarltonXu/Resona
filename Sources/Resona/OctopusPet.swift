@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -16,11 +17,17 @@ import UniformTypeIdentifiers
 /// level disables crawling), be picked up and thrown with bounce and
 /// landing squash, patted on the head, and fed files by drag-and-drop.
 /// Transparent areas of the panel let clicks pass through; only the body
-/// (and an open menu/bubble) is interactive. Double-click starts
-/// recording; double-clicking during a recording asks for confirmation
-/// instead of stopping outright (accidental-stop guard).
+/// (and an open bubble) is interactive. Right-click (or Control-click)
+/// opens the native NSMenu; double-click starts recording, and
+/// double-clicking during a recording asks for confirmation instead of
+/// stopping outright (accidental-stop guard). Attached to a window, the
+/// pet and its monitoring border drop to ordinary window level and are
+/// ordered immediately above that window (AttachStackPolicy), so other
+/// windows cover them exactly as they cover the target; free, the pet
+/// floats above the menu bar and can hug the top of the screen.
 @MainActor
-final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
+final class OctopusPetController: NSObject, ObservableObject,
+    NSWindowDelegate, NSMenuDelegate {
     private var panel: NSPanel?
     /// Menu/confirm/bubble/chip panel, placed by PetAuxGeometry
     /// so it is fully on-screen and never covers the pet.
@@ -34,15 +41,12 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
 
     @Published var isHovered = false
     @Published var isDragging = false
-    @Published var isMenuOpen = false {
-        didSet { if !isMenuOpen { outfitExpanded = false } }
-    }
-    /// Wardrobe choices expanded inside the quick menu.
-    @Published var outfitExpanded = false
+    /// Native menu (right-click / confirm-stop) is tracking.
+    @Published var isMenuOpen = false
     @Published var isDropTargeted = false
     @Published var gazeOffset: CGSize = .zero
     @Published var dismissedSproutID: UUID?
-    /// Double-click during recording opens this confirmation (menu row).
+    /// Double-click during recording opens this confirmation menu.
     /// Set only via requestConfirmStop(); auto-clears when the session
     /// ends and after ConfirmStopPolicy.timeout (PR #7 review: a stale
     /// menu must not stop the next recording).
@@ -75,8 +79,8 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
     /// What the auxiliary panel currently shows (tick-driven).
     @Published private(set) var auxKind: PetAuxKind = .none
     @Published private(set) var auxSize: CGSize = CGSize(
-        width: PetMenuLayout.chipContentSize.width,
-        height: PetMenuLayout.chipContentSize.height)
+        width: PetAuxContentSize.chip.width,
+        height: PetAuxContentSize.chip.height)
     @Published private(set) var auxScrollable = false
 
     private var machine = PetBehaviourMachine()
@@ -116,6 +120,18 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
     /// Panel-origin y offset of the feet (sprite origin + stance).
     private static let feetOffset: Double = PetPanelGeometry.feetOffset
     private var hoverLatch = PetHoverLatch()
+    /// Attach follow/stack cadence state (AttachFollowPolicy):
+    /// display-rate while a button is down or the target just
+    /// moved, relaxed otherwise.
+    private var wasPressed = false
+    private var stackBusyUntil: Date = .distantPast
+    private var attachBusyUntil: Date = .distantPast
+    private var lastStackCheckAt: Date = .distantPast
+    private var stackCheckForced = true
+    private var lastAttachedWindowFrame: PetRect?
+    private var attachObserved = false
+    /// The sprite mouse catcher, for menu placement.
+    weak var catcherView: NSView?
 
     private static let originKey = "octopusPetOriginV3"
     // Fixed tight panel (PetPanelGeometry): sprite centred, no
@@ -156,16 +172,12 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
                 defer: false
             )
             panel.isFloatingPanel = true
-            // One step above the menu bar (mainMenu = 24;
-            // .floating = 3 draws *under* it): the body may hug
-            // the very top of the screen (mixedBounds) and must
-            // stay visible inside the menu-bar strip. It does
-            // not steal menu clicks — transparent areas are
-            // click-through (updateClickThrough), only the body
-            // itself takes the click, and the panel never
-            // becomes key (nonactivating).
-            panel.level = NSWindow.Level(
-                rawValue: NSWindow.Level.mainMenu.rawValue + 1)
+            // Level/collection behaviour are state-dependent
+            // (applyPanelLevels): free/carried, one step above
+            // the menu bar so the body can hug the very top of
+            // the screen; attached, ordinary level ordered
+            // immediately above the target window. Start free.
+            panel.level = Self.level(for: .freeTop)
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             panel.isOpaque = false
             panel.backgroundColor = .clear
@@ -221,7 +233,13 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         }
         if auxPanel == nil { makeAuxPanel(appState: appState) }
         if borderPanel == nil { makeBorderPanel() }
-        panel?.orderFrontRegardless()
+        observeAttach(appState: appState)
+        applyPanelLevels(appState: appState)
+        if !appState.perception.isAttached {
+            panel?.orderFrontRegardless()
+        } else {
+            stackCheckForced = true
+        }
         startTicking()
     }
 
@@ -251,6 +269,148 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         if let win = NSApp.windows.first(where: { !($0 is NSPanel) && $0.canBecomeMain }) {
             win.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    // MARK: Panel levels / attach stacking
+    //
+    // Attached, pet + border (+ watching chip) sit at .normal
+    // level ordered immediately above the target window
+    // (AttachStackPolicy, Tako's keepAbove): a window in front
+    // of the target covers them, bringing the target forward
+    // restores them on top of it, and nothing stamps over a
+    // newly opened window. Free or carried, the pet returns to
+    // above-the-menu-bar so it can hug the top edge.
+
+    static func level(for kind: AttachPanelLevel) -> NSWindow.Level {
+        switch kind {
+        case .freeTop:
+            // One step above the menu bar (mainMenu = 24;
+            // .floating = 3 draws *under* it).
+            return NSWindow.Level(
+                rawValue: NSWindow.Level.mainMenu.rawValue + 1)
+        case .attachedNormal:
+            return .normal
+        case .floating:
+            return .floating
+        }
+    }
+
+    /// Aux kinds that belong to the attachment stack (ordered
+    /// above the pet) vs transient alerts that float.
+    private func auxIsStacked(kind: PetAuxKind,
+                              attached: Bool) -> Bool {
+        attached && (kind == .chipWatching || kind == .chipNotice)
+    }
+
+    private func applyPanelLevels(appState: AppState) {
+        let attached = appState.perception.isAttached
+        if let panel {
+            let kind = AttachLevelPolicy.petLevel(
+                attached: attached, dragging: isDragging)
+            let level = Self.level(for: kind)
+            if panel.level != level { panel.level = level }
+            let behavior: NSWindow.CollectionBehavior =
+                AttachLevelPolicy.petJoinsAllSpaces(
+                    attached: attached, dragging: isDragging)
+                ? [.canJoinAllSpaces, .fullScreenAuxiliary]
+                : [.fullScreenAuxiliary]
+            if panel.collectionBehavior != behavior {
+                panel.collectionBehavior = behavior
+            }
+        }
+        if let borderPanel {
+            // The border only exists while attached: always
+            // ordinary level, stacked above the target.
+            if borderPanel.level != .normal {
+                borderPanel.level = .normal
+            }
+            let behavior: NSWindow.CollectionBehavior =
+                [.fullScreenAuxiliary]
+            if borderPanel.collectionBehavior != behavior {
+                borderPanel.collectionBehavior = behavior
+            }
+        }
+        if let auxPanel {
+            let stacked = auxIsStacked(kind: auxKind,
+                                       attached: attached)
+            let level = Self.level(
+                for: stacked ? .attachedNormal : .floating)
+            if auxPanel.level != level { auxPanel.level = level }
+            let behavior: NSWindow.CollectionBehavior = stacked
+                ? [.fullScreenAuxiliary]
+                : [.canJoinAllSpaces, .fullScreenAuxiliary]
+            if auxPanel.collectionBehavior != behavior {
+                auxPanel.collectionBehavior = behavior
+            }
+        }
+    }
+
+    /// Attach/detach flips levels at once (not next tick), so a
+    /// freshly freed pet never flashes behind a window and a
+    /// freshly attached one never stamps over the front window.
+    private func observeAttach(appState: AppState) {
+        guard !attachObserved else { return }
+        attachObserved = true
+        appState.perception.$attached
+            .dropFirst()
+            .sink { [weak self, weak appState] _ in
+                guard let self, let appState else { return }
+                self.stackCheckForced = true
+                self.lastAttachedWindowFrame = nil
+                self.applyPanelLevels(appState: appState)
+                if !appState.perception.isAttached,
+                   self.panel?.isVisible == true {
+                    self.panel?.orderFrontRegardless()
+                }
+                self.ensureTickRate()
+            }
+            .store(in: &cancellables)
+    }
+
+    /// Re-assert border/pet/chip adjacency above the target
+    /// when the z-order says they slipped (target brought
+    /// forward, app switched). Checked every frame while a
+    /// button is down or just changed, else at
+    /// AttachFollowPolicy.stackCheckInterval (Tako's cadence).
+    private func updateAttachStack(appState: AppState, now: Date) {
+        guard appState.perception.isAttached,
+              let targetID = appState.perception.attachedWindowIDValue
+        else { return }
+        let busy = wasPressed || now < stackBusyUntil
+        guard stackCheckForced || busy
+                || now.timeIntervalSince(lastStackCheckAt)
+                    >= AttachFollowPolicy.stackCheckInterval
+        else { return }
+        stackCheckForced = false
+        lastStackCheckAt = now
+        guard let zOrder = appState.perception.attachedZOrder()
+        else { return }
+        let borderID = (borderPanel?.isVisible == true)
+            ? borderPanel?.windowNumber : nil
+        let petID = (!isDragging && panel?.isVisible == true)
+            ? panel?.windowNumber : nil
+        let auxID = (auxPanel?.isVisible == true
+                     && auxIsStacked(kind: auxKind, attached: true))
+            ? auxPanel?.windowNumber : nil
+        let orders = AttachStackPolicy.orders(
+            zOrderFrontToBack: zOrder, target: Int(targetID),
+            border: borderID, pet: petID, aux: auxID)
+        // Anchors advance whether or not that panel needed
+        // re-ordering: the pet belongs above the border even
+        // when only the pet slipped.
+        let borderAnchor = Int(targetID)
+        let petAnchor = borderID ?? Int(targetID)
+        let auxAnchor = petID ?? borderID ?? Int(targetID)
+        for order in orders {
+            switch order {
+            case .borderAboveTarget:
+                borderPanel?.order(.above, relativeTo: borderAnchor)
+            case .petAboveBorderOrTarget:
+                panel?.order(.above, relativeTo: petAnchor)
+            case .auxAbovePetOrBorderOrTarget:
+                auxPanel?.order(.above, relativeTo: auxAnchor)
+            }
         }
     }
 
@@ -651,10 +811,11 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
 
     // MARK: Tick loop (behaviour, physics, gaze, click-through)
     //
-    // One timer, tiered by PetFramePolicy: 60Hz only while dragged /
-    // thrown / crawling / reacting, 20Hz idle. Canvas redraws follow
-    // the same tiers, so an idle pet costs ~20 wakeups/s plus a 20fps
-    // small canvas.
+    // One timer, tiered by PetFramePolicy: 60Hz while dragged /
+    // thrown / crawling / reacting, display-rate (120Hz) while an
+    // attached window may be moving under the user's hand, 30Hz
+    // attached idle, 20Hz free idle. Canvas redraws follow their
+    // own tiers, so an idle pet stays cheap.
 
     private func startTicking() {
         lastTick = Date()
@@ -667,10 +828,19 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         tickInterval = 0
     }
 
+    private var attachBusy: Bool {
+        guard appState?.perception.isAttached == true
+                || standingPlatform != nil else { return false }
+        let now = Date()
+        return wasPressed || now < attachBusyUntil
+            || now < stackBusyUntil
+    }
+
     private func ensureTickRate(force: Bool = false) {
         let interval = PetFramePolicy.tickInterval(
             behaviour: machine.state,
-            isAttached: appState?.perception.isAttached ?? false)
+            isAttached: appState?.perception.isAttached ?? false,
+            attachBusy: attachBusy)
         guard force || interval != tickInterval else { return }
         tickInterval = interval
         tickTimer?.invalidate()
@@ -682,8 +852,25 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     private func tick() {
-        guard let panel, panel.isVisible, let appState else { return }
+        // Attached, the pet belongs to the target's Space: on
+        // another Space the panel is not visible here, but the
+        // follow poll must keep running so leaving the window
+        // (Space switch / minimize) detaches and stops OCR
+        // instead of watching a window the user walked away from.
+        guard let panel, let appState,
+              panel.isVisible || appState.perception.isAttached
+        else { return }
         let now = Date()
+        // A click brings a window forward on the press, not the
+        // release: stack/follow stay at display rate briefly
+        // after every press change (Tako's stackUntil).
+        let pressed = NSEvent.pressedMouseButtons != 0
+        if pressed != wasPressed {
+            wasPressed = pressed
+            stackBusyUntil = now.addingTimeInterval(
+                AttachFollowPolicy.stackBusyTail)
+            ensureTickRate()
+        }
         let dt = min(now.timeIntervalSince(lastTick), 0.25)
         lastTick = now
 
@@ -714,10 +901,11 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         }
         if behaviour != machine.state { behaviour = machine.state }
 
+        applyPanelLevels(appState: appState)
         updateDragSpring(dt: dt, panel: panel)
         updateLatch(panel: panel)
         updatePeek(appState: appState)
-        updateAttachFollow(appState: appState, panel: panel)
+        updateAttachFollow(appState: appState, panel: panel, now: now)
         updateStandingFollow(appState: appState, panel: panel, now: now)
         updateCrawl(dt: dt, panel: panel)
         updatePhysics(dt: dt, panel: panel)
@@ -725,6 +913,7 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         updateClickThrough(panel: panel, appState: appState)
         updateAuxPanel(appState: appState, panel: panel)
         updateBorderPanel(appState: appState)
+        updateAttachStack(appState: appState, now: now)
         if isPatting && now >= patUntil { isPatting = false }
         ensureTickRate()
     }
@@ -733,18 +922,32 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
     /// glued to its edge through moves/resizes. Window closed /
     /// minimized / hidden detaches inside PerceptionStore with a
     /// notice; the pet simply stays where it is, free again.
-    private func updateAttachFollow(appState: AppState, panel: NSPanel) {
-        guard appState.perception.isAttached, !isDragging,
-              latchTo == nil, machine.state != .thrown else { return }
+    private func updateAttachFollow(appState: AppState, panel: NSPanel,
+                                    now: Date) {
+        guard appState.perception.isAttached else { return }
+        // Poll even while the pet is carried / latching: the
+        // border must keep following the target window; only
+        // the pet's own origin waits for the drag/latch to end.
         let screens = petScreens()
+        // Busy (button down / window just moved): poll every
+        // tick at display rate and move in the same frame as
+        // the window — no deadband, no animation. Idle: the
+        // store throttles geometry polls to 0.1 s.
         let action = appState.perception.pollFollow(
             spriteSize: PetSize(width: Double(Self.spriteWidth),
                                 height: Double(Self.spriteHeight)),
-            screens: screens)
-        if case .follow(let spriteOrigin) = action {
+            screens: screens, busy: attachBusy)
+        if let frame = appState.perception.attachedWindowFrame,
+           frame != lastAttachedWindowFrame {
+            lastAttachedWindowFrame = frame
+            attachBusyUntil = now.addingTimeInterval(
+                AttachFollowPolicy.busyTail)
+            ensureTickRate()
+        }
+        if case .follow(let spriteOrigin) = action,
+           !isDragging, latchTo == nil, machine.state != .thrown {
             let origin = panelOrigin(forSpriteOrigin: spriteOrigin)
-            if abs(origin.x - panel.frame.origin.x) > 0.5
-                || abs(origin.y - panel.frame.origin.y) > 0.5 {
+            if origin != panel.frame.origin {
                 panel.setFrameOrigin(origin)
                 physics.position = PetPoint(x: origin.x, y: origin.y)
             }
@@ -794,7 +997,10 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
                                       now: Date) {
         guard let standing = standingPlatform, !isDragging,
               latchTo == nil, machine.state != .thrown else { return }
-        guard now.timeIntervalSince(lastStandingPoll) >= 0.066 else { return }
+        guard now.timeIntervalSince(lastStandingPoll)
+                >= AttachFollowPolicy.pollInterval(busy: attachBusy)
+                    + (attachBusy ? 0 : 0.016)
+        else { return }
         lastStandingPoll = now
         guard let frame = appState.perception.windowFrame(
             windowID: standing.windowID) else {
@@ -823,6 +1029,9 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
             return
         }
         if dx != 0 || dy != 0 {
+            attachBusyUntil = now.addingTimeInterval(
+                AttachFollowPolicy.busyTail)
+            ensureTickRate()
             let origin = NSPoint(x: panel.frame.origin.x + dx,
                                  y: frame.maxY - Self.feetOffset)
             panel.setFrameOrigin(origin)
@@ -1104,7 +1313,7 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         if isHovered != hovered { isHovered = hovered }
     }
 
-    // MARK: Auxiliary panel (menu / confirm / bubble / chip)
+    // MARK: Auxiliary panel (bubble / chip; menu is native NSMenu)
 
     private func makeAuxPanel(appState: AppState) {
         let size = NSSize(width: auxSize.width, height: auxSize.height)
@@ -1124,7 +1333,6 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         let hosting = PetAuxHostingView(
             rootView: PetAuxContainerView(
                 controller: self, settings: appState.settings,
-                setup: appState.setup,
                 perception: appState.perception)
                 .environmentObject(appState)
                 .environmentObject(appState.session)
@@ -1132,8 +1340,8 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
                 .environmentObject(appState.intelligence))
         // Same crash-avoidance contract as the pet panel: fixed
         // size, no SwiftUI size negotiation, autoresizing only.
-        // Size changes happen only on menu-variant transitions,
-        // to another fixed size from PetMenuLayout.
+        // Size changes happen only on chip/bubble transitions,
+        // to another fixed size from PetAuxContentSize.
         hosting.sizingOptions = []
         hosting.translatesAutoresizingMaskIntoConstraints = true
         hosting.autoresizingMask = [.width, .height]
@@ -1148,8 +1356,11 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
             styleMask: [.nonactivatingPanel, .fullSizeContentView],
             backing: .buffered, defer: false)
         panel.isFloatingPanel = true
-        panel.level = .floating
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        // Ordinary level, target's Space only: the border is
+        // ordered immediately above the attached window, never
+        // floated over everything (applyPanelLevels).
+        panel.level = .normal
+        panel.collectionBehavior = [.fullScreenAuxiliary]
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
@@ -1172,31 +1383,22 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         let perception = appState.perception
         let kind: PetAuxKind
         let contentSize: PetSize
-        if confirmStop {
-            kind = .confirm
-            contentSize = PetMenuLayout.contentSize(
-                elements: PetMenuLayout.confirmElements())
-        } else if isMenuOpen {
-            kind = .menu
-            contentSize = PetMenuLayout.contentSize(
-                elements: PetMenuLayout.elements(
-                    flags: menuFlags(appState: appState)))
-        } else if perception.previewLabel != nil {
+        if perception.previewLabel != nil {
             kind = .chipPreview
-            contentSize = PetMenuLayout.chipContentSize
+            contentSize = PetAuxContentSize.chip
         } else if perception.notice != nil {
             kind = .chipNotice
-            contentSize = PetMenuLayout.chipContentSize
+            contentSize = PetAuxContentSize.chip
         } else if let latest = appState.intelligence.liveSprouts.first,
                   dismissedSproutID != latest.id {
             kind = .bubble
-            contentSize = PetMenuLayout.bubbleContentSize
+            contentSize = PetAuxContentSize.bubble
         } else if perception.isAttached {
             kind = .chipWatching
-            contentSize = PetMenuLayout.chipContentSize
+            contentSize = PetAuxContentSize.chip
         } else {
             kind = .none
-            contentSize = PetMenuLayout.chipContentSize
+            contentSize = PetAuxContentSize.chip
         }
         if auxKind != kind { auxKind = kind }
         guard kind != .none else {
@@ -1222,32 +1424,439 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
             auxPanel.setFrame(frame, display: false)
             auxPanel.contentView?.frame = NSRect(origin: .zero, size: size)
         }
-        // Chips are read-only indicators: click-through. Menu,
-        // confirm and bubble take their own clicks (the hosting
-        // view rejects the transparent shadow ring).
+        // Chips are read-only indicators: click-through. The
+        // bubble takes its own clicks (the hosting view rejects
+        // the transparent shadow ring).
         let clickThrough = kind == .chipPreview || kind == .chipNotice
             || kind == .chipWatching
         if auxPanel.ignoresMouseEvents != clickThrough {
             auxPanel.ignoresMouseEvents = clickThrough
         }
         if !auxPanel.isVisible {
-            auxPanel.orderFrontRegardless()
-            // Keep the pet itself on top of its own menu/border.
-            panel.orderFrontRegardless()
+            if auxIsStacked(kind: kind,
+                            attached: perception.isAttached) {
+                // Into the attach stack, not over everything:
+                // order in provisionally, the stack keeper
+                // asserts exact adjacency this same tick.
+                auxPanel.orderFront(nil)
+                stackCheckForced = true
+            } else {
+                auxPanel.orderFrontRegardless()
+            }
         }
     }
 
     private func menuFlags(appState: AppState) -> PetMenuFlags {
         PetMenuFlags(
             isActive: appState.session.isActive,
+            isPaused: appState.session.isPaused,
+            isFinalizing: appState.session.isFinalizing,
             whisperAvailable: appState.setup.hasMicrophoneDevice
                 && appState.intelligence.isConfigured,
+            whisperListening: appState.session.isWhisperListening,
+            hasMicrophone: appState.setup.hasMicrophoneDevice,
+            canImport: appState.setup.engineReady
+                && !appState.session.isImportingMedia,
             attached: appState.perception.isAttached,
             permissionNeeded: !appState.perception.screenCaptureAuthorized,
             continuousWatching: appState.perception.continuousWatchingEnabled,
             watchingPaused: appState.perception.watchingPaused,
-            outfitRow: true,
-            outfitExpanded: outfitExpanded)
+            ocrRunning: appState.perception.isOCRRunning,
+            canViewScreenRecord: appState.hasScreenRecordToView,
+            outfitChoice: PetOutfitChoice.from(
+                rawValue: appState.settings.petOutfitChoice),
+            activityLevel: PetActivityLevel.from(
+                rawValue: appState.settings.petActivityLevel))
+    }
+
+    // MARK: Native right-click menu (PetNativeMenu model)
+    //
+    // Grouped NSMenu: session first, attached-window group,
+    // wardrobe/activity checked submenus, long explanations in
+    // the details submenu / tooltips. AppKit places it fully
+    // on-screen at any edge, appearance follows the system,
+    // and the memo shortcut shows natively (⌥Space).
+
+    func makePetMenu() -> NSMenu? {
+        guard let appState else { return nil }
+        appState.perception.refreshPermissions()
+        let menu = NSMenu()
+        menu.delegate = self
+        for entry in PetNativeMenu.entries(
+            flags: menuFlags(appState: appState)) {
+            menu.addItem(menuItem(for: entry, appState: appState))
+        }
+        return menu
+    }
+
+    func menuWillOpen(_ menu: NSMenu) { isMenuOpen = true }
+    func menuDidClose(_ menu: NSMenu) {
+        isMenuOpen = false
+        // Dismissing the confirm menu = keep recording.
+        if confirmStop { clearConfirmStop() }
+    }
+
+    private func menuItem(for entry: PetMenuEntry,
+                          appState: AppState) -> NSMenuItem {
+        switch entry.kind {
+        case .separator:
+            return .separator()
+        case .submenu(let children):
+            let item = NSMenuItem(
+                title: menuTitle(for: entry.id!, appState: appState),
+                action: nil, keyEquivalent: "")
+            item.image = menuIcon(for: entry.id!, appState: appState)
+            let submenu = NSMenu()
+            for child in children {
+                submenu.addItem(menuItem(for: child,
+                                         appState: appState))
+            }
+            item.submenu = submenu
+            return item
+        case .item:
+            let id = entry.id!
+            let item = NSMenuItem(
+                title: menuTitle(for: id, appState: appState),
+                action: entry.enabled
+                    ? #selector(petMenuAction(_:)) : nil,
+                keyEquivalent: id == .startMemo ? " " : "")
+            if id == .startMemo {
+                item.keyEquivalentModifierMask = [.option]
+            }
+            item.target = self
+            item.representedObject = id.rawValue
+            item.isEnabled = entry.enabled
+            item.state = entry.checked ? .on : .off
+            item.image = menuIcon(for: id, appState: appState)
+            item.toolTip = menuToolTip(for: id, appState: appState)
+            return item
+        }
+    }
+
+    private func menuTitle(for id: PetMenuItemID,
+                           appState: AppState) -> String {
+        let l = appState.settings.l10n
+        let perception = appState.perception
+        switch id {
+        case .sessionStatus:
+            let state = appState.session.isPaused
+                ? l.t("session.paused") : l.t("session.recording")
+            return "\(state) · \(appState.session.elapsedLabel)"
+        case .pauseResumeSession:
+            return appState.session.isPaused
+                ? l.t("session.resume") : l.t("session.pause")
+        case .stopSession:
+            return l.t("pet.confirmStopYes")
+        case .whisper:
+            return appState.session.isWhisperListening
+                ? l.t("copilot.listening") : l.t("copilot.whisper")
+        case .startMeeting:
+            return l.t("session.startMeeting")
+        case .startMemo:
+            return l.t("pet.menuStartMemo")
+        case .importMedia:
+            return l.t("import.button")
+        case .watchingHeader:
+            return watchStatusTitle(appState: appState)
+        case .viewScreenRecord:
+            return l.t("attach.viewRecord")
+        case .perceptionDetails:
+            return l.t("attach.details")
+        case .detailSummary:
+            if let summary = perception.latestScreenSummary,
+               let at = perception.latestScreenTextAt {
+                return l.tf("attach.summaryAt",
+                            Self.timeLabel(at),
+                            Self.truncated(summary, limit: 72))
+            }
+            return l.t("attach.screenSummaryEmpty")
+        case .detailPrivacy:
+            return l.tf("attach.privacyContinuous",
+                        appState.settings.screenTextToLLMEnabled
+                            ? l.t("attach.llmOn")
+                            : l.t("attach.llmOff"))
+        case .detailPermissionHint:
+            return l.t("attach.permissionHint")
+        case .pauseResumeWatching:
+            return perception.watchingPaused
+                ? l.t("attach.resumeWatching")
+                : l.t("attach.pauseWatching")
+        case .lookOnce:
+            return perception.isOCRRunning
+                ? l.t("attach.ocrRunning") : l.t("attach.ocr")
+        case .continuousToggle:
+            return l.t("attach.continuous")
+        case .openPermissionSettings:
+            return l.t("attach.permissionOpen")
+        case .restartApp:
+            return l.t("attach.permissionRestart")
+        case .detach:
+            return l.t("attach.detachShort")
+        case .attachHint:
+            return l.t("attach.hintShort")
+        case .outfit:
+            return l.t("pet.outfit")
+        case .outfitOccasions:
+            return l.t("pet.outfitOccasions")
+        case .outfitCorgi:
+            return l.t("pet.outfitCorgi")
+        case .outfitSanta:
+            return l.t("pet.outfitSanta")
+        case .outfitWhale:
+            return l.t("pet.outfitWhale")
+        case .outfitNone:
+            return l.t("pet.outfitNone")
+        case .activity:
+            return l.t("pet.activity")
+        case .activityQuiet:
+            return l.t("pet.activityQuietShort")
+        case .activityLively:
+            return l.t("pet.activityLivelyShort")
+        case .openMain:
+            return l.t("pet.openMain")
+        }
+    }
+
+    /// Real progress, never a bare "马上就来": what state the
+    /// eye is in, since when / last updated when, how much it
+    /// has recorded under this attachment.
+    private func watchStatusTitle(appState: AppState) -> String {
+        let l = appState.settings.l10n
+        let label = Self.truncated(
+            appState.perception.attached?.sourceLabel ?? "",
+            limit: 34)
+        switch appState.perception.watchStatus {
+        case .notAttached:
+            return label
+        case .paused:
+            return l.tf("attach.statusPaused", label)
+        case .unauthorized:
+            return l.tf("attach.statusUnauthorized", label)
+        case .waitingFirstFrame(let since):
+            return l.tf("attach.statusWaiting", label,
+                        Self.timeLabel(since))
+        case .noTextYet(let frames, let lastAttempt):
+            return l.tf("attach.statusNoText", label, frames,
+                        Self.timeLabel(lastAttempt))
+        case .seen(_, let updatedAt, let entries):
+            if entries > 0 {
+                return l.tf("attach.statusSeenEntries", label,
+                            Self.timeLabel(updatedAt), entries)
+            }
+            return l.tf("attach.statusSeen", label,
+                        Self.timeLabel(updatedAt))
+        case .failed(let lastAttempt):
+            return l.tf("attach.statusFailed", label,
+                        Self.timeLabel(lastAttempt))
+        }
+    }
+
+    private static func timeLabel(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter.string(from: date)
+    }
+
+    private static func truncated(_ text: String,
+                                  limit: Int) -> String {
+        text.count <= limit
+            ? text : String(text.prefix(limit)) + "…"
+    }
+
+    private func menuIcon(for id: PetMenuItemID,
+                          appState: AppState) -> NSImage? {
+        let symbol: String?
+        switch id {
+        case .sessionStatus: symbol = "record.circle"
+        case .pauseResumeSession:
+            symbol = appState.session.isPaused
+                ? "play.fill" : "pause.fill"
+        case .stopSession: symbol = "stop.fill"
+        case .whisper: symbol = "sparkles"
+        case .startMeeting: symbol = "mic.fill"
+        case .startMemo: symbol = "waveform.badge.mic"
+        case .importMedia: symbol = "square.and.arrow.down"
+        case .watchingHeader: symbol = "eye.fill"
+        case .viewScreenRecord: symbol = "doc.text.magnifyingglass"
+        case .perceptionDetails: symbol = "info.circle"
+        case .detailSummary, .detailPrivacy,
+             .detailPermissionHint, .attachHint:
+            symbol = nil
+        case .pauseResumeWatching:
+            symbol = appState.perception.watchingPaused
+                ? "eye.fill" : "eye.slash.fill"
+        case .lookOnce: symbol = "text.viewfinder"
+        case .continuousToggle: symbol = "eye.fill"
+        case .openPermissionSettings: symbol = "lock.shield"
+        case .restartApp: symbol = "arrow.clockwise"
+        case .detach: symbol = "pin.slash"
+        case .outfit: symbol = "tshirt"
+        case .outfitOccasions: symbol = "calendar"
+        case .outfitCorgi: symbol = "dog.fill"
+        case .outfitSanta: symbol = "party.popper"
+        case .outfitWhale: symbol = "fish.fill"
+        case .outfitNone: symbol = "circle.slash"
+        case .activity: symbol = "figure.walk"
+        case .activityQuiet: symbol = "moon.zzz"
+        case .activityLively: symbol = "hare.fill"
+        case .openMain: symbol = "macwindow"
+        }
+        guard let symbol else { return nil }
+        return NSImage(systemSymbolName: symbol,
+                       accessibilityDescription: nil)
+    }
+
+    private func menuToolTip(for id: PetMenuItemID,
+                             appState: AppState) -> String? {
+        let l = appState.settings.l10n
+        switch id {
+        case .watchingHeader, .viewScreenRecord:
+            return l.t("attach.recordWhere")
+        case .detach:
+            return l.t("attach.detach")
+        case .attachHint:
+            return l.t("attach.hint")
+        case .outfitOccasions:
+            return l.t("pet.outfitHint")
+        case .activityQuiet:
+            return l.t("pet.activityQuiet")
+        case .activityLively:
+            return l.t("pet.activityLively")
+        case .continuousToggle:
+            return l.t("settings.screenTextPrivacy")
+        default:
+            return nil
+        }
+    }
+
+    @objc private func petMenuAction(_ sender: NSMenuItem) {
+        guard let appState,
+              let raw = sender.representedObject as? String,
+              let id = PetMenuItemID(rawValue: raw) else { return }
+        let session = appState.session
+        let perception = appState.perception
+        switch id {
+        case .pauseResumeSession:
+            session.togglePause()
+        case .stopSession:
+            session.stop()
+        case .whisper:
+            session.toggleWhisperCopilot()
+        case .startMeeting:
+            session.toggle()
+        case .startMemo:
+            session.toggleMemo()
+        case .importMedia:
+            openMainWindow()
+            session.chooseAndImportMedia()
+        case .viewScreenRecord:
+            appState.openScreenRecord()
+            openMainWindow()
+        case .pauseResumeWatching:
+            if perception.watchingPaused {
+                perception.resumeWatching()
+            } else {
+                perception.pauseWatching()
+            }
+        case .lookOnce:
+            perception.captureScreenText()
+        case .continuousToggle:
+            perception.setContinuousWatchingEnabled(
+                !perception.continuousWatchingEnabled)
+        case .openPermissionSettings:
+            perception.openScreenCaptureSettings()
+        case .restartApp:
+            restartApp()
+        case .detach:
+            perception.detach(reason: .manual)
+        case .outfitOccasions:
+            appState.settings.petOutfitChoice =
+                PetOutfitChoice.occasions.rawValue
+        case .outfitCorgi:
+            appState.settings.petOutfitChoice =
+                PetOutfitChoice.corgi.rawValue
+        case .outfitSanta:
+            appState.settings.petOutfitChoice =
+                PetOutfitChoice.santa.rawValue
+        case .outfitWhale:
+            appState.settings.petOutfitChoice =
+                PetOutfitChoice.whale.rawValue
+        case .outfitNone:
+            appState.settings.petOutfitChoice =
+                PetOutfitChoice.none.rawValue
+        case .activityQuiet:
+            appState.settings.petActivityLevel =
+                PetActivityLevel.quiet.rawValue
+        case .activityLively:
+            appState.settings.petActivityLevel =
+                PetActivityLevel.lively.rawValue
+        case .openMain:
+            openMainWindow()
+        case .sessionStatus, .watchingHeader, .perceptionDetails,
+             .detailSummary, .detailPrivacy, .detailPermissionHint,
+             .attachHint, .outfit, .activity:
+            break
+        }
+    }
+
+    /// Confirm-stop as a native menu at the pet (double-click
+    /// during recording). AppKit constrains it on-screen; the
+    /// stop action re-checks confirmStop so a menu left open
+    /// past the timeout cannot stop a later recording.
+    func showConfirmStopMenu() {
+        guard let appState, let catcherView else { return }
+        let l = appState.settings.l10n
+        let menu = NSMenu()
+        menu.delegate = self
+        let title = NSMenuItem(title: l.t("pet.confirmStop"),
+                               action: nil, keyEquivalent: "")
+        title.isEnabled = false
+        menu.addItem(title)
+        menu.addItem(.separator())
+        let stop = NSMenuItem(
+            title: l.t("pet.confirmStopYes"),
+            action: #selector(confirmStopAction(_:)),
+            keyEquivalent: "")
+        stop.target = self
+        stop.image = NSImage(systemSymbolName: "stop.fill",
+                             accessibilityDescription: nil)
+        menu.addItem(stop)
+        let keep = NSMenuItem(
+            title: l.t("pet.confirmStopNo"),
+            action: #selector(confirmKeepAction(_:)),
+            keyEquivalent: "")
+        keep.target = self
+        keep.image = NSImage(systemSymbolName: "record.circle",
+                             accessibilityDescription: nil)
+        menu.addItem(keep)
+        menu.popUp(positioning: nil,
+                   at: NSPoint(x: catcherView.bounds.midX,
+                               y: catcherView.bounds.midY),
+                   in: catcherView)
+    }
+
+    @objc private func confirmStopAction(_ sender: NSMenuItem) {
+        guard confirmStop else { return }
+        clearConfirmStop()
+        appState?.session.stop()
+    }
+
+    @objc private func confirmKeepAction(_ sender: NSMenuItem) {
+        clearConfirmStop()
+    }
+
+    /// Relaunch after a fresh Screen Recording grant (TCC
+    /// sometimes only applies to a new process). Never while
+    /// a session is live — the menu item is disabled then.
+    private func restartApp() {
+        let url = Bundle.main.bundleURL
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(
+            at: url, configuration: config) { _, _ in
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+        }
     }
 
     /// Flowing border on the attached window's four edges.
@@ -1271,24 +1880,28 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
             x: windowFrame.origin.x - 4, y: windowFrame.origin.y - 4,
             width: windowFrame.size.width + 8,
             height: windowFrame.size.height + 8)
-        if abs(borderPanel.frame.origin.x - frame.origin.x) > 0.5
-            || abs(borderPanel.frame.origin.y - frame.origin.y) > 0.5
-            || abs(borderPanel.frame.size.width - frame.size.width) > 0.5
-            || abs(borderPanel.frame.size.height - frame.size.height) > 0.5 {
+        if borderPanel.frame != frame {
+            // Same-frame follow: exact frame, implicit layer
+            // animations disabled (Tako's Enchant.sync), so the
+            // border never trails or eases after the window.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             borderPanel.setFrame(frame, display: false)
             borderView.frame = NSRect(origin: .zero, size: frame.size)
+            CATransaction.commit()
         }
         if !borderPanel.isVisible {
-            borderPanel.orderFrontRegardless()
+            borderPanel.orderFront(nil)
             borderView.refreshAnimation()
-            panel?.orderFrontRegardless()
+            stackCheckForced = true
         }
     }
 }
 
-/// What the auxiliary panel shows, in priority order.
+/// What the auxiliary panel shows, in priority order. The
+/// quick menu and confirm-stop are native NSMenus now.
 enum PetAuxKind: Equatable {
-    case none, menu, confirm, chipPreview, chipNotice, chipWatching, bubble
+    case none, chipPreview, chipNotice, chipWatching, bubble
 }
 
 /// Aux hosting view: the transparent shadow ring around the
@@ -1304,18 +1917,21 @@ private final class PetAuxHostingView<Content: View>: NSHostingView<Content> {
 }
 
 /// AppKit mouse surface over the sprite: drags move the panel 1:1 (with
-/// velocity tracking for throws), clean clicks open the menu, double-click
-/// goes through PetDoubleClickPolicy. Hit-testing rejects transparent
-/// sprite corners so they never swallow clicks.
+/// velocity tracking for throws), a clean click pokes, double-click
+/// goes through PetDoubleClickPolicy, and right-click (or
+/// Control-click, via menu(for:)) opens the native NSMenu. The menu
+/// is deliberately *not* on left click: a modal menu on the first
+/// click would swallow the second click of the double-click
+/// start/confirm gesture. Hit-testing rejects transparent sprite
+/// corners so they never swallow clicks.
 private struct PetMouseCatcher: NSViewRepresentable {
     @ObservedObject var controller: OctopusPetController
-    let onSingleClick: () -> Void
     let onDoubleClick: () -> Void
 
     func makeNSView(context: Context) -> CatcherView {
         let view = CatcherView()
         view.controller = controller
-        view.onSingleClick = onSingleClick
+        controller.catcherView = view
         view.onDoubleClick = onDoubleClick
         return view
     }
@@ -1328,14 +1944,20 @@ private struct PetMouseCatcher: NSViewRepresentable {
 
     func updateNSView(_ nsView: CatcherView, context: Context) {
         nsView.controller = controller
-        nsView.onSingleClick = onSingleClick
+        controller.catcherView = nsView
         nsView.onDoubleClick = onDoubleClick
     }
 
     final class CatcherView: NSView {
         weak var controller: OctopusPetController?
-        var onSingleClick: (() -> Void)?
         var onDoubleClick: (() -> Void)?
+
+        /// Native context menu: AppKit pops it for right-click
+        /// and Control-click, placed fully on-screen at any
+        /// screen edge, in the system appearance.
+        override func menu(for event: NSEvent) -> NSMenu? {
+            controller?.makePetMenu()
+        }
 
         private var dragStartMouse: NSPoint = .zero
         private var dragStartOrigin: NSPoint = .zero
@@ -1398,12 +2020,7 @@ private struct PetMouseCatcher: NSViewRepresentable {
                 Task { @MainActor [weak controller] in
                     controller?.pressPet()
                 }
-                onSingleClick?()
             }
-        }
-
-        override func rightMouseUp(with event: NSEvent) {
-            onSingleClick?()
         }
 
         private func currentVelocity() -> PetPoint {
@@ -1478,11 +2095,6 @@ private struct OctopusPetContainerView: View {
 
             PetMouseCatcher(
                 controller: controller,
-                onSingleClick: {
-                    perception.refreshPermissions()
-                    controller.clearConfirmStop()
-                    controller.isMenuOpen.toggle()
-                },
                 onDoubleClick: {
                     // PetDoubleClickPolicy: idle starts; active asks
                     // first (no more accidental stops); finalizing
@@ -1491,15 +2103,14 @@ private struct OctopusPetContainerView: View {
                         isActive: session.isActive,
                         isFinalizing: session.isFinalizing) {
                     case .startRecording:
-                        controller.isMenuOpen = false
                         if setup.hasMicrophoneDevice {
                             session.toggleMemo()
                         } else {
                             session.toggle()
                         }
                     case .confirmStop:
-                        controller.isMenuOpen = false
                         controller.requestConfirmStop()
+                        controller.showConfirmStopMenu()
                     case .ignore:
                         break
                     }
@@ -1523,35 +2134,43 @@ private struct OctopusPetContainerView: View {
     }
 }
 
-/// Auxiliary panel content: quick menu / confirm-stop / sprout
-/// bubble / attach chip. Element heights are fixed and mirror
-/// PetMenuLayout exactly, so the fixed-size panel the
+/// Auxiliary panel content: sprout bubble / attach chip (the
+/// quick menu and confirm-stop are native NSMenus). Fixed
+/// sizes from PetAuxContentSize, so the fixed-size panel the
 /// controller places always contains the whole card.
 private struct PetAuxContainerView: View {
     @EnvironmentObject var session: SessionStore
     @EnvironmentObject var intelligence: IntelligenceStore
     @ObservedObject var controller: OctopusPetController
     @ObservedObject var settings: AppSettings
-    @ObservedObject var setup: SetupStore
     @ObservedObject var perception: PerceptionStore
 
     private var l: L10n { settings.l10n }
-    private func outfitLabel(_ choice: PetOutfitChoice) -> String {
-        switch choice {
-        case .occasions: return l.t("pet.outfitOccasions")
-        case .corgi: return l.t("pet.outfitCorgi")
-        case .santa: return l.t("pet.outfitSanta")
-        case .whale: return l.t("pet.outfitWhale")
-        case .none: return l.t("pet.outfitNone")
+    private var cardWidth: CGFloat {
+        CGFloat(PetAuxContentSize.cardWidth)
+    }
+
+    /// Watching chip carries the last-update time once content
+    /// has been seen, so a quiet screen reads as "updated
+    /// 14:32", not as a stuck promise.
+    private var watchingChipText: String {
+        guard let attached = perception.attached else { return "" }
+        if perception.watchingPaused {
+            return l.tf("attach.pausedWatching",
+                        attached.sourceLabel)
         }
-    }
-    private var outfitChoice: PetOutfitChoice {
-        PetOutfitChoice.from(rawValue: settings.petOutfitChoice)
-    }
-    private var cardWidth: CGFloat { CGFloat(PetMenuLayout.cardWidth) }
-    private var cardHeight: CGFloat {
-        controller.auxSize.height
-            - CGFloat(PetAuxGeometry.shadowMargin * 2)
+        if !perception.screenCaptureAuthorized {
+            return l.tf("attach.watchingNoPermission",
+                        attached.sourceLabel)
+        }
+        if let at = perception.latestScreenTextAt {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "HH:mm"
+            return l.tf("attach.statusSeen", attached.sourceLabel,
+                        formatter.string(from: at))
+        }
+        return l.tf("attach.watching", attached.sourceLabel)
     }
 
     var body: some View {
@@ -1569,10 +2188,6 @@ private struct PetAuxContainerView: View {
     @ViewBuilder
     private var card: some View {
         switch controller.auxKind {
-        case .confirm:
-            confirmStopMenu
-        case .menu:
-            quickMenu
         case .chipPreview:
             attachChip(icon: "pin.fill",
                        text: perception.previewLabel ?? "")
@@ -1585,14 +2200,7 @@ private struct PetAuxContainerView: View {
                 icon: perception.watchingPaused
                     || !perception.screenCaptureAuthorized
                     ? "eye.slash.fill" : "eye.fill",
-                text: perception.attached.map {
-                    l.tf(perception.watchingPaused
-                         ? "attach.pausedWatching"
-                         : !perception.screenCaptureAuthorized
-                         ? "attach.watchingNoPermission"
-                         : "attach.watching",
-                         $0.sourceLabel)
-                } ?? "")
+                text: watchingChipText)
         case .bubble:
             if let latest = intelligence.liveSprouts.first {
                 sproutBubble(latest)
@@ -1668,362 +2276,6 @@ private struct PetAuxContainerView: View {
             controller.openMainWindow()
             session.returnToLiveSession()
         }
-    }
-
-    private func menuCard<Content: View>(
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(spacing: CGFloat(PetMenuLayout.spacing)) { content() }
-            .padding(CGFloat(PetMenuLayout.padding))
-            .frame(width: cardWidth,
-                   height: controller.auxScrollable ? nil : cardHeight,
-                   alignment: .top)
-            .background(.regularMaterial,
-                        in: RoundedRectangle(cornerRadius: 14,
-                                             style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14,
-                                      style: .continuous)
-                .stroke(Theme.hairline, lineWidth: 1))
-            .shadow(color: .black.opacity(0.16), radius: 14, y: 6)
-            .padding(CGFloat(PetAuxGeometry.shadowMargin))
-    }
-
-    private func menuDivider() -> some View {
-        Divider().opacity(0.5)
-            .frame(height: CGFloat(PetMenuElement.divider.height))
-    }
-
-    /// Accidental-stop guard: double-click during recording
-    /// lands here instead of stopping.
-    private var confirmStopMenu: some View {
-        menuCard {
-            Text(l.t("pet.confirmStop"))
-                .font(.caption.weight(.semibold))
-                .frame(height: CGFloat(PetMenuElement.title.height))
-            petMenuRow(
-                title: l.t("pet.confirmStopYes"),
-                icon: "stop.fill",
-                color: Theme.recordRed
-            ) {
-                controller.clearConfirmStop()
-                session.stop()
-            }
-            petMenuRow(
-                title: l.t("pet.confirmStopNo"),
-                icon: "record.circle",
-                color: Theme.accent
-            ) {
-                controller.clearConfirmStop()
-            }
-        }
-    }
-
-    private var quickMenu: some View {
-        menuCard {
-            if session.isActive {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(session.isRecording
-                              ? Theme.recordRed : Color.orange)
-                        .frame(width: 7, height: 7)
-                    LiveElapsedText(meter: session.meter)
-                        .font(.caption.monospacedDigit().weight(.semibold))
-                    Spacer()
-                    Button {
-                        session.togglePause()
-                    } label: {
-                        Image(systemName: session.isPaused
-                              ? "play.fill" : "pause.fill")
-                            .font(.caption.weight(.semibold))
-                            .frame(width: 24, height: 24)
-                            .background(Theme.accentTint, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    Button {
-                        session.stop()
-                        controller.isMenuOpen = false
-                    } label: {
-                        Image(systemName: "stop.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Theme.recordRed)
-                            .frame(width: 24, height: 24)
-                            .background(Theme.recordRed.opacity(0.15),
-                                        in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 8)
-                .frame(height: CGFloat(PetMenuElement.header.height))
-
-                if setup.hasMicrophoneDevice && intelligence.isConfigured {
-                    petMenuRow(
-                        title: session.isWhisperListening
-                            ? l.t("copilot.listening")
-                            : l.t("copilot.whisper"),
-                        icon: session.isWhisperListening
-                            ? "waveform.circle.fill" : "sparkles",
-                        color: session.isWhisperListening
-                            ? Theme.memoAccent : Theme.accent
-                    ) {
-                        session.toggleWhisperCopilot()
-                    }
-                }
-            } else {
-                petMenuRow(
-                    title: l.t("session.startMeeting"),
-                    icon: "mic.fill",
-                    color: Theme.accent,
-                    disabled: session.isFinalizing
-                ) {
-                    controller.isMenuOpen = false
-                    session.toggle()
-                }
-                petMenuRow(
-                    title: l.t("session.startMemo"),
-                    icon: "waveform.badge.mic",
-                    color: Theme.memoAccent,
-                    disabled: !setup.hasMicrophoneDevice
-                        || session.isFinalizing
-                ) {
-                    controller.isMenuOpen = false
-                    session.toggleMemo()
-                }
-                petMenuRow(
-                    title: l.t("import.button"),
-                    icon: "square.and.arrow.down",
-                    color: Theme.accentSecondary,
-                    disabled: !setup.engineReady
-                        || session.isImportingMedia
-                        || session.isFinalizing
-                ) {
-                    controller.isMenuOpen = false
-                    controller.openMainWindow()
-                    session.chooseAndImportMedia()
-                }
-            }
-
-            menuDivider()
-
-            if let attached = perception.attached {
-                HStack(spacing: 6) {
-                    Image(systemName: "eye.fill")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(Theme.accent)
-                    Text(l.tf("attach.watching", attached.sourceLabel))
-                        .font(.caption2.weight(.medium))
-                        .lineLimit(2)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 8)
-                .frame(height: CGFloat(PetMenuElement.hint.height))
-                if perception.continuousWatchingEnabled {
-                    // What it currently sees + privacy boundary,
-                    // always visible while continuously watching.
-                    Text(perception.latestScreenSummary
-                         ?? l.t("attach.screenSummaryEmpty"))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
-                        .padding(.horizontal, 8)
-                        .frame(maxWidth: .infinity,
-                               minHeight: CGFloat(
-                                   PetMenuElement.summary.height),
-                               alignment: .leading)
-                    petMenuRow(
-                        title: perception.watchingPaused
-                            ? l.t("attach.resumeWatching")
-                            : l.t("attach.pauseWatching"),
-                        icon: perception.watchingPaused
-                            ? "eye.fill" : "eye.slash.fill",
-                        color: Theme.accent
-                    ) {
-                        if perception.watchingPaused {
-                            perception.resumeWatching()
-                        } else {
-                            perception.pauseWatching()
-                        }
-                    }
-                    Text(l.tf("attach.privacyContinuous",
-                              settings.screenTextToLLMEnabled
-                              ? l.t("attach.llmOn")
-                              : l.t("attach.llmOff")))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(4)
-                        .padding(.horizontal, 8)
-                        .frame(maxWidth: .infinity,
-                               minHeight: CGFloat(
-                                   PetMenuElement.privacy.height),
-                               alignment: .leading)
-                } else {
-                    petMenuRow(
-                        title: perception.isOCRRunning
-                            ? l.t("attach.ocrRunning") : l.t("attach.ocr"),
-                        icon: "text.viewfinder",
-                        color: Theme.accent,
-                        disabled: perception.isOCRRunning
-                    ) {
-                        perception.captureScreenText()
-                    }
-                    petMenuRow(
-                        title: l.t("attach.enableContinuous"),
-                        icon: "eye.fill",
-                        color: Theme.accent
-                    ) {
-                        perception.setContinuousWatchingEnabled(true)
-                    }
-                }
-                if !perception.screenCaptureAuthorized {
-                    // Asked once on attach already; from here it
-                    // is guidance, not prompts: what is off,
-                    // where to turn it on, and the restart that
-                    // a fresh grant sometimes needs.
-                    Text(l.t("attach.permissionHint"))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(4)
-                        .padding(.horizontal, 8)
-                        .frame(maxWidth: .infinity,
-                               minHeight: CGFloat(
-                                   PetMenuElement.privacy.height),
-                               alignment: .leading)
-                    petMenuRow(
-                        title: l.t("attach.permissionOpen"),
-                        icon: "lock.shield",
-                        color: .orange
-                    ) {
-                        perception.openScreenCaptureSettings()
-                    }
-                    petMenuRow(
-                        title: l.t("attach.permissionRestart"),
-                        icon: "arrow.clockwise",
-                        color: .orange,
-                        disabled: session.isActive
-                    ) {
-                        restartApp()
-                    }
-                }
-                petMenuRow(
-                    title: l.t("attach.detach"),
-                    icon: "pin.slash",
-                    color: .secondary
-                ) {
-                    controller.isMenuOpen = false
-                    perception.detach(reason: .manual)
-                }
-                menuDivider()
-            } else {
-                Text(l.t("attach.hint"))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .padding(.horizontal, 8)
-                    .frame(maxWidth: .infinity,
-                           minHeight: CGFloat(PetMenuElement.hint.height),
-                           alignment: .leading)
-                menuDivider()
-            }
-
-            petMenuRow(
-                title: l.tf("pet.outfitRow",
-                            outfitLabel(outfitChoice)),
-                icon: "tshirt",
-                color: .red,
-                chevron: controller.outfitExpanded
-                    ? "chevron.up" : "chevron.down"
-            ) {
-                controller.outfitExpanded.toggle()
-            }
-            if controller.outfitExpanded {
-                ForEach(PetOutfitChoice.allCases, id: \.rawValue) {
-                    choice in
-                    petMenuRow(
-                        title: outfitLabel(choice),
-                        icon: outfitIcon(choice),
-                        color: .red,
-                        indented: true,
-                        checked: choice == outfitChoice
-                    ) {
-                        settings.petOutfitChoice = choice.rawValue
-                        controller.outfitExpanded = false
-                    }
-                }
-            }
-            petMenuRow(
-                title: l.t("pet.openMain"),
-                icon: "macwindow",
-                color: .secondary
-            ) {
-                controller.isMenuOpen = false
-                controller.openMainWindow()
-            }
-        }
-    }
-
-    private func outfitIcon(_ choice: PetOutfitChoice) -> String {
-        switch choice {
-        case .occasions: return "calendar"
-        case .corgi: return "dog.fill"
-        case .santa: return "party.popper"
-        case .whale: return "fish.fill"
-        case .none: return "circle.slash"
-        }
-    }
-
-    /// Relaunch after a fresh Screen Recording grant (TCC
-    /// sometimes only applies to a new process). Never while
-    /// a session is live — the row is disabled then.
-    private func restartApp() {
-        let url = Bundle.main.bundleURL
-        let config = NSWorkspace.OpenConfiguration()
-        config.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(
-            at: url, configuration: config) { _, _ in
-            DispatchQueue.main.async { NSApp.terminate(nil) }
-        }
-    }
-
-    private func petMenuRow(
-        title: String,
-        icon: String,
-        color: Color,
-        disabled: Bool = false,
-        indented: Bool = false,
-        checked: Bool = false,
-        chevron: String? = nil,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: icon)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(color)
-                    .frame(width: 22, height: 22)
-                    .background(color.opacity(0.12), in: Circle())
-                Text(title)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                if checked {
-                    Image(systemName: "checkmark")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(color)
-                }
-                if let chevron {
-                    Image(systemName: chevron)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.leading, indented ? 22 : 8)
-            .padding(.trailing, 8)
-            .frame(height: CGFloat(PetMenuElement.row.height))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.45 : 1)
     }
 }
 

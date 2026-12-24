@@ -110,16 +110,25 @@ enum RecordingKind: String, Codable, CaseIterable {
     /// records written before this case existed keep their stored
     /// kind — there is no migration.
     case imported
+    /// Daily 所见 record: screen text collected while attached
+    /// but not recording, one per local day (PerceptionCore
+    /// ScreenWatchDailyPolicy). No audio, no segments; the
+    /// payload is screen-text.json + the 画面文字 minutes
+    /// section. Library-visible and deletable like a recording.
+    case screenWatch
 
-    /// Kinds that run the live capture pipeline. `.imported` never
-    /// starts a capture session.
-    var isLiveCaptureKind: Bool { self != .imported }
+    /// Kinds that run the live capture pipeline. `.imported` and
+    /// `.screenWatch` never start a capture session.
+    var isLiveCaptureKind: Bool {
+        self == .meeting || self == .memo
+    }
 
     func displayName(_ l: L10n) -> String {
         switch self {
         case .meeting: return l.t("library.meeting")
         case .memo: return l.t("library.memo")
         case .imported: return l.t("library.imported")
+        case .screenWatch: return l.t("library.screenWatch")
         }
     }
 
@@ -128,6 +137,7 @@ enum RecordingKind: String, Codable, CaseIterable {
         case .meeting: return "person.2.wave.2.fill"
         case .memo: return "waveform.badge.mic"
         case .imported: return "tray.and.arrow.down.fill"
+        case .screenWatch: return "eye.fill"
         }
     }
 }
