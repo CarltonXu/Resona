@@ -921,6 +921,7 @@ private struct OctopusPetContainerView: View {
                     isPatting: controller.isPatting,
                     hasUpdate: updater.availableRelease != nil,
                     isWatching: perception.isAttached,
+                    attachedEdge: perception.attachedEdge,
                     gazeOffset: controller.gazeOffset,
                     squash: controller.squash,
                     tentacleLagX: controller.tentacleLagX,
@@ -1277,6 +1278,7 @@ private struct OctopusSpriteView: View {
     let isPatting: Bool
     let hasUpdate: Bool
     var isWatching: Bool = false
+    var attachedEdge: AttachEdge? = nil
     let gazeOffset: CGSize
     let squash: Double
     let tentacleLagX: Double
@@ -1300,6 +1302,7 @@ private struct OctopusSpriteView: View {
             isPatting: isPatting,
             hasUpdate: hasUpdate,
             isWatching: isWatching,
+            attachedEdge: attachedEdge,
             gazeOffset: gazeOffset,
             squash: squash,
             tentacleLagX: tentacleLagX,

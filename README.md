@@ -146,4 +146,4 @@ open build/Resona.app
 
 [Apache License 2.0](LICENSE) © 2026 Carlton Xu
 
-桌宠的 goo 软体形态与动效思路借鉴自开源项目 [Tako](https://github.com/JoeSangAI/Tako)（JoeSangAI，MIT License）；实现为 Resona 自行编写，未复制其代码。
+桌宠的 goo 软体形态与动效改编自开源项目 [Tako](https://github.com/JoeSangAI/Tako)（JoeSangAI），按其 MIT License 使用，版权与许可全文见 [NOTICE](NOTICE)。

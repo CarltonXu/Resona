@@ -7,8 +7,9 @@
 // part fuses like liquid; a 28-point spring skin; strands that
 // probe out one by one when sticking to a window and snap back
 // when torn off; face sloshing inside the body. Written from that
-// idea for Resona (indigo body, cyan glowing headphone fused into
-// the goo as the state indicator); no Tako code is copied.
+// approach for Resona (indigo body, cyan glowing headphone fused
+// into the goo as the state indicator), adapted under Tako's MIT
+// licence — see NOTICE for the copyright and licence text.
 // Behaviour rules (never crawl while recording, activity switch,
 // attach perception) stay in OctopusPetController / PresentationCore.
 
@@ -28,6 +29,7 @@ struct GooPetState: Equatable {
     var isPatting = false
     var hasUpdate = false
     var isWatching = false
+    var attachedEdge: AttachEdge? = nil
     var gazeOffset: CGSize = .zero
     var squash: Double = 1
     var tentacleLagX: Double = 0
@@ -94,7 +96,7 @@ final class GooPetView: NSView {
     private var wasPatting = false
 
     private var center: PetPoint {
-        PetPoint(x: Double(bounds.midX), y: Double(bounds.height) * 0.46)
+        PetPoint(x: Double(bounds.midX), y: Double(bounds.height) * 0.40)
     }
     private let radius: Double = 30
 
@@ -179,6 +181,8 @@ final class GooPetView: NSView {
         badge.fillColor = NSColor.systemOrange.cgColor
         zLayer.string = "z"
         zLayer.font = NSFont.systemFont(ofSize: 13, weight: .bold)
+        zLayer.fontSize = 13
+        zLayer.contentsScale = 2
         zLayer.foregroundColor = Self.cyan
         zLayer.alignmentMode = .center
         for layer in [gloss, blushL, blushR, eyeL, eyeR, pupilL, pupilR,
@@ -198,6 +202,7 @@ final class GooPetView: NSView {
             link.add(to: .main, forMode: .common)
             displayLink = link
             lastTick = CACurrentMediaTime()
+            apply(state)  // set the frame-rate tier now, not on next update
         } else if window == nil {
             displayLink?.invalidate()
             displayLink = nil
@@ -215,12 +220,15 @@ final class GooPetView: NSView {
         wasPatting = newState.isPatting
         // Frame-rate tiers: busy 60fps, idle 20fps, sleeping 8fps.
         if let link = displayLink {
-            let busy = newState.behaviour != .idle
+            let busy = (newState.behaviour != .idle
                 && newState.behaviour != .sleeping
-                || newState.isRecording || newState.isHovered
+                && newState.behaviour != .perched)
+                || newState.isHovered
                 || newState.isDropTargeted || !strands.isSettled
             link.preferredFrameRateRange = busy
                 ? CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+                : newState.isRecording
+                ? CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
                 : (newState.behaviour == .sleeping
                     ? CAFrameRateRange(minimum: 4, maximum: 12, preferred: 8)
                     : CAFrameRateRange(minimum: 10, maximum: 30, preferred: 20))
@@ -235,9 +243,15 @@ final class GooPetView: NSView {
 
     @objc private func tick(_ link: CADisplayLink) {
         let now = CACurrentMediaTime()
-        let dt = min(max(now - lastTick, 0), 0.05)
+        if window?.isVisible != true { lastTick = now; return }
+        let rawDt = max(now - lastTick, 0)
         lastTick = now
-        clock += dt
+        clock += rawDt
+        let dt = min(rawDt, 0.05)
+        if strands.isSettled, displayLink?.preferredFrameRateRange.preferred == 60,
+           state.behaviour == .idle || state.behaviour == .perched {
+            apply(state)
+        }
         step(dt: dt)
         draw()
     }
@@ -262,8 +276,8 @@ final class GooPetView: NSView {
             ? 1 + 0.05 * min(1, state.level * 1.6) : 1
         let leanTarget = PetPoint(
             x: state.isWhispering ? -0.16
-                : min(0.22, max(-0.22, Double(state.gazeOffset.width) * 0.012)),
-            y: min(0.12, max(-0.12, -Double(state.gazeOffset.height) * 0.010)))
+                : min(0.22, max(-0.22, Double(state.gazeOffset.width) * 0.045)),
+            y: min(0.12, max(-0.12, -Double(state.gazeOffset.height) * 0.035)))
         let rest = GooSkin.restPoints(
             center: center, radius: radius,
             squashY: state.squash, breath: breath,
@@ -283,9 +297,9 @@ final class GooPetView: NSView {
         // Gaze spring toward cursor / thinking-up / whisper-side.
         let gazeTarget = PetPoint(
             x: state.isWhispering ? -2.4
-                : min(3.2, max(-3.2, Double(state.gazeOffset.width) * 0.16)),
+                : min(3.2, max(-3.2, Double(state.gazeOffset.width) * 0.85)),
             y: state.isThinking ? 2.2
-                : min(2.4, max(-2.4, -Double(state.gazeOffset.height) * 0.14)))
+                : min(2.4, max(-2.4, -Double(state.gazeOffset.height) * 0.85)))
         gaze.x += (gazeTarget.x - gaze.x) * min(1, dt * 10)
         gaze.y += (gazeTarget.y - gaze.y) * min(1, dt * 10)
     }
@@ -382,7 +396,7 @@ final class GooPetView: NSView {
                 // Hanging, wiggling, streaming against the lag.
                 let wiggle = sin(clock * 9 + Double(k) * 1.7) * r * 0.13
                 foot = PetPoint(x: hip.x + f * r * 0.10 + wiggle
-                                    - state.tentacleLagX * 14,
+                                    + state.tentacleLagX * 0.35,
                                 y: hip.y - r * 0.62)
                 knee = PetPoint(x: (hip.x + foot.x) / 2 + f * r * 0.06,
                                 y: (hip.y + foot.y) / 2)
@@ -391,7 +405,7 @@ final class GooPetView: NSView {
                 knee = PetPoint(x: c.x + f * r * 0.34, y: (hip.y + foot.y) / 2)
             } else {
                 let step = isCrawling ? 1.0 : 0.0
-                let phase = state.crawlPhase * 2.2 + Double(k) * .pi
+                let phase = state.crawlPhase + Double(k) * .pi
                 foot = PetPoint(
                     x: c.x + f * r * 0.48 + sin(phase) * 3.4 * step,
                     y: groundY + r * 0.10 + max(0, cos(phase)) * 3.0 * step)
@@ -411,13 +425,34 @@ final class GooPetView: NSView {
         let reach = strands.reach[i]
         guard reach > 0.02 else { return nil }
         let c = center, r = radius
-        let dy = Double(i - 1) * r * 0.62
-        let root = PetPoint(x: c.x + r * 0.72, y: c.y + dy * 0.55)
-        let anchor = PetPoint(x: Double(bounds.width) - 2, y: c.y + dy)
-        let tip = PetPoint(x: root.x + (anchor.x - root.x) * min(1, reach),
-                           y: root.y + (anchor.y - root.y) * min(1, reach))
-        let mid = PetPoint(x: (root.x + tip.x) / 2,
-                           y: (root.y + tip.y) / 2 - 4)  // slight sag
+        // Strands point at the window edge the pet is stuck to:
+        // attached to the window's left edge, the pet sits left of
+        // it and strands reach right, and so on for each edge.
+        let along = Double(i - 1) * r * 0.62
+        let root: PetPoint, anchor: PetPoint, sag: PetPoint
+        switch state.attachedEdge ?? .left {
+        case .left:
+            root = PetPoint(x: c.x + r * 0.72, y: c.y + along * 0.55)
+            anchor = PetPoint(x: Double(bounds.width) - 2, y: c.y + along)
+            sag = PetPoint(x: 0, y: -4)
+        case .right:
+            root = PetPoint(x: c.x - r * 0.72, y: c.y + along * 0.55)
+            anchor = PetPoint(x: 2, y: c.y + along)
+            sag = PetPoint(x: 0, y: -4)
+        case .top:
+            root = PetPoint(x: c.x + along * 0.55, y: c.y - r * 0.72)
+            anchor = PetPoint(x: c.x + along, y: 2)
+            sag = PetPoint(x: 4, y: 0)
+        case .bottom:
+            root = PetPoint(x: c.x + along * 0.55, y: c.y + r * 0.72)
+            anchor = PetPoint(x: c.x + along, y: Double(bounds.height) - 2)
+            sag = PetPoint(x: 4, y: 0)
+        }
+        let t = min(1, reach)
+        let tip = PetPoint(x: root.x + (anchor.x - root.x) * t,
+                           y: root.y + (anchor.y - root.y) * t)
+        let mid = PetPoint(x: (root.x + tip.x) / 2 + sag.x,
+                           y: (root.y + tip.y) / 2 + sag.y)
         let path = CGMutablePath()
         taper([root, mid, tip], r * 0.20, max(1.6, r * 0.085),
               max(1.4, r * 0.07), into: path)
@@ -472,7 +507,7 @@ final class GooPetView: NSView {
         var outer: [CGPoint] = [], inner: [CGPoint] = []
         for k in 0...steps {
             let t = Double(k) / Double(steps)
-            let angle = (0.62 + t * 0.85) * .pi  // upper-left arc
+            let angle = (0.58 + t * 0.34) * .pi  // upper-left arc
             let thick = sin(t * .pi) * r * 0.10
             outer.append(CGPoint(x: c.x + cos(angle) * r * 0.86,
                                  y: c.y + sin(angle) * r * 0.86))
@@ -488,13 +523,14 @@ final class GooPetView: NSView {
         let c = center, r = radius
         // Band: thick arc over the dome, fused into the cyan goo.
         let band = CGMutablePath()
-        band.addArc(center: pt(c), radius: r * 1.04,
+        band.addArc(center: pt(PetPoint(x: c.x, y: c.y - (1 - state.squash) * r * 0.5)),
+                    radius: r * 1.04 * (0.72 + 0.28 * state.squash),
                     startAngle: .pi * 0.08, endAngle: .pi * 0.92,
                     clockwise: false)
         bandLayer.path = band
         bandLayer.lineWidth = r * 0.20
         // Ear cups: goo blobs on the sides of the head.
-        let cupY = c.y + r * 0.10
+        let cupY = c.y + r * 0.10 * state.squash
         cupL.path = ellipse(PetPoint(x: c.x - r * 1.02, y: cupY),
                             r * 0.24, r * 0.34)
         cupR.path = ellipse(PetPoint(x: c.x + r * 1.02, y: cupY),
@@ -512,8 +548,8 @@ final class GooPetView: NSView {
             glow = 2.5
         }
         cyanLiquid.shadowRadius = glow
-        cyanLiquid.shadowOpacity = state.isRecording || state.isWhispering
-            ? 0.95 : 0.55
+        cyanLiquid.shadowOpacity = (state.isRecording && !state.isPaused)
+            || state.isWhispering ? 0.95 : 0.55
     }
 
     private func drawFace() {
@@ -571,7 +607,7 @@ final class GooPetView: NSView {
 
     private func drawSproutAndBadge() {
         let c = center, r = radius
-        if sproutPop > 0.03 {
+        if sproutPop > 0.03 && !isSleeping {
             let base = PetPoint(x: c.x, y: c.y + r * 1.02)
             let h = r * 0.42 * sproutPop
             let path = CGMutablePath()

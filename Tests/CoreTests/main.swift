@@ -1186,9 +1186,9 @@ do {
     }
     check(!outsideRecognised, "pat: scrubbing outside the head does not count")
 
-    check(PetHitTest.isOnBody(normalizedX: 0.5, normalizedY: 0.42),
+    check(PetHitTest.isOnBody(normalizedX: 0.5, normalizedY: 0.60),
           "hit: dome centre is body")
-    check(PetHitTest.isOnBody(normalizedX: 0.145, normalizedY: 0.44),
+    check(PetHitTest.isOnBody(normalizedX: 0.31, normalizedY: 0.58),
           "hit: ear cup is body")
     check(PetHitTest.isOnBody(normalizedX: 0.5, normalizedY: 0.85),
           "hit: tentacle band is body")
@@ -1196,7 +1196,7 @@ do {
           "hit: top corner is click-through")
     check(!PetHitTest.isOnBody(normalizedX: 0.97, normalizedY: 0.97),
           "hit: bottom corner is click-through")
-    check(PetHitTest.isOnHead(normalizedX: 0.5, normalizedY: 0.22),
+    check(PetHitTest.isOnHead(normalizedX: 0.5, normalizedY: 0.42),
           "hit: head zone covers dome top")
     check(!PetHitTest.isOnHead(normalizedX: 0.5, normalizedY: 0.85),
           "hit: tentacles are not head zone")

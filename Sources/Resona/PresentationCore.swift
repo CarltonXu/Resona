@@ -787,15 +787,16 @@ struct HeadPatDetector: Equatable {
 
 enum PetHitTest {
     static func isOnBody(normalizedX x: Double, normalizedY y: Double) -> Bool {
-        // Head dome ellipse.
-        if ellipse(x, y, cx: 0.5, cy: 0.42, rx: 0.34, ry: 0.34) { return true }
+        // Goo body (radius 30 in the 160x140 sprite, centre y 0.40
+        // from the bottom = 0.60 from the top).
+        if ellipse(x, y, cx: 0.5, cy: 0.60, rx: 0.21, ry: 0.24) { return true }
         // Ear cups.
-        if ellipse(x, y, cx: 0.145, cy: 0.44, rx: 0.075, ry: 0.13) { return true }
-        if ellipse(x, y, cx: 0.855, cy: 0.44, rx: 0.075, ry: 0.13) { return true }
-        // Tentacle band under the dome.
-        if y >= 0.68 && y <= 0.97 && x >= 0.10 && x <= 0.90 {
+        if ellipse(x, y, cx: 0.31, cy: 0.58, rx: 0.055, ry: 0.09) { return true }
+        if ellipse(x, y, cx: 0.69, cy: 0.58, rx: 0.055, ry: 0.09) { return true }
+        // Leg band under the body.
+        if y >= 0.76 && y <= 0.94 && x >= 0.28 && x <= 0.72 {
             // Taper the corners so the far corners stay click-through.
-            let cornerCut = 0.10 + max(0, y - 0.86) * 0.9
+            let cornerCut = 0.28 + max(0, y - 0.88) * 0.9
             if x >= cornerCut && x <= 1 - cornerCut { return true }
         }
         return false
@@ -811,7 +812,7 @@ enum PetHitTest {
 
     /// Head zone for pat detection (top of the dome).
     static func isOnHead(normalizedX x: Double, normalizedY y: Double) -> Bool {
-        ellipse(x, y, cx: 0.5, cy: 0.30, rx: 0.30, ry: 0.26)
+        ellipse(x, y, cx: 0.5, cy: 0.52, rx: 0.19, ry: 0.20)
     }
 }
 
