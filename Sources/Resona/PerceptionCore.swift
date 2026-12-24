@@ -406,6 +406,11 @@ enum AttachGeometry {
                              screens: [PetRect]) -> PetPoint {
         let raw = origin(edge: edge, side: side, ratio: ratio,
                          spriteSize: spriteSize, window: window)
+        // Inside perch: the pet is within the window content,
+        // which is itself on-screen; never rescue-clamp it
+        // away from the border (top-inside under the menu bar
+        // was pulled down off the window's top edge).
+        if side == .inside, edge == .top { return raw }
         guard !screens.isEmpty else { return raw }
         let frame = PetRect(origin: raw, size: spriteSize)
         // The sprite may hang past a screen edge by design; only

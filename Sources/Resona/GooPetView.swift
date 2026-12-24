@@ -498,7 +498,7 @@ final class GooPetView: NSView {
         guard !chars.isEmpty else { return }
         grabChars = chars
         grabDirection = contentDirection(edge)
-        grabScale = newState.isRecording ? 0.72 : 1
+        grabScale = newState.isRecording ? 0.85 : 1
         grabStart = clock
     }
 
@@ -1888,9 +1888,9 @@ final class GooPetView: NSView {
                 + dir.normal * (sin(clock * 9) * 3)
                 + PetPoint(x: 0, y: -ext * 4)
             let path = CGMutablePath()
-            taper([root, mid, tip], r * 0.30, r * 0.16,
-                  r * 0.20, into: path)
-            path.addPath(ellipse(tip, r * 0.20, r * 0.20))
+            taper([root, mid, tip], r * 0.44, r * 0.24,
+                  r * 0.30, into: path)
+            path.addPath(ellipse(tip, r * 0.30, r * 0.30))
             grabLayer.path = path
         } else {
             grabLayer.path = nil
@@ -1906,12 +1906,17 @@ final class GooPetView: NSView {
             }
             let scale = particle.scale * grabScale
             glyph.string = String(grabChars[index])
-            glyph.fontSize = 14 * scale
+            glyph.fontSize = 20 * scale
             glyph.contentsScale = window?.backingScaleFactor ?? 2
-            let w = 22 * scale, h = 17 * scale
+            let w = 32 * scale, h = 25 * scale
+            // Keep glyphs inside the sprite on every edge
+            // (top attach grabs downward past the bottom).
+            let gx = petClamp(particle.position.x, w / 2 + 2,
+                              Double(bounds.width) - w / 2 - 2)
+            let gy = petClamp(particle.position.y, h / 2 + 2,
+                              Double(bounds.height) - h / 2 - 2)
             glyph.frame = CGRect(
-                x: particle.position.x - w / 2,
-                y: particle.position.y - h / 2,
+                x: gx - w / 2, y: gy - h / 2,
                 width: w, height: h)
             glyph.opacity = Float(particle.alpha)
             glyph.setAffineTransform(CGAffineTransform(

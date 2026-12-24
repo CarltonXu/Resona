@@ -2300,18 +2300,21 @@ do {
     check(AttachGeometry.magnetStrength(distance: 38) > 0.49
           && AttachGeometry.magnetStrength(distance: 38) < 0.51,
           "magnet: half strength halfway")
-    check(AttachGeometry.magnetPull(distance: 76) >= 0.15,
-          "magnet: lean at threshold")
-    check(AttachGeometry.magnetPull(distance: 0) > 0.5
-          && AttachGeometry.magnetPull(distance: 0) < 1,
-          "magnet: clear pull up close, cursor still in charge")
+    // v0.14.5 feel, restored exactly at Carlton's request
+    // (PR17's stronger/wider magnet was reverted).
+    check(AttachGeometry.snapThreshold == 76,
+          "magnet: v0.14.5 trigger range 76pt")
+    check(AttachGeometry.magnetPull(distance: 76) == 0.15,
+          "magnet: v0.14.5 lean at threshold")
+    check(AttachGeometry.magnetPull(distance: 0) == 0.6,
+          "magnet: v0.14.5 pull up close, cursor still in charge")
     check(AttachGeometry.magnetPull(distance: 20)
           > AttachGeometry.magnetPull(distance: 60),
           "magnet: pull grows nearer")
-    check(AttachGeometry.feelerReach(strength: 0) >= 16,
-          "magnet: feelers visible at first trigger")
-    check(AttachGeometry.feelerReach(strength: 1) >= 40,
-          "magnet: feelers stretch far up close")
+    check(AttachGeometry.feelerReach(strength: 0) == 16,
+          "magnet: v0.14.5 feelers at first trigger")
+    check(AttachGeometry.feelerReach(strength: 1) == 46,
+          "magnet: v0.14.5 feelers up close")
     check(AttachGeometry.feelerReach(strength: 1)
           > AttachGeometry.hugGap * 10,
           "magnet: preview reach >> attached hug gap")
@@ -3074,6 +3077,114 @@ do {
     }
     check(findEntry(checked, .replySproutToggle)?.checked == true,
           "reply: menu toggle checked state")
+}
+
+
+// MARK: - Attach feel (v0.14.5 magnet/direction restored,
+// top hug + char grab + ask kept from PR17)
+
+do {
+    let sprite = PetSize(width: 160, height: 140)
+    let c = AttachGeometry.bodyCentre(spriteSize: sprite)
+    // Strand feet sit exactly on the edge line: hugGap past
+    // the body surface, on the border side of every edge —
+    // the v0.14.5 anchor (PR17's 16pt past-the-line foot was
+    // reverted with the magnet).
+    for edge in [AttachEdge.left, .right, .top, .bottom] {
+        for side in [AttachSide.inside, .outside] {
+            let anchor = AttachGeometry.anchorOffset(
+                edge: edge, side: side, spriteSize: sprite)
+            let centre = (edge == .left || edge == .right)
+                ? c.x : c.y
+            check(abs(abs(anchor - centre)
+                      - (AttachGeometry.bodyRadius
+                         + AttachGeometry.hugGap)) < 0.001,
+                  "direction: \(edge)/\(side) foot hugGap past body")
+            let dir = AttachGeometry.feelerDirection(
+                edge: edge, side: side)
+            check((anchor - centre) * dir > 0,
+                  "direction: \(edge)/\(side) foot toward border")
+        }
+    }
+    // Top-inside follow: window flush with screen top under a
+    // 37pt menu bar; dome stays hugGap below the window top,
+    // no visible-frame rescue clamp pulls it down.
+    let screen = PetRect(origin: .zero,
+                         size: PetSize(width: 1440, height: 900))
+    let flushTop = PetRect(origin: PetPoint(x: 0, y: 0),
+                           size: PetSize(width: 1440, height: 863))
+    let follow = AttachGeometry.followOrigin(
+        edge: .top, side: .inside, ratio: 0.5,
+        spriteSize: sprite, window: flushTop, screens: [screen])
+    let domeGap = flushTop.maxY
+        - (follow.y + c.y + AttachGeometry.bodyRadius)
+    check(abs(domeGap - AttachGeometry.hugGap) < 0.001,
+          "top: inside follow dome hugs window top edge")
+    // Ask-pet menu row only while attached.
+    func ids(_ flags: PetMenuFlags) -> [PetMenuItemID] {
+        PetNativeMenu.entries(flags: flags).flatMap(\.allIDs)
+    }
+    check(ids(PetMenuFlags(attached: true,
+                           askPetAvailable: true)).contains(.askPet),
+          "ask: menu row while attached")
+    check(!ids(PetMenuFlags(askPetAvailable: true)).contains(.askPet),
+          "ask: no menu row while free")
+    // Char grab is big enough to notice.
+    check(PetCharGrab.maxCharacters >= 8
+          && PetCharGrab.totalDuration >= 1.4,
+          "grab: more characters, longer flight")
+    check(PetCharGrab.grabPoint(center: PetPoint(x: 80, y: 64),
+                                direction: PetPoint(x: 0, y: 1),
+                                radius: 30).y > 64 + 70,
+          "grab: tentacle reaches far toward content")
+}
+
+// MARK: - Pet chat policy (history privacy gate)
+
+do {
+    let messages = [
+        PetChatMessage(role: .user, text: "q1"),
+        PetChatMessage(role: .assistant, text: "a1"),
+        PetChatMessage(role: .user, text: "q2"),
+        PetChatMessage(role: .error, text: "boom"),
+        PetChatMessage(role: .user, text: "q3"),
+        PetChatMessage(role: .assistant, text: "a3"),
+        PetChatMessage(role: .user, text: "q4 pending"),
+    ]
+    // Gate on + fresh frame: complete pairs only, errors and
+    // the pending question excluded.
+    let history = PetChatPolicy.history(
+        messages: messages, screenContextAllowed: true)
+    check(history.count == 2
+          && history[0].question == "q1"
+          && history[1].answer == "a3",
+          "chat: history carries complete Q&A pairs")
+    // Paused / gate off / no fresh frame: no old context is
+    // resurrected into the next request.
+    check(PetChatPolicy.history(
+        messages: messages,
+        screenContextAllowed: false).isEmpty,
+          "chat: history empty when screen context not allowed")
+    // Caps: pairs and stored messages bounded.
+    var many: [PetChatMessage] = []
+    for i in 0..<40 {
+        many.append(PetChatMessage(role: .user, text: "q\(i)"))
+        many.append(PetChatMessage(role: .assistant,
+                                   text: "a\(i)"))
+    }
+    check(PetChatPolicy.history(
+        messages: many, screenContextAllowed: true).count
+          == PetChatPolicy.maxHistoryPairs,
+          "chat: history pairs capped")
+    check(PetChatPolicy.capped(many).count
+          == PetChatPolicy.maxMessages,
+          "chat: stored messages capped")
+    // Fixed chat size (no SwiftUI size negotiation).
+    check(PetAuxContentSize.chat.width
+          == PetAuxContentSize.chatCard.width + 16
+          && PetAuxContentSize.chat.height
+          == PetAuxContentSize.chatCard.height + 16,
+          "chat: fixed panel size = card + shadow margins")
 }
 
 // MARK: - Result

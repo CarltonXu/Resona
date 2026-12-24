@@ -34,6 +34,13 @@ final class OctopusPetController: NSObject, ObservableObject,
     private var auxPanel: NSPanel?
     /// Flowing monitoring border around the attached window.
     private var borderPanel: NSPanel?
+    /// "问问它" chat panel beside the pet (fixed size, own
+    /// panel so chips/bubbles never fight it for the aux slot).
+    private var chatPanel: NSPanel?
+    @Published private(set) var chatOpen = false
+    /// Bumped to (re)focus the chat input without activating
+    /// the app (nonactivating panel takes key status only).
+    @Published private(set) var chatFocusSeq = 0
     private var borderView: AttachBorderView?
     private weak var appState: AppState?
     private var cancellables: Set<AnyCancellable> = []
@@ -248,6 +255,7 @@ final class OctopusPetController: NSObject, ObservableObject,
         // binding never outlives its visible indicator.
         appState?.perception.detach(reason: .manual)
         isMenuOpen = false
+        closeChat()
         auxKind = .none
         auxPanel?.orderOut(nil)
         borderPanel?.orderOut(nil)
@@ -906,6 +914,7 @@ final class OctopusPetController: NSObject, ObservableObject,
         updateGazeAndPat(panel: panel, now: now)
         updateClickThrough(panel: panel, appState: appState)
         updateAuxPanel(appState: appState, panel: panel)
+        updateChatPanel(panel: panel)
         updateBorderPanel(appState: appState)
         updateAttachStack(appState: appState, now: now)
         if isPatting && now >= patUntil { isPatting = false }
@@ -1392,7 +1401,10 @@ final class OctopusPetController: NSObject, ObservableObject,
             contentSize = PetAuxContentSize.replyBubble
         } else if let latest = appState.intelligence.liveSprouts.first,
                   dismissedSproutID != latest.id,
-                  !latest.isReplySprout {
+                  !latest.isReplySprout,
+                  // The chat stream already shows this answer;
+                  // no duplicate bubble beside it.
+                  !appState.intelligence.petChatOpen {
             kind = .bubble
             contentSize = PetAuxContentSize.bubble
         } else if perception.isAttached {
@@ -1475,6 +1487,9 @@ final class OctopusPetController: NSObject, ObservableObject,
             ocrRunning: appState.perception.isOCRRunning,
             canViewScreenRecord: appState.hasScreenRecordToView,
             replySprout: appState.settings.replySproutEnabled,
+            // Openable even while an answer is running — the
+            // stream shows the thinking row; send disables.
+            askPetAvailable: appState.intelligence.isConfigured,
             outfitChoice: PetOutfitChoice.from(
                 rawValue: appState.settings.petOutfitChoice),
             activityLevel: PetActivityLevel.from(
@@ -1570,6 +1585,8 @@ final class OctopusPetController: NSObject, ObservableObject,
             return l.t("import.button")
         case .watchingHeader:
             return watchStatusTitle(appState: appState)
+        case .askPet:
+            return l.t("askPet.menu")
         case .viewScreenRecord:
             return l.t("attach.viewRecord")
         case .perceptionDetails:
@@ -1698,6 +1715,7 @@ final class OctopusPetController: NSObject, ObservableObject,
         case .startMemo: symbol = "waveform.badge.mic"
         case .importMedia: symbol = "square.and.arrow.down"
         case .watchingHeader: symbol = "eye.fill"
+        case .askPet: symbol = "bubble.left.and.text.bubble.right"
         case .viewScreenRecord: symbol = "doc.text.magnifyingglass"
         case .perceptionDetails: symbol = "info.circle"
         case .detailSummary, .detailPrivacy,
@@ -1773,6 +1791,8 @@ final class OctopusPetController: NSObject, ObservableObject,
         case .importMedia:
             openMainWindow()
             session.chooseAndImportMedia()
+        case .askPet:
+            toggleChat(appState: appState)
         case .viewScreenRecord:
             appState.openScreenRecord()
             openMainWindow()
@@ -1825,6 +1845,107 @@ final class OctopusPetController: NSObject, ObservableObject,
              .attachHint, .outfit, .activity:
             break
         }
+    }
+
+    // MARK: - Pet chat panel ("问问它")
+    //
+    // A chat window beside the pet, not a modal alert: message
+    // stream, follow-ups, copy-only answers. Fixed size from
+    // PetAuxContentSize.chat (same no-negotiation contract as
+    // the pet/aux panels — the v0.14.2 constraint crash must
+    // not come back), placed by PetAuxGeometry so it stays
+    // on-screen and off the pet, following it on the tick.
+    // Nonactivating: it takes key status for typing without
+    // activating Resona over the attached window.
+
+    private func toggleChat(appState: AppState) {
+        if chatOpen {
+            closeChat()
+        } else {
+            openChat(appState: appState)
+        }
+    }
+
+    private func openChat(appState: AppState) {
+        if chatPanel == nil { makeChatPanel(appState: appState) }
+        guard let chatPanel, let panel else { return }
+        chatOpen = true
+        appState.intelligence.petChatOpen = true
+        positionChatPanel(panel: panel)
+        chatPanel.makeKeyAndOrderFront(nil)
+        focusChatInput()
+    }
+
+    func closeChat() {
+        chatOpen = false
+        appState?.intelligence.petChatOpen = false
+        chatPanel?.orderOut(nil)
+    }
+
+    func focusChatInput() {
+        chatFocusSeq += 1
+    }
+
+    private func makeChatPanel(appState: AppState) {
+        let size = NSSize(
+            width: CGFloat(PetAuxContentSize.chat.width),
+            height: CGFloat(PetAuxContentSize.chat.height))
+        let panel = PetChatPanel(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.nonactivatingPanel, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        panel.isFloatingPanel = true
+        // Above the attached window while the user is chatting
+        // with it; ordered out on close/hide, never stacked
+        // into the attach z-order.
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces,
+                                    .fullScreenAuxiliary]
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.isMovable = false
+        panel.minSize = size
+        panel.maxSize = size
+        let hosting = PetAuxHostingView(
+            rootView: PetChatContainerView(
+                controller: self, settings: appState.settings,
+                perception: appState.perception)
+                .environmentObject(appState)
+                .environmentObject(appState.session)
+                .environmentObject(appState.settings)
+                .environmentObject(appState.intelligence))
+        hosting.sizingOptions = []
+        hosting.translatesAutoresizingMaskIntoConstraints = true
+        hosting.autoresizingMask = [.width, .height]
+        hosting.frame = NSRect(origin: .zero, size: size)
+        panel.contentView = hosting
+        chatPanel = panel
+    }
+
+    private func positionChatPanel(panel: NSPanel) {
+        guard let chatPanel else { return }
+        let placement = PetAuxGeometry.place(
+            contentSize: PetAuxContentSize.chat,
+            sprite: spriteScreenFrame(panel: panel),
+            screens: NSScreen.screens.map {
+                $0.visibleFrame.petRect
+            })
+        let origin = NSPoint(x: placement.frame.origin.x,
+                             y: placement.frame.origin.y)
+        if abs(chatPanel.frame.origin.x - origin.x) > 0.5
+            || abs(chatPanel.frame.origin.y - origin.y) > 0.5 {
+            chatPanel.setFrameOrigin(origin)
+        }
+    }
+
+    /// Keep the chat beside the pet as it follows the attached
+    /// window (or is carried); size never changes.
+    private func updateChatPanel(panel: NSPanel) {
+        guard chatOpen, chatPanel?.isVisible == true else {
+            return
+        }
+        positionChatPanel(panel: panel)
     }
 
     /// Confirm-stop as a native menu at the pet (double-click
@@ -2390,6 +2511,455 @@ private struct PetAuxContainerView: View {
             controller.dismissedSproutID = item.id
             controller.openMainWindow()
             session.returnToLiveSession()
+        }
+    }
+}
+
+/// Chat panel: key-capable (typing) but never main, and
+/// nonactivating so opening it does not pull Resona in front
+/// of the window being discussed.
+private final class PetChatPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+/// "问问它" chat panel content: a small chat window beside the
+/// pet — message stream with Q&A bubbles, context status line
+/// (what it is watching / whether screen text may go to the
+/// model), copy on every answer, input at the bottom (Return
+/// sends, Shift+Return newlines, IME composition respected).
+/// Fixed card size from PetAuxContentSize.chatCard; appearance
+/// follows the system via semantic colours/materials.
+/// Suggestion only — nothing is filled into any app or sent.
+private struct PetChatContainerView: View {
+    @EnvironmentObject var appState: AppState
+    @EnvironmentObject var intelligence: IntelligenceStore
+    @ObservedObject var controller: OctopusPetController
+    @ObservedObject var settings: AppSettings
+    @ObservedObject var perception: PerceptionStore
+
+    @State private var draft = ""
+    @State private var copiedID: UUID?
+
+    private var l: L10n { settings.l10n }
+    private var running: Bool {
+        intelligence.state(for: .copilot).isRunning
+    }
+    private var canSend: Bool {
+        !running
+            && !draft.trimmingCharacters(
+                in: .whitespacesAndNewlines).isEmpty
+    }
+    /// Screen text would actually go out with the next question:
+    /// gate on, not paused, fresh frame of the attached window
+    /// (mirrors AppState.askPetAboutAttachedWindow).
+    private var contextLive: Bool {
+        settings.screenTextToLLMEnabled
+            && !perception.watchingPaused
+            && perception.attached != nil
+            && perception.latestScreenEntry.map {
+                $0.appName == perception.attached?.appName
+                    && Date().timeIntervalSince($0.capturedAt) < 120
+            } == true
+    }
+    private var statusText: String {
+        guard let attached = perception.attached else {
+            return l.t("askPet.detached")
+        }
+        if perception.watchingPaused {
+            return l.tf("attach.pausedWatching",
+                        attached.sourceLabel)
+        }
+        return l.tf("attach.watching", attached.sourceLabel)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            messageStream
+            Divider()
+            inputBar
+        }
+        .frame(width: CGFloat(PetAuxContentSize.chatCard.width),
+               height: CGFloat(PetAuxContentSize.chatCard.height))
+        .background(.regularMaterial,
+                    in: RoundedRectangle(cornerRadius: 16,
+                                         style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16,
+                                  style: .continuous)
+            .stroke(Theme.hairline, lineWidth: 1))
+        .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
+        .padding(CGFloat(PetAuxGeometry.shadowMargin))
+        .onExitCommand { controller.closeChat() }
+    }
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "bubble.left.and.text.bubble.right.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 28, height: 28)
+                .background(Theme.accentGradient, in: Circle())
+            VStack(alignment: .leading, spacing: 1) {
+                Text(l.t("askPet.title"))
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.primary)
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(contextLive ? Color.green
+                              : Color.secondary.opacity(0.5))
+                        .frame(width: 6, height: 6)
+                    Text(statusText)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Text(l.t(contextLive ? "askPet.contextOn"
+                         : "askPet.contextOff"))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 0)
+            if !intelligence.petChatMessages.isEmpty {
+                Button {
+                    intelligence.clearPetChat()
+                    copiedID = nil
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(l.t("askPet.clear"))
+            }
+            Button {
+                controller.closeChat()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.plain)
+            .help(l.t("askPet.close"))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
+
+    private var messageStream: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: true) {
+                LazyVStack(spacing: 10) {
+                    if intelligence.petChatMessages.isEmpty {
+                        emptyState
+                    }
+                    ForEach(intelligence.petChatMessages) { message in
+                        bubble(message).id(message.id)
+                    }
+                    if running {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(l.t("askPet.thinking"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                        }
+                        .id("pet-chat-thinking")
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+            }
+            .onChange(of: intelligence.petChatMessages.count) {
+                scrollToBottom(proxy)
+            }
+            .onChange(of: running) {
+                scrollToBottom(proxy)
+            }
+            .onAppear { scrollToBottom(proxy) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func scrollToBottom(_ proxy: ScrollViewProxy) {
+        DispatchQueue.main.async {
+            withAnimation(.easeOut(duration: 0.2)) {
+                if running {
+                    proxy.scrollTo("pet-chat-thinking",
+                                   anchor: .bottom)
+                } else if let last =
+                    intelligence.petChatMessages.last {
+                    proxy.scrollTo(last.id, anchor: .bottom)
+                }
+            }
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 22))
+                .foregroundStyle(Theme.accent)
+            Text(l.t("askPet.emptyTitle"))
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                exampleChip(l.t("askPet.example1"))
+                exampleChip(l.t("askPet.example2"))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 72)
+    }
+
+    private func exampleChip(_ text: String) -> some View {
+        Button {
+            draft = text
+            controller.focusChatInput()
+        } label: {
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(Theme.accent)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Theme.accentTint, in: Capsule())
+                .overlay(Capsule()
+                    .stroke(Theme.accentBorder, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func bubble(_ message: PetChatMessage) -> some View {
+        switch message.role {
+        case .user:
+            HStack {
+                Spacer(minLength: 36)
+                Text(message.text)
+                    .font(.callout)
+                    .foregroundStyle(.white)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(Theme.accentGradient,
+                                in: RoundedRectangle(
+                                    cornerRadius: 14,
+                                    style: .continuous))
+            }
+        case .assistant, .error:
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: message.role == .error
+                      ? "exclamationmark.triangle.fill"
+                      : "sparkles")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(message.role == .error
+                                     ? Color.orange : Theme.accent)
+                    .frame(width: 20, height: 20)
+                    .background(
+                        (message.role == .error
+                         ? Color.orange.opacity(0.14)
+                         : Theme.accentTint),
+                        in: Circle())
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(message.text)
+                        .font(.callout)
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(
+                            message.role == .error
+                                ? Color.orange.opacity(0.10)
+                                : Theme.subtleFill,
+                            in: RoundedRectangle(
+                                cornerRadius: 14,
+                                style: .continuous))
+                    if message.role == .assistant {
+                        Button {
+                            copy(message)
+                        } label: {
+                            Label(
+                                copiedID == message.id
+                                    ? l.t("reply.copied")
+                                    : l.t("reply.copy"),
+                                systemImage: copiedID == message.id
+                                    ? "checkmark" : "doc.on.doc")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.leading, 4)
+                    }
+                }
+                Spacer(minLength: 24)
+            }
+        }
+    }
+
+    private func copy(_ message: PetChatMessage) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(message.text, forType: .string)
+        copiedID = message.id
+    }
+
+    private var inputBar: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            ZStack(alignment: .topLeading) {
+                if draft.isEmpty {
+                    Text(l.t("askPet.placeholder"))
+                        .font(.callout)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(2)
+                        .padding(.leading, 5)
+                        .padding(.top, 3)
+                        .allowsHitTesting(false)
+                }
+                PetChatInputView(
+                    text: $draft,
+                    focusSeq: controller.chatFocusSeq,
+                    onSend: send,
+                    onEscape: { controller.closeChat() })
+                    .frame(height: 40)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(Theme.subtleFill,
+                        in: RoundedRectangle(cornerRadius: 12,
+                                             style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12,
+                                      style: .continuous)
+                .stroke(Theme.hairline, lineWidth: 1))
+            Button(action: send) {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 26))
+                    .foregroundStyle(canSend ? Theme.accent
+                                     : Color.secondary.opacity(0.35))
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+            .help(l.t("askPet.send"))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+    }
+
+    private func send() {
+        let question = draft.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        guard !question.isEmpty, !running else { return }
+        draft = ""
+        copiedID = nil
+        appState.askPetAboutAttachedWindow(question)
+        controller.focusChatInput()
+    }
+}
+
+/// Chat input: NSTextView so Return sends, Shift+Return inserts
+/// a newline, and Chinese IME composition keeps its Return
+/// (candidate confirm never sends half-composed text).
+private struct PetChatInputView: NSViewRepresentable {
+    @Binding var text: String
+    var focusSeq: Int
+    var onSend: () -> Void
+    var onEscape: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(text: $text, onSend: onSend,
+                    onEscape: onEscape)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize,
+                      nsView: NSScrollView,
+                      context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 240, height: 40)
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = false
+        scroll.hasHorizontalScroller = false
+        let textView = NSTextView()
+        textView.delegate = context.coordinator
+        textView.font = .systemFont(ofSize: 13)
+        textView.drawsBackground = false
+        textView.isRichText = false
+        textView.allowsUndo = true
+        textView.textContainerInset = NSSize(width: 2, height: 3)
+        textView.autoresizingMask = [.width]
+        textView.minSize = NSSize(width: 0, height: 40)
+        textView.maxSize = NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.textContainer?.widthTracksTextView = true
+        scroll.documentView = textView
+        context.coordinator.textView = textView
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.onSend = onSend
+        context.coordinator.onEscape = onEscape
+        guard let textView = context.coordinator.textView else {
+            return
+        }
+        if textView.string != text {
+            textView.string = text
+        }
+        if context.coordinator.lastFocusSeq != focusSeq {
+            context.coordinator.lastFocusSeq = focusSeq
+            DispatchQueue.main.async {
+                textView.window?.makeFirstResponder(textView)
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        @Binding var text: String
+        var onSend: () -> Void
+        var onEscape: () -> Void
+        weak var textView: NSTextView?
+        var lastFocusSeq = -1
+
+        init(text: Binding<String>, onSend: @escaping () -> Void,
+             onEscape: @escaping () -> Void) {
+            _text = text
+            self.onSend = onSend
+            self.onEscape = onEscape
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let textView else { return }
+            if text != textView.string {
+                text = textView.string
+            }
+        }
+
+        func textView(_ textView: NSTextView,
+                      doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector
+                == #selector(NSResponder.cancelOperation(_:)) {
+                onEscape()
+                return true
+            }
+            guard commandSelector
+                    == #selector(NSResponder.insertNewline(_:))
+            else { return false }
+            // IME composing: Return confirms the candidate.
+            if textView.hasMarkedText() { return false }
+            if NSApp.currentEvent?.modifierFlags
+                .contains(.shift) == true {
+                textView.insertNewline(nil)
+                return true
+            }
+            onSend()
+            return true
         }
     }
 }

@@ -1728,6 +1728,7 @@ enum PetMenuItemID: String, Equatable, CaseIterable {
     case startMemo
     case importMedia
     case watchingHeader       // disabled "正在看 …" header
+    case askPet               // ask about the attached window
     case viewScreenRecord     // open 所见记录 (daily / live minutes)
     case perceptionDetails    // submenu: summary/privacy/hints
     case detailSummary        // disabled lines inside details
@@ -1806,6 +1807,8 @@ struct PetMenuFlags: Equatable {
     var canViewScreenRecord = false
     /// Reply sprout enabled (draft + bubble, copy-only).
     var replySprout = false
+    /// LLM configured: the pet can be asked about the window.
+    var askPetAvailable = false
     var outfitChoice: PetOutfitChoice = .occasions
     var activityLevel: PetActivityLevel = .lively
 }
@@ -1836,6 +1839,8 @@ enum PetNativeMenu {
         // Group 2: the attached window (or how to attach).
         if flags.attached {
             out.append(.item(.watchingHeader, enabled: false))
+            out.append(.item(.askPet,
+                             enabled: flags.askPetAvailable))
             var details: [PetMenuEntry] = []
             if flags.continuousWatching {
                 details.append(.item(.detailSummary, enabled: false))
@@ -1923,6 +1928,79 @@ enum PetAuxContentSize {
     /// shadow margins on both sides).
     static var cardWidth: Double {
         PetAuxGeometry.width - PetAuxGeometry.shadowMargin * 2
+    }
+    /// "问问它" chat card beside the pet: fixed size like every
+    /// aux variant (panel = card + shadow margins), so opening
+    /// it never starts a SwiftUI size negotiation.
+    static let chatCard = PetSize(width: 340, height: 460)
+    static var chat: PetSize {
+        PetSize(width: chatCard.width
+                    + PetAuxGeometry.shadowMargin * 2,
+                height: chatCard.height
+                    + PetAuxGeometry.shadowMargin * 2)
+    }
+}
+
+// MARK: - Pet chat ("问问它") model + history policy
+//
+// A small chat beside the pet about the attached window:
+// message stream, follow-ups with context, copy-only answers.
+// History is privacy-gated exactly like the screen text it may
+// quote: prior Q&A (whose answers can contain screen-derived
+// content) is only sent back to the model while the
+// screen-text-to-LLM gate is on AND a fresh frame of the
+// currently attached window is in context. Paused / gate-off /
+// no fresh frame = no screen text and no old history either —
+// the question goes out standalone.
+
+struct PetChatMessage: Identifiable, Equatable {
+    enum Role: Equatable { case user, assistant, error }
+    var id: UUID = UUID()
+    var role: Role
+    var text: String
+    var createdAt: Date = Date()
+}
+
+enum PetChatPolicy {
+    /// Stored message cap (oldest drop first).
+    static let maxMessages = 60
+    /// Prior Q&A pairs carried into one follow-up prompt.
+    static let maxHistoryPairs = 6
+    /// Per-answer cap in the history block.
+    static let maxHistoryAnswerChars = 800
+
+    /// Complete user->assistant pairs from `messages`, oldest
+    /// first, capped. Empty unless `screenContextAllowed`
+    /// (gate on + fresh frame): never resurrect old context
+    /// once the user has paused watching or closed the gate.
+    static func history(
+        messages: [PetChatMessage],
+        screenContextAllowed: Bool
+    ) -> [(question: String, answer: String)] {
+        guard screenContextAllowed else { return [] }
+        var pairs: [(question: String, answer: String)] = []
+        var pendingQuestion: String?
+        for message in messages {
+            switch message.role {
+            case .user:
+                pendingQuestion = message.text
+            case .assistant:
+                if let question = pendingQuestion {
+                    pairs.append((question: question,
+                                  answer: String(message.text.prefix(
+                                      maxHistoryAnswerChars))))
+                    pendingQuestion = nil
+                }
+            case .error:
+                pendingQuestion = nil
+            }
+        }
+        return Array(pairs.suffix(maxHistoryPairs))
+    }
+
+    static func capped(_ messages: [PetChatMessage])
+        -> [PetChatMessage] {
+        Array(messages.suffix(maxMessages))
     }
 }
 
@@ -2322,11 +2400,11 @@ enum ScreenCapturePromptPolicy {
 // instead of disappearing, since meetings are when it reads.
 
 enum PetCharGrab {
-    static let reachDuration: Double = 0.38
-    static let flyDuration: Double = 0.85
+    static let reachDuration: Double = 0.45
+    static let flyDuration: Double = 1.05
     static var totalDuration: Double { reachDuration + flyDuration }
-    static let maxCharacters = 6
-    static let recordingMaxCharacters = 3
+    static let maxCharacters = 8
+    static let recordingMaxCharacters = 4
 
     /// Whether a grab may play at all.
     static func shouldPlay(activityLively: Bool,
@@ -2391,9 +2469,9 @@ enum PetCharGrab {
         let t = (elapsed - start) / duration
         guard t <= 1 else { return nil }
         let dir = direction.unit
-        let grab = center + dir * (radius * 2.1)
+        let grab = center + dir * (radius * 2.45)
             + dir.normal * (Double(index)
-                            - Double(max(0, count - 1)) / 2) * 13
+                            - Double(max(0, count - 1)) / 2) * 16
         // Quadratic arc: control point lifted off the chord so
         // characters swoop instead of sliding straight in.
         let control = petMix(grab, center, 0.5)
@@ -2403,7 +2481,7 @@ enum PetCharGrab {
         let a = petMix(grab, control, eased)
         let b = petMix(control, center, eased)
         let position = petMix(a, b, eased)
-        let scale = petMix(1, 0.25, eased)
+        let scale = petMix(1.15, 0.3, eased)
         let alpha = t < 0.12 ? t / 0.12
             : (t > 0.85 ? (1 - t) / 0.15 : 1)
         return (position, scale, alpha)
@@ -2413,6 +2491,6 @@ enum PetCharGrab {
     static func grabPoint(center: PetPoint,
                           direction: PetPoint,
                           radius: Double) -> PetPoint {
-        center + direction.unit * (radius * 2.1)
+        center + direction.unit * (radius * 2.45)
     }
 }

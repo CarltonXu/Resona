@@ -31,6 +31,15 @@ final class IntelligenceStore: ObservableObject {
     @Published var digestStatus: String?
     @Published var liveSprouts: [LiveSproutItem] = []
     @Published var copilotInput: String = ""
+    /// "问问它" chat stream beside the pet (transient; answers
+    /// also persist as Q&A via receiveSprout). The context key
+    /// is the attached window's label — a different window
+    /// starts a fresh conversation.
+    @Published private(set) var petChatMessages: [PetChatMessage] = []
+    private var petChatContextKey: String?
+    /// Chat panel open: suppresses the duplicate sprout bubble
+    /// (the answer is already in the chat stream).
+    @Published var petChatOpen = false
     /// Attached-window binding mirrored from PerceptionStore via
     /// the composition root (blueprint §2.9): minutes/insight
     /// context only; the recording's own sourceContext wins.
@@ -941,24 +950,118 @@ final class IntelligenceStore: ObservableObject {
 
     // MARK: - Copilot + sprouts
 
-    func askCopilot(question: String, contextSegments: [Segment], recordingID: String?) {
+    func askCopilot(question: String, contextSegments: [Segment],
+                    recordingID: String?,
+                    attachedScreenEntry: ScreenTextEntry? = nil) {
+        runCopilot(question: question,
+                   contextSegments: contextSegments,
+                   recordingID: recordingID,
+                   attachedScreenEntry: attachedScreenEntry,
+                   // Main-window Copilot keeps its accumulated
+                   // session screen context (v0.14.5 behaviour);
+                   // only the pet-chat path is explicit-only.
+                   explicitScreenContext: attachedScreenEntry != nil,
+                   history: [],
+                   onAnswer: nil, onFailure: nil)
+    }
+
+    /// "问问它" chat turn: appends to the pet chat stream,
+    /// carries prior Q&A as follow-up context only while the
+    /// screen-text gate is on and a fresh frame is in context
+    /// (PetChatPolicy — paused/gate-off never resurrects old
+    /// screen-derived context), and surfaces failures in the
+    /// stream instead of a toast behind the panel.
+    func askPetChat(question: String, contextSegments: [Segment],
+                    recordingID: String?,
+                    attachedScreenEntry: ScreenTextEntry?,
+                    contextKey: String) {
+        let trimmed = question.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !state(for: .copilot).isRunning else { return }
+        if petChatContextKey != contextKey {
+            petChatMessages = []
+            petChatContextKey = contextKey
+        }
+        let history = PetChatPolicy.history(
+            messages: petChatMessages,
+            screenContextAllowed: attachedScreenEntry != nil
+                && settings.screenTextToLLMEnabled)
+        petChatMessages = PetChatPolicy.capped(
+            petChatMessages + [PetChatMessage(role: .user,
+                                              text: trimmed)])
+        runCopilot(question: trimmed,
+                   contextSegments: contextSegments,
+                   recordingID: recordingID,
+                   attachedScreenEntry: attachedScreenEntry,
+                   explicitScreenContext: true,
+                   history: history,
+                   onAnswer: { [weak self] item in
+                       guard let self else { return }
+                       self.petChatMessages = PetChatPolicy.capped(
+                           self.petChatMessages + [PetChatMessage(
+                               role: .assistant, text: item.answer)])
+                   },
+                   onFailure: { [weak self] message in
+                       guard let self else { return }
+                       self.petChatMessages = PetChatPolicy.capped(
+                           self.petChatMessages + [PetChatMessage(
+                               role: .error, text: message)])
+                   })
+    }
+
+    func clearPetChat() {
+        petChatMessages = []
+    }
+
+    private func runCopilot(
+        question: String, contextSegments: [Segment],
+        recordingID: String?,
+        attachedScreenEntry: ScreenTextEntry?,
+        explicitScreenContext: Bool,
+        history: [(question: String, answer: String)],
+        onAnswer: ((LiveSproutItem) -> Void)?,
+        onFailure: ((String) -> Void)?
+    ) {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !state(for: .copilot).isRunning else { return }
         guard isConfigured else {
-            onError?(settings.l10n.t("error.aiNotConfigured"))
+            let message = settings.l10n.t("error.aiNotConfigured")
+            if let onFailure { onFailure(message) }
+            else { onError?(message) }
             return
         }
         transition(.copilot, .start)
         Task { @MainActor [weak self] in
             guard let self, let scout = self.scout else { return }
             do {
+                // "问问它": the latest attached-window frame,
+                // only through the screen-text-to-LLM gate.
+                // Explicit context (possibly empty): the ask-pet
+                // path must never fall back to accumulated
+                // session screen texts — paused / gate-off /
+                // no fresh frame means no screen text is sent.
+                let override: String? = explicitScreenContext
+                    ? (attachedScreenEntry.map { entry in
+                        self.settings.screenTextToLLMEnabled
+                            ? MinutesSourceComposer.contextBlock(
+                                source: self.attachedSource,
+                                screenTexts: [entry],
+                                isChinese: self.settings.l10n.isChinese)
+                            : ""
+                    } ?? "")
+                    : nil
                 let item = try await scout.answerCopilot(
                     question: trimmed, recentSegments: contextSegments,
-                    recordingID: recordingID)
+                    recordingID: recordingID,
+                    screenContextOverride: override,
+                    history: history)
                 self.receiveSprout(item, recordingID: recordingID)
+                onAnswer?(item)
                 self.transition(.copilot, .succeed)
             } catch {
-                self.onError?("\(error)")
+                if let onFailure { onFailure("\(error)") }
+                else { self.onError?("\(error)") }
                 self.transition(.copilot, .fail("\(error)"))
             }
         }
