@@ -212,8 +212,18 @@ final class WindowAttachService {
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let configuration = SCStreamConfiguration()
         // Cap resolution: OCR gains nothing past ~2560px wide and
-        // Vision cost scales with pixels.
-        let scale = min(2.0, maxWidth / max(window.frame.width, 1))
+        // Vision cost scales with pixels. Height is capped too —
+        // a tall narrow window must not mint a giant bitmap
+        // (memory spike / jetsam risk on the capture path).
+        guard window.frame.width > 0, window.frame.height > 0,
+              window.frame.width.isFinite,
+              window.frame.height.isFinite else {
+            throw PerceptionServiceError.captureFailed(
+                "degenerate window frame \(window.frame)")
+        }
+        let scale = min(2.0,
+                        maxWidth / window.frame.width,
+                        2560 / window.frame.height)
         configuration.width = max(1, Int(window.frame.width * scale))
         configuration.height = max(1, Int(window.frame.height * scale))
         configuration.showsCursor = false

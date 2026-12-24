@@ -2317,6 +2317,33 @@ do {
 
 do {
     let t0 = Date(timeIntervalSince1970: 1_000_000)
+    // Start gate (2026-12-24 attach stack-overflow regression):
+    // only attached + enabled + not already running may start;
+    // a permission refresh must never re-enter the starter.
+    check(ContinuousWatchPolicy.shouldStart(
+        attached: true, enabled: true, alreadyRunning: false),
+        "continuous: start when attached+enabled+idle")
+    for (name, attached, enabled, running) in [
+        ("detached", false, true, false),
+        ("disabled", true, false, false),
+        ("already running", true, true, true),
+    ] {
+        check(!ContinuousWatchPolicy.shouldStart(
+            attached: attached, enabled: enabled,
+            alreadyRunning: running),
+            "continuous: no start when \(name)")
+    }
+    // Generation gate: a stopped loop's generation is stale,
+    // so it cannot clear a newer loop's handle.
+    var gate = ContinuousWatchGate()
+    let first = gate.begin()
+    check(gate.isCurrent(first), "continuous gate: first current")
+    gate.invalidate()
+    check(!gate.isCurrent(first),
+          "continuous gate: stopped generation stale")
+    let second = gate.begin()
+    check(gate.isCurrent(second) && !gate.isCurrent(first),
+          "continuous gate: only newest generation current")
     check(ContinuousWatchPolicy.shouldCapture(
         now: t0, lastCaptureAt: nil, attached: true, paused: false,
         enabled: true, authorized: true),
@@ -2538,7 +2565,7 @@ do {
     checkEqual(PetOutfitChoice.migrated(fromHatStyle: "christmas"),
                .santa, "wardrobe: migrate christmas")
     checkEqual(PetOutfitChoice.migrated(fromHatStyle: "none"),
-               .none, "wardrobe: migrate none")
+               PetOutfitChoice.none, "wardrobe: migrate none")
     checkEqual(PetOutfitChoice.migrated(fromHatStyle: nil), Optional<PetOutfitChoice>.none,
                "wardrobe: migrate absent is nil")
     check(PetOutfitPolicy.tilt(turn: 0.55, leanX: 0,

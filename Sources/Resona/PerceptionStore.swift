@@ -86,6 +86,7 @@ final class PerceptionStore: ObservableObject {
     private var lastTitleRefreshAt: Date = .distantPast
     private var noticeTask: Task<Void, Never>?
     private var continuousTask: Task<Void, Never>?
+    private var continuousGate = ContinuousWatchGate()
     private var lastContinuousCaptureAt: Date?
     private var lastContinuousText = ""
     private var continuousFailures = 0
@@ -97,7 +98,7 @@ final class PerceptionStore: ObservableObject {
 
     init(settings: AppSettings) {
         self.settings = settings
-        refreshPermissions()
+        updatePermissionState()
         // Settings toggle while attached starts/stops the loop.
         settingsCancellable = settings.$continuousWatchingEnabled
             .dropFirst()
@@ -115,12 +116,29 @@ final class PerceptionStore: ObservableObject {
     private var l: L10n { settings.l10n }
     var isAttached: Bool { attached != nil }
 
+    /// Leaf permission read: updates published state only.
+    /// Must never start watching or call anything that can
+    /// call back into the store — see refreshPermissions().
+    private func updatePermissionState() {
+        let authorized = service.screenCaptureAuthorized
+        if screenCaptureAuthorized != authorized {
+            screenCaptureAuthorized = authorized
+        }
+        let trusted = service.accessibilityTrusted
+        if accessibilityTrusted != trusted {
+            accessibilityTrusted = trusted
+        }
+    }
+
     func refreshPermissions() {
-        screenCaptureAuthorized = service.screenCaptureAuthorized
-        accessibilityTrusted = service.accessibilityTrusted
+        updatePermissionState()
         // Permission granted in System Settings while attached:
         // continuous watching picks up on the next refresh
         // (menu open) instead of waiting for a re-attach.
+        // One-way call only: the starter reads permission state
+        // via updatePermissionState(), never via this method.
+        // (The previous mutual call recursed until the stack
+        // overflowed on attach — SIGSEGV, 2026-12-24.)
         if screenCaptureAuthorized {
             startContinuousWatchingIfNeeded()
         }
@@ -207,7 +225,10 @@ final class PerceptionStore: ObservableObject {
         attachedWindowID = candidate.windowID
         alongRatio = placement.alongRatio
         clearPreview()
-        refreshPermissions()
+        // Leaf read only: the explicit starter at the end of
+        // attach() owns loop creation, after pause/notice
+        // state is reset below.
+        updatePermissionState()
         // Attaching is the explicit "watch this window" act:
         // if Screen Recording is missing and we have never
         // asked, ask now — once ever. A refusal is not
@@ -221,7 +242,7 @@ final class PerceptionStore: ObservableObject {
             UserDefaults.standard.set(
                 true, forKey: Self.askedScreenCaptureKey)
             _ = service.requestScreenCapture()
-            refreshPermissions()
+            updatePermissionState()
         }
         watchingPaused = false
         latestScreenSummary = nil
@@ -332,18 +353,20 @@ final class PerceptionStore: ObservableObject {
     func captureScreenText() {
         guard let context = attached, let windowID = attachedWindowID,
               !isOCRRunning else { return }
-        refreshPermissions()
+        updatePermissionState()
         if !screenCaptureAuthorized {
             // Explicit user trigger: always allowed to ask,
             // and it counts as the once-ever ask.
             UserDefaults.standard.set(
                 true, forKey: Self.askedScreenCaptureKey)
             let granted = service.requestScreenCapture()
-            refreshPermissions()
+            updatePermissionState()
             guard granted && screenCaptureAuthorized else {
                 showNotice(l.t("attach.permissionNeeded"), duration: 10)
                 return
             }
+            // Fresh grant: continuous watching may now start.
+            startContinuousWatchingIfNeeded()
         }
         isOCRRunning = true
         showNotice(l.t("attach.ocrRunning"), duration: 30)
@@ -368,7 +391,7 @@ final class PerceptionStore: ObservableObject {
                     ? self.l.tf("attach.ocrDone", text.count)
                     : self.l.t("attach.ocrDuplicate"))
             } catch PerceptionServiceError.screenCaptureDenied {
-                self.refreshPermissions()
+                self.updatePermissionState()
                 self.showNotice(self.l.t("attach.permissionNeeded"),
                                 duration: 10)
             } catch {
@@ -429,7 +452,7 @@ final class PerceptionStore: ObservableObject {
             UserDefaults.standard.set(
                 true, forKey: Self.askedScreenCaptureKey)
             let granted = service.requestScreenCapture()
-            refreshPermissions()
+            updatePermissionState()
             if granted && screenCaptureAuthorized {
                 startContinuousWatchingIfNeeded()
             } else {
@@ -447,30 +470,46 @@ final class PerceptionStore: ObservableObject {
     }
 
     private func startContinuousWatchingIfNeeded() {
-        guard isAttached, settings.continuousWatchingEnabled,
-              continuousTask == nil else { return }
-        refreshPermissions()
+        guard ContinuousWatchPolicy.shouldStart(
+            attached: isAttached,
+            enabled: settings.continuousWatchingEnabled,
+            alreadyRunning: continuousTask != nil)
+        else { return }
+        // Leaf read only — calling refreshPermissions() here
+        // recursed (refresh -> start -> refresh -> ...) until
+        // the stack overflowed on attach. Do not reintroduce.
+        updatePermissionState()
         guard screenCaptureAuthorized else { return }
+        let generation = continuousGate.begin()
         continuousTask = Task { @MainActor [weak self] in
             try? await Task.sleep(
                 for: .seconds(ContinuousWatchPolicy.initialDelay))
             while !Task.isCancelled {
-                guard let self, self.isAttached else { break }
+                guard let self, self.isAttached,
+                      self.continuousGate.isCurrent(generation)
+                else { break }
                 await self.continuousCaptureOnce()
                 try? await Task.sleep(
                     for: .seconds(ContinuousWatchPolicy.interval))
             }
-            self?.continuousTask = nil
+            // Clear the handle only if no newer loop owns it.
+            if let self, self.continuousGate.isCurrent(generation) {
+                self.continuousTask = nil
+            }
         }
     }
 
     private func stopContinuousWatching() {
+        continuousGate.invalidate()
         continuousTask?.cancel()
         continuousTask = nil
     }
 
     private func continuousCaptureOnce() async {
-        guard let context = attached, let windowID = attachedWindowID,
+        // A manual look-once owns the capture path this cycle;
+        // skip rather than run two SCK/Vision jobs at once.
+        guard !isOCRRunning,
+              let context = attached, let windowID = attachedWindowID,
               ContinuousWatchPolicy.shouldCapture(
                 now: Date(), lastCaptureAt: lastContinuousCaptureAt,
                 attached: isAttached, paused: watchingPaused,
@@ -503,8 +542,10 @@ final class PerceptionStore: ObservableObject {
                 text: text)
             _ = onScreenText?(entry) ?? queuePendingScreenText(entry)
         } catch PerceptionServiceError.screenCaptureDenied {
-            refreshPermissions()
+            // Stop first, then leaf-read state: a refresh here
+            // must not restart the loop we just degraded.
             stopContinuousWatching()
+            updatePermissionState()
             if !continuousNoticeShown {
                 continuousNoticeShown = true
                 showNotice(l.t("attach.permissionNeeded"), duration: 10)

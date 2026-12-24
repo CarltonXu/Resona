@@ -87,6 +87,14 @@ final class AttachBorderView: NSView {
 
     override func layout() {
         super.layout()
+        // Degenerate bounds (panel mid-resize / tiny window):
+        // a negative-size rounded rect is undefined for
+        // CGPath — clear instead of constructing one.
+        guard bounds.width > 8, bounds.height > 8 else {
+            baseStroke.path = nil
+            runner.path = nil
+            return
+        }
         let rect = bounds.insetBy(dx: 2, dy: 2)
         let path = CGPath(roundedRect: rect, cornerWidth: 11,
                           cornerHeight: 11, transform: nil)

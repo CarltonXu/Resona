@@ -648,6 +648,19 @@ enum ContinuousWatchPolicy {
     /// Session screen-text entries kept (latest wins).
     static let maxSessionEntries = 60
 
+    /// Whether the watching loop may be started at all. The
+    /// store must consult this *before* creating the task and
+    /// must never re-enter the start path from a permission
+    /// refresh: refreshPermissions() once called the starter,
+    /// which refreshed permissions again, recursing until the
+    /// main-thread stack overflowed on attach (SIGSEGV,
+    /// 2026-12-24). Authorization is checked separately after
+    /// a leaf permission read, so it is not an input here.
+    static func shouldStart(attached: Bool, enabled: Bool,
+                            alreadyRunning: Bool) -> Bool {
+        attached && enabled && !alreadyRunning
+    }
+
     static func shouldCapture(now: Date, lastCaptureAt: Date?,
                               attached: Bool, paused: Bool,
                               enabled: Bool,
@@ -701,6 +714,30 @@ enum ContinuousWatchPolicy {
             out = candidate
         }
         return out
+    }
+}
+
+/// Generation gate for the continuous-watching loop: every
+/// start mints a generation, every stop invalidates it. A loop
+/// that ends (cancelled, detached, failed) may clear the
+/// store's task handle only while its generation is still
+/// current — otherwise a slow-exiting old loop would nil out
+/// the handle of a newer loop, orphaning it (duplicate OCR
+/// loops, stop no longer stopping anything).
+struct ContinuousWatchGate: Equatable {
+    private(set) var generation = 0
+
+    mutating func begin() -> Int {
+        generation += 1
+        return generation
+    }
+
+    mutating func invalidate() {
+        generation += 1
+    }
+
+    func isCurrent(_ candidate: Int) -> Bool {
+        candidate == generation
     }
 }
 
