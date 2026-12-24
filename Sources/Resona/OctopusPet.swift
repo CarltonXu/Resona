@@ -2673,10 +2673,10 @@ private struct PetChatContainerView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
             }
-            .onChange(of: intelligence.petChatMessages.count) { _ in
+            .onChange(of: intelligence.petChatMessages.count) {
                 scrollToBottom(proxy)
             }
-            .onChange(of: running) { _ in
+            .onChange(of: running) {
                 scrollToBottom(proxy)
             }
             .onAppear { scrollToBottom(proxy) }
