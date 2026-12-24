@@ -1738,7 +1738,7 @@ final class GooPetView: NSView {
                               color(1, 0.80, 0.30),
                               color(0.35, 0.95, 0.55),
                               color(0.35, 0.85, 1)]
-            var bulbPaths = (0..<4).map { _ in CGMutablePath() }
+            let bulbPaths = (0..<4).map { _ in CGMutablePath() }
             var bulbIndex = 0
             func bulb(_ p: PetPoint) {
                 bulbPaths[bulbIndex % 4].addPath(

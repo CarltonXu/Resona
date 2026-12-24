@@ -1930,7 +1930,7 @@ enum PetOutfitChoice: String, Equatable, CaseIterable {
         switch raw {
         case "auto": return .occasions
         case "christmas": return .santa
-        case "none": return .none
+        case "none": return PetOutfitChoice.none
         default: return nil
         }
     }
