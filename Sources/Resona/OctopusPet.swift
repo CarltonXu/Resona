@@ -200,6 +200,8 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         // binding never outlives its visible indicator.
         appState?.perception.detach(reason: .manual)
         isMenuOpen = false
+        standingPlatform = nil
+        splatUntil = nil
         clearConfirmStop()
         machine.cancelAutonomy()
         behaviour = machine.state
@@ -730,7 +732,7 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
     private func updateStandingFollow(appState: AppState, panel: NSPanel,
                                       now: Date) {
         guard let standing = standingPlatform, !isDragging,
-              machine.state != .thrown else { return }
+              latchTo == nil, machine.state != .thrown else { return }
         guard now.timeIntervalSince(lastStandingPoll) >= 0.066 else { return }
         lastStandingPoll = now
         guard let frame = appState.perception.windowFrame(
@@ -746,6 +748,19 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         }
         let dx = frame.minX - standing.frame.minX
         let dy = frame.maxY - standing.frame.maxY
+        // Window shrank out from under it: fall, don't hover.
+        let feetX = Double(panel.frame.origin.x + dx)
+            + Double(Self.panelWidth) / 2
+        if feetX < frame.minX + 4 || feetX > frame.maxX - 4 {
+            standingPlatform = nil
+            physics.position = PetPoint(x: panel.frame.origin.x,
+                                        y: panel.frame.origin.y)
+            physics.throwWith(velocity: .zero)
+            machine.beginThrow()
+            behaviour = machine.state
+            ensureTickRate()
+            return
+        }
         if dx != 0 || dy != 0 {
             let origin = NSPoint(x: panel.frame.origin.x + dx,
                                  y: frame.maxY - Self.feetOffset)
@@ -753,6 +768,11 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
             physics.position = PetPoint(x: origin.x, y: origin.y)
             standingPlatform = PetPlatform(windowID: standing.windowID,
                                            frame: frame)
+            // A crawl in progress keeps its place on the window.
+            if crawlTargetX != nil {
+                crawlTargetX! += dx
+                crawlStartX += dx
+            }
         }
     }
 

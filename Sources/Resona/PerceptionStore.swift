@@ -108,7 +108,11 @@ final class PerceptionStore: ObservableObject {
         let label = l.tf("attach.preview", candidate.context.sourceLabel)
         if previewLabel != label { previewLabel = label }
         if previewEdge != placement.edge { previewEdge = placement.edge }
-        previewDistance = placement.distance
+        // Published: only republish on a visible change, or every
+        // drag mouse-move invalidates the pet's SwiftUI tree.
+        if abs(previewDistance - placement.distance) > 0.5 {
+            previewDistance = placement.distance
+        }
         return (placement, candidate)
     }
 

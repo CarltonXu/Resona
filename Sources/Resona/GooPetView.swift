@@ -562,7 +562,9 @@ final class GooPetView: NSView {
             dt: dt,
             context: PetMoodContext(mayPlayFree: free,
                                     mayPlayAttached: attached,
-                                    isSleeping: isSleeping),
+                                    isSleeping: isSleeping,
+                                    playForbidden: state.isRecording
+                                        || !state.activityLively),
             randomUnit: Double.random(in: 0..<1)) {
             perform(act)
         }
@@ -791,7 +793,8 @@ final class GooPetView: NSView {
                 break
             }
         }
-        if clock < armPatUntil, let goal = armPatGoal { return goal }
+        if clock < armPatUntil, let goal = armPatGoal,
+           state.activityLively, !state.isRecording { return goal }
         if state.isWatching, state.isRecording, let edge = state.attachedEdge {
             // Working the window: a limb in it, feeling about.
             let dir = edgeDirection(edge)

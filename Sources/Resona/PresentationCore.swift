@@ -709,7 +709,12 @@ struct GooStrands: Equatable {
             // snapped strands move freely.
             let target = goal(i, clock: clock)
             let gate: Double
-            if preview != nil || !snapped.isEmpty {
+            if preview != nil || !snapped.isEmpty
+                || (stuck[i] && target <= reach[i]) {
+                // Preview/snap move freely; a stuck strand that
+                // overshot its goal must also settle back freely —
+                // gating it on the previous strand (fully out)
+                // froze it past the goal forever.
                 gate = 1
             } else if target > reach[i] {
                 gate = i == 0 ? 1 : petClamp((reach[i - 1] - 0.45) / 0.4, 0, 1)
@@ -1192,6 +1197,12 @@ struct PetMoodContext: Equatable {
     /// Attached and allowed its attached glances/pats.
     var mayPlayAttached = false
     var isSleeping = false
+    /// Recording started or activity switched to quiet: cancel any
+    /// autonomous play already in flight (scene / puddle / peek),
+    /// not just stop new acts from falling due. Distinct from the
+    /// mayPlay flags, which also drop for hover/menu — a peek must
+    /// survive being hovered (it ducks further).
+    var playForbidden = false
 }
 
 struct PetMoodMachine: Equatable {
@@ -1314,6 +1325,12 @@ struct PetMoodMachine: Equatable {
         guard dt > 0 else { return nil }
         clock += dt
         pop = max(0, pop - dt * 1.3)
+        if context.playForbidden {
+            scene = nil
+            puddleUntil = 0
+            peekUntil = 0
+            tallUntil = 0
+        }
         if let scene, clock >= sceneUntil {
             _ = scene
             self.scene = nil

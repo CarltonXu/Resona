@@ -1200,6 +1200,22 @@ do {
         }
     }
     checkEqual(quietActs, 0, "mood: no idle acts when play is gated off")
+    // Recording / quiet cancels play already in flight, not just
+    // future acts (scene arm, puddle, peek all stop).
+    var forbiddenMood = PetMoodMachine()
+    _ = forbiddenMood.tick(
+        dt: 46, context: PetMoodContext(mayPlayFree: true),
+        randomUnit: 0.37)
+    forbiddenMood.startPuddle()
+    check(forbiddenMood.scene != nil && forbiddenMood.isPuddle,
+          "mood: scene and puddle in flight before forbidden")
+    _ = forbiddenMood.tick(
+        dt: 0.1,
+        context: PetMoodContext(playForbidden: true),
+        randomUnit: 0.37)
+    check(forbiddenMood.scene == nil && !forbiddenMood.isPuddle
+              && !forbiddenMood.isPeeking,
+          "mood: playForbidden cancels scene/puddle/peek")
     check(mood.heavyGoal(reaching: true, reading: false) > 0.3,
           "mood: reaching brings heavy lids")
 
