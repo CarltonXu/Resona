@@ -47,6 +47,21 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var crawlPhase: Double = 0
     @Published private(set) var isPatting = false
     @Published private(set) var peekActive = false
+    /// Panel velocity / cursor offset / strand stretch for the goo
+    /// view (leg streaming, arm reaching, strand thinning).
+    @Published private(set) var petVelocity: CGSize = .zero
+    @Published private(set) var cursorOffset: CGSize = .zero
+    @Published private(set) var strandLengths: [Double] = []
+    @Published private(set) var strandDirection: CGSize = .zero
+    /// Event counters the goo view edge-detects (poke / pat /
+    /// impact / drop reactions).
+    @Published private(set) var pokeCount = 0
+    @Published private(set) var patCount = 0
+    @Published private(set) var impactCount = 0
+    @Published private(set) var impactNormal: CGSize = .zero
+    @Published private(set) var impactSpeed: Double = 0
+    @Published private(set) var impactIsFloor = true
+    @Published private(set) var dropCount = 0
 
     private var machine = PetBehaviourMachine()
     private var physics = PetPhysicsState(position: .zero, velocity: .zero)
@@ -68,6 +83,22 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
     private var tickInterval: Double = 0
     private var lastTick: Date = Date()
     private var dragVelocity: PetPoint = .zero
+    /// Magnetic pull toward the candidate snap spot while carried.
+    private var dragSpringTarget: NSPoint?
+    /// Anchor point on the held window's edge (screen coords),
+    /// recorded when an attached pet is grabbed, for strand stretch.
+    private var strandAnchor: NSPoint?
+    private var strandDetached = false
+    /// Window top the free pet stands on, if any.
+    private var standingPlatform: PetPlatform?
+    private var platformCache: [PetPlatform] = []
+    private var lastPlatformQuery: Date = .distantPast
+    private var lastStandingPoll: Date = .distantPast
+    /// Splat hold after a hard wall/ceiling hit.
+    private var splatUntil: Date?
+    private var splatNormal: PetPoint = .zero
+    /// Panel-origin y offset of the feet (sprite padding + stance).
+    private static let feetOffset: Double = 22
 
     private static let originKey = "octopusPetOriginV2"
     static let panelWidth: CGFloat = 240
@@ -311,13 +342,47 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
 
     // MARK: Interaction entry points (from the mouse catcher / menu)
 
+    /// A click on the body is a poke, answered at once (the menu
+    /// still opens on the same click, as before).
+    func pressPet() {
+        pokeCount += 1
+    }
+
     func beginDrag() {
         latchFrom = nil; latchTo = nil; latchStart = nil
+        splatUntil = nil
+        standingPlatform = nil
+        strandDetached = false
+        strandLengths = []
         if let panel {
             dragSpring = PetDragSpring(
                 position: PetPoint(x: panel.frame.origin.x,
                                    y: panel.frame.origin.y))
             dragTargetOrigin = panel.frame.origin
+            dragSpringTarget = panel.frame.origin
+            // Grabbed while attached: remember where the strands
+            // anchor on the glass so they can stretch and snap.
+            if let appState, appState.perception.isAttached,
+               let edge = appState.perception.attachedEdge {
+                let sprite = spriteScreenFrame(panel: panel)
+                let grip = AttachGeometry.gripOverlap
+                switch edge {
+                case .left:
+                    strandAnchor = NSPoint(x: sprite.maxX - grip,
+                                           y: sprite.midY)
+                case .right:
+                    strandAnchor = NSPoint(x: sprite.minX + grip,
+                                           y: sprite.midY)
+                case .top:
+                    strandAnchor = NSPoint(x: sprite.midX,
+                                           y: sprite.minY + grip)
+                case .bottom:
+                    strandAnchor = NSPoint(x: sprite.midX,
+                                           y: sprite.maxY - grip)
+                }
+            } else {
+                strandAnchor = nil
+            }
         }
         machine.beginDrag()
         behaviour = machine.state
@@ -336,15 +401,57 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
 
     func dragMoved(velocity: PetPoint) {
         dragVelocity = velocity
+        petVelocity = CGSize(width: velocity.x, height: velocity.y)
         // Attach preview (blueprint §2.9): while carrying the pet,
         // show which window edge it would snap to on release. Judged
         // at the cursor's target origin, not the spring-lagged panel:
         // the chip must promise where release will actually attach.
+        // Near an edge the body also leans into its place there, so
+        // letting go feels like it was pulled in (Tako's magnet).
         if let appState, let panel {
-            _ = appState.perception.previewSnap(
+            if let snap = appState.perception.previewSnap(
                 spriteFrame: spriteScreenFrame(panel: panel,
                                                origin: dragTargetOrigin),
-                ownPID: ProcessInfo.processInfo.processIdentifier)
+                ownPID: ProcessInfo.processInfo.processIdentifier),
+               let intended = dragTargetOrigin {
+                let spot = panelOrigin(
+                    forSpriteOrigin: snap.placement.spriteOrigin)
+                let closeness = petClamp(
+                    1 - snap.placement.distance / 190, 0, 1)
+                let pull = 0.2 * closeness
+                dragSpringTarget = NSPoint(
+                    x: intended.x + (spot.x - intended.x) * pull,
+                    y: intended.y + (spot.y - intended.y) * pull)
+            } else {
+                dragSpringTarget = dragTargetOrigin
+            }
+        }
+        updateStrandStretch()
+    }
+
+    /// While an attached pet is pulled away, strand lengths grow;
+    /// the goo view thins and snaps them one by one, and once
+    /// every strand is past its limit the binding lets go.
+    private func updateStrandStretch() {
+        guard let anchor = strandAnchor, let panel,
+              let intended = dragTargetOrigin else { return }
+        let sprite = spriteScreenFrame(panel: panel, origin: intended)
+        let body = PetPoint(x: sprite.midX, y: sprite.origin.y + 64)
+        let toAnchor = PetPoint(x: anchor.x - body.x, y: anchor.y - body.y)
+        let direction = toAnchor.unit
+        strandDirection = CGSize(width: direction.x, height: direction.y)
+        let along = direction.normal
+        strandLengths = [-0.42, 0, 0.42].map { offset in
+            let point = PetPoint(x: anchor.x + along.x * offset * 30,
+                                 y: anchor.y + along.y * offset * 30)
+            return hypot(point.x - body.x, point.y - body.y)
+        }
+        if !strandDetached,
+           zip(strandLengths, GooStrands.snapLimits)
+               .allSatisfy({ $0 > $1 + 36 }) {
+            strandDetached = true
+            strandAnchor = nil
+            appState?.perception.detach(reason: .draggedAway)
         }
     }
 
@@ -421,7 +528,21 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
             // dragging off-screen never loses the pet.
             appState?.perception.detach(reason: .draggedAway)
             appState?.perception.clearPreview()
-            let clamped = clampedOrigin(intendedOrigin)
+            var clamped = clampedOrigin(intendedOrigin)
+            // Set down on a window top: it stands there.
+            if let appState {
+                let feetX = Double(clamped.x) + Double(Self.panelWidth) / 2
+                let feetY = Double(clamped.y) + Self.feetOffset
+                let platforms = appState.perception.windowPlatforms(
+                    ownPID: ProcessInfo.processInfo.processIdentifier)
+                if let platform = platforms.first(where: {
+                    feetX > $0.frame.minX + 4 && feetX < $0.frame.maxX - 4
+                        && abs(feetY - $0.frame.maxY) < 26
+                }) {
+                    standingPlatform = platform
+                    clamped.y = CGFloat(platform.frame.maxY - Self.feetOffset)
+                }
+            }
             if clamped != panel.frame.origin {
                 // Settle onto the spot the cursor chose instead of
                 // freezing wherever the spring had trailed to.
@@ -437,6 +558,9 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         }
         dragSpring = nil
         dragTargetOrigin = nil
+        dragSpringTarget = nil
+        strandAnchor = nil
+        strandLengths = []
         behaviour = machine.state
         ensureTickRate()
     }
@@ -458,6 +582,7 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func reactToDrop() {
+        dropCount += 1
         machine.react()
         behaviour = machine.state
         ensureTickRate()
@@ -532,6 +657,7 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
         updateLatch(panel: panel)
         updatePeek(appState: appState)
         updateAttachFollow(appState: appState, panel: panel)
+        updateStandingFollow(appState: appState, panel: panel, now: now)
         updateCrawl(dt: dt, panel: panel)
         updatePhysics(dt: dt, panel: panel)
         updateGazeAndPat(panel: panel, now: now)
@@ -564,29 +690,70 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
 
     private func updateDragSpring(dt: Double, panel: NSPanel) {
         guard isDragging, var spring = dragSpring,
-              let target = dragTargetOrigin else { return }
-        spring.step(dt: dt, target: PetPoint(x: target.x, y: target.y))
+              let target = dragSpringTarget ?? dragTargetOrigin else { return }
+        // Stuck strands make it feel heavy until they let go.
+        if strandAnchor != nil, !strandDetached {
+            spring.step(dt: dt, target: PetPoint(x: target.x, y: target.y),
+                        stiffness: 110, damping: 18)
+        } else {
+            spring.step(dt: dt, target: PetPoint(x: target.x, y: target.y))
+        }
         dragSpring = spring
         panel.setFrameOrigin(NSPoint(x: spring.position.x,
                                      y: spring.position.y))
         physics.position = spring.position
     }
 
+    /// Latch (Tako): hold where it touched while the strands take
+    /// hold, then slide to its place and settle a touch past it.
     private func updateLatch(panel: NSPanel) {
         guard let from = latchFrom, let to = latchTo,
               let start = latchStart else { return }
-        let duration = 0.38
-        let t = Date().timeIntervalSince(start) / duration
+        let elapsed = Date().timeIntervalSince(start)
+        let hold = 0.14, slide = 0.46
+        if elapsed < hold { return }
+        let t = (elapsed - hold) / slide
         if t >= 1 {
             panel.setFrameOrigin(to)
             latchFrom = nil; latchTo = nil; latchStart = nil
             saveCurrentOrigin()
             return
         }
-        let e = PetEasing.easeOutBack(t)
+        let e = PetEasing.easeOutBack(t, overshoot: 1.5)
         panel.setFrameOrigin(NSPoint(
             x: from.x + (to.x - from.x) * e,
             y: from.y + (to.y - from.y) * e))
+    }
+
+    /// Standing on a window top: the window carries it along;
+    /// if the window goes away, it falls.
+    private func updateStandingFollow(appState: AppState, panel: NSPanel,
+                                      now: Date) {
+        guard let standing = standingPlatform, !isDragging,
+              machine.state != .thrown else { return }
+        guard now.timeIntervalSince(lastStandingPoll) >= 0.066 else { return }
+        lastStandingPoll = now
+        guard let frame = appState.perception.windowFrame(
+            windowID: standing.windowID) else {
+            standingPlatform = nil
+            physics.position = PetPoint(x: panel.frame.origin.x,
+                                        y: panel.frame.origin.y)
+            physics.throwWith(velocity: .zero)
+            machine.beginThrow()
+            behaviour = machine.state
+            ensureTickRate()
+            return
+        }
+        let dx = frame.minX - standing.frame.minX
+        let dy = frame.maxY - standing.frame.maxY
+        if dx != 0 || dy != 0 {
+            let origin = NSPoint(x: panel.frame.origin.x + dx,
+                                 y: frame.maxY - Self.feetOffset)
+            panel.setFrameOrigin(origin)
+            physics.position = PetPoint(x: origin.x, y: origin.y)
+            standingPlatform = PetPlatform(windowID: standing.windowID,
+                                           frame: frame)
+        }
     }
 
     private func updatePeek(appState: AppState) {
@@ -603,40 +770,58 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
 
     private func beginCrawl(direction: Double) {
         guard let panel, let bounds = originBounds() else { return }
-        let distance = Double.random(in: 130...280)
+        let distance = Double.random(in: 90...220)
         var target = panel.frame.origin.x + direction * distance
-        // Near an edge, crawl inward instead of grinding the wall; the
-        // floor of the visible frame is the Dock-side perch line.
-        if target < bounds.minX + 30 || target > bounds.maxX - 30 {
+        // Standing on a window top, wander stays on that window;
+        // otherwise near a screen edge, crawl inward instead of
+        // grinding the wall.
+        let lo: Double, hi: Double
+        if let standing = standingPlatform {
+            lo = standing.frame.minX + 34 - Double(Self.panelWidth) / 2
+            hi = standing.frame.maxX - 34 - Double(Self.panelWidth) / 2
+        } else {
+            lo = bounds.minX
+            hi = bounds.maxX
+        }
+        if target < lo + 30 || target > hi - 30 {
             target = panel.frame.origin.x - direction * distance
         }
-        crawlTargetX = min(max(target, bounds.minX), bounds.maxX)
+        crawlTargetX = min(max(target, lo), max(lo, hi))
         crawlStartX = Double(panel.frame.origin.x)
     }
 
     private func updateCrawl(dt: Double, panel: NSPanel) {
         guard case .crawling = machine.state, let target = crawlTargetX,
               let bounds = originBounds() else { return }
-        crawlPhase += dt * 11
         let total = max(abs(target - crawlStartX), 1)
         let progress = 1 - abs(target - Double(panel.frame.origin.x)) / total
-        let speed = 66.0 * PetEasing.crawlSpeedFactor(progress: progress)
+        // A creep, not a glide (Tako wanders at 20pt/s at radius
+        // 15; Resona's body is twice that).
+        let speed = 44.0 * PetEasing.crawlSpeedFactor(progress: progress)
         let currentX = Double(panel.frame.origin.x)
         let delta = target - currentX
-        // Settle onto the floor line while crawling (Dock-side perch).
-        let floorY = bounds.minY
+        // Settle onto the floor line while crawling: the window
+        // top it stands on, else the Dock-side perch line.
+        let floorY = standingPlatform.map { $0.frame.maxY - Self.feetOffset }
+            ?? bounds.minY
         let currentY = Double(panel.frame.origin.y)
         let nextY = currentY + min(max(floorY - currentY, -speed * dt), speed * dt)
+        let stepX: Double
         if abs(delta) <= speed * dt {
+            stepX = delta
             panel.setFrameOrigin(NSPoint(x: target, y: nextY))
             crawlTargetX = nil
+            petVelocity = .zero
             machine.finishCrawl()
             behaviour = machine.state
             saveCurrentOrigin()
         } else {
-            let nextX = currentX + (delta > 0 ? speed : -speed) * dt
-            panel.setFrameOrigin(NSPoint(x: nextX, y: nextY))
+            stepX = (delta > 0 ? speed : -speed) * dt
+            panel.setFrameOrigin(NSPoint(x: currentX + stepX, y: nextY))
         }
+        // Gait follows the ground it covers.
+        crawlPhase += abs(stepX) / (30 * 0.4) * .pi
+        petVelocity = CGSize(width: dt > 0 ? stepX / dt : 0, height: 0)
         physics.position = PetPoint(x: panel.frame.origin.x,
                                     y: panel.frame.origin.y)
     }
@@ -678,10 +863,76 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
 
         guard let bounds = originBounds() else { return }
         if machine.state == .thrown {
-            physics.step(dt: dt, bounds: bounds)
+            if let until = splatUntil {
+                // Splat: holding on to the glass, oozing down it.
+                if Date() < until {
+                    if splatNormal.y == 0 {
+                        let y = max(bounds.minY,
+                                    Double(panel.frame.origin.y) - 24 * dt)
+                        panel.setFrameOrigin(NSPoint(
+                            x: panel.frame.origin.x, y: y))
+                        physics.position = PetPoint(
+                            x: panel.frame.origin.x, y: y)
+                    }
+                    petVelocity = .zero
+                    return
+                }
+                splatUntil = nil
+                physics.velocity = PetPoint(x: 0, y: -40)
+                physics.isResting = false
+            }
+            // Window tops it can land on, refreshed while falling.
+            let now = Date()
+            if now.timeIntervalSince(lastPlatformQuery) >= 0.3,
+               let appState {
+                lastPlatformQuery = now
+                platformCache = appState.perception.windowPlatforms(
+                    ownPID: ProcessInfo.processInfo.processIdentifier)
+            }
+            let previousFeetY = physics.position.y + Self.feetOffset
+            let falling = physics.velocity.y < 0
+            var floorY: Double?
+            if falling {
+                // Predict this step's feet to catch the crossing.
+                let newFeetY = previousFeetY + physics.velocity.y * dt
+                let feetX = physics.position.x + Double(Self.panelWidth) / 2
+                if let platform = PetPlatforms.landing(
+                    feetX: feetX, previousFeetY: previousFeetY,
+                    newFeetY: newFeetY, platforms: platformCache) {
+                    standingPlatform = platform
+                }
+            }
+            if let standing = standingPlatform {
+                let feetX = physics.position.x + Double(Self.panelWidth) / 2
+                if feetX < standing.frame.minX + 4
+                    || feetX > standing.frame.maxX - 4 {
+                    standingPlatform = nil
+                } else {
+                    floorY = standing.frame.maxY - Self.feetOffset
+                }
+            }
+            let impact = physics.step(dt: dt, bounds: bounds, floorY: floorY)
             panel.setFrameOrigin(NSPoint(x: physics.position.x,
                                          y: physics.position.y))
+            petVelocity = CGSize(width: physics.velocity.x,
+                                 height: physics.velocity.y)
+            if let impact, impact.speed > 120 {
+                impactNormal = CGSize(width: impact.normal.x,
+                                      height: impact.normal.y)
+                impactSpeed = impact.speed
+                impactIsFloor = impact.kind == .floor
+                impactCount += 1
+                if impact.isSplat {
+                    splatNormal = impact.normal
+                    splatUntil = Date().addingTimeInterval(
+                        impact.kind == .ceiling ? 0.9 : 2.3)
+                    physics.velocity = .zero
+                    standingPlatform = nil
+                }
+            }
             if physics.isResting {
+                petVelocity = .zero
+                if floorY == nil { standingPlatform = nil }
                 machine.landed()
                 behaviour = machine.state
                 saveCurrentOrigin()
@@ -715,6 +966,13 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
             || abs(gaze.height - gazeOffset.height) > 0.08 {
             gazeOffset = gaze
         }
+        // Cursor offset from the body centre for lean / arm reach.
+        let offset = distance < 320 && behaviour != .sleeping
+            ? CGSize(width: dx, height: dy) : .zero
+        if abs(offset.width - cursorOffset.width) > 1
+            || abs(offset.height - cursorOffset.height) > 1 {
+            cursorOffset = offset
+        }
 
         // Head pat: scrubbing over the dome (not while dragging/menu).
         if !isDragging, !isMenuOpen, !confirmStop,
@@ -727,6 +985,7 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
                 machine.react()
                 behaviour = machine.state
                 isPatting = true
+                patCount += 1
                 patUntil = now.addingTimeInterval(PetBehaviourMachine.reactDuration)
                 ensureTickRate()
             }
@@ -872,6 +1131,9 @@ private struct PetMouseCatcher: NSViewRepresentable {
             if event.clickCount == 2 {
                 onDoubleClick?()
             } else if event.clickCount == 1 {
+                Task { @MainActor [weak controller] in
+                    controller?.pressPet()
+                }
                 onSingleClick?()
             }
         }
@@ -950,11 +1212,14 @@ private struct OctopusPetContainerView: View {
                     tentacleLagX: controller.tentacleLagX,
                     faceSlosh: controller.faceSlosh,
                     tentacleOffsets: controller.tentacleOffsets,
-                    crawlPhase: controller.crawlPhase
+                    crawlPhase: controller.crawlPhase,
+                    controller: controller,
+                    perception: perception,
+                    activityLively: PetActivityLevel.from(
+                        rawValue: settings.petActivityLevel) == .lively
                 )
                 .frame(width: OctopusPetController.spriteWidth,
                        height: OctopusPetController.spriteHeight)
-                .scaleEffect(controller.isDragging ? 1.06 : (controller.isHovered ? 1.03 : 1.0))
                 .offset(x: shouldPeek ? 46 : 0)
                 .opacity(shouldPeek ? 0.88 : 1.0)
 
@@ -1312,11 +1577,15 @@ private struct OctopusSpriteView: View {
     var faceSlosh: CGSize = .zero
     var tentacleOffsets: [Double] = []
     let crawlPhase: Double
+    @ObservedObject var controller: OctopusPetController
+    @ObservedObject var perception: PerceptionStore
+    let activityLively: Bool
 
     var body: some View {
         // Tako-style goo soft body (GooPetView.swift): liquid-fused
-        // body/legs/strands, spring skin, cyan headphone as the
-        // state indicator. Behaviour rules stay in the controller.
+        // body/legs/strands/arm, spring skin, full expression and
+        // idle-mischief set, cyan headphone as the state indicator.
+        // Behaviour rules stay in the controller.
         GooPetRepresentable(state: GooPetState(
             behaviour: behaviour,
             isRecording: isRecording,
@@ -1330,11 +1599,26 @@ private struct OctopusSpriteView: View {
             hasUpdate: hasUpdate,
             isWatching: isWatching,
             attachedEdge: attachedEdge,
+            previewEdge: perception.previewEdge,
+            previewStrength: max(0, 1 - perception.previewDistance / 150),
+            strandLengths: controller.strandLengths,
+            strandDirection: controller.strandDirection,
             gazeOffset: gazeOffset,
             squash: squash,
             tentacleLagX: tentacleLagX,
             faceSlosh: faceSlosh,
             crawlPhase: crawlPhase,
-            level: isRecording ? max(meter.systemLevel, meter.micLevel) : 0))
+            level: isRecording ? max(meter.systemLevel, meter.micLevel) : 0,
+            velocity: controller.petVelocity,
+            cursorOffset: controller.cursorOffset,
+            activityLively: activityLively,
+            isMenuOpen: controller.isMenuOpen || controller.confirmStop,
+            pokeCount: controller.pokeCount,
+            patCount: controller.patCount,
+            impactCount: controller.impactCount,
+            impactNormal: controller.impactNormal,
+            impactSpeed: controller.impactSpeed,
+            impactIsFloor: controller.impactIsFloor,
+            dropCount: controller.dropCount))
     }
 }

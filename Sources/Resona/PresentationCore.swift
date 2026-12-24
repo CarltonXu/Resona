@@ -16,6 +16,33 @@ struct PetPoint: Equatable {
     var x: Double
     var y: Double
     static let zero = PetPoint(x: 0, y: 0)
+
+    static func + (a: PetPoint, b: PetPoint) -> PetPoint {
+        PetPoint(x: a.x + b.x, y: a.y + b.y)
+    }
+    static func - (a: PetPoint, b: PetPoint) -> PetPoint {
+        PetPoint(x: a.x - b.x, y: a.y - b.y)
+    }
+    static func * (a: PetPoint, k: Double) -> PetPoint {
+        PetPoint(x: a.x * k, y: a.y * k)
+    }
+    var length: Double { hypot(x, y) }
+    var unit: PetPoint {
+        let l = length
+        return l < 0.001 ? PetPoint(x: 1, y: 0) : PetPoint(x: x / l, y: y / l)
+    }
+    /// Left-hand normal (rotate 90 degrees counter-clockwise, y-up).
+    var normal: PetPoint { PetPoint(x: -y, y: x) }
+}
+
+func petMix(_ a: Double, _ b: Double, _ t: Double) -> Double {
+    a + (b - a) * t
+}
+func petMix(_ a: PetPoint, _ b: PetPoint, _ t: Double) -> PetPoint {
+    PetPoint(x: petMix(a.x, b.x, t), y: petMix(a.y, b.y, t))
+}
+func petClamp(_ x: Double, _ lo: Double, _ hi: Double) -> Double {
+    min(hi, max(lo, x))
 }
 
 struct PetSize: Equatable {
@@ -188,6 +215,20 @@ enum PetActivityLevel: String, Equatable {
 // left/right edges. Integration is semi-implicit Euler with a clamped dt
 // so a stalled frame cannot tunnel the pet through the floor.
 
+/// One collision this step: which surface, how hard, and the
+/// surface normal pointing back into the room (y-up). Tako tiers:
+/// a floor hit over 420 sprays goo, over 1500 it goes dizzy; a
+/// wall/ceiling hit over 620 splats and sticks for a while.
+enum PetImpactKind: Equatable { case floor, wall, ceiling }
+struct PetImpact: Equatable {
+    var kind: PetImpactKind
+    var speed: Double
+    var normal: PetPoint
+    var isSplat: Bool { kind != .floor && speed > PetPhysicsState.splatSpeed }
+    var sprays: Bool { speed > 420 }
+    var dizzying: Bool { speed > 1500 }
+}
+
 struct PetPhysicsState: Equatable {
     var position: PetPoint
     var velocity: PetPoint  // pt/s
@@ -196,11 +237,13 @@ struct PetPhysicsState: Equatable {
     var squashVelocity: Double = 0
     var isResting = true
 
-    static let gravity: Double = -1900        // pt/s^2 (goo falls, not drops)
-    static let wallRestitution: Double = 0.42
-    static let floorRestitution: Double = 0.36
+    static let gravity: Double = -1700        // pt/s^2 (Tako's fall)
+    static let wallRestitution: Double = 0.4
+    static let floorRestitution: Double = 0.3
+    static let ceilingRestitution: Double = 0.3
     static let floorFriction: Double = 0.72   // horizontal keep factor per bounce
     static let restSpeed: Double = 90         // below this a bounce settles
+    static let splatSpeed: Double = 620       // wall/ceiling hit that sticks
     static let maxStep: Double = 1.0 / 30.0
 
     mutating func throwWith(velocity: PetPoint) {
@@ -211,38 +254,59 @@ struct PetPhysicsState: Equatable {
     }
 
     /// Advance one step inside `bounds` (the area the panel origin may
-    /// occupy). Returns the impact speed when the pet hits the floor this
-    /// step (for squash / landing reaction), else nil.
+    /// occupy). `floorY` may sit above the bounds floor when the pet
+    /// lands on a window top. Returns the hardest impact this step.
     @discardableResult
-    mutating func step(dt rawDt: Double, bounds: PetRect) -> Double? {
+    mutating func step(dt rawDt: Double, bounds: PetRect,
+                       floorY: Double? = nil) -> PetImpact? {
         let dt = min(max(rawDt, 0), Self.maxStep)
         stepSquashSpring(dt: dt)
         guard !isResting, dt > 0 else { return nil }
 
         velocity.y += Self.gravity * dt
+        // Air drag, stronger once settled (Tako: pow(0.55, dt) flying).
+        velocity.x *= pow(0.55, dt)
         position.x += velocity.x * dt
         position.y += velocity.y * dt
 
+        var impact: PetImpact?
+        func record(_ candidate: PetImpact) {
+            if candidate.speed > (impact?.speed ?? 0) { impact = candidate }
+        }
         if position.x < bounds.minX {
             position.x = bounds.minX
-            velocity.x = -velocity.x * Self.wallRestitution
+            if velocity.x < 0 {
+                record(PetImpact(kind: .wall, speed: -velocity.x,
+                                 normal: PetPoint(x: 1, y: 0)))
+                velocity.x = -velocity.x * Self.wallRestitution
+            }
         } else if position.x > bounds.maxX {
             position.x = bounds.maxX
-            velocity.x = -velocity.x * Self.wallRestitution
+            if velocity.x > 0 {
+                record(PetImpact(kind: .wall, speed: velocity.x,
+                                 normal: PetPoint(x: -1, y: 0)))
+                velocity.x = -velocity.x * Self.wallRestitution
+            }
         }
         if position.y > bounds.maxY {
             position.y = bounds.maxY
-            velocity.y = min(velocity.y, 0)
+            if velocity.y > 0 {
+                record(PetImpact(kind: .ceiling, speed: velocity.y,
+                                 normal: PetPoint(x: 0, y: -1)))
+                velocity.y = -velocity.y * Self.ceilingRestitution
+            }
         }
 
-        var impact: Double?
-        if position.y <= bounds.minY {
-            position.y = bounds.minY
+        let floor = max(bounds.minY, floorY ?? bounds.minY)
+        if position.y <= floor {
+            position.y = floor
             if velocity.y < 0 {
-                impact = -velocity.y
-                squash = max(0.62, 1 - min(0.38, impact! / 2400))
+                let speed = -velocity.y
+                record(PetImpact(kind: .floor, speed: speed,
+                                 normal: PetPoint(x: 0, y: 1)))
+                squash = max(0.62, 1 - min(0.38, speed / 2400))
                 squashVelocity = 0
-                velocity.y = impact! * Self.floorRestitution
+                velocity.y = speed * Self.floorRestitution
                 velocity.x *= Self.floorFriction
                 if velocity.y < Self.restSpeed {
                     velocity = .zero
@@ -305,17 +369,19 @@ struct PetDragSpring: Equatable {
     static let stiffness: Double = 260
     static let damping: Double = 26   // zeta ~0.8: quick, slight overshoot
 
-    mutating func step(dt rawDt: Double, target: PetPoint) {
+    mutating func step(dt rawDt: Double, target: PetPoint,
+                       stiffness: Double = PetDragSpring.stiffness,
+                       damping: Double = PetDragSpring.damping) {
         let dt = min(max(rawDt, 0), PetPhysicsState.maxStep)
         guard dt > 0 else { return }
         // Sub-step so a 60Hz frame stays stable at this stiffness.
         let steps = 2
         let h = dt / Double(steps)
         for _ in 0..<steps {
-            velocity.x += ((target.x - position.x) * Self.stiffness
-                           - velocity.x * Self.damping) * h
-            velocity.y += ((target.y - position.y) * Self.stiffness
-                           - velocity.y * Self.damping) * h
+            velocity.x += ((target.x - position.x) * stiffness
+                           - velocity.x * damping) * h
+            velocity.y += ((target.y - position.y) * stiffness
+                           - velocity.y * damping) * h
             position.x += velocity.x * h
             position.y += velocity.y * h
         }
@@ -446,13 +512,21 @@ struct GooSkin: Equatable {
     }
 
     /// Rest outline for one frame: breathing, squash, lean bulge
-    /// toward the cursor and a voice swell, all as outline shaping
-    /// (the springs then chase it, which is where the jelly lag
-    /// comes from).
+    /// toward the cursor, a voice swell, the tall yawn-stretch and
+    /// the splat/puddle flattening against a surface (wide along
+    /// it, thin across it), all as outline shaping (the springs
+    /// then chase it, which is where the jelly lag comes from).
+    /// `splatNormal` points from the surface into the room.
     static func restPoints(center: PetPoint, radius: Double,
                            squashY: Double, breath: Double,
-                           lean: PetPoint, swell: Double) -> [PetPoint] {
+                           lean: PetPoint, swell: Double,
+                           tall: Double = 0,
+                           splatNormal: PetPoint = PetPoint(x: 0, y: 1),
+                           splatAmount: Double = 0,
+                           puddle: Bool = false,
+                           bob: Double = 0) -> [PetPoint] {
         let squashX = 1 + (1 - squashY) * 0.62
+        let stretch = (1 + bob) / (1 + tall * 0.28)
         return (0..<count).map { i in
             let a = Double(i) / Double(count) * 2 * .pi
             let d = PetPoint(x: cos(a), y: sin(a))
@@ -461,12 +535,24 @@ struct GooSkin: Equatable {
                 ? max(0, (d.x * lean.x + d.y * lean.y) / leanMag) : 0
             let bulge = toward * toward * toward * leanMag * radius
             let r = radius * breath * swell
-            return PetPoint(x: center.x + d.x * r * squashX + d.x * bulge,
-                            y: center.y + d.y * r * squashY + d.y * bulge)
+            var shape = PetPoint(x: d.x * r * squashX * stretch + d.x * bulge,
+                                 y: d.y * r * squashY / stretch + d.y * bulge)
+            if splatAmount > 0.01 {
+                let n = splatNormal.unit
+                let across = d.x * n.x + d.y * n.y
+                let along = PetPoint(x: d.x - across * n.x,
+                                     y: d.y - across * n.y)
+                let flat = along * (1 + (puddle ? 1 : 0.42) * splatAmount)
+                    + n * (across * (1 - (puddle ? 0.58 : 0.46) * splatAmount))
+                shape = petMix(shape, flat * radius, splatAmount)
+            }
+            return center + shape
         }
     }
 
-    mutating func step(dt rawDt: Double, rest: [PetPoint]) {
+    mutating func step(dt rawDt: Double, rest: [PetPoint],
+                       radius: Double = 30, tremble: Double = 0,
+                       clock: Double = 0) {
         let dt = min(max(rawDt, 0), PetPhysicsState.maxStep)
         guard dt > 0, rest.count == Self.count else { return }
         let steps = 2
@@ -476,18 +562,30 @@ struct GooSkin: Equatable {
             for i in 0..<Self.count {
                 let prev = points[(i + Self.count - 1) % Self.count]
                 let next = points[(i + 1) % Self.count]
+                let a = Double(i) / Double(Self.count) * 2 * .pi
+                let dir = PetPoint(x: cos(a), y: sin(a))
                 accel[i].x = (rest[i].x - points[i].x) * Self.stiffness
                     + ((prev.x + next.x) / 2 - points[i].x) * Self.coupling
                     - velocities[i].x * Self.damping
+                    + dir.x * tremble * sin(clock * 40 + Double(i))
                 accel[i].y = (rest[i].y - points[i].y) * Self.stiffness
                     + ((prev.y + next.y) / 2 - points[i].y) * Self.coupling
                     - velocities[i].y * Self.damping
+                    + dir.y * tremble * sin(clock * 40 + Double(i))
             }
             for i in 0..<Self.count {
                 velocities[i].x += accel[i].x * h
                 velocities[i].y += accel[i].y * h
                 points[i].x += velocities[i].x * h
                 points[i].y += velocities[i].y * h
+                // However hard the hit, the skin never comes away
+                // from the body it wraps (Tako: 0.62 radii).
+                let away = points[i] - rest[i]
+                let limit = radius * 0.62
+                if away.length > limit {
+                    points[i] = rest[i] + away.unit * limit
+                    velocities[i] = velocities[i] * 0.5
+                }
             }
         }
     }
@@ -502,45 +600,137 @@ struct GooSkin: Equatable {
             velocities[i].y += velocity.y * falloff
         }
     }
+
+    /// Whole-body startle: every point pushed out, unevenly, so
+    /// the outline wobbles instead of pulsing cleanly (Tako kick).
+    mutating func kickAll(strength: Double, phase: Double) {
+        for i in 0..<Self.count {
+            let a = Double(i) / Double(Self.count) * 2 * .pi
+            let dir = PetPoint(x: cos(a), y: sin(a))
+            velocities[i] = velocities[i]
+                + dir * (strength * (0.72 + 0.28 * sin(a * 3 + phase)))
+        }
+    }
+
+    /// One side meets something: that side flattens and the rest
+    /// bulges, then the skin springs back (Tako squash-towards).
+    /// `side` points from the body toward the surface.
+    mutating func squashTowards(side: PetPoint, strength: Double) {
+        let s = side.unit
+        for i in 0..<Self.count {
+            let a = Double(i) / Double(Self.count) * 2 * .pi
+            let dir = PetPoint(x: cos(a), y: sin(a))
+            let facing = dir.x * s.x + dir.y * s.y
+            velocities[i] = velocities[i]
+                + s * (-strength * max(0, facing))
+                + dir * (strength * 0.3 * (1 - abs(facing)))
+        }
+    }
 }
 
-/// Three attach strands: they shoot out one after another when the
-/// pet sticks to a window and snap back one after another when it
-/// is torn off (reach 0 = tucked in, 1 = fully stuck).
+/// Three attach strands (Tako's grip): they shoot out one after
+/// another when the pet sticks to a window, stretch out as feelers
+/// toward a candidate edge while it is carried near one, thin and
+/// snap one by one when it is pulled too far from its anchors, and
+/// snap back in when torn off. Reach 0 = tucked in, 1 = fully stuck.
 struct GooStrands: Equatable {
     static let count = 3
+    /// Anchor distance (pt, body centre to anchor) at which each
+    /// strand lets go while being pulled off. The middle strand
+    /// holds longest, as in Tako (62/96/78 at radius 15, scaled to
+    /// Resona's larger body and shorter grip).
+    static let snapLimits: [Double] = [88, 122, 100]
     var reach: [Double] = [0, 0, 0]
     var velocity: [Double] = [0, 0, 0]
-    private(set) var stuck = false
+    private(set) var stuck: [Bool] = [false, false, false]
+    /// Feeler goal while carried near a candidate edge (0...1),
+    /// nil when no edge is in reach.
+    private(set) var preview: Double?
 
-    mutating func setStuck(_ value: Bool) { stuck = value }
+    var anyStuck: Bool { stuck.contains(true) }
+    var allStuck: Bool { stuck.allSatisfy { $0 } }
 
-    mutating func step(dt rawDt: Double) {
-        let dt = min(max(rawDt, 0), PetPhysicsState.maxStep)
-        guard dt > 0 else { return }
+    /// Set down on an edge: strands take hold one after another.
+    mutating func stick() {
+        preview = nil
         for i in 0..<Self.count {
-            // Stagger: strand i only starts once the previous one is
-            // mostly out (or mostly back), giving the sequential
-            // probe / snap feel.
-            let gate: Double
-            if stuck {
-                gate = i == 0 ? 1 : min(1, max(0, (reach[i - 1] - 0.45) / 0.4))
-            } else {
-                gate = i == 0 ? 1 : min(1, max(0, (0.55 - reach[i - 1]) / 0.4))
+            stuck[i] = true
+            reach[i] = max(reach[i], 0.15)
+        }
+    }
+
+    /// Torn off / detached: every strand lets go and snaps home.
+    mutating func tearOff() {
+        for i in 0..<Self.count where stuck[i] {
+            stuck[i] = false
+            velocity[i] = -7
+        }
+        preview = nil
+    }
+
+    mutating func setStuck(_ value: Bool) {
+        if value { stick() } else { tearOff() }
+    }
+
+    mutating func setPreview(strength: Double?) {
+        preview = strength.map { petClamp($0, 0, 1) }
+    }
+
+    /// Feeler goal for strand i: further the closer the edge is,
+    /// each strand breathing a beat apart (Tako's candidate feelers).
+    func goal(_ i: Int, clock: Double) -> Double {
+        if stuck[i] { return 1 }
+        if let preview {
+            return petClamp(preview, 0.3, 0.92)
+                * (0.9 + 0.1 * sin(clock * 5 + Double(i) * 2))
+        }
+        return 0
+    }
+
+    /// Advance; `lengths` is the current body-centre-to-anchor
+    /// distance per strand while being pulled off (empty when not
+    /// stretching). Returns the strands that snapped this step.
+    @discardableResult
+    mutating func step(dt rawDt: Double, clock: Double = 0,
+                       lengths: [Double] = []) -> [Int] {
+        let dt = min(max(rawDt, 0), PetPhysicsState.maxStep)
+        guard dt > 0 else { return [] }
+        var snapped: [Int] = []
+        for i in 0..<Self.count {
+            if stuck[i], i < lengths.count,
+               lengths[i] > Self.snapLimits[i] {
+                stuck[i] = false
+                velocity[i] = -7
+                snapped.append(i)
             }
-            let target = stuck ? 1.0 : 0.0
+            // Stagger: strand i only starts once the previous one
+            // is mostly out (or mostly back), giving the
+            // sequential probe / snap feel. Preview feelers and
+            // snapped strands move freely.
+            let target = goal(i, clock: clock)
+            let gate: Double
+            if preview != nil || !snapped.isEmpty {
+                gate = 1
+            } else if target > reach[i] {
+                gate = i == 0 ? 1 : petClamp((reach[i - 1] - 0.45) / 0.4, 0, 1)
+            } else {
+                gate = i == 0 ? 1 : petClamp((0.55 - reach[i - 1]) / 0.4, 0, 1)
+            }
             let stiffness = 300.0 * gate
             velocity[i] += ((target - reach[i]) * stiffness
                             - velocity[i] * 19) * dt
             reach[i] += velocity[i] * dt
             if reach[i] < 0 { reach[i] = 0; velocity[i] = 0 }
-            if reach[i] > 1.12 { reach[i] = 1.12; velocity[i] = 0 }
+            if reach[i] > 1.08 { reach[i] = 1.08; velocity[i] = 0 }
         }
+        return snapped
     }
 
     var isSettled: Bool {
-        let target = stuck ? 1.0 : 0.0
-        return reach.allSatisfy { abs($0 - target) < 0.01 }
+        (0..<Self.count).allSatisfy { i in
+            abs(reach[i] - goal(i, clock: 0)) < 0.03
+                && abs(velocity[i]) < 0.4
+        }
     }
 }
 
@@ -787,14 +977,15 @@ struct HeadPatDetector: Equatable {
 
 enum PetHitTest {
     static func isOnBody(normalizedX x: Double, normalizedY y: Double) -> Bool {
-        // Goo body (radius 30 in the 160x140 sprite, centre y 0.40
-        // from the bottom = 0.60 from the top).
-        if ellipse(x, y, cx: 0.5, cy: 0.60, rx: 0.21, ry: 0.24) { return true }
+        // Goo body (radius 30 in the 160x140 sprite, centre y 0.46
+        // from the bottom = 0.54 from the top; legs reach 1.6 radii
+        // below the centre, Tako's stance).
+        if ellipse(x, y, cx: 0.5, cy: 0.54, rx: 0.21, ry: 0.24) { return true }
         // Ear cups.
-        if ellipse(x, y, cx: 0.31, cy: 0.58, rx: 0.055, ry: 0.09) { return true }
-        if ellipse(x, y, cx: 0.69, cy: 0.58, rx: 0.055, ry: 0.09) { return true }
+        if ellipse(x, y, cx: 0.31, cy: 0.52, rx: 0.055, ry: 0.09) { return true }
+        if ellipse(x, y, cx: 0.69, cy: 0.52, rx: 0.055, ry: 0.09) { return true }
         // Leg band under the body.
-        if y >= 0.76 && y <= 0.94 && x >= 0.28 && x <= 0.72 {
+        if y >= 0.72 && y <= 0.94 && x >= 0.28 && x <= 0.72 {
             // Taper the corners so the far corners stay click-through.
             let cornerCut = 0.28 + max(0, y - 0.88) * 0.9
             if x >= cornerCut && x <= 1 - cornerCut { return true }
@@ -812,30 +1003,445 @@ enum PetHitTest {
 
     /// Head zone for pat detection (top of the dome).
     static func isOnHead(normalizedX x: Double, normalizedY y: Double) -> Bool {
-        ellipse(x, y, cx: 0.5, cy: 0.52, rx: 0.19, ry: 0.20)
+        ellipse(x, y, cx: 0.5, cy: 0.46, rx: 0.19, ry: 0.20)
     }
 }
 
-// MARK: - Frame-rate policy
+// MARK: - Goo particles (drops, stains, ink)
 //
-// Canvas redraws are the pet's main CPU cost. Active interaction runs at
-// display rate; recording keeps a smooth level-driven glow; idle breathing
-// and sleeping drop to a few fps. The behaviour/physics timer follows the
-// same tiers so an idle pet wakes the run loop ~10x/s, not 60x/s.
+// Tako's bits of goo: sprayed drops that fall and fade, stains
+// left on the glass where a strand snapped (sliding down it), and
+// the ink cloud it squirts when poked too much or startled awake.
+// Coordinates are sprite points, y-up.
+
+struct PetParticles: Equatable {
+    struct Drop: Equatable {
+        var position: PetPoint
+        var velocity: PetPoint
+        var radius: Double
+        var life: Double
+    }
+    struct Stain: Equatable {
+        var position: PetPoint
+        var radius: Double
+        var life: Double
+    }
+    struct Ink: Equatable {
+        var position: PetPoint
+        var velocity: PetPoint
+        var radius: Double
+        var life: Double
+    }
+    var drops: [Drop] = []
+    var stains: [Stain] = []
+    var ink: [Ink] = []
+
+    var isEmpty: Bool { drops.isEmpty && stains.isEmpty && ink.isEmpty }
+
+    /// A fan of drops along `direction` (landing spray, strand
+    /// snap, poke puff). `randoms` are unit values for radii.
+    mutating func spray(at point: PetPoint, count: Int, speed: Double,
+                        along direction: PetPoint,
+                        randoms: [Double] = []) {
+        let d = direction.unit
+        for i in 0..<count {
+            let spread = Double(i) - Double(count - 1) / 2
+            let vel = d * speed + d.normal * (spread * speed * 0.55)
+                + PetPoint(x: 0, y: 40)
+            let u = i < randoms.count ? randoms[i] : 0.5
+            drops.append(Drop(position: point, velocity: vel,
+                              radius: 1.2 + u * 1.4, life: 0.8))
+        }
+    }
+
+    /// Scared or fed up: a cloud of ink away from the threat.
+    mutating func squirt(from center: PetPoint, awayFrom threat: PetPoint,
+                         randoms: [Double] = []) {
+        let d = (center - threat).unit
+        for i in 0..<8 {
+            let u = { (k: Int) in
+                randoms.indices.contains(i * 4 + k) ? randoms[i * 4 + k] : 0.5
+            }
+            let spread = PetPoint(x: (u(0) * 2 - 1) * 70,
+                                  y: (u(1) * 2 - 1) * 70)
+            ink.append(Ink(
+                position: center,
+                velocity: d * (80 + u(2) * 160) + spread,
+                radius: 3 + u(3) * 3,
+                life: 0.9 + u(0) * 0.6))
+        }
+    }
+
+    mutating func stain(at point: PetPoint) {
+        stains.append(Stain(position: point, radius: 4.2, life: 1.5))
+    }
+
+    mutating func step(dt rawDt: Double) {
+        let dt = min(max(rawDt, 0), PetPhysicsState.maxStep)
+        guard dt > 0 else { return }
+        for i in drops.indices.reversed() {
+            drops[i].velocity.y -= 1100 * dt
+            drops[i].position = drops[i].position + drops[i].velocity * dt
+            drops[i].life -= dt
+            if drops[i].life < 0 || drops[i].position.y < -10 {
+                drops.remove(at: i)
+            }
+        }
+        for i in stains.indices.reversed() {
+            stains[i].life -= dt
+            stains[i].position.y -= dt * 7   // slides down the glass
+            if stains[i].life < 0 { stains.remove(at: i) }
+        }
+        for i in ink.indices.reversed() {
+            ink[i].life -= dt
+            ink[i].position = ink[i].position + ink[i].velocity * dt
+            ink[i].velocity = ink[i].velocity * pow(0.08, dt)
+            ink[i].radius += dt * 10
+            if ink[i].life < 0 { ink.remove(at: i) }
+        }
+    }
+}
+
+// MARK: - Face turn (side-on head)
+//
+// Holding on to a window's edge it turns its head part way to the
+// window, to show itself side on; anywhere else it faces out.
+// A point on the front of the head (x, y in radii from its
+// middle) comes round with the turn and narrows (Tako `turned`).
+
+enum PetFaceTurn {
+    static let sideTurn: Double = 0.55
+
+    static func turned(x: Double, y: Double, turn: Double)
+        -> (x: Double, squeeze: Double) {
+        guard abs(turn) > 0.001 else { return (x, 1) }
+        let z = max(0.3, max(0, 1 - x * x - y * y).squareRoot())
+        return (x * cos(turn) + z * sin(turn),
+                petClamp(cos(turn) - x * sin(turn) / z, 0.3, 1.3))
+    }
+}
+
+// MARK: - Window-top platforms
+//
+// A thrown pet can land and stand on a window's top edge, wander
+// there, and be carried by the window (Tako's platforms). Pure
+// selection here; enumeration stays in the perception service.
+
+struct PetPlatform: Equatable {
+    var windowID: UInt32
+    var frame: PetRect   // AppKit screen coordinates, y-up
+}
+
+enum PetPlatforms {
+    /// The platform whose top the feet crossed this step while
+    /// falling, highest first. Feet are a point (sprite centre x,
+    /// feet y); the crossing must start above the top edge.
+    static func landing(feetX: Double, previousFeetY: Double,
+                        newFeetY: Double,
+                        platforms: [PetPlatform]) -> PetPlatform? {
+        platforms
+            .filter { p in
+                feetX > p.frame.minX + 4 && feetX < p.frame.maxX - 4
+                    && previousFeetY >= p.frame.maxY - 3
+                    && newFeetY <= p.frame.maxY
+            }
+            .max { $0.frame.maxY < $1.frame.maxY }
+    }
+}
+
+// MARK: - Mood, expressions and idle mischief (Tako's pet life)
+//
+// The dynamic expressions Carlton asked for, as pure logic: happy
+// (eyes squeezed to arcs, wide open smile), oops (sag, sweat,
+// sideways look), guilty (whistling, looking anywhere but at you),
+// smirk under heavy lids, dizzy spirals after a hard landing or a
+// shake, the yawn-stretch, the puddle, peeking, and the small
+// things it does on its own — attached glances and window pats,
+// free glances, hops, high-fives and doodles. Randomness is
+// injected (unit values) so tests are deterministic. The view
+// renders; the controller gates eligibility (never while
+// recording / quiet / menu open / dragged).
+
+enum PetIdleAct: Equatable {
+    case yawnStretch
+    case hop
+    case glance(direction: Double)
+    case smirk
+    case puddle
+    case peek
+    case highFive
+    case doodle
+    case attachedGlance
+    case attachedSmirk
+    case attachedKick
+    case attachedPat
+}
+
+enum PetPokeReaction: Equatable {
+    case squashTowards
+    case bounceLook
+    case hop
+    case stretchLook
+    case inkPuff
+}
+
+struct PetMoodContext: Equatable {
+    /// Free-standing and allowed to play (lively, not recording,
+    /// no menu, not hovered/dragged/drop-targeted).
+    var mayPlayFree = false
+    /// Attached and allowed its attached glances/pats.
+    var mayPlayAttached = false
+    var isSleeping = false
+}
+
+struct PetMoodMachine: Equatable {
+    private(set) var clock: Double = 0
+    private(set) var happyUntil: Double = 0
+    private(set) var oopsUntil: Double = 0
+    private(set) var guiltyUntil: Double = 0
+    private(set) var smirkUntil: Double = 0
+    private(set) var dizzyUntil: Double = 0
+    private(set) var puddleUntil: Double = 0
+    private(set) var tallUntil: Double = 0
+    private(set) var peekUntil: Double = 0
+    private(set) var lookUntil: Double = 0
+    private(set) var lookDirection = PetPoint(x: 1, y: 0)
+    /// Eye-widening pop, decays over ~0.8s (Tako `pop`).
+    private(set) var pop: Double = 0
+    /// Current idle scene (high-five / doodle), if any.
+    private(set) var scene: PetIdleAct?
+    private(set) var sceneUntil: Double = 0
+    private(set) var sceneSide: Double = 1
+
+    private var nextAct: Double = 6
+    private var nextScene: Double = 45
+    private var lastSceneWasHighFive = false
+    private var lastPoke = -1
+    private var shakes: [Double] = []
+    private var lastShakeSign: Double = 0
+
+    var isHappy: Bool { clock < happyUntil }
+    var isOops: Bool { clock < oopsUntil }
+    var isGuilty: Bool { clock < guiltyUntil }
+    var isSmirking: Bool { clock < smirkUntil }
+    var isDizzy: Bool { clock < dizzyUntil }
+    var isPuddle: Bool { clock < puddleUntil }
+    var isYawning: Bool { clock < tallUntil }
+    var isPeeking: Bool { clock < peekUntil }
+    var isLookingAside: Bool { clock < lookUntil }
+
+    /// Heavy upper lids: up to something (reaching, smirking),
+    /// bashful, puddle-flat, or reading the attached window.
+    func heavyGoal(reaching: Bool, reading: Bool) -> Double {
+        if isPuddle { return 0.42 }
+        if reaching || isSmirking { return 0.36 }
+        if isOops { return 0.3 }
+        if isPeeking { return 0.28 }
+        if reading { return 0.2 }
+        return 0
+    }
+
+    mutating func celebrate() {
+        happyUntil = clock + 1.5
+        pop = max(pop, 0.6)
+        lookUntil = 0
+    }
+
+    mutating func fumble() {
+        oopsUntil = clock + 2.4
+        happyUntil = 0
+    }
+
+    mutating func makeDizzy(seconds: Double) {
+        dizzyUntil = max(dizzyUntil, clock + seconds)
+    }
+
+    mutating func caughtReaching() {
+        guiltyUntil = clock + 1.9
+    }
+
+    mutating func startPuddle() {
+        puddleUntil = clock + 7
+    }
+
+    mutating func endPuddle() {
+        puddleUntil = 0
+    }
+
+    /// A single tap is play, answered at once, never the same
+    /// reaction twice running (Tako `poked`).
+    mutating func poke(randomUnit: Double) -> PetPokeReaction {
+        var pick = min(4, max(0, Int(randomUnit * 5)))
+        if pick == lastPoke { pick = (pick + 1) % 5 }
+        lastPoke = pick
+        switch pick {
+        case 0: return .squashTowards
+        case 1:
+            lookUntil = clock + 0.7
+            return .bounceLook
+        case 2: return .hop
+        case 3:
+            tallUntil = clock + 0.45
+            lookUntil = clock + 0.6
+            return .stretchLook
+        default: return .inkPuff
+        }
+    }
+
+    /// Shaken while held: enough fast direction reversals inside
+    /// 1.2s and it gets dizzy. Returns true on the shake that
+    /// tips it over.
+    mutating func feedDragVelocityX(_ vx: Double) -> Bool {
+        let sign: Double = abs(vx) > 420 ? (vx > 0 ? 1 : -1) : 0
+        if sign != 0 && sign != lastShakeSign {
+            if lastShakeSign != 0 { shakes.append(clock) }
+            lastShakeSign = sign
+        }
+        shakes.removeAll { clock - $0 > 1.2 }
+        if shakes.count >= 4 {
+            shakes.removeAll()
+            makeDizzy(seconds: 3.2)
+            return true
+        }
+        return false
+    }
+
+    /// Advance timers; returns an idle act when one falls due and
+    /// the context allows play. Acts are bodily only — the view
+    /// and controller decide how they move the panel.
+    mutating func tick(dt: Double, context: PetMoodContext,
+                       randomUnit: Double) -> PetIdleAct? {
+        guard dt > 0 else { return nil }
+        clock += dt
+        pop = max(0, pop - dt * 1.3)
+        if let scene, clock >= sceneUntil {
+            _ = scene
+            self.scene = nil
+        }
+        guard !context.isSleeping, !isDizzy, !isGuilty else { return nil }
+
+        if context.mayPlayAttached, clock >= nextAct {
+            nextAct = clock + 7 + randomUnit * 11
+            switch min(3, Int(randomUnit * 997) % 4) {
+            case 0:
+                lookUntil = clock + 1.6
+                lookDirection = PetPoint(x: -1, y: randomUnit - 0.5)
+                return .attachedGlance
+            case 1:
+                lookUntil = clock + 0.9
+                smirkUntil = clock + 0.9
+                return .attachedSmirk
+            case 2:
+                return .attachedKick
+            default:
+                return .attachedPat
+            }
+        }
+
+        if context.mayPlayFree, scene == nil, clock >= nextScene {
+            // Rare local scenes, alternating (Tako: every 90-150s;
+            // Resona's pet is bigger on screen, a touch sooner).
+            nextScene = clock + 60 + randomUnit * 60
+            lastSceneWasHighFive.toggle()
+            let act: PetIdleAct = lastSceneWasHighFive ? .highFive : .doodle
+            scene = act
+            sceneUntil = clock + (act == .highFive ? 4.5 : 4.8)
+            sceneSide = randomUnit < 0.5 ? -1 : 1
+            return act
+        }
+
+        if context.mayPlayFree, scene == nil, !isPuddle,
+           clock >= nextAct {
+            nextAct = clock + 9 + randomUnit * 13
+            switch min(6, Int(randomUnit * 997) % 7) {
+            case 0:
+                tallUntil = clock + 1.3
+                return .yawnStretch
+            case 1:
+                return .hop
+            case 2:
+                peekUntil = clock + 6
+                return .peek
+            case 3:
+                startPuddle()
+                return .puddle
+            case 4:
+                smirkUntil = clock + 2
+                lookUntil = clock + 2
+                return .smirk
+            default:
+                lookUntil = clock + 1.4
+                lookDirection = PetPoint(
+                    x: randomUnit < 0.5 ? 1 : -1,
+                    y: randomUnit * 0.7 - 0.5)
+                return .glance(direction: lookDirection.x)
+            }
+        }
+        return nil
+    }
+
+    /// Cursor came near a puddle: it pulls itself together.
+    mutating func disturbPuddle() -> Bool {
+        guard isPuddle else { return false }
+        puddleUntil = 0
+        return true
+    }
+}
+
+// MARK: - Frame-rate policy (Tako's pace tiers)
+//
+// `busy`: anything moves, every frame the display gives (60).
+// `looking`: only eyes/lids catching up (30). `ambient`: slow
+// things only — strands swaying on an edge, a held limb rippling
+// (12), attached sway (3). `still`: breath and dreams only; the
+// view keeps a low breath rate instead of Tako's paused display
+// link + Core Animation breath, because the fixed panel's menu
+// and gaze state arrive through SwiftUI updates.
+
+enum PetPace: Equatable {
+    case busy
+    case looking
+    case ambient(Double)
+    case still
+
+    var framesPerSecond: Double {
+        switch self {
+        case .busy: return 60
+        case .looking: return 30
+        case .ambient(let rate): return rate
+        case .still: return 15
+        }
+    }
+}
 
 enum PetFramePolicy {
-    static func canvasInterval(behaviour: PetBehaviour, isRecording: Bool,
-                               isHovered: Bool, isDropTargeted: Bool) -> Double {
+    static func pace(behaviour: PetBehaviour, isRecording: Bool,
+                     isHovered: Bool, isDropTargeted: Bool,
+                     isAttached: Bool = false,
+                     strandsMoving: Bool = false,
+                     moodActive: Bool = false,
+                     reaching: Bool = false) -> PetPace {
         switch behaviour {
         case .dragged, .thrown, .crawling, .reacting:
-            return 1.0 / 60.0
+            return .busy
         case .sleeping:
-            return 1.0 / 10.0
+            return .ambient(8)
         case .idle, .perched:
-            if isDropTargeted || isHovered { return 1.0 / 60.0 }
-            if isRecording { return 1.0 / 30.0 }
-            return 1.0 / 20.0   // breathing/sway stays fluid, still cheap
+            if isDropTargeted || moodActive || strandsMoving {
+                return .busy
+            }
+            if reaching { return .ambient(12) }
+            if isHovered || isRecording { return .looking }
+            if isAttached { return .ambient(12) }
+            return .still
         }
+    }
+
+    static func canvasInterval(behaviour: PetBehaviour, isRecording: Bool,
+                               isHovered: Bool, isDropTargeted: Bool) -> Double {
+        1.0 / pace(behaviour: behaviour, isRecording: isRecording,
+                   isHovered: isHovered,
+                   isDropTargeted: isDropTargeted).framesPerSecond
     }
 
     /// Controller tick (behaviour + gaze + click-through polling).

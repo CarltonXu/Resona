@@ -1069,6 +1069,208 @@ do {
           "goo: strands snap back in")
 }
 
+// MARK: - Tako completion: strands, mood, particles, platforms, pace
+
+do {
+    // Preview feelers reach part-way toward a candidate edge,
+    // further the closer it is, and tuck back in when it goes.
+    var feelers = GooStrands()
+    feelers.setPreview(strength: 0.8)
+    for _ in 0..<300 { feelers.step(dt: 1.0 / 60, clock: 1) }
+    check(feelers.reach.allSatisfy { $0 > 0.4 && $0 < 0.95 },
+          "strands: preview feelers reach part-way")
+    check(!feelers.anyStuck, "strands: preview is not stuck")
+    feelers.setPreview(strength: nil)
+    for _ in 0..<300 { feelers.step(dt: 1.0 / 60) }
+    check(feelers.reach.allSatisfy { $0 < 0.02 },
+          "strands: feelers tuck back in")
+
+    // Pulled off: strands snap one by one, middle last.
+    var pulled = GooStrands()
+    pulled.stick()
+    for _ in 0..<300 { pulled.step(dt: 1.0 / 60) }
+    check(pulled.allStuck, "strands: all stuck before pull")
+    var snapped: [Int] = []
+    for length in stride(from: 60.0, through: 160.0, by: 4.0) {
+        snapped += pulled.step(
+            dt: 1.0 / 60,
+            lengths: [length, length, length])
+    }
+    checkEqual(snapped, [0, 2, 1], "strands: snap order, middle last")
+    check(!pulled.anyStuck, "strands: none stuck after pull-off")
+    for _ in 0..<300 { pulled.step(dt: 1.0 / 60) }
+    check(pulled.reach.allSatisfy { $0 < 0.02 },
+          "strands: snapped strands snap home")
+
+    // Skin: splat flattens along the surface, puddle flatter,
+    // tall stretches, kickAll and squashTowards stay bounded.
+    let splat = GooSkin.restPoints(
+        center: .zero, radius: 30, squashY: 1, breath: 1,
+        lean: .zero, swell: 1,
+        splatNormal: PetPoint(x: 1, y: 0), splatAmount: 1)
+    check((splat.map(\.y).max() ?? 0) > 38,
+          "goo: splat widens along the wall")
+    check((splat.map(\.x).max() ?? 0) < 22,
+          "goo: splat thins across the wall")
+    let puddle = GooSkin.restPoints(
+        center: .zero, radius: 30, squashY: 1, breath: 1,
+        lean: .zero, swell: 1,
+        splatNormal: PetPoint(x: 0, y: 1), splatAmount: 1, puddle: true)
+    check((puddle.map(\.x).max() ?? 0) > 55,
+          "goo: puddle spreads wide")
+    check((puddle.map(\.y).max() ?? 0) < 16,
+          "goo: puddle sits flat")
+    let tall = GooSkin.restPoints(
+        center: .zero, radius: 30, squashY: 1, breath: 1,
+        lean: .zero, swell: 1, tall: 1)
+    check((tall.map(\.y).max() ?? 0) > 30,
+          "goo: yawn-stretch stands taller")
+    var kicked = GooSkin(center: .zero, radius: 30)
+    kicked.kickAll(strength: 160, phase: 1)
+    kicked.squashTowards(side: PetPoint(x: 1, y: 0), strength: 150)
+    let rest = GooSkin.restPoints(center: .zero, radius: 30,
+                                  squashY: 1, breath: 1,
+                                  lean: .zero, swell: 1)
+    for _ in 0..<600 { kicked.step(dt: 1.0 / 60, rest: rest) }
+    let dev = zip(kicked.points, rest)
+        .map { hypot($0.x - $1.x, $0.y - $1.y) }.max() ?? 0
+    check(dev < 0.5, "goo: kicked skin settles back")
+
+    // Face turn: side-on face shifts and the far eye narrows.
+    let turned = PetFaceTurn.turned(x: -0.33, y: 0, turn: -0.55)
+    check(turned.x < -0.33, "face: turn carries the face round")
+    check(turned.squeeze < 1, "face: far eye narrows side-on")
+    checkEqual(PetFaceTurn.turned(x: 0.2, y: 0, turn: 0).squeeze, 1,
+               "face: front-on is unsqueezed")
+
+    // Particles fall, slide and fade out.
+    var particles = PetParticles()
+    particles.spray(at: PetPoint(x: 80, y: 60), count: 4, speed: 200,
+                    along: PetPoint(x: 0, y: 1),
+                    randoms: [0.1, 0.4, 0.7, 0.9])
+    particles.stain(at: PetPoint(x: 130, y: 60))
+    particles.squirt(from: PetPoint(x: 80, y: 60),
+                     awayFrom: PetPoint(x: 0, y: 60),
+                     randoms: Array(repeating: 0.5, count: 32))
+    check(particles.drops.count == 4 && particles.ink.count == 8,
+          "particles: spray and squirt spawn")
+    let stainY = particles.stains[0].position.y
+    for _ in 0..<300 { particles.step(dt: 1.0 / 60) }
+    check(particles.isEmpty, "particles: all fade out")
+    check(stainY > 0, "particles: stain existed before fading")
+
+    // Mood: poke never repeats, shake dizzies, acts gate on play.
+    var mood = PetMoodMachine()
+    var last: PetPokeReaction?
+    var repeated = false
+    for _ in 0..<40 {
+        let reaction = mood.poke(randomUnit: 0.01)
+        if reaction == last { repeated = true }
+        last = reaction
+    }
+    check(!repeated, "mood: poke reaction never repeats")
+    mood.celebrate()
+    check(mood.isHappy && mood.pop > 0, "mood: celebrate is happy")
+    var shaken = PetMoodMachine()
+    var dizzy = false
+    for i in 0..<40 {
+        _ = shaken.tick(dt: 0.05, context: PetMoodContext(),
+                        randomUnit: 0.5)
+        if shaken.feedDragVelocityX(i % 2 == 0 ? 600 : -600) {
+            dizzy = true
+        }
+    }
+    check(dizzy && shaken.isDizzy, "mood: shaking while held dizzies")
+    var idle = PetMoodMachine()
+    var acts = 0
+    for _ in 0..<2000 {
+        if idle.tick(dt: 0.1,
+                     context: PetMoodContext(mayPlayFree: true),
+                     randomUnit: 0.37) != nil {
+            acts += 1
+        }
+    }
+    check(acts > 0, "mood: idle acts fall due when play is allowed")
+    var quietMood = PetMoodMachine()
+    var quietActs = 0
+    for _ in 0..<2000 {
+        if quietMood.tick(dt: 0.1, context: PetMoodContext(),
+                          randomUnit: 0.37) != nil {
+            quietActs += 1
+        }
+    }
+    checkEqual(quietActs, 0, "mood: no idle acts when play is gated off")
+    check(mood.heavyGoal(reaching: true, reading: false) > 0.3,
+          "mood: reaching brings heavy lids")
+
+    // Platforms: feet crossing a window top land on the highest.
+    let low = PetPlatform(
+        windowID: 1,
+        frame: PetRect(origin: PetPoint(x: 100, y: 100),
+                       size: PetSize(width: 400, height: 300)))
+    let high = PetPlatform(
+        windowID: 2,
+        frame: PetRect(origin: PetPoint(x: 200, y: 200),
+                       size: PetSize(width: 400, height: 300)))
+    checkEqual(PetPlatforms.landing(
+        feetX: 300, previousFeetY: 520, newFeetY: 480,
+        platforms: [low, high])?.windowID, 2,
+        "platforms: lands on the highest crossed top")
+    check(PetPlatforms.landing(
+        feetX: 50, previousFeetY: 520, newFeetY: 480,
+        platforms: [low, high]) == nil,
+        "platforms: beside the window is no landing")
+    check(PetPlatforms.landing(
+        feetX: 300, previousFeetY: 300, newFeetY: 280,
+        platforms: [low]) == nil,
+        "platforms: rising through a window is no landing")
+
+    // Physics impacts tier: wall splat, floor spray/dizzy.
+    var wallHit = PetPhysicsState(position: PetPoint(x: 990, y: 500),
+                                  velocity: .zero)
+    wallHit.throwWith(velocity: PetPoint(x: 900, y: 0))
+    var wallImpact: PetImpact?
+    for _ in 0..<60 {
+        if let impact = wallHit.step(
+            dt: 1.0 / 60,
+            bounds: PetRect(origin: .zero,
+                            size: PetSize(width: 1000, height: 700))) {
+            wallImpact = impact
+            break
+        }
+    }
+    check(wallImpact?.kind == .wall, "physics: wall impact reported")
+    check(wallImpact?.isSplat == true, "physics: hard wall hit splats")
+    var floorHit = PetPhysicsState(position: PetPoint(x: 500, y: 20),
+                                   velocity: .zero)
+    floorHit.throwWith(velocity: PetPoint(x: 0, y: -1600))
+    let floorImpact = floorHit.step(
+        dt: 1.0 / 60,
+        bounds: PetRect(origin: .zero,
+                        size: PetSize(width: 1000, height: 700)))
+    check(floorImpact?.kind == .floor, "physics: floor impact reported")
+    check(floorImpact?.dizzying == true,
+          "physics: very hard landing dizzies")
+
+    // Pace tiers.
+    checkEqual(PetFramePolicy.pace(
+        behaviour: .thrown, isRecording: false, isHovered: false,
+        isDropTargeted: false), .busy, "pace: thrown is busy")
+    checkEqual(PetFramePolicy.pace(
+        behaviour: .idle, isRecording: true, isHovered: false,
+        isDropTargeted: false), .looking, "pace: recording looks")
+    checkEqual(PetFramePolicy.pace(
+        behaviour: .idle, isRecording: false, isHovered: false,
+        isDropTargeted: false, isAttached: true), .ambient(12),
+        "pace: attached sway is ambient")
+    checkEqual(PetFramePolicy.pace(
+        behaviour: .idle, isRecording: false, isHovered: false,
+        isDropTargeted: false), .still, "pace: idle is still")
+    checkEqual(PetFramePolicy.pace(
+        behaviour: .sleeping, isRecording: false, isHovered: false,
+        isDropTargeted: false), .ambient(8), "pace: sleeping is slow")
+}
+
 // MARK: - Presentation slice: pet behaviour machine
 
 do {

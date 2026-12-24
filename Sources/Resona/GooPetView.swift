@@ -1,17 +1,30 @@
 // GooPetView.swift — Tako-style goo soft-body pet, Resona colours.
 //
-// Third pet iteration (Carlton, 2026-12-24): form and motion follow
-// the goo approach of Tako (github.com/JoeSangAI/Tako, MIT) — one
-// liquid blob: body, legs and attach strands drawn into a single
-// layer that is gaussian-blurred and alpha-thresholded so every
-// part fuses like liquid; a 28-point spring skin; strands that
-// probe out one by one when sticking to a window and snap back
-// when torn off; face sloshing inside the body. Written from that
-// approach for Resona (indigo body, cyan glowing headphone fused
-// into the goo as the state indicator), adapted under Tako's MIT
-// licence — see NOTICE for the copyright and licence text.
-// Behaviour rules (never crawl while recording, activity switch,
-// attach perception) stay in OctopusPetController / PresentationCore.
+// Form, motion and expressions follow Tako (github.com/JoeSangAI/Tako,
+// MIT) as closely as Resona's fixed panel allows: one liquid blob —
+// body, legs, attach strands and the reaching arm drawn into a
+// single layer that is gaussian-blurred and alpha-thresholded so
+// every part fuses like liquid; a 28-point spring skin with
+// neighbour coupling, splat/puddle flattening and a tall
+// yawn-stretch; three strands that feel for a candidate edge while
+// carried, shoot out one by one on the latch, thin and snap one by
+// one when pulled off (leaving stains), and a head turned side-on
+// to the window it holds. The face is Tako's: big asymmetric eyes
+// with eye-shade, heavy lids, irregular blink, happy arcs, sleep
+// curves, dizzy spirals, and the full mouth set (wide open smile,
+// oops frown, guilty whistle, smirk, puddle flat, sleep o, yawn,
+// dizzy wave, chomp teeth, grabbed O, thinking smile). Idle life:
+// yawn-stretch, hop, glance, smirk, puddle, peek, high-five and
+// doodle scenes, attached glances and window pats, an arm that
+// sneaks toward a still cursor and looks guilty when caught.
+// Colours are Resona's: indigo goo, cyan glowing headphone fused
+// into the goo as the state indicator. Adapted under Tako's MIT
+// licence — see NOTICE. Behaviour boundaries (never crawl while
+// recording, activity switch, attach perception, double-click
+// confirm, drop feeding) stay in OctopusPetController /
+// PresentationCore; pure mood/strand/particle logic is there too
+// and unit-tested. The panel is fixed-size and this view never
+// negotiates size with its hosting view.
 
 import AppKit
 import QuartzCore
@@ -30,12 +43,34 @@ struct GooPetState: Equatable {
     var hasUpdate = false
     var isWatching = false
     var attachedEdge: AttachEdge? = nil
+    /// Candidate edge while carried near one: strands feel for it.
+    var previewEdge: AttachEdge? = nil
+    var previewStrength: Double = 0
+    /// While an attached pet is being pulled off: body-centre to
+    /// anchor distance per strand, and the unit direction from the
+    /// body toward the anchors (screen coords, y-up).
+    var strandLengths: [Double] = []
+    var strandDirection: CGSize = .zero
     var gazeOffset: CGSize = .zero
     var squash: Double = 1
     var tentacleLagX: Double = 0
     var faceSlosh: CGSize = .zero
     var crawlPhase: Double = 0
     var level: Double = 0
+    /// Panel velocity (pt/s, y-up) for leg streaming and looks.
+    var velocity: CGSize = .zero
+    /// Cursor offset from the body centre (pt, y-up); zero when far.
+    var cursorOffset: CGSize = .zero
+    var activityLively = true
+    var isMenuOpen = false
+    // Event counters: a change is one event (poke, pat, impact…).
+    var pokeCount = 0
+    var patCount = 0
+    var impactCount = 0
+    var impactNormal: CGSize = .zero
+    var impactSpeed: Double = 0
+    var impactIsFloor = true
+    var dropCount = 0
 }
 
 struct GooPetRepresentable: NSViewRepresentable {
@@ -69,45 +104,100 @@ final class GooPetView: NSView {
     private static let ink = NSColor(srgbRed: 0.05, green: 0.04, blue: 0.22, alpha: 1).cgColor
 
     private let ground = CAShapeLayer()
-    private let liquid = CALayer()          // indigo goo: body+legs+strands
+    private let liquid = CALayer()          // indigo goo: body+legs+strands+arm
     private let bodyLayer = CAShapeLayer()
     private let legsLayer = CAShapeLayer()
+    private let armsLayer = CAShapeLayer()
     private let strandLayers = (0..<3).map { _ in CAShapeLayer() }
     private let cyanLiquid = CALayer()      // headphone, fused the same way
     private let bandLayer = CAShapeLayer()
     private let cupL = CAShapeLayer(), cupR = CAShapeLayer()
     private let shade = CAGradientLayer()
     private let shadeMask = CALayer()
-    private let shadeBody = CAShapeLayer(), shadeLegs = CAShapeLayer()
+    private let shadeBody = CAShapeLayer(), shadeLimbs = CAShapeLayer()
     private let gloss = CAShapeLayer()
+    private let rim = CAShapeLayer()
     private let eyeL = CAShapeLayer(), eyeR = CAShapeLayer()
+    private let eyeShadeL = CAShapeLayer(), eyeShadeR = CAShapeLayer()
     private let pupilL = CAShapeLayer(), pupilR = CAShapeLayer()
     private let sparkL = CAShapeLayer(), sparkR = CAShapeLayer()
     private let lidL = CAShapeLayer(), lidR = CAShapeLayer()
+    private let swirl = CAShapeLayer()
     private let blushL = CAShapeLayer(), blushR = CAShapeLayer()
     private let mouth = CAShapeLayer()
     private let sprout = CAShapeLayer()
     private let badge = CAShapeLayer()
-    private let zLayer = CATextLayer()
+    private let bitsLayer = CAShapeLayer()
+    private let inkLayer = CAShapeLayer()
+    private let idleLines = CAShapeLayer()
+    private let idleInk = CAShapeLayer()
+    private let zLayer = CAShapeLayer()
 
     private var state = GooPetState()
     private var skin: GooSkin?
     private var strands = GooStrands()
+    private var mood = PetMoodMachine()
+    private var particles = PetParticles()
     private var clock: Double = 0
     private var lastTick: CFTimeInterval = 0
     private var displayLink: CADisplayLink?
-    private var blinkUntil: Double = 0
-    private var nextBlink: Double = 2.4
+    private var blink: Double = 0
+    private var nextBlink: Double = 2.5
+    private var lid: Double = 1
+    private var heavy: Double = 0
     private var sproutPop: Double = 0
     private var sproutPopV: Double = 0
     private var gaze = PetPoint.zero
+    private var turn: Double = 0
+    private var creep: Double = 0
+    private var hoverTime: Double = 0
+    private var cursorStillTime: Double = 0
+    private var lastCursorOffset = CGSize.zero
+    private var hopOffset: Double = 0
+    private var hopVelocity: Double = 0
+    private var peekOffset: Double = 0
+    private var peekSide: Double = 1
+    private var splatAmount: Double = 0
+    private var splatNormal = PetPoint(x: 0, y: 1)
+    private var splatUntil: Double = 0
+    private var localPop: Double = 0
+    // Reaching arm (one leg, or the middle strand while attached).
+    private var armTip = PetPoint.zero
+    private var armTipV = PetPoint.zero
+    private var armOut: Double = 0
+    private var armArrived = false
+    private var armThick: Double = 1
+    private var armThickV: Double = 0
+    private var armLeg = 3
+    private var armPatUntil: Double = 0
+    private var armPatGoal: PetPoint?
+    private var doodleShape = 0
+    private var doodleDone = false
+    private var highFiveTouched = false
+    // Event edge detection.
     private var wasWatching = false
-    private var wasPatting = false
+    private var wasPreview = false
+    private var wasDropTargeted = false
+    private var wasSprout = false
+    private var wasUpdate = false
+    private var lastPokeCount = 0
+    private var lastPatCount = 0
+    private var lastImpactCount = 0
+    private var lastDropCount = 0
+    private var lastPace: PetPace?
 
-    private var center: PetPoint {
-        PetPoint(x: Double(bounds.midX), y: Double(bounds.height) * 0.40)
-    }
     private let radius: Double = 30
+    /// Body centre before hop/peek offsets. Stance is Tako's:
+    /// feet 1.6 radii below the centre.
+    private var baseCenter: PetPoint {
+        PetPoint(x: Double(bounds.midX), y: Double(bounds.height) * 0.46)
+    }
+    private var center: PetPoint {
+        PetPoint(x: baseCenter.x + peekOffset,
+                  y: baseCenter.y + hopOffset
+                    - (mood.isPuddle ? radius * 0.30 : 0))
+    }
+    private var groundY: Double { baseCenter.y - radius * 1.6 }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -119,7 +209,7 @@ final class GooPetView: NSView {
 
         ground.fillColor = nil
         ground.shadowColor = NSColor.black.cgColor
-        ground.shadowOpacity = 0.30
+        ground.shadowOpacity = 0.32
         ground.shadowOffset = .zero
         root.addSublayer(ground)
 
@@ -134,18 +224,20 @@ final class GooPetView: NSView {
                 "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
                 "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)])!]
         }
-        liquid.filters = gooFilters(blur: 3.2)
+        liquid.filters = gooFilters(blur: 2.6)
         root.addSublayer(liquid)
         for strand in strandLayers {
             strand.fillColor = Self.goo
             liquid.addSublayer(strand)
         }
+        armsLayer.fillColor = Self.goo
+        liquid.addSublayer(armsLayer)
         legsLayer.fillColor = Self.goo
         liquid.addSublayer(legsLayer)
         bodyLayer.fillColor = Self.goo
         liquid.addSublayer(bodyLayer)
 
-        cyanLiquid.filters = gooFilters(blur: 2.6)
+        cyanLiquid.filters = gooFilters(blur: 2.2)
         cyanLiquid.shadowColor = Self.cyan
         cyanLiquid.shadowOffset = .zero
         root.addSublayer(cyanLiquid)
@@ -158,44 +250,57 @@ final class GooPetView: NSView {
         cyanLiquid.addSublayer(cupL)
         cyanLiquid.addSublayer(cupR)
 
-        // Radial light from upper-left, masked to body+legs.
+        // Radial light from upper-left, masked to body+limbs.
         shade.type = .radial
-        shade.colors = [NSColor(white: 1, alpha: 0.20).cgColor,
+        shade.colors = [NSColor(white: 1, alpha: 0.16).cgColor,
                         NSColor(white: 1, alpha: 0.05).cgColor,
                         NSColor(white: 1, alpha: 0).cgColor]
         shade.locations = [0, 0.45, 1]
-        shade.startPoint = CGPoint(x: 0.34, y: 0.74)
-        shade.endPoint = CGPoint(x: 1.15, y: 1.55)
         shadeBody.fillColor = NSColor.black.cgColor
-        shadeLegs.fillColor = NSColor.black.cgColor
+        shadeLimbs.fillColor = NSColor.black.cgColor
         shadeMask.addSublayer(shadeBody)
-        shadeMask.addSublayer(shadeLegs)
+        shadeMask.addSublayer(shadeLimbs)
         shade.mask = shadeMask
         root.addSublayer(shade)
 
-        gloss.fillColor = NSColor(white: 1, alpha: 0.60).cgColor
+        gloss.fillColor = NSColor(white: 1, alpha: 0.62).cgColor
+        rim.fillColor = NSColor(srgbRed: 0.45, green: 0.85, blue: 1,
+                                alpha: 0.35).cgColor
         for eye in [eyeL, eyeR] { eye.fillColor = NSColor.white.cgColor }
+        for eyeShade in [eyeShadeL, eyeShadeR] {
+            eyeShade.fillColor = NSColor(white: 0.82, alpha: 1).cgColor
+        }
         for pupil in [pupilL, pupilR] { pupil.fillColor = Self.ink }
         for spark in [sparkL, sparkR] { spark.fillColor = NSColor.white.cgColor }
-        for lid in [lidL, lidR] { lid.fillColor = Self.goo }
+        for lidLayer in [lidL, lidR] { lidLayer.fillColor = Self.goo }
+        swirl.fillColor = nil
+        swirl.strokeColor = Self.ink
+        swirl.lineCap = .round
         for blush in [blushL, blushR] {
             blush.fillColor = NSColor(srgbRed: 1, green: 0.55, blue: 0.65,
                                       alpha: 0.45).cgColor
         }
-        mouth.fillColor = nil
-        mouth.strokeColor = NSColor.white.cgColor
-        mouth.lineCap = .round
+        mouth.fillColor = NSColor.white.cgColor
         sprout.fillColor = NSColor(srgbRed: 0.25, green: 0.80, blue: 0.35,
                                    alpha: 1).cgColor
         badge.fillColor = NSColor.systemOrange.cgColor
-        zLayer.string = "z"
-        zLayer.font = NSFont.systemFont(ofSize: 13, weight: .bold)
-        zLayer.fontSize = 13
-        zLayer.contentsScale = 2
-        zLayer.foregroundColor = Self.cyan
-        zLayer.alignmentMode = .center
-        for layer in [gloss, blushL, blushR, eyeL, eyeR, pupilL, pupilR,
-                      sparkL, sparkR, lidL, lidR, mouth, sprout, badge] {
+        bitsLayer.fillColor = Self.gooDark
+        inkLayer.fillColor = NSColor(srgbRed: 0.08, green: 0.07,
+                                     blue: 0.35, alpha: 0.20).cgColor
+        idleLines.fillColor = nil
+        idleLines.strokeColor = Self.gooDark
+        idleLines.lineCap = .round
+        idleLines.lineJoin = .round
+        idleInk.fillColor = Self.gooDark
+        zLayer.fillColor = nil
+        zLayer.strokeColor = NSColor(srgbRed: 0.30, green: 0.92, blue: 1,
+                                     alpha: 0.75).cgColor
+        zLayer.lineWidth = 1.6
+        zLayer.lineCap = .round
+        for layer in [inkLayer, idleLines, idleInk, gloss, rim, blushL,
+                      blushR, eyeL, eyeR, eyeShadeL, eyeShadeR, pupilL,
+                      pupilR, sparkL, sparkR, swirl, lidL, lidR, mouth,
+                      sprout, badge, bitsLayer] {
             root.addSublayer(layer)
         }
         root.addSublayer(zLayer)
@@ -211,43 +316,196 @@ final class GooPetView: NSView {
             link.add(to: .main, forMode: .common)
             displayLink = link
             lastTick = CACurrentMediaTime()
-            apply(state)  // set the frame-rate tier now, not on next update
+            lastPace = nil
+            updatePace()
         } else if window == nil {
             displayLink?.invalidate()
             displayLink = nil
         }
     }
 
+    // MARK: - State in, events out
+
     func apply(_ newState: GooPetState) {
+        let previousEdge = state.attachedEdge
         state = newState
         if newState.isWatching != wasWatching {
             wasWatching = newState.isWatching
-            strands.setStuck(newState.isWatching)
-            if newState.isWatching { kickSkin(strength: 90) }
+            if newState.isWatching {
+                // Latch: strands shoot out, the side against the
+                // glass flattens, it pops with pleasure.
+                strands.stick()
+                if let edge = newState.attachedEdge {
+                    skin?.squashTowards(side: edgeDirection(edge),
+                                        strength: 150)
+                }
+                localPop = max(localPop, 0.7)
+            } else {
+                // Torn off: strands snap home, stains stay on the
+                // glass, a spray of goo, a whole-body kick.
+                for i in 0..<3 where strands.stuck[i] {
+                    particles.stain(at: anchorPoint(i, edge: previousEdge))
+                }
+                strands.tearOff()
+                particles.spray(at: center, count: 3, speed: 150,
+                                along: PetPoint(x: -edgeDirection(
+                                    previousEdge).x, y: 0.4),
+                                randoms: randoms(3))
+                skin?.kickAll(strength: 120, phase: Double.random(in: 0...6.28))
+            }
         }
-        if newState.isPatting && !wasPatting { kickSkin(strength: 70) }
-        wasPatting = newState.isPatting
-        // Frame-rate tiers: busy 60fps, idle 20fps, sleeping 8fps.
-        if let link = displayLink {
-            let busy = (newState.behaviour != .idle
-                && newState.behaviour != .sleeping
-                && newState.behaviour != .perched)
-                || newState.isHovered
-                || newState.isDropTargeted || !strands.isSettled
-            link.preferredFrameRateRange = busy
-                ? CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
-                : newState.isRecording
-                ? CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
-                : (newState.behaviour == .sleeping
-                    ? CAFrameRateRange(minimum: 4, maximum: 12, preferred: 8)
-                    : CAFrameRateRange(minimum: 10, maximum: 30, preferred: 20))
+        let previewing = newState.previewEdge != nil && !newState.isWatching
+        if previewing && !wasPreview {
+            // Coming into reach of an edge: a little start.
+            skin?.kickAll(strength: 34, phase: Double.random(in: 0...6.28))
+        }
+        wasPreview = previewing
+        if previewing {
+            strands.setPreview(strength: newState.previewStrength)
+        } else if strands.preview != nil {
+            strands.setPreview(strength: nil)
+        }
+        if newState.isDropTargeted && !wasDropTargeted {
+            localPop = max(localPop, 1)   // feed it: eyes widen
+        }
+        wasDropTargeted = newState.isDropTargeted
+        if newState.hasSprout && !wasSprout && !isSleeping {
+            mood.celebrate()
+            localPop = max(localPop, 0.6)
+            skin?.kickAll(strength: 110, phase: Double.random(in: 0...6.28))
+            if behaviourIsResting && !newState.isRecording { startHop(velocity: 230) }
+        }
+        wasSprout = newState.hasSprout
+        if newState.hasUpdate && !wasUpdate { localPop = max(localPop, 0.7) }
+        wasUpdate = newState.hasUpdate
+        if newState.pokeCount != lastPokeCount {
+            lastPokeCount = newState.pokeCount
+            poked()
+        }
+        if newState.patCount != lastPatCount {
+            lastPatCount = newState.patCount
+            mood.celebrate()
+            skin?.kickAll(strength: 80, phase: Double.random(in: 0...6.28))
+        }
+        if newState.impactCount != lastImpactCount {
+            lastImpactCount = newState.impactCount
+            impacted(normal: PetPoint(x: Double(newState.impactNormal.width),
+                                     y: Double(newState.impactNormal.height)),
+                     speed: newState.impactSpeed,
+                     isFloor: newState.impactIsFloor)
+        }
+        if newState.dropCount != lastDropCount {
+            lastDropCount = newState.dropCount
+            skin?.kickAll(strength: 150, phase: Double.random(in: 0...6.28))
+            mood.celebrate()
+        }
+        updatePace()
+    }
+
+    private func randoms(_ n: Int) -> [Double] {
+        (0..<n).map { _ in Double.random(in: 0..<1) }
+    }
+
+    private var isSleeping: Bool { state.behaviour == .sleeping }
+    private var isDragged: Bool { state.behaviour == .dragged }
+    private var isThrown: Bool { state.behaviour == .thrown }
+    private var isCrawling: Bool {
+        if case .crawling = state.behaviour { return true }
+        return false
+    }
+    private var crawlDirection: Double {
+        if case .crawling(let direction) = state.behaviour { return direction }
+        return 0
+    }
+    private var behaviourIsResting: Bool {
+        state.behaviour == .idle || state.behaviour == .perched
+    }
+
+    /// Direction from the body toward the window it holds (or
+    /// would hold): attached to the window's left edge, the pet
+    /// sits left of it and reaches right, and so on.
+    private func edgeDirection(_ edge: AttachEdge?) -> PetPoint {
+        switch edge ?? .left {
+        case .left: return PetPoint(x: 1, y: 0)
+        case .right: return PetPoint(x: -1, y: 0)
+        case .top: return PetPoint(x: 0, y: -1)
+        case .bottom: return PetPoint(x: 0, y: 1)
         }
     }
 
-    private func kickSkin(strength: Double) {
-        guard skin != nil else { return }
-        skin!.kick(at: GooSkin.count / 4,
-                   velocity: PetPoint(x: 0, y: -strength))
+    private func poked() {
+        guard !isSleeping else { return }
+        let toward = PetPoint(x: Double(state.cursorOffset.width),
+                              y: Double(state.cursorOffset.height)).unit
+        switch mood.poke(randomUnit: Double.random(in: 0..<1)) {
+        case .squashTowards:
+            skin?.squashTowards(side: toward, strength: 120)
+        case .bounceLook:
+            skin?.kickAll(strength: 55, phase: Double.random(in: 0...6.28))
+        case .hop:
+            if behaviourIsResting { startHop(velocity: 170) }
+            skin?.kickAll(strength: 40, phase: Double.random(in: 0...6.28))
+        case .stretchLook:
+            break   // tall + look are in the mood machine
+        case .inkPuff:
+            particles.spray(at: center + toward * radius, count: 3,
+                            speed: 70, along: toward * -1,
+                            randoms: randoms(3))
+            skin?.kickAll(strength: 30, phase: Double.random(in: 0...6.28))
+        }
+    }
+
+    private func impacted(normal: PetPoint, speed: Double, isFloor: Bool) {
+        if isFloor {
+            skin?.kickAll(strength: min(speed * 0.14, 130),
+                          phase: Double.random(in: 0...6.28))
+            if speed > 420 {
+                particles.spray(at: PetPoint(x: center.x, y: groundY + 2),
+                                count: 3, speed: speed * 0.2,
+                                along: PetPoint(x: 0, y: 1),
+                                randoms: randoms(3))
+                localPop = max(localPop, 0.5)
+            }
+            if speed > 1500 { mood.makeDizzy(seconds: 1.6) }
+        } else if speed > PetPhysicsState.splatSpeed {
+            // Splat: flattened against the glass, oozing, dizzy.
+            splatNormal = normal.unit
+            splatUntil = clock + (normal.y < 0 ? 0.9 : 2.3)
+            localPop = max(localPop, 0.8)
+            skin?.kickAll(strength: 160, phase: Double.random(in: 0...6.28))
+            particles.spray(at: center + normal.unit * radius, count: 4,
+                            speed: 240, along: normal.unit * -1,
+                            randoms: randoms(4))
+            mood.makeDizzy(seconds: normal.y < 0 ? 1.8 : 3)
+        } else {
+            skin?.squashTowards(side: normal.unit * -1, strength: 90)
+        }
+    }
+
+    private func startHop(velocity: Double) {
+        if hopOffset <= 0.5 { hopVelocity = velocity }
+    }
+
+    private func updatePace() {
+        guard let link = displayLink else { return }
+        let pace = PetFramePolicy.pace(
+            behaviour: state.behaviour,
+            isRecording: state.isRecording,
+            isHovered: state.isHovered,
+            isDropTargeted: state.isDropTargeted,
+            isAttached: state.isWatching,
+            strandsMoving: !strands.isSettled || !particles.isEmpty,
+            moodActive: mood.isHappy || mood.isDizzy || mood.isGuilty
+                || mood.isOops || mood.isPuddle || mood.isYawning
+                || mood.isPeeking || mood.scene != nil
+                || hopOffset > 0.5 || splatAmount > 0.01,
+            reaching: armOut > 3)
+        guard pace != lastPace else { return }
+        lastPace = pace
+        let fps = pace.framesPerSecond
+        link.preferredFrameRateRange = CAFrameRateRange(
+            minimum: Float(max(4, fps / 2)), maximum: Float(fps),
+            preferred: Float(fps))
     }
 
     @objc private func tick(_ link: CADisplayLink) {
@@ -255,65 +513,425 @@ final class GooPetView: NSView {
         if window?.isVisible != true { lastTick = now; return }
         let rawDt = max(now - lastTick, 0)
         lastTick = now
-        clock += rawDt
-        let dt = min(rawDt, 0.05)
-        if strands.isSettled, displayLink?.preferredFrameRateRange.preferred == 60,
-           state.behaviour == .idle || state.behaviour == .perched {
-            apply(state)
+        // Slow tiers step coarsely in sub-steps so springs hold.
+        var remaining = min(rawDt, 0.25)
+        clock += remaining
+        while remaining > 0 {
+            let dt = min(remaining, 1.0 / 60.0)
+            step(dt: dt)
+            remaining -= dt
         }
-        step(dt: dt)
         draw()
+        updatePace()
     }
 
-    private var isSleeping: Bool { state.behaviour == .sleeping }
-    private var isDragged: Bool {
-        state.behaviour == .dragged || state.behaviour == .thrown
-    }
-    private var isCrawling: Bool {
-        if case .crawling = state.behaviour { return true }
-        return false
-    }
+    // MARK: - Stepping
 
     private func step(dt: Double) {
         if skin == nil {
             skin = GooSkin(center: center, radius: radius)
+            armTip = armRest()
         }
-        let breath = 1 + (isSleeping ? 0.035 * sin(clock * 1.1)
-                          : 0.018 * sin(clock * 1.6))
-        // Recording: the whole body swells a touch with the voice.
+        localPop = max(0, localPop - dt * 1.3)
+        hoverTime = state.isHovered && !isDragged ? hoverTime + dt : 0
+        let cursorMoved = hypot(state.cursorOffset.width - lastCursorOffset.width,
+                                state.cursorOffset.height - lastCursorOffset.height) > 2
+        cursorStillTime = cursorMoved ? 0 : cursorStillTime + dt
+        lastCursorOffset = state.cursorOffset
+        if mood.isPuddle, state.isHovered || cursorNear(radius + 40) {
+            if mood.disturbPuddle() {
+                startHop(velocity: 240)
+                skin?.kickAll(strength: 70, phase: Double.random(in: 0...6.28))
+                particles.squirt(from: center,
+                                 awayFrom: center + PetPoint(
+                                    x: Double(state.cursorOffset.width),
+                                    y: Double(state.cursorOffset.height)),
+                                 randoms: randoms(32))
+            }
+        }
+
+        // Mood and idle mischief. Eligibility is the boundary:
+        // lively only, never while recording / menu / dragged.
+        let free = state.activityLively && behaviourIsResting
+            && !state.isRecording && !state.isMenuOpen
+            && !state.isHovered && !state.isDropTargeted
+            && !state.isWatching && !state.isThinking && !state.isWhispering
+        let attached = state.activityLively && state.isWatching
+            && !state.isRecording && !state.isMenuOpen && !isDragged
+        if let act = mood.tick(
+            dt: dt,
+            context: PetMoodContext(mayPlayFree: free,
+                                    mayPlayAttached: attached,
+                                    isSleeping: isSleeping),
+            randomUnit: Double.random(in: 0..<1)) {
+            perform(act)
+        }
+        if isDragged, mood.feedDragVelocityX(Double(state.velocity.width)) {
+            particles.spray(at: center, count: 3, speed: 230,
+                            along: PetPoint(x: Double(state.velocity.width),
+                                            y: 0).unit,
+                            randoms: randoms(3))
+            skin?.kickAll(strength: 120, phase: Double.random(in: 0...6.28))
+        }
+
+        // Hop offset (visual; the panel stays put).
+        if hopOffset > 0 || hopVelocity > 0 {
+            hopVelocity -= 1700 * dt
+            hopOffset += hopVelocity * dt
+            if hopOffset <= 0 {
+                hopOffset = 0
+                hopVelocity = 0
+                skin?.kickAll(strength: 46, phase: Double.random(in: 0...6.28))
+            }
+        }
+        // Peek: sidle toward an edge, duck further when hovered.
+        let peekTarget = mood.isPeeking
+            ? peekSide * radius * (state.isHovered ? 1.5 : 0.8) : 0
+        peekOffset += (peekTarget - peekOffset) * min(1, dt * 6)
+        // Splat amount ramps in fast, out slow.
+        let splatGoal = clock < splatUntil || mood.isPuddle ? 1.0 : 0.0
+        splatAmount += (splatGoal - splatAmount)
+            * min(1, dt * (splatGoal > splatAmount ? 26 : 6))
+        if mood.isPuddle { splatNormal = PetPoint(x: 0, y: 1) }
+        // Creep ramps with crawling.
+        creep += ((isCrawling ? 1 : 0) - creep) * min(1, dt * 3)
+        // Head turn: side-on to the held window, a little toward
+        // the crawl direction, facing out otherwise.
+        let turnGoal: Double
+        if state.isWatching, let edge = state.attachedEdge {
+            turnGoal = edgeDirection(edge).x * PetFaceTurn.sideTurn
+        } else if isCrawling {
+            turnGoal = crawlDirection * 0.25
+        } else {
+            turnGoal = 0
+        }
+        turn += (turnGoal - turn) * min(1, dt * 5)
+
+        // Skin rest outline.
+        let breath = 1 + (isSleeping ? 0.04 * sin(clock * 1.1)
+                          : 0.018 * sin(clock * 1.5))
         let swell = state.isRecording && !state.isPaused
             ? 1 + 0.05 * min(1, state.level * 1.6) : 1
-        let leanTarget = PetPoint(
-            x: state.isWhispering ? -0.16
-                : min(0.22, max(-0.22, Double(state.gazeOffset.width) * 0.045)),
-            y: min(0.12, max(-0.12, -Double(state.gazeOffset.height) * 0.035)))
+        let lean = leanVector()
+        let tall = mood.isYawning ? 1.0 : 0.0
+        let bob = creep * 0.1 * sin(clock * 7)
         let rest = GooSkin.restPoints(
             center: center, radius: radius,
             squashY: state.squash, breath: breath,
-            lean: leanTarget, swell: swell)
-        skin!.step(dt: dt, rest: rest)
-        strands.step(dt: dt)
+            lean: lean, swell: swell, tall: tall,
+            splatNormal: splatNormal, splatAmount: splatAmount,
+            puddle: mood.isPuddle, bob: bob)
+        skin!.step(dt: dt, rest: rest, radius: radius,
+                   tremble: state.isThinking ? 26 : 0, clock: clock)
 
-        // Irregular blink.
-        if clock > nextBlink {
-            blinkUntil = clock + 0.22
-            nextBlink = clock + Double.random(in: 1.8...5.2)
+        // Strands: snap when pulled past their limits.
+        let snapped = strands.step(dt: dt, clock: clock,
+                                   lengths: state.strandLengths)
+        for i in snapped {
+            particles.stain(at: anchorPoint(i, edge: state.attachedEdge))
+            particles.spray(at: anchorPoint(i, edge: state.attachedEdge),
+                            count: 3, speed: 150,
+                            along: PetPoint(x: -Double(state.strandDirection.width),
+                                            y: -Double(state.strandDirection.height)),
+                            randoms: randoms(3))
+            skin?.kickAll(strength: 55, phase: Double.random(in: 0...6.28))
         }
+        particles.step(dt: dt)
+        stepArm(dt: dt)
+
+        // Blink: irregular, lids sweeping (Tako: blink decays at 8/s).
+        if clock > nextBlink, !isSleeping {
+            blink = 1
+            nextBlink = clock + Double.random(in: 2.4...6.5)
+        }
+        blink = max(0, blink - dt * 8)
+        let lidGoal = blink > 0 ? abs(cos(blink * .pi))
+            : (mood.isYawning ? 0.4 : 1)
+        lid += (lidGoal - lid) * min(1, dt * 22)
+        let heavyGoal = mood.heavyGoal(reaching: armOut > 6,
+                                       reading: state.isWatching
+                                           && state.isRecording)
+        heavy += (heavyGoal - heavy) * min(1, dt * 12)
+
         // Sprout pop spring.
         let sproutTarget = state.hasSprout ? 1.0 : 0.0
         sproutPopV += ((sproutTarget - sproutPop) * 260 - sproutPopV * 15) * dt
         sproutPop += sproutPopV * dt
-        // Gaze spring toward cursor / thinking-up / whisper-side.
-        let gazeTarget = PetPoint(
-            x: state.isWhispering ? -2.4
-                : min(3.2, max(-3.2, Double(state.gazeOffset.width) * 0.85)),
-            y: state.isThinking ? 2.2
-                : min(2.4, max(-2.4, -Double(state.gazeOffset.height) * 0.85)))
-        gaze.x += (gazeTarget.x - gaze.x) * min(1, dt * 10)
-        gaze.y += (gazeTarget.y - gaze.y) * min(1, dt * 10)
+
+        // Gaze spring toward the look vector.
+        let look = lookVector()
+        gaze = petMix(gaze, look, min(1, dt * (mood.isDizzy ? 40 : 11)))
     }
 
-    // MARK: - Drawing
+    private func cursorNear(_ distance: Double) -> Bool {
+        let o = state.cursorOffset
+        return (o.width != 0 || o.height != 0)
+            && Double(hypot(o.width, o.height)) < distance
+    }
+
+    private func perform(_ act: PetIdleAct) {
+        switch act {
+        case .hop:
+            startHop(velocity: 210)
+            skin?.kickAll(strength: 70, phase: Double.random(in: 0...6.28))
+        case .peek:
+            peekSide = Double(state.cursorOffset.width) > 0 ? -1 : 1
+        case .highFive:
+            highFiveTouched = false
+        case .doodle:
+            doodleShape = (doodleShape + 1) % 4
+            doodleDone = false
+        case .attachedKick:
+            skin?.kickAll(strength: 55, phase: Double.random(in: 0...6.28))
+        case .attachedPat:
+            armPatUntil = clock + 1.1
+            if let edge = state.attachedEdge {
+                let dir = edgeDirection(edge)
+                let along = dir.normal
+                armPatGoal = center + dir * (radius * 1.7)
+                    + along * Double.random(in: -24...24)
+            }
+        case .yawnStretch, .glance, .smirk, .puddle,
+             .attachedGlance, .attachedSmirk:
+            break   // timers live in the mood machine
+        }
+    }
+
+    /// Lean bulge toward the cursor; shy of leaning while grabbed,
+    /// sleeping, recording (the swell speaks instead) or attached.
+    private func leanVector() -> PetPoint {
+        if isDragged || isSleeping || state.isWatching
+            || state.isRecording || mood.isPuddle {
+            return PetPoint(x: state.isWhispering ? -0.16 : 0, y: 0)
+        }
+        let o = PetPoint(x: Double(state.cursorOffset.width),
+                         y: Double(state.cursorOffset.height))
+        let distance = o.length
+        guard distance > 3, distance < 210 else {
+            return PetPoint(
+                x: petClamp(Double(state.gazeOffset.width) * 0.045, -0.22, 0.22),
+                y: petClamp(-Double(state.gazeOffset.height) * 0.035, -0.12, 0.12))
+        }
+        let amount = petClamp(1 - distance / 210, 0, 1) * 0.3
+        return o.unit * amount
+    }
+
+    private func lookVector() -> PetPoint {
+        if mood.isDizzy {
+            return PetPoint(x: cos(clock * 11), y: sin(clock * 11))
+        }
+        if mood.isGuilty {
+            // Looks anywhere but at you.
+            let away = PetPoint(x: -Double(state.cursorOffset.width),
+                                y: -Double(state.cursorOffset.height))
+            return (away.unit + PetPoint(x: 0, y: 0.5)).unit
+        }
+        if mood.isOops { return PetPoint(x: -0.8, y: -0.5) }
+        if state.isThinking {
+            return PetPoint(x: sin(clock * 2.4) * 0.7, y: 1)
+        }
+        if state.isWhispering { return PetPoint(x: -0.8, y: 0.2) }
+        if let edge = state.previewEdge, isDragged {
+            return edgeDirection(edge)
+        }
+        if armOut > 6 {
+            let to = armTip - center
+            if to.length > 2 { return to.unit }
+        }
+        if state.isWatching && state.isRecording, let edge = state.attachedEdge {
+            // Reading the window it holds, scanning a little.
+            let dir = edgeDirection(edge)
+            return dir + dir.normal * (sin(clock * 2) * 0.4)
+        }
+        if mood.isLookingAside {
+            if state.isWatching, let edge = state.attachedEdge {
+                return edgeDirection(edge)
+            }
+            return mood.lookDirection
+        }
+        if isDragged, hypot(state.velocity.width, state.velocity.height) > 90 {
+            return PetPoint(x: -Double(state.velocity.width),
+                            y: -Double(state.velocity.height)).unit
+        }
+        if isThrown {
+            return PetPoint(x: Double(state.velocity.width),
+                            y: Double(state.velocity.height)).unit
+        }
+        if hoverTime > 0.15 && hoverTime < 1 {
+            // Close up it won't meet your eye for long.
+            return PetPoint(x: sin(hoverTime * 9) > 0 ? 1 : -1, y: -0.1)
+        }
+        if isCrawling {
+            return PetPoint(x: crawlDirection, y: 0.15)
+        }
+        return PetPoint(
+            x: petClamp(Double(state.gazeOffset.width) / 3.4, -1, 1),
+            y: petClamp(-Double(state.gazeOffset.height) / 2.6, -1, 1))
+    }
+
+    // MARK: - Reaching arm
+
+    private func armRest() -> PetPoint {
+        if state.isWatching, let edge = state.attachedEdge {
+            return center + edgeDirection(edge) * (radius * 0.55)
+        }
+        return legPoints(armLeg)[2]
+    }
+
+    private func armGoal() -> PetPoint? {
+        if mood.isGuilty || isSleeping || mood.isPuddle { return nil }
+        if let scene = mood.scene {
+            switch scene {
+            case .highFive:
+                return center + PetPoint(x: mood.sceneSide * radius * 1.6,
+                                         y: radius * 0.9)
+            case .doodle:
+                return doodlePoint()
+            default:
+                break
+            }
+        }
+        if clock < armPatUntil, let goal = armPatGoal { return goal }
+        if state.isWatching, state.isRecording, let edge = state.attachedEdge {
+            // Working the window: a limb in it, feeling about.
+            let dir = edgeDirection(edge)
+            return center + dir * (radius * 1.9)
+                + dir.normal * (sin(clock * 2.3) * 26
+                                + cos(clock * 1.7) * 18)
+        }
+        if state.isWatching, state.isThinking, let edge = state.attachedEdge {
+            let dir = edgeDirection(edge)
+            return center + dir * (radius * 1.6)
+                + dir.normal * (sin(clock * 0.9) * 14)
+        }
+        // The cursor has gone quiet nearby: go for it (lively,
+        // idle, not recording — the same gate as idle play).
+        let o = PetPoint(x: Double(state.cursorOffset.width),
+                         y: Double(state.cursorOffset.height))
+        if state.activityLively, behaviourIsResting, !state.isRecording,
+           !state.isMenuOpen, !state.isWatching, mood.scene == nil,
+           cursorStillTime > 2.5, o.length > radius + 14, o.length < 260 {
+            return center + o
+        }
+        return nil
+    }
+
+    private func stepArm(dt: Double) {
+        var goal = armGoal()
+        let rest = armRest()
+        // Moved while the arm is out: caught. It was never doing
+        // anything.
+        if armOut > 12, cursorStillTime < 0.05, behaviourIsResting,
+           !state.isWatching, mood.scene == nil, !mood.isGuilty {
+            mood.caughtReaching()
+            goal = nil
+            armArrived = false
+        }
+        if let goal {
+            if armOut < 2 {
+                armLeg = goal.x >= center.x ? 3 : 0
+            }
+            let to = goal - armTip
+            armTipV = armTipV + (to * 90 - armTipV * 13) * dt
+            let quick = mood.scene != nil ? 170.0 : 62.0
+            if armTipV.length > quick {
+                armTipV = armTipV.unit * quick
+            }
+            if to.length <= 4, !armArrived {
+                armArrived = true
+                localPop = max(localPop, 0.5)
+                if mood.scene == .highFive, !highFiveTouched {
+                    // Wait for the cursor to meet it (checked below).
+                }
+            }
+        } else {
+            // Let go, it snaps home like elastic.
+            let back = rest - armTip
+            armTipV = armTipV + (back * 320 - armTipV * 15) * dt
+            armArrived = false
+        }
+        armTip = armTip + armTipV * dt
+        if goal == nil, (armTip - rest).length < 8, armTipV.length < 300 {
+            armTip = rest
+            armTipV = .zero
+        }
+        let wasOut = armOut
+        armOut = (armTip - rest).length
+        if goal == nil, wasOut > 10, armOut <= 10, armTipV.length > 120 {
+            skin?.kickAll(strength: min(armTipV.length * 0.06, 70),
+                          phase: Double.random(in: 0...6.28))
+        }
+        // Thinned while it moves fast, fills out when it stops.
+        let thinGoal = 1 - petClamp(armTipV.length / 1100, 0, 0.32)
+        armThickV += ((thinGoal - armThick) * 280 - armThickV * 8) * dt
+        armThick = petClamp(armThick + armThickV * dt, 0.55, 1.35)
+
+        // High-five: the cursor meets the raised limb.
+        if mood.scene == .highFive, !highFiveTouched {
+            let goalPoint = center + PetPoint(
+                x: mood.sceneSide * radius * 1.6, y: radius * 0.9)
+            let cursor = center + PetPoint(
+                x: Double(state.cursorOffset.width),
+                y: Double(state.cursorOffset.height))
+            if cursorStillTime < 0.25,
+               (cursor - goalPoint).length < radius * 0.65 {
+                highFiveTouched = true
+                mood.celebrate()
+                localPop = max(localPop, 0.6)
+                particles.spray(at: goalPoint, count: 7, speed: 110,
+                                along: PetPoint(x: mood.sceneSide, y: 1),
+                                randoms: randoms(7))
+            }
+        }
+        if mood.scene == .doodle, !doodleDone,
+           mood.clock > 0, doodleProgress() >= 1 {
+            doodleDone = true
+            if doodleShape % 2 == 0 { mood.celebrate() } else { mood.fumble() }
+        }
+    }
+
+    // MARK: - Doodle scene
+
+    private func doodleOrigin() -> PetPoint {
+        center + PetPoint(x: mood.sceneSide * radius * 2.2, y: radius * 1.1)
+    }
+
+    private func doodlePoints() -> [PetPoint] {
+        let r = radius, origin = doodleOrigin()
+        let shape: [(Double, Double)]
+        switch doodleShape {
+        case 0: shape = [(-1, 0), (0, 0.7), (1, 0), (0, -0.7), (-1, 0),
+                         (-1.4, 0.6), (-1, 0), (-1.4, -0.6)]
+        case 1: shape = [(0, 1), (0.25, 0.25), (1, 0.2), (0.4, -0.2),
+                         (0.65, -0.9), (0, -0.45), (-0.65, -0.9),
+                         (-0.4, -0.2), (-1, 0.2), (-0.25, 0.25), (0, 1)]
+        case 2: shape = [(-0.7, 0), (-0.5, 0.6), (0, 0.8), (0.6, 0.5),
+                         (0.7, -0.2), (0, -0.7), (-0.7, 0), (-0.25, 0),
+                         (0, -0.2), (0.3, 0)]
+        default: shape = [(-0.8, 0), (-0.25, -0.65), (0.9, 0.8)]
+        }
+        return shape.map {
+            origin + PetPoint(x: $0.0 * r * 0.88 * mood.sceneSide,
+                              y: $0.1 * r * 0.88)
+        }
+    }
+
+    private func doodleProgress() -> Double {
+        // Scene runs 4.8s; drawing takes the first 2s. The mood
+        // machine owns the deadline; progress derives from it.
+        let remaining = mood.sceneUntil - mood.clock
+        return petClamp((4.8 - remaining) / 2, 0, 1)
+    }
+
+    private func doodlePoint() -> PetPoint {
+        let points = doodlePoints()
+        guard points.count > 1 else { return center }
+        let progress = doodleProgress() * Double(points.count - 1)
+        let i = min(points.count - 2, Int(progress))
+        return petMix(points[i], points[i + 1], progress - Double(i))
+    }
+
+    // MARK: - Drawing helpers
 
     private func pt(_ p: PetPoint) -> CGPoint { CGPoint(x: p.x, y: p.y) }
 
@@ -322,49 +940,50 @@ final class GooPetView: NSView {
                                  width: rx * 2, height: ry * 2), transform: nil)
     }
 
-    private func skinPath() -> CGPath {
-        let pts = skin!.points
+    private func smoothedSkin() -> [PetPoint] {
+        var smooth = skin!.points
         let n = GooSkin.count
-        // Two smoothing passes so collision corners round out.
-        var smooth = pts
         for _ in 0..<2 {
             let before = smooth
             for i in 0..<n {
-                let prev = before[(i + n - 1) % n]
-                let next = before[(i + 1) % n]
-                smooth[i] = PetPoint(
-                    x: prev.x * 0.25 + before[i].x * 0.5 + next.x * 0.25,
-                    y: prev.y * 0.25 + before[i].y * 0.5 + next.y * 0.25)
+                smooth[i] = before[(i + n - 1) % n] * 0.25
+                    + before[i] * 0.5
+                    + before[(i + 1) % n] * 0.25
             }
         }
+        return smooth
+    }
+
+    private func skinPath(_ pts: [PetPoint]) -> CGPath {
+        let n = GooSkin.count
         let path = CGMutablePath()
-        path.move(to: pt(smooth[0]))
+        path.move(to: pt(pts[0]))
         for i in 0..<n {
-            let p0 = smooth[(i + n - 1) % n], p1 = smooth[i]
-            let p2 = smooth[(i + 1) % n], p3 = smooth[(i + 2) % n]
-            path.addCurve(
-                to: pt(p2),
-                control1: pt(PetPoint(x: p1.x + (p2.x - p0.x) / 6,
-                                      y: p1.y + (p2.y - p0.y) / 6)),
-                control2: pt(PetPoint(x: p2.x - (p3.x - p1.x) / 6,
-                                      y: p2.y - (p3.y - p1.y) / 6)))
+            let p0 = pts[(i + n - 1) % n], p1 = pts[i]
+            let p2 = pts[(i + 1) % n], p3 = pts[(i + 2) % n]
+            path.addCurve(to: pt(p2),
+                          control1: pt(p1 + (p2 - p0) * (1.0 / 6)),
+                          control2: pt(p2 - (p3 - p1) * (1.0 / 6)))
         }
         path.closeSubpath()
         return path
     }
 
-    /// Tapered limb through points, Catmull-Rom smoothed.
+    /// Tapered limb through points, Catmull-Rom smoothed (Tako).
     private func taper(_ points: [PetPoint], _ w0: Double,
                        _ waist: Double, _ w1: Double,
                        into path: CGMutablePath) {
         var fine: [PetPoint] = []
-        func at(_ i: Int) -> PetPoint { points[max(0, min(points.count - 1, i))] }
+        func at(_ i: Int) -> PetPoint {
+            points[max(0, min(points.count - 1, i))]
+        }
         for i in 0..<(points.count - 1) {
             let a = at(i - 1), b = at(i), c = at(i + 1), e = at(i + 2)
             for step in 0..<6 {
                 let t = Double(step) / 6, t2 = t * t, t3 = t2 * t
                 func f(_ a: Double, _ b: Double, _ c: Double, _ e: Double) -> Double {
-                    0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - e) * t2
+                    0.5 * (2 * b + (c - a) * t
+                           + (2 * a - 5 * b + 4 * c - e) * t2
                            + (3 * b - a - 3 * c + e) * t3)
                 }
                 fine.append(PetPoint(x: f(a.x, b.x, c.x, e.x),
@@ -374,100 +993,243 @@ final class GooPetView: NSView {
         fine.append(points[points.count - 1])
         var left: [CGPoint] = [], right: [CGPoint] = []
         for (i, p) in fine.enumerated() {
-            let q = fine[min(fine.count - 1, i + 1)]
-            let o = fine[max(0, i - 1)]
-            var dx = q.x - o.x, dy = q.y - o.y
-            let len = max(0.001, hypot(dx, dy)); dx /= len; dy /= len
+            let d = (fine[min(fine.count - 1, i + 1)]
+                     - fine[max(0, i - 1)]).unit
             let s = Double(i) / Double(fine.count - 1)
-            let w = s < 0.5 ? w0 + (waist - w0) * pow(s * 2, 0.55)
-                : waist + (w1 - waist) * pow((s - 0.5) * 2, 1.8)
-            left.append(CGPoint(x: p.x - dy * w, y: p.y + dx * w))
-            right.append(CGPoint(x: p.x + dy * w, y: p.y - dx * w))
+            let w = s < 0.5 ? petMix(w0, waist, pow(s * 2, 0.55))
+                : petMix(waist, w1, pow((s - 0.5) * 2, 1.8))
+            let n = d.normal * w
+            left.append(pt(p + n))
+            right.append(pt(p - n))
         }
         path.addLines(between: left + right.reversed())
         path.closeSubpath()
     }
 
-    private func legsPath() -> CGPath {
-        let path = CGMutablePath()
+    // MARK: - Legs and arm
+
+    private var hasLegs: Bool {
+        !state.isWatching && !isSleeping && !mood.isPuddle
+    }
+
+    /// One of the four legs: hip, knee, foot, curled tip (Tako).
+    private func legPoints(_ k: Int) -> [PetPoint] {
         let c = center, r = radius
-        let groundY = c.y - r * 1.28
-        // Web between the legs so no background chink shows.
-        path.addPath(ellipse(PetPoint(x: c.x, y: c.y - r * 0.86),
-                             r * 0.52, r * 0.34))
-        for k in 0..<4 {
-            let f = Double(k) - 1.5
-            let side: Double = f > 0 ? 1 : -1
-            let hip = PetPoint(x: c.x + f * r * 0.26, y: c.y - r * 0.60)
-            let foot: PetPoint
-            let knee: PetPoint
-            if isDragged {
-                // Hanging, wiggling, streaming against the lag.
-                let wiggle = sin(clock * 9 + Double(k) * 1.7) * r * 0.13
-                foot = PetPoint(x: hip.x + f * r * 0.10 + wiggle
-                                    + state.tentacleLagX * 0.35,
-                                y: hip.y - r * 0.62)
-                knee = PetPoint(x: (hip.x + foot.x) / 2 + f * r * 0.06,
-                                y: (hip.y + foot.y) / 2)
-            } else if isSleeping {
-                foot = PetPoint(x: c.x + f * r * 0.42, y: groundY + r * 0.16)
-                knee = PetPoint(x: c.x + f * r * 0.34, y: (hip.y + foot.y) / 2)
-            } else {
-                let step = isCrawling ? 1.0 : 0.0
-                let phase = state.crawlPhase + Double(k) * .pi
-                foot = PetPoint(
-                    x: c.x + f * r * 0.48 + sin(phase) * 3.4 * step,
-                    y: groundY + r * 0.10 + max(0, cos(phase)) * 3.0 * step)
-                knee = PetPoint(x: c.x + f * r * 0.34, y: (hip.y + groundY) / 2)
-            }
-            let curl = PetPoint(x: foot.x + side * r * 0.20, y: foot.y + r * 0.04)
-            let tip = PetPoint(x: foot.x + side * r * 0.32, y: foot.y + r * 0.14)
-            let limb = CGMutablePath()
-            taper([hip, knee, foot, curl, tip],
-                  r * 0.22, max(1.7, r * 0.11), max(1.5, r * 0.085), into: limb)
-            path.addPath(limb)
+        let f = Double(k) - 1.5
+        let spread = r * 0.32
+        let side: Double = f > 0 ? 1 : -1
+        let hip = PetPoint(x: c.x + f * spread * 0.8, y: c.y - r * 0.62)
+        if behaviourIsResting || isCrawling {
+            let ground = groundY - 0.6 + hopOffset
+            let phase = state.crawlPhase + Double(k) * .pi
+            let step = creep
+            let foot = PetPoint(
+                x: c.x + f * spread * 1.5 + sin(phase) * 2.6 * step
+                    + state.tentacleLagX * 0.2,
+                y: ground + r * 0.1 + max(0, cos(phase)) * 2.4 * step)
+            let knee = PetPoint(x: c.x + f * spread * 1.05,
+                                y: (hip.y + ground) / 2)
+            return [hip, knee, foot,
+                    foot + PetPoint(x: side * r * 0.2, y: -r * 0.02),
+                    foot + PetPoint(x: side * r * 0.32, y: r * 0.1)]
         }
-        return path
+        // Off the ground they hang and wiggle; at speed they
+        // stream out behind it.
+        let wiggle = sin(clock * 9 + Double(k) * 1.7) * r * 0.14
+        let hang = PetPoint(x: f * r * 0.22 + wiggle
+                                + state.tentacleLagX * 0.35,
+                            y: -r * 0.62)
+        let velocity = PetPoint(x: Double(state.velocity.width),
+                                y: Double(state.velocity.height))
+        let speed = velocity.length
+        let streaming = petClamp((speed - 260) / 500, 0, 1)
+        let behind = (velocity * -1).unit
+        let across = behind.normal * (f * r * 0.34)
+        let foot = hip + petMix(hang, behind * (r * 1.25) + across, streaming)
+        let knee = petMix(hip, foot, 0.5) + PetPoint(x: f * r * 0.08, y: 0)
+        let curl = petMix(PetPoint(x: side * r * 0.16, y: r * 0.1),
+                          behind.normal * (side * r * 0.2), streaming)
+        return [hip, knee, foot, foot + curl]
+    }
+
+    private func legsPath() -> CGPath {
+        guard hasLegs else { return CGMutablePath() }
+        let c = center, r = radius
+        let out = armOut > 3 && !state.isWatching
+        // The web between the legs where they leave the body, so
+        // no chink of background shows between two of them.
+        var joined: CGPath = ellipse(
+            PetPoint(x: c.x, y: c.y - r * 0.88), r * 0.5, r * 0.32)
+        // Bridges where legs nearly meet, so the goo never closes
+        // round a pinhole of background between them.
+        let touching = r * 0.28 + 5.2
+        let legs = (0..<4).filter { !(out && $0 == armLeg) }
+            .map { legPoints($0) }
+        for a in 0..<legs.count {
+            for b in (a + 1)..<legs.count {
+                for joint in [1, 2]
+                where (legs[a][joint] - legs[b][joint]).length < touching {
+                    let bridge = CGMutablePath()
+                    bridge.move(to: pt(legs[a][joint]))
+                    bridge.addLine(to: pt(legs[b][joint]))
+                    joined = joined.union(bridge.copy(
+                        strokingWithWidth: r * 0.24, lineCap: .round,
+                        lineJoin: .round, miterLimit: 1))
+                }
+            }
+        }
+        for (a, b) in [(0, 1), (2, 3)] where !(out && (a == armLeg || b == armLeg)) {
+            let p = legPoints(a), q = legPoints(b)
+            joined = joined.union(ellipse(
+                (p[1] + q[1] + p[2] + q[2]) * 0.25, r * 0.17, r * 0.2))
+        }
+        for k in 0..<4 where !(out && k == armLeg) {
+            let limb = CGMutablePath()
+            taper(legPoints(k), r * 0.22, max(1.7, r * 0.11),
+                  max(1.5, r * 0.085), into: limb)
+            joined = joined.union(limb)
+        }
+        return joined
+    }
+
+    /// The reaching limb: one soft curve root to tip with a ripple
+    /// running its length, thinning as it lengthens, round pad.
+    private func armPath() -> CGPath? {
+        guard armOut > 3 else { return nil }
+        let r = radius
+        let isLeg = !state.isWatching
+        let root = isLeg ? legPoints(armLeg)[0]
+            : center + (armTip - center).unit * (r * 0.55)
+        let side: Double = armTip.x >= root.x ? 1 : -1
+        let reachOut = petClamp(armOut * 0.5, 0, r * 1.5)
+        let elbow = isLeg
+            ? PetPoint(x: root.x + side * reachOut,
+                       y: root.y - petClamp(reachOut * 0.45, 0, r * 0.5))
+            : root
+        let chord = armTip - root
+        let n = chord.unit.normal
+        let sag = isLeg ? 0
+            : petClamp(armOut * 0.3, 0, 32) * (n.y >= 0 ? -1 : 1)
+        let bend = isLeg
+            ? elbow + (elbow - petMix(root, armTip, 0.5)) * 0.6
+            : petMix(root, armTip, 0.5) + n * (sag * 2)
+        var points: [PetPoint] = []
+        let steps = 9
+        for i in 0...steps {
+            let s = Double(i) / Double(steps)
+            let base = root * ((1 - s) * (1 - s))
+                + bend * (2 * s * (1 - s)) + armTip * (s * s)
+            let tangent = ((bend - root) * (2 * (1 - s))
+                           + (armTip - bend) * (2 * s)).unit
+            let wave = sin(s * 6 - clock * 5)
+                * min(isLeg ? 5 : 3, armOut * 0.08) * sin(s * .pi)
+            var p = base + tangent.normal * wave
+            if armArrived, i == steps {
+                p = p + PetPoint(x: 0, y: sin(clock * 14) * 2)  // tap tap
+            }
+            points.append(p)
+        }
+        let slim = petClamp((r * 1.6 / max(r * 1.6, armOut)).squareRoot(),
+                            0.6, 1) * armThick
+        let limb = CGMutablePath()
+        if isLeg {
+            taper(points, r * 0.24, max(1.7, r * 0.13 * slim),
+                  max(1.5, r * 0.1 * slim), into: limb)
+            limb.addPath(ellipse(points[points.count - 1],
+                                 max(1.6, r * 0.13 * armThick),
+                                 max(1.6, r * 0.13 * armThick)))
+        } else {
+            taper(points, r * 0.36, max(2, r * 0.17 * slim),
+                  max(1.6, r * 0.12 * slim), into: limb)
+            limb.addPath(ellipse(points[points.count - 1],
+                                 r * 0.19 * armThick, r * 0.19 * armThick))
+        }
+        return limb
+    }
+
+    // MARK: - Strands
+
+    /// Anchor on the window edge line (the sprite overlaps the
+    /// window by the grip; the edge sits that far inside it).
+    private func anchorPoint(_ i: Int, edge: AttachEdge?) -> PetPoint {
+        let c = center, r = radius
+        let grip = AttachGeometry.gripOverlap
+        let offset = [-0.42, 0, 0.42][i] * r
+            + sin(clock * 0.8 + Double(i) * 2) * 1.2
+        switch edge ?? .left {
+        case .left:
+            return PetPoint(x: Double(bounds.width) - grip, y: c.y + offset)
+        case .right:
+            return PetPoint(x: grip, y: c.y + offset)
+        case .top:
+            return PetPoint(x: c.x + offset, y: grip)
+        case .bottom:
+            return PetPoint(x: c.x + offset,
+                            y: Double(bounds.height) - grip)
+        }
     }
 
     private func strandPath(_ i: Int) -> CGPath? {
-        let reach = strands.reach[i]
-        guard reach > 0.02 else { return nil }
-        let c = center, r = radius
-        // Strands point at the window edge the pet is stuck to:
-        // attached to the window's left edge, the pet sits left of
-        // it and strands reach right, and so on for each edge.
-        let along = Double(i - 1) * r * 0.62
-        let root: PetPoint, anchor: PetPoint, sag: PetPoint
-        switch state.attachedEdge ?? .left {
-        case .left:
-            root = PetPoint(x: c.x + r * 0.72, y: c.y + along * 0.55)
-            anchor = PetPoint(x: Double(bounds.width) - 2, y: c.y + along)
-            sag = PetPoint(x: 0, y: -4)
-        case .right:
-            root = PetPoint(x: c.x - r * 0.72, y: c.y + along * 0.55)
-            anchor = PetPoint(x: 2, y: c.y + along)
-            sag = PetPoint(x: 0, y: -4)
-        case .top:
-            root = PetPoint(x: c.x + along * 0.55, y: c.y - r * 0.72)
-            anchor = PetPoint(x: c.x + along, y: 2)
-            sag = PetPoint(x: 4, y: 0)
-        case .bottom:
-            root = PetPoint(x: c.x + along * 0.55, y: c.y + r * 0.72)
-            anchor = PetPoint(x: c.x + along, y: Double(bounds.height) - 2)
-            sag = PetPoint(x: 4, y: 0)
+        guard strands.reach[i] > 0.02 else { return nil }
+        // The middle strand becomes the arm while it is reaching
+        // into the window it holds.
+        if state.isWatching, i == 1, armOut > 3 { return nil }
+        let r = radius
+        let edge = state.attachedEdge ?? state.previewEdge
+        var anchor = anchorPoint(i, edge: edge)
+        if !state.strandLengths.isEmpty, i < state.strandLengths.count {
+            // Being pulled off: anchors stay on the glass while
+            // the body moves away, so the strand stretches thin.
+            let dir = PetPoint(x: Double(state.strandDirection.width),
+                               y: Double(state.strandDirection.height)).unit
+            let along = dir.normal * ([-0.42, 0, 0.42][i] * r)
+            anchor = center + dir * state.strandLengths[i] + along
+            anchor.x = petClamp(anchor.x, 2, Double(bounds.width) - 2)
+            anchor.y = petClamp(anchor.y, 2, Double(bounds.height) - 2)
         }
-        let t = min(1, reach)
-        let tip = PetPoint(x: root.x + (anchor.x - root.x) * t,
-                           y: root.y + (anchor.y - root.y) * t)
-        let mid = PetPoint(x: (root.x + tip.x) / 2 + sag.x,
-                           y: (root.y + tip.y) / 2 + sag.y)
+        let d = (anchor - center).unit
+        let n = d.normal
+        let base = center + d * (r * 0.55)
+        let tip = petMix(base, anchor, strands.reach[i])
+        let length = (tip - base).length
+        // Stretching thins it, like anything with a fixed amount
+        // of goo in it.
+        let neck = petClamp(r * 0.32 * (22 / max(22, length)), 1.7, r * 0.32)
+        let gripped = strands.stuck[i] ? strands.reach[i]
+            : strands.reach[i] * 0.3
+        let foot = (i == 1 ? r * 0.34 : r * 0.24) * gripped + neck * 0.5
+        let root = r * (i == 1 ? 0.55 : 0.42)
+        // A gripping foot lies flat along the window edge.
+        let edgeDir = edgeDirection(edge)
+        let alongEdge = edgeDir.normal
+        let flat = petMix(n, alongEdge, gripped).unit
+        let sag = PetPoint(x: 0,
+                           y: -(1.5 + sin(clock * 1.3 + Double(i)))
+                               * min(1, length / 40))
+        let mid = petMix(base, tip, 0.5) + sag
+        let back = d * -1
+        let flare = neck + (foot - neck) * 0.12
+        let reachBack = max(2, length * 0.3)
         let path = CGMutablePath()
-        taper([root, mid, tip], r * 0.20, max(1.6, r * 0.085),
-              max(1.4, r * 0.07), into: path)
-        path.addPath(ellipse(tip, r * 0.13, r * 0.13))  // sticky pad
+        path.move(to: pt(tip + flat * foot))
+        path.addCurve(to: pt(mid + n * neck),
+                      control1: pt(tip + back * reachBack + flat * flare),
+                      control2: pt(mid + d * (length * 0.14) + n * neck))
+        path.addCurve(to: pt(base + n * root),
+                      control1: pt(mid + back * (length * 0.14) + n * neck),
+                      control2: pt(base + d * (length * 0.2) + n * root))
+        path.addLine(to: pt(base - n * root))
+        path.addCurve(to: pt(mid - n * neck),
+                      control1: pt(base + d * (length * 0.2) - n * root),
+                      control2: pt(mid + back * (length * 0.14) - n * neck))
+        path.addCurve(to: pt(tip - flat * foot),
+                      control1: pt(mid + d * (length * 0.14) - n * neck),
+                      control2: pt(tip + back * reachBack - flat * flare))
+        path.closeSubpath()
         return path
     }
+
+    // MARK: - Drawing
 
     private func draw() {
         guard skin != nil, bounds.width > 0 else { return }
@@ -475,53 +1237,111 @@ final class GooPetView: NSView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
-        let c = center, r = radius
-        let body = skinPath()
+        let pts = smoothedSkin()
+        let body = skinPath(pts)
         bodyLayer.path = body
         let legs = legsPath()
         legsLayer.path = legs
-        for i in 0..<3 { strandLayers[i].path = strandPath(i) }
+        let arm = armPath()
+        armsLayer.path = arm
+        var strandPaths: [CGPath] = []
+        for i in 0..<3 {
+            let path = strandPath(i)
+            strandLayers[i].path = path
+            if let path { strandPaths.append(path) }
+        }
 
-        // Liquid layers cover only their content (blur cost bound).
-        let box = bounds.insetBy(dx: -8, dy: -8)
-        for layer in [liquid, cyanLiquid] {
+        // Filtered layers cover only their content (blur cost bound).
+        var box = CGRect(x: center.x - radius * 2.6,
+                         y: center.y - radius * 2.6,
+                         width: radius * 5.2, height: radius * 5.2)
+        for path in strandPaths + [arm].compactMap({ $0 }) {
+            box = box.union(path.boundingBoxOfPath)
+        }
+        box = box.insetBy(dx: -18, dy: -18)
+        for layer in [liquid, cyanLiquid] where layer.bounds != box {
             layer.bounds = box
             layer.position = CGPoint(x: box.midX, y: box.midY)
         }
-        shade.frame = bounds
-        shadeMask.frame = bounds
-        shadeBody.path = body
-        shadeLegs.path = legs
+        fitShade(body: body, limbs: [legs, arm].compactMap { $0 }
+                    + strandPaths)
 
-        // Ground shadow.
-        let groundY = c.y - r * 1.30
-        ground.shadowRadius = isDragged ? 7 : 4.5
-        ground.shadowPath = CGPath(
-            ellipseIn: CGRect(x: c.x - r * 1.05, y: groundY - 2,
-                              width: r * 2.1, height: 5), transform: nil)
+        // Ground shadow only while standing on something.
+        if behaviourIsResting || isCrawling || isSleeping {
+            let w = radius * 1.2
+            ground.shadowRadius = max(1.6, radius * 0.16)
+            ground.shadowPath = CGPath(
+                ellipseIn: CGRect(x: center.x - w, y: groundY - 1.5,
+                                  width: w * 2, height: 3), transform: nil)
+        } else {
+            ground.shadowPath = nil
+        }
 
-        // Wet crescent gloss hugging the upper-left skin.
-        gloss.path = glossPath()
-
+        gloss.path = highlight(pts)
+        rim.path = rimLight(pts)
         drawHeadphone()
         drawFace()
+        drawBitsAndScenes()
         drawSproutAndBadge()
     }
 
-    private func glossPath() -> CGPath {
-        // Arc band just inside the skin, thick in the middle.
-        let c = center, r = radius
+    /// One light over body and every limb together.
+    private func fitShade(body: CGPath, limbs: [CGPath]) {
+        let own = body.boundingBoxOfPath
+        var box = own
+        for limb in limbs where !limb.isEmpty {
+            box = box.union(limb.boundingBoxOfPath)
+        }
+        box = box.insetBy(dx: -1, dy: -1)
+        guard box.width > 1, box.height > 1 else { return }
+        shade.frame = box
+        let light = CGPoint(
+            x: (own.minX + own.width * 0.34 - box.minX) / box.width,
+            y: (own.minY + own.height * 0.72 - box.minY) / box.height)
+        shade.startPoint = light
+        shade.endPoint = CGPoint(
+            x: light.x + own.width * 0.78 / box.width,
+            y: light.y + own.height * 0.78 / box.height)
+        var home = CGAffineTransform(translationX: -box.minX, y: -box.minY)
+        shadeMask.frame = CGRect(origin: .zero, size: box.size)
+        shadeBody.path = body.copy(using: &home)
+        var limbsUnion: CGPath?
+        for limb in limbs where !limb.isEmpty {
+            limbsUnion = limbsUnion?.union(limb) ?? limb
+        }
+        shadeLimbs.path = limbsUnion?.copy(using: &home)
+    }
+
+    /// Wet crescent just inside the upper-left skin, swelling in
+    /// the middle and fading to points, following the actual skin.
+    private func highlight(_ pts: [PetPoint]) -> CGPath {
+        arcBand(pts, from: 0.58, to: 0.92, thick: 0.11)
+    }
+
+    /// Faint cyan bounce low on the right.
+    private func rimLight(_ pts: [PetPoint]) -> CGPath {
+        arcBand(pts, from: -0.08, to: 0.18, thick: 0.05)
+    }
+
+    private func arcBand(_ pts: [PetPoint], from a: Double, to b: Double,
+                         thick: Double) -> CGPath {
+        let n = Double(GooSkin.count)
+        func at(_ f: Double, _ inset: Double) -> PetPoint {
+            let x = (f * n).truncatingRemainder(dividingBy: n)
+            let i = Int(x < 0 ? x + n : x)
+            let t = (x < 0 ? x + n : x) - Double(i)
+            let p = petMix(pts[i % GooSkin.count],
+                           pts[(i + 1) % GooSkin.count], t)
+            return petMix(center, p, inset)
+        }
         let path = CGMutablePath()
-        let steps = 10
+        let steps = 14
         var outer: [CGPoint] = [], inner: [CGPoint] = []
         for k in 0...steps {
-            let t = Double(k) / Double(steps)
-            let angle = (0.58 + t * 0.34) * .pi  // upper-left arc
-            let thick = sin(t * .pi) * r * 0.10
-            outer.append(CGPoint(x: c.x + cos(angle) * r * 0.86,
-                                 y: c.y + sin(angle) * r * 0.86))
-            inner.append(CGPoint(x: c.x + cos(angle) * (r * 0.86 - thick),
-                                 y: c.y + sin(angle) * (r * 0.86 - thick)))
+            let s = Double(k) / Double(steps)
+            let f = petMix(a, b, s) * 0.5   // fraction of the ring
+            outer.append(pt(at(f, 0.86)))
+            inner.append(pt(at(f, 0.86 - thick * sin(s * .pi))))
         }
         path.addLines(between: outer + inner.reversed())
         path.closeSubpath()
@@ -530,27 +1350,40 @@ final class GooPetView: NSView {
 
     private func drawHeadphone() {
         let c = center, r = radius
-        // Band: thick arc over the dome, fused into the cyan goo.
+        let squashY = state.squash * (mood.isPuddle ? 0.55 : 1)
+        let tall = mood.isYawning ? 1.0 : 0.0
+        // Band: thick arc over the dome, fused into the cyan goo,
+        // turning and squashing with the head.
+        let bandCenter = PetPoint(x: c.x + turn * r * 0.35,
+                                  y: c.y - (1 - squashY) * r * 0.5)
         let band = CGMutablePath()
-        band.addArc(center: pt(PetPoint(x: c.x, y: c.y - (1 - state.squash) * r * 0.5)),
-                    radius: r * 1.04 * (0.72 + 0.28 * state.squash),
+        band.addArc(center: pt(bandCenter),
+                    radius: r * 1.04 * (0.72 + 0.28 * squashY)
+                        * (1 + tall * 0.1),
                     startAngle: .pi * 0.08, endAngle: .pi * 0.92,
                     clockwise: false)
         bandLayer.path = band
         bandLayer.lineWidth = r * 0.20
-        // Ear cups: goo blobs on the sides of the head.
-        let cupY = c.y + r * 0.10 * state.squash
-        cupL.path = ellipse(PetPoint(x: c.x - r * 1.02, y: cupY),
-                            r * 0.24, r * 0.34)
-        cupR.path = ellipse(PetPoint(x: c.x + r * 1.02, y: cupY),
-                            r * 0.24, r * 0.34)
+        // Ear cups: goo blobs on the sides of the head, the far
+        // one narrowing as the head turns side-on.
+        let cupY = c.y + r * 0.10 * squashY
+        let squeezeL = PetFaceTurn.turned(x: -0.95, y: 0, turn: turn).squeeze
+        let squeezeR = PetFaceTurn.turned(x: 0.95, y: 0, turn: turn).squeeze
+        cupL.path = ellipse(PetPoint(x: c.x - r * 1.02 + turn * r * 0.3,
+                                     y: cupY),
+                            r * 0.24 * squeezeL, r * 0.34)
+        cupR.path = ellipse(PetPoint(x: c.x + r * 1.02 + turn * r * 0.3,
+                                     y: cupY),
+                            r * 0.24 * squeezeR, r * 0.34)
         // Glow = state: recording pulses with the voice, whisper
-        // steady-bright, watching soft, idle faint.
+        // steady-bright, watching soft, thinking breathing, idle faint.
         let glow: Double
         if state.isRecording && !state.isPaused {
             glow = 5 + 9 * min(1, state.level * 1.6)
         } else if state.isWhispering {
             glow = 10
+        } else if state.isThinking {
+            glow = 6 + 3 * sin(clock * 4)
         } else if state.isWatching {
             glow = 6
         } else {
@@ -561,57 +1394,301 @@ final class GooPetView: NSView {
             || state.isWhispering ? 0.95 : 0.55
     }
 
+    // MARK: - Face (Tako's looks, Resona's colours)
+
     private func drawFace() {
         let c = center, r = radius
+        let pop = max(mood.pop, localPop)
         // Face sloshes inside the body under acceleration.
         let slosh = PetPoint(x: Double(state.faceSlosh.width) * 0.55,
                              y: -Double(state.faceSlosh.height) * 0.55)
-        let face = PetPoint(x: c.x + slosh.x, y: c.y + r * 0.06 + slosh.y)
-        let happy = state.isPatting || state.behaviour == .reacting
-        var lid: Double = 1
-        if isSleeping { lid = 0.04 }
-        else if happy { lid = 0.18 }
-        else if clock < blinkUntil {
-            lid = abs(cos((blinkUntil - clock) / 0.22 * .pi))
+        let eye = c + PetPoint(x: r * 0.08, y: r * 0.14) + slosh
+        let wide = 1 + pop * 0.22 + (isDragged ? 0.12 : 0)
+        func across(_ p: PetPoint) -> (PetPoint, Double) {
+            let q = (p - c) * (1 / r)
+            let t = PetFaceTurn.turned(x: q.x, y: q.y, turn: turn)
+            return (PetPoint(x: c.x + t.x * r, y: p.y), t.squeeze)
         }
-        let eyeRX = r * 0.185, eyeRY = r * 0.235
-        for (side, eye, pupil, spark, lidLayer, blush) in [
-            (-1.0, eyeL, pupilL, sparkL, lidL, blushL),
-            (1.0, eyeR, pupilR, sparkR, lidR, blushR)] {
-            let eyeC = PetPoint(x: face.x + side * r * 0.34, y: face.y + r * 0.14)
-            eye.path = ellipse(eyeC, eyeRX, eyeRY)
-            let pupilC = PetPoint(x: eyeC.x + gaze.x, y: eyeC.y + gaze.y)
-            pupil.path = ellipse(pupilC, eyeRX * 0.52, eyeRY * 0.55)
-            spark.path = ellipse(
-                PetPoint(x: pupilC.x - eyeRX * 0.20, y: pupilC.y + eyeRY * 0.24),
-                eyeRX * 0.20, eyeRY * 0.20)
-            // Lid: goo ellipse sliding down over the eye.
-            let lidDrop = (1 - lid) * eyeRY * 1.9
-            lidLayer.path = lid > 0.97 ? nil : ellipse(
-                PetPoint(x: eyeC.x, y: eyeC.y + eyeRY * 1.05 - lidDrop),
-                eyeRX * 1.15, eyeRY * 1.05)
-            blush.path = ellipse(
-                PetPoint(x: face.x + side * r * 0.58, y: face.y - r * 0.16),
+        let (left, squeezeL) = across(eye + PetPoint(x: -r * 0.33, y: r * 0.02))
+        let (right, squeezeR) = across(eye + PetPoint(x: r * 0.33, y: -r * 0.05))
+        let lRX = r * 0.30 * wide * squeezeL, lRY = r * 0.37 * wide
+        let rRX = r * 0.25 * wide * squeezeR, rRY = r * 0.32 * wide
+        let happy = mood.isHappy && !mood.isDizzy
+        if happy {
+            // Pleased: eyes squeezed into two upward arcs.
+            func arc(_ p: PetPoint, _ w: Double) -> CGPath {
+                let q = CGMutablePath()
+                q.move(to: pt(p + PetPoint(x: -w, y: -w * 0.2)))
+                q.addQuadCurve(to: pt(p + PetPoint(x: w, y: -w * 0.2)),
+                               control: pt(p + PetPoint(x: 0, y: w * 1.2)))
+                q.addQuadCurve(to: pt(p + PetPoint(x: -w, y: -w * 0.2)),
+                               control: pt(p + PetPoint(x: 0, y: w * 0.45)))
+                q.closeSubpath()
+                return q
+            }
+            eyeL.path = arc(left, lRX)
+            eyeR.path = arc(right, rRX)
+        } else if isSleeping {
+            // Eyes shut: two soft downward curves.
+            func shut(_ p: PetPoint, _ w: Double) -> CGPath {
+                let q = CGMutablePath()
+                q.move(to: pt(p + PetPoint(x: -w, y: 0)))
+                q.addQuadCurve(to: pt(p + PetPoint(x: w, y: 0)),
+                               control: pt(p + PetPoint(x: 0, y: -w * 0.7)))
+                q.addQuadCurve(to: pt(p + PetPoint(x: -w, y: 0)),
+                               control: pt(p + PetPoint(x: 0, y: -w * 0.32)))
+                q.closeSubpath()
+                return q
+            }
+            eyeL.path = shut(left, lRX)
+            eyeR.path = shut(right, rRX)
+        } else {
+            eyeL.path = ellipse(left, lRX, max(0.7, lRY * lid))
+            eyeR.path = ellipse(right, rRX, max(0.7, rRY * lid))
+        }
+        let open = !happy && !isSleeping
+        let showing = lid > 0.3 && open && !mood.isDizzy
+        // The lid's shadow in the eye.
+        eyeShadeL.path = open ? ellipse(left, lRX, max(0.7, lRY * lid))
+            .subtracting(ellipse(left + PetPoint(x: 0, y: -r * 0.07),
+                                 lRX * 1.04, max(0.7, lRY * lid))) : nil
+        eyeShadeR.path = open ? ellipse(right, rRX, max(0.7, rRY * lid))
+            .subtracting(ellipse(right + PetPoint(x: 0, y: -r * 0.07),
+                                 rRX * 1.04, max(0.7, rRY * lid))) : nil
+        let pL = left + gaze * (lRX * 0.43)
+        let pR = right + gaze * (rRX * 0.43)
+        let pupilBoost = state.isDropTargeted ? 1.25 : 1.0
+        let prL = lRX * 0.5 * pupilBoost, prR = rRX * 0.5 * pupilBoost
+        pupilL.path = showing ? ellipse(pL, prL, prL) : nil
+        pupilR.path = showing ? ellipse(pR, prR, prR) : nil
+        func shine(_ p: PetPoint, _ pr: Double) -> CGPath {
+            ellipse(p + PetPoint(x: -pr * 0.32, y: pr * 0.36),
+                    pr * 0.27, pr * 0.27)
+        }
+        sparkL.path = showing ? shine(pL, prL) : nil
+        sparkR.path = showing ? shine(pR, prR) : nil
+
+        // Dizzy: the pupils become spirals, slowly turning.
+        if mood.isDizzy {
+            let spin = CGMutablePath()
+            for (p, size) in [(left, lRX), (right, rRX)] {
+                var a = 0.0
+                spin.move(to: pt(p))
+                while a < 14 {
+                    a += 0.45
+                    let radiusHere = a * size * 0.06
+                    spin.addLine(to: pt(p + PetPoint(
+                        x: cos(a + clock * 5), y: sin(a + clock * 5))
+                        * radiusHere))
+                }
+            }
+            swirl.lineWidth = max(0.9, r * 0.055)
+            swirl.path = spin
+        } else {
+            swirl.path = nil
+        }
+
+        // Heavy upper lids, only where they cover the white.
+        func lidShape(_ p: PetPoint, _ rx: Double, _ ry: Double) -> CGPath? {
+            guard heavy > 0.03, open, !mood.isDizzy else { return nil }
+            let top = p.y + ry + 1.5
+            let bottom = p.y + ry - ry * 2 * heavy
+            let q = CGMutablePath()
+            q.move(to: pt(PetPoint(x: p.x - rx - 1.5, y: top)))
+            q.addLine(to: pt(PetPoint(x: p.x + rx + 1.5, y: top)))
+            q.addLine(to: pt(PetPoint(x: p.x + rx + 1.5, y: bottom)))
+            q.addQuadCurve(to: pt(PetPoint(x: p.x - rx - 1.5, y: bottom)),
+                           control: pt(PetPoint(x: p.x, y: bottom - r * 0.04)))
+            q.closeSubpath()
+            return q.intersection(
+                ellipse(p, rx + 0.8, max(0.7, ry * lid) + 0.8))
+        }
+        lidL.path = lidShape(left, lRX, lRY)
+        lidR.path = lidShape(right, rRX, rRY)
+
+        // Blush only when pleased (Tako is black and white; the
+        // rosy cheek is Resona's, kept for happy/pat moments).
+        let blushAlpha: Float = happy || state.isPatting ? 1 : 0
+        blushL.opacity = blushAlpha
+        blushR.opacity = blushAlpha
+        if blushAlpha > 0 {
+            blushL.path = ellipse(
+                PetPoint(x: eye.x - r * 0.58, y: eye.y - r * 0.34),
+                r * 0.15, r * 0.085)
+            blushR.path = ellipse(
+                PetPoint(x: eye.x + r * 0.58, y: eye.y - r * 0.34),
                 r * 0.15, r * 0.085)
         }
-        // Mouth: smile / open O (drop, dragged) / flat (thinking).
-        let mouthC = PetPoint(x: face.x, y: face.y - r * 0.30)
+
+        drawMouth(eye: eye, pop: pop)
+    }
+
+    private func drawMouth(eye: PetPoint, pop: Double) {
+        let r = radius
+        let q = (eye + PetPoint(x: 0, y: -r * 0.5) - center) * (1 / r)
+        let turned = PetFaceTurn.turned(x: q.x, y: q.y, turn: turn)
+        let m = PetPoint(x: center.x + turned.x * r, y: eye.y - r * 0.5)
         let path = CGMutablePath()
-        if state.isDropTargeted || isDragged {
-            mouth.fillColor = NSColor.white.cgColor
-            mouth.strokeColor = nil
-            path.addPath(ellipse(mouthC, r * 0.11, r * 0.14))
+        // Left resting on it for a moment, it starts nibbling the
+        // cursor; a pop bares the teeth too.
+        let chomp = hoverTime > 1
+            ? abs(sin(clock * 11)) * 0.75 + 0.15 : pop
+        if mood.isHappy {
+            // A wide open smile.
+            path.move(to: pt(m + PetPoint(x: -r * 0.24, y: r * 0.02)))
+            path.addQuadCurve(to: pt(m + PetPoint(x: r * 0.24, y: r * 0.02)),
+                              control: pt(m + PetPoint(x: 0, y: -r * 0.05)))
+            path.addQuadCurve(to: pt(m + PetPoint(x: -r * 0.24, y: r * 0.02)),
+                              control: pt(m + PetPoint(x: 0, y: -r * 0.36)))
+            path.closeSubpath()
+        } else if mood.isOops {
+            // An awkward little frown.
+            path.move(to: pt(m + PetPoint(x: -r * 0.15, y: -r * 0.08)))
+            path.addQuadCurve(to: pt(m + PetPoint(x: r * 0.15, y: -r * 0.08)),
+                              control: pt(m + PetPoint(x: 0, y: r * 0.04)))
+            path.addQuadCurve(to: pt(m + PetPoint(x: -r * 0.15, y: -r * 0.08)),
+                              control: pt(m + PetPoint(x: 0, y: -r * 0.04)))
+            path.closeSubpath()
+        } else if mood.isGuilty {
+            // Whistling innocently, off to one side.
+            path.addPath(ellipse(m + PetPoint(x: r * 0.2, y: -r * 0.04),
+                                 r * 0.07, r * 0.08))
+        } else if (armOut > 6 || mood.isSmirking) && chomp <= 0.14
+                    && !state.isRecording {
+            // The smirk.
+            path.move(to: pt(m + PetPoint(x: -r * 0.2, y: -r * 0.05)))
+            path.addQuadCurve(to: pt(m + PetPoint(x: r * 0.27, y: r * 0.09)),
+                              control: pt(m + PetPoint(x: r * 0.08, y: -r * 0.1)))
+            path.addQuadCurve(to: pt(m + PetPoint(x: -r * 0.2, y: -r * 0.05)),
+                              control: pt(m + PetPoint(x: r * 0.08, y: -r * 0.19)))
+            path.closeSubpath()
+        } else if mood.isPuddle {
+            path.addRect(CGRect(x: m.x - r * 0.16, y: m.y - 0.55,
+                                width: r * 0.32, height: 1.1))
+        } else if isSleeping {
+            path.addPath(ellipse(
+                m + PetPoint(x: 0, y: -r * 0.05), r * 0.07,
+                r * 0.07 * (1 + 0.5 * sin(clock * 1.1))))
+        } else if mood.isYawning {
+            path.addPath(ellipse(m + PetPoint(x: 0, y: -r * 0.08),
+                                 r * 0.16, r * 0.24))
+        } else if mood.isDizzy {
+            path.move(to: pt(m + PetPoint(x: -r * 0.24, y: 0)))
+            for i in 1...4 {
+                let up: Double = i % 2 == 0 ? 1 : -1
+                path.addQuadCurve(
+                    to: pt(m + PetPoint(x: -r * 0.24 + r * 0.12 * Double(i), y: 0)),
+                    control: pt(m + PetPoint(
+                        x: -r * 0.3 + r * 0.12 * Double(i), y: up * r * 0.1)))
+            }
+            for i in (0...3).reversed() {
+                path.addLine(to: pt(m + PetPoint(
+                    x: -r * 0.24 + r * 0.12 * Double(i), y: -r * 0.02)))
+            }
+            path.closeSubpath()
+        } else if chomp > 0.14 && !state.isRecording {
+            // Venom teeth.
+            let w = r * (0.34 + chomp * 0.16)
+            let h = r * (0.06 + chomp * 0.3)
+            let teeth = 4
+            let step = (w * 2) / Double(teeth)
+            path.move(to: pt(m + PetPoint(x: -w, y: 0)))
+            for i in 0..<teeth {
+                path.addLine(to: pt(m + PetPoint(
+                    x: -w + step * (Double(i) + 0.5), y: r * 0.07)))
+                path.addLine(to: pt(m + PetPoint(
+                    x: -w + step * (Double(i) + 1), y: 0)))
+            }
+            path.addQuadCurve(to: pt(m + PetPoint(x: -w, y: 0)),
+                              control: pt(m + PetPoint(x: 0, y: -h * 2)))
+            path.closeSubpath()
+        } else if isDragged || isThrown {
+            // Surprised O, wider the faster it flies.
+            let speed = Double(hypot(state.velocity.width, state.velocity.height))
+            let s = petClamp(speed / 900, 0.09, 0.2) * r
+            path.addPath(ellipse(m + PetPoint(x: 0, y: -r * 0.05),
+                                 s * 0.85, s))
+        } else if state.isWhispering {
+            path.addPath(ellipse(m + PetPoint(x: -r * 0.12, y: 0),
+                                 r * 0.06, r * 0.07))
+        } else if state.isRecording && !state.isPaused {
+            // Listening: a small o that breathes with the voice.
+            let s = r * (0.05 + 0.06 * min(1, state.level * 1.6))
+            path.addPath(ellipse(m, s * 0.85, s))
         } else {
-            mouth.fillColor = nil
-            mouth.strokeColor = NSColor.white.cgColor
-            mouth.lineWidth = 2.1
-            let depth = happy ? r * 0.20 : (state.isThinking ? r * 0.03 : r * 0.13)
-            path.move(to: CGPoint(x: mouthC.x - r * 0.20, y: mouthC.y + depth * 0.4))
-            path.addQuadCurve(
-                to: CGPoint(x: mouthC.x + r * 0.20, y: mouthC.y + depth * 0.4),
-                control: CGPoint(x: mouthC.x, y: mouthC.y - depth))
+            // A smile as one soft stroke with round ends; smaller
+            // and flatter while thinking.
+            let w = r * (state.isThinking ? 0.1 : 0.19)
+            let h = r * (state.isThinking ? 0.03 : 0.16)
+            let arc = CGMutablePath()
+            arc.move(to: pt(m + PetPoint(x: -w, y: 0)))
+            arc.addQuadCurve(to: pt(m + PetPoint(x: w, y: 0)),
+                             control: pt(m + PetPoint(x: 0, y: -h)))
+            path.addPath(arc.copy(strokingWithWidth: max(1.1, r * 0.075),
+                                  lineCap: .round, lineJoin: .round,
+                                  miterLimit: 1))
         }
         mouth.path = path
+    }
+
+    private func drawBitsAndScenes() {
+        let bits = CGMutablePath()
+        for drop in particles.drops {
+            let stretch = 1 + min(1, drop.velocity.length / 500)
+            bits.addPath(ellipse(drop.position,
+                                 drop.radius / stretch.squareRoot(),
+                                 drop.radius * stretch.squareRoot()))
+        }
+        for stain in particles.stains {
+            let r = stain.radius * min(1, stain.life / 0.9)
+            bits.addPath(ellipse(stain.position, r * 0.8, r * 1.5))
+        }
+        if state.isWatching, state.isRecording, strands.stuck[1] {
+            // A bead of goo travels down the middle strand while
+            // it reads the window.
+            let p = (clock * 0.9).truncatingRemainder(dividingBy: 1)
+            let anchor = anchorPoint(1, edge: state.attachedEdge)
+            let bead = 1.2 + 2 * sin(p * .pi)
+            bits.addPath(ellipse(petMix(anchor, center, p), bead, bead))
+        }
+        bitsLayer.path = bits.isEmpty ? nil : bits
+
+        let ink = CGMutablePath()
+        for puff in particles.ink {
+            let size = puff.radius * min(1, puff.life / 0.45)
+            ink.addPath(ellipse(puff.position, size, size))
+        }
+        inkLayer.path = ink.isEmpty ? nil : ink
+
+        // Doodle scene: the arm draws, the line stays a moment.
+        if mood.scene == .doodle {
+            let points = doodlePoints()
+            let progress = doodleProgress() * Double(max(1, points.count - 1))
+            let count = min(points.count, Int(progress) + 1)
+            let line = CGMutablePath()
+            let fill = CGMutablePath()
+            if let first = points.first {
+                line.move(to: pt(first))
+                for (i, p) in points.prefix(count).dropFirst().enumerated() {
+                    line.addLine(to: pt(p))
+                    fill.addPath(ellipse(
+                        p, radius * (i % 2 == 0 ? 0.045 : 0.065),
+                        radius * 0.05))
+                }
+                if count < points.count {
+                    line.addLine(to: pt(doodlePoint()))
+                }
+            }
+            idleLines.lineWidth = max(1, radius * 0.11)
+            idleLines.path = line
+            idleInk.path = fill
+            let remaining = mood.sceneUntil - mood.clock
+            idleLines.opacity = Float(petClamp(remaining / 1.5, 0, 1))
+            idleInk.opacity = idleLines.opacity
+        } else {
+            idleLines.path = nil
+            idleInk.path = nil
+        }
     }
 
     private func drawSproutAndBadge() {
@@ -624,7 +1701,6 @@ final class GooPetView: NSView {
             path.addQuadCurve(
                 to: CGPoint(x: base.x, y: base.y + h),
                 control: CGPoint(x: base.x + 2, y: base.y + h * 0.6))
-            // Two leaves.
             for side in [-1.0, 1.0] {
                 let tip = PetPoint(x: base.x + side * r * 0.30 * sproutPop,
                                    y: base.y + h + r * 0.10 * sproutPop)
@@ -646,13 +1722,27 @@ final class GooPetView: NSView {
         badge.path = state.hasUpdate
             ? ellipse(PetPoint(x: c.x + r * 0.95, y: c.y + r * 0.95), 4.5, 4.5)
             : nil
+        // Sleeping: Z's rise, sway and grow, two taking turns.
         if isSleeping {
-            let phase = (clock * 0.4).truncatingRemainder(dividingBy: 1)
-            zLayer.opacity = Float(0.9 * (1 - phase))
-            zLayer.frame = CGRect(x: c.x + r * 0.55 + phase * 10,
-                                  y: c.y + r * 0.75 + phase * 20,
-                                  width: 18, height: 18)
+            let path = CGMutablePath()
+            for k in 0..<2 {
+                let age = (clock + Double(k) * 1.5)
+                    .truncatingRemainder(dividingBy: 3)
+                guard age < 2.2 else { continue }
+                let start = c + PetPoint(x: r * 0.7, y: r * 0.8)
+                let p = start + PetPoint(
+                    x: (5.0 / 3) * (cos((2.2 - age) * 3) - cos(2.2 * 3)),
+                    y: 11 * age)
+                let s = 2 + age * 1.1
+                path.move(to: pt(p + PetPoint(x: -s, y: s)))
+                path.addLine(to: pt(p + PetPoint(x: s, y: s)))
+                path.addLine(to: pt(p + PetPoint(x: -s, y: -s)))
+                path.addLine(to: pt(p + PetPoint(x: s, y: -s)))
+            }
+            zLayer.path = path
+            zLayer.opacity = 0.9
         } else {
+            zLayer.path = nil
             zLayer.opacity = 0
         }
     }
