@@ -28,6 +28,11 @@ final class WindowAttachService {
     /// window reads off-screen it is asked at most ~1 Hz.
     private var minimizedCache:
         (windowID: UInt32, at: Date, value: Bool?)?
+    /// Throttled .optionAll fallback (see snapshot): the full
+    /// window list is hundreds of entries, and a busy follow
+    /// poll can run at display rate while the target is missing.
+    private var allLookupCache:
+        (windowID: UInt32, at: Date, dict: [String: Any]?)?
 
     // MARK: Permissions (explicit, user-triggered only)
 
@@ -108,9 +113,20 @@ final class WindowAttachService {
                 ($0[kCGWindowNumber as String] as? UInt32) == windowID
             }
         }
+        func lookupAllThrottled() -> [String: Any]? {
+            let now = Date()
+            if let cache = allLookupCache,
+               cache.windowID == windowID,
+               now.timeIntervalSince(cache.at) < 0.08 {
+                return cache.dict
+            }
+            let dict = lookup(.optionAll, relativeTo: kCGNullWindowID)
+            allLookupCache = (windowID, now, dict)
+            return dict
+        }
         guard let dict = lookup(.optionIncludingWindow,
                                 relativeTo: windowID)
-                ?? lookup(.optionAll, relativeTo: kCGNullWindowID)
+                ?? lookupAllThrottled()
         else {
             return (nil, AttachedWindowSignals(
                 infoExists: false, isOnScreen: false, alpha: 1))
@@ -183,17 +199,25 @@ final class WindowAttachService {
             }
         }
         if minimized.isEmpty { return false }
-        for window in minimized {
-            if let title, !title.isEmpty,
-               let axTitle = axString(window, kAXTitleAttribute),
-               WindowMatching.cleaned(axTitle)
-                   == WindowMatching.cleaned(title)
-                   || WindowMatching.cleanedTitle(
-                       axTitle, appName: appName ?? "") == title {
-                return true
+        // Title identity wins over frame proximity: another
+        // minimized window of the same app sitting near the
+        // bound frame must not claim the match.
+        if let title, !title.isEmpty {
+            for window in minimized {
+                guard let axTitle = axString(
+                    window, kAXTitleAttribute) else { continue }
+                if WindowMatching.cleaned(axTitle)
+                    == WindowMatching.cleaned(title)
+                    || WindowMatching.cleanedTitle(
+                        axTitle, appName: appName ?? "") == title {
+                    return true
+                }
             }
-            if let frame,
-               axFrameDistance(window, to: frame) < 80 {
+            return nil
+        }
+        if let frame {
+            for window in minimized
+            where axFrameDistance(window, to: frame) < 80 {
                 return true
             }
         }
