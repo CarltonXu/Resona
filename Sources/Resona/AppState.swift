@@ -35,6 +35,11 @@ final class AppState: ObservableObject {
     /// (blueprint §2.6 slice 5 — no singletons).
     let overlay = SubtitleOverlayController()
     let pet = OctopusPetController()
+    /// SwiftUI openWindow(id:"main") captured by the scene, so
+    /// the pet/Dock can recreate the main window after it was
+    /// closed (NSApp.windows alone finds nothing then — the
+    /// "打开主窗口不生效" bug).
+    var openMainWindowAction: (() -> Void)?
 
     // MARK: - Shared / presentation state
     /// Shared error banner: session, library and intelligence
@@ -429,14 +434,43 @@ final class AppState: ObservableObject {
     /// 查看所见记录: recording -> live minutes (its 画面文字
     /// section); otherwise today's daily 所见 record detail.
     func openScreenRecord() {
-        detailTab = "minutes"
         if session.isActive || session.isFinalizing {
+            detailTab = "minutes"
             session.returnToLiveSession()
             return
         }
-        library.refresh()
-        if let record = dailyScreenRecord {
-            library.select(id: record.id)
+        // The caller orders the main window front first; the
+        // selection must not share that beat. Selecting the
+        // daily 所见 record (and switching to its minutes tab)
+        // in the same runloop turn as the window summon made
+        // the window's first frame wait on the record load +
+        // minutes render — "主窗口调出慢根源在所见页加载"
+        // (Carlton, 2026-12-25). Two hops: the first lets a
+        // recreated window exist and order front, the second
+        // runs after a runloop cycle in which it can present
+        // its previous content; only then do tab + selection
+        // swap in, progressively (the record itself loads
+        // off-main, timeline pre-parsed). No synchronous
+        // library.refresh() either: a full folder scan before
+        // the window orders front read as "调不出主窗口" —
+        // select from the in-memory list, refresh after.
+        DispatchQueue.main.async { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.detailTab = "minutes"
+                if let record = self.dailyScreenRecord {
+                    self.library.select(id: record.id)
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.library.refresh()
+                    if self.library.selectedRecording?.kind
+                        != .screenWatch,
+                       let record = self.dailyScreenRecord {
+                        self.library.select(id: record.id)
+                    }
+                }
+            }
         }
     }
 
@@ -485,6 +519,10 @@ final class AppState: ObservableObject {
 
 
     func generateMinutes() {
+        // Detail still shows the previous recording while a
+        // large one loads: never generate against stale segments.
+        guard session.isActive || !library.isLoadingSelection
+        else { return }
         let targetRecording = session.isActive ? session.currentRecording : library.selectedRecording
         let targetSegments = session.isActive ? session.segments : library.selectedSegments
         let targetDir = session.isActive ? session.currentDirectory
@@ -496,6 +534,8 @@ final class AppState: ObservableObject {
     }
 
     func copyMinutes() {
+        guard session.isActive || !library.isLoadingSelection
+        else { return }
         intelligence.copyMinutes(displayedMinutesMarkdown)
     }
 

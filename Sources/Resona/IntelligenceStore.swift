@@ -342,7 +342,11 @@ final class IntelligenceStore: ObservableObject {
         screenTexts = OCRTextCleaner.capped(merged.entries)
         if let directory {
             let onDisk = store.loadScreenTexts(in: directory)
-            let all = OCRTextCleaner.deduped(onDisk + screenTexts)
+            // Persisted entries cap at the same 300 the timeline
+            // shows; the in-memory session window stays 60.
+            let all = OCRTextCleaner.capped(
+                OCRTextCleaner.deduped(onDisk + screenTexts),
+                max: MinutesSourceComposer.maxSectionEntries)
             try? store.saveScreenTexts(all, in: directory)
         }
         return merged.changed

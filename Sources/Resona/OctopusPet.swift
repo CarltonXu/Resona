@@ -50,6 +50,14 @@ final class OctopusPetController: NSObject, ObservableObject,
     private var screenObserver: NSObjectProtocol?
     private var spaceObserver: NSObjectProtocol?
     private var appActivationObserver: NSObjectProtocol?
+    private var globalMouseMonitor: Any?
+    /// Display-link stack keeper, alive only while a press (or
+    /// its tail) may be reordering the attached stack — see
+    /// ensureStackDisplayLink. Tako drives keepStacked from
+    /// its CADisplayLink frame callback, synchronously, so
+    /// the re-order lands in the same frame the click-raised
+    /// target would first composite above the pet.
+    private var stackDisplayLink: CADisplayLink?
     /// Last active-Space change, for AttachSpacePolicy settle
     /// timing (re-pin). The store keeps its own copy for the
     /// suspend/resume decision.
@@ -199,6 +207,12 @@ final class OctopusPetController: NSObject, ObservableObject,
                 defer: false
             )
             panel.isFloatingPanel = true
+            // Tako's configure(): a floating panel otherwise
+            // hides when the app deactivates — clicking the
+            // attached app deactivates Resona, and a
+            // hide/show cycle there is a visible blink.
+            panel.hidesOnDeactivate = false
+            panel.canHide = false
             // Level/collection behaviour are state-dependent
             // (applyPanelLevels): free/carried, one step above
             // the menu bar so the body can hug the very top of
@@ -296,9 +310,31 @@ final class OctopusPetController: NSObject, ObservableObject,
     }
 
     func openMainWindow() {
+        NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        if let win = NSApp.windows.first(where: { !($0 is NSPanel) && $0.canBecomeMain }) {
+        let mains = NSApp.windows.filter {
+            $0.identifier?.rawValue == "resona-main"
+        }
+        if let win = mains.first {
+            // Belt and braces for windows restored from a
+            // multi-window build: keep one, close the rest.
+            for extra in mains.dropFirst() { extra.close() }
+            if win.isMiniaturized { win.deminiaturize(nil) }
             win.makeKeyAndOrderFront(nil)
+            win.orderFrontRegardless()
+            return
+        }
+        // Main window was closed: recreate via SwiftUI, then
+        // order it front once it exists.
+        appState?.openMainWindowAction?()
+        DispatchQueue.main.async { [weak self] in
+            guard let win = NSApp.windows.first(where: {
+                $0.identifier?.rawValue == "resona-main"
+            }) else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            win.makeKeyAndOrderFront(nil)
+            win.orderFrontRegardless()
+            _ = self
         }
     }
 
@@ -512,6 +548,63 @@ final class OctopusPetController: NSObject, ObservableObject,
         }
     }
 
+    /// Start the per-frame stack keeper while a press or its
+    /// tail may reorder the attached stack (Tako's
+    /// keepStacked cadence). The link is created from the pet
+    /// panel's content view so it follows that display, runs
+    /// at display rate, and invalidates itself once the tail
+    /// expires with no button down — idle cost is zero, and
+    /// the relaxed 0.4 s tick check remains the backstop.
+    private func ensureStackDisplayLink() {
+        guard stackDisplayLink == nil,
+              appState?.perception.isAttached == true,
+              let view = panel?.contentView else { return }
+        let link = view.displayLink(
+            target: self, selector: #selector(stackFrame(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(
+            minimum: 30, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        stackDisplayLink = link
+    }
+
+    @objc private func stackFrame(_ link: CADisplayLink) {
+        // Display-link callbacks land on the main runloop,
+        // before the frame composites: re-ordering here is
+        // what keeps the click-raised target from ever
+        // showing above the pet for a frame.
+        MainActor.assumeIsolated {
+            guard let appState, appState.perception.isAttached
+            else {
+                link.invalidate()
+                if stackDisplayLink === link {
+                    stackDisplayLink = nil
+                }
+                return
+            }
+            let now = Date()
+            let pressed = NSEvent.pressedMouseButtons != 0
+            if pressed != wasPressed {
+                wasPressed = pressed
+                stackBusyUntil = now.addingTimeInterval(
+                    AttachFollowPolicy.stackBusyTail)
+                // The tick keys its own press-change handling
+                // off wasPressed; seeing the change here first
+                // must not starve the follow cadence.
+                attachBusyUntil = now.addingTimeInterval(
+                    AttachFollowPolicy.busyTail)
+                ensureTickRate()
+            }
+            stackCheckForced = true
+            updateAttachStack(appState: appState, now: now)
+            if !pressed, now >= stackBusyUntil {
+                link.invalidate()
+                if stackDisplayLink === link {
+                    stackDisplayLink = nil
+                }
+            }
+        }
+    }
+
     func saveCurrentOrigin() {
         guard let panel else { return }
         saveOrigin(panel.frame.origin)
@@ -590,9 +683,61 @@ final class OctopusPetController: NSObject, ObservableObject,
                     self.attachBusyUntil = now.addingTimeInterval(0.6)
                     self.stackBusyUntil = now.addingTimeInterval(0.6)
                     self.appState?.perception.noteActiveSpaceChanged()
+                    self.ensureStackDisplayLink()
                     self.ensureTickRate()
                 }
             }
+        // Click inside the attached app: the press brings the
+        // target window forward above pet/border. The first
+        // fix re-asserted from this monitor inside a Task —
+        // still flashing (Carlton, 2026-12-25), for two
+        // reasons Tako's source makes plain:
+        // 1. The Task hop defers past the frame in which the
+        //    raised target first composites above the pet.
+        // 2. The monitor can fire *before* the target app
+        //    raises its window: the z-order still reads
+        //    correct, the check no-ops, and the slip happens
+        //    afterwards with nothing watching until the next
+        //    (30 Hz, Task-hopped) tick.
+        // Tako (Windows.swift keepAbove/keepStacked,
+        // Controller.swift advance) does none of this: same
+        // .normal level, no child window, no level bump — it
+        // re-checks the stack synchronously in its
+        // CADisplayLink frame callback on every frame while a
+        // button is down or within the 0.5 s tail after a
+        // press change, so the re-order is issued before that
+        // frame composites. Mirror that: this monitor only
+        // wakes the display-link keeper (synchronously, in
+        // the event beat — global monitors deliver on the
+        // main runloop, as Tako's own handler assumes) and
+        // covers the already-raised case; the link does the
+        // per-frame catching-up. Level stays .normal ordered
+        // above the target, so a newly opened window still
+        // covers pet+border with no trace — a level bump or
+        // child-window trick would break that, and a child
+        // window cannot parent to another app's window anyway.
+        if globalMouseMonitor == nil {
+            globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(
+                matching: [.leftMouseDown, .rightMouseDown]
+            ) { [weak self] _ in
+                guard Thread.isMainThread else { return }
+                MainActor.assumeIsolated {
+                    guard let self, let appState = self.appState,
+                          appState.perception.isAttached
+                    else { return }
+                    let now = Date()
+                    self.stackBusyUntil = now.addingTimeInterval(
+                        AttachFollowPolicy.stackBusyTail)
+                    self.attachBusyUntil = now.addingTimeInterval(
+                        AttachFollowPolicy.busyTail)
+                    self.stackCheckForced = true
+                    self.updateAttachStack(appState: appState,
+                                           now: now)
+                    self.ensureStackDisplayLink()
+                    self.ensureTickRate()
+                }
+            }
+        }
         // App activation (Cmd-Tab, clicking another window,
         // Mission Control exit onto a window): the target may
         // come forward or finish a switch animation — same
@@ -620,6 +765,7 @@ final class OctopusPetController: NSObject, ObservableObject,
                         self.stackCheckForced = true
                         self.appState?.perception
                             .noteAppActivated()
+                        self.ensureStackDisplayLink()
                         self.ensureTickRate()
                     }
                 }
@@ -984,6 +1130,8 @@ final class OctopusPetController: NSObject, ObservableObject,
         tickTimer?.invalidate()
         tickTimer = nil
         tickInterval = 0
+        stackDisplayLink?.invalidate()
+        stackDisplayLink = nil
     }
 
     private var attachBusy: Bool {
@@ -1002,8 +1150,11 @@ final class OctopusPetController: NSObject, ObservableObject,
         guard force || interval != tickInterval else { return }
         tickInterval = interval
         tickTimer?.invalidate()
+        // Synchronous in the timer beat (main runloop): a Task
+        // hop here deferred every follow/stack step past the
+        // frame it was meant to land in.
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.tick() }
+            MainActor.assumeIsolated { self?.tick() }
         }
         RunLoop.main.add(timer, forMode: .common)
         tickTimer = timer
@@ -1028,6 +1179,7 @@ final class OctopusPetController: NSObject, ObservableObject,
             wasPressed = pressed
             stackBusyUntil = now.addingTimeInterval(
                 AttachFollowPolicy.stackBusyTail)
+            ensureStackDisplayLink()
             ensureTickRate()
         }
         let dt = min(now.timeIntervalSince(lastTick), 0.25)
@@ -1612,6 +1764,8 @@ final class OctopusPetController: NSObject, ObservableObject,
             styleMask: [.nonactivatingPanel, .fullSizeContentView],
             backing: .buffered, defer: false)
         panel.isFloatingPanel = true
+        panel.hidesOnDeactivate = false
+        panel.canHide = false
         panel.level = .floating
         panel.collectionBehavior = Self.collectionBehavior(
             joinsAllSpaces: true)
@@ -1647,6 +1801,8 @@ final class OctopusPetController: NSObject, ObservableObject,
             styleMask: [.nonactivatingPanel, .fullSizeContentView],
             backing: .buffered, defer: false)
         panel.isFloatingPanel = true
+        panel.hidesOnDeactivate = false
+        panel.canHide = false
         // Ordinary level, target's Space only: the border is
         // ordered immediately above the attached window, never
         // floated over everything (applyPanelLevels).
@@ -2084,8 +2240,10 @@ final class OctopusPetController: NSObject, ObservableObject,
         case .askPet:
             toggleChat(appState: appState)
         case .viewScreenRecord:
-            appState.openScreenRecord()
+            // Window first, selection after: the user sees the
+            // main window immediately, content swaps in place.
             openMainWindow()
+            appState.openScreenRecord()
         case .pauseResumeWatching:
             if perception.watchingPaused {
                 perception.resumeWatching()
@@ -2195,6 +2353,8 @@ final class OctopusPetController: NSObject, ObservableObject,
             styleMask: [.nonactivatingPanel, .fullSizeContentView],
             backing: .buffered, defer: false)
         panel.isFloatingPanel = true
+        panel.hidesOnDeactivate = false
+        panel.canHide = false
         // Above the attached window while the user is chatting
         // with it; ordered out on close/hide, never stacked
         // into the attach z-order.

@@ -75,6 +75,33 @@ final class LibraryStore: ObservableObject {
     /// that loop left every recording's minutes blank and made
     /// regenerate run against zero segments.
     private var loadedRecordingID: String?
+    private var writebackDuringLoad: Set<String> = []
+    /// In-memory artifacts of recently viewed recordings (LRU,
+    /// capped): switching back applies synchronously — no
+    /// cleared-then-loaded flash of the detail pane/buttons.
+    private struct CachedArtifacts {
+        var segments: [Segment]
+        var insights: [Insight]
+        var qas: [QAEntry]
+        var minutes: String
+    }
+    private var artifactCache: [String: CachedArtifacts] = [:]
+    private var artifactCacheOrder: [String] = []
+    private func cacheArtifacts(for id: String) {
+        artifactCache[id] = CachedArtifacts(
+            segments: selectedSegments, insights: selectedInsights,
+            qas: selectedQAs, minutes: selectedMinutesMarkdown)
+        artifactCacheOrder.removeAll { $0 == id }
+        artifactCacheOrder.append(id)
+        while artifactCacheOrder.count > 8 {
+            artifactCache.removeValue(
+                forKey: artifactCacheOrder.removeFirst())
+        }
+    }
+    private func syncCachedArtifacts(for id: String) {
+        guard artifactCache[id] != nil else { return }
+        cacheArtifacts(for: id)
+    }
 
     init(store: RecordingStore, settings: AppSettings) {
         self.store = store
@@ -227,57 +254,141 @@ final class LibraryStore: ObservableObject {
         selectionGeneration += 1
         let generation = selectionGeneration
         selectedRecordingID = id
-        selectedSegments = []
-        selectedInsights = []
-        selectedInsightIndex = 0
-        selectedQAs = []
-        selectedMinutesMarkdown = ""
-        playback.load(directory: nil, segments: [])
         loadedRecordingID = nil
+        writebackDuringLoad = []
         guard let recording = recordings.first(where: { $0.id == id }) else {
+            selectedSegments = []
+            selectedInsights = []
+            selectedInsightIndex = 0
+            selectedQAs = []
+            selectedMinutesMarkdown = ""
+            playback.load(directory: nil, segments: [])
             isLoadingSelection = false
             return
         }
+        let directory = store.directory(for: recording)
+        // Cached: apply in the same beat as the click — the
+        // detail pane swaps content directly, buttons never
+        // vanish and reappear (the pre-async presentation).
+        if let cached = artifactCache[recording.id] {
+            selectedSegments = cached.segments
+            selectedInsights = cached.insights
+            selectedInsightIndex = 0
+            selectedQAs = cached.qas
+            selectedMinutesMarkdown = cached.minutes
+            isLoadingSelection = false
+            loadedRecordingID = recording.id
+            playback.load(directory: directory,
+                          segments: selectedSegments)
+            return
+        }
+        // Small recording: synchronous fast path (a few file
+        // reads, well under a frame budget at this size) —
+        // same instant swap as before the async load existed.
+        let artifactBytes = ["segments.json", "minutes.md",
+                             "insights.json", "qa.json"].reduce(0) {
+            $0 + ((try? FileManager.default.attributesOfItem(
+                atPath: directory.appendingPathComponent($1).path))?[.size]
+                as? Int ?? 0)
+        }
+        // A daily 所见 record never takes the synchronous path,
+        // whatever its size: minutes.md is the day's OCR stream
+        // (record and composed section both keep 300 entries), and reading + decoding it
+        // in the click beat is what made summoning the main
+        // window feel slow (Carlton, 2026-12-25). It loads
+        // off-main below, timeline pre-parsed, and swaps in one
+        // beat; revisits hit the artifact cache above.
+        if artifactBytes < 768 * 1024,
+           recording.kind != .screenWatch {
+            selectedSegments = store.loadSegments(in: directory)
+            selectedInsights = store.loadInsights(in: directory)
+            selectedInsightIndex = 0
+            selectedQAs = store.loadQAs(in: directory)
+            selectedMinutesMarkdown = Self.recomposedMinutes(
+                store: store, directory: directory,
+                source: recording.sourceContext,
+                isChinese: settings.l10n.isChinese)
+            isLoadingSelection = false
+            loadedRecordingID = recording.id
+            cacheArtifacts(for: recording.id)
+            playback.load(directory: directory,
+                          segments: selectedSegments)
+            return
+        }
+        // Large recording: keep the previous detail on screen
+        // (no cleared flash, buttons stay put) until the load
+        // lands and swaps in one beat. Actions that would use
+        // the stale artifacts are guarded by isLoadingSelection.
         // Load artifacts off-main: a daily 所见 record's minutes
         // alone can be hundreds of KB, and selection used to read
         // segments/insights/QA/minutes + probe audio synchronously
         // on the main thread, freezing the click that selected it.
         isLoadingSelection = true
-        let directory = store.directory(for: recording)
         let store = self.store
+        let source = recording.sourceContext
+        let isChinese = settings.l10n.isChinese
         Task { [weak self] in
             let loaded = await Task.detached(priority: .userInitiated) {
-                (
+                let minutes = Self.recomposedMinutes(
+                    store: store, directory: directory,
+                    source: source, isChinese: isChinese)
+                // Pre-parse the 所见 timeline off-main so the
+                // swap frame only builds the visible cards.
+                _ = MinutesTimelineCache.shared.timeline(for: minutes)
+                return (
                     segments: store.loadSegments(in: directory),
                     insights: store.loadInsights(in: directory),
                     qas: store.loadQAs(in: directory),
-                    minutes: store.loadMinutesMarkdown(in: directory)
+                    minutes: minutes
                 )
             }.value
             guard let self,
                   self.selectionGeneration == generation,
                   self.selectedRecordingID == recording.id
             else { return }
-            // Live write-backs during the load (import streaming,
-            // minutes apply) are newer than the disk snapshot.
-            if self.selectedSegments.isEmpty {
+            // The pane still shows the previous recording (kept
+            // to avoid the cleared flash): swap wholesale.
+            // Live write-backs for THIS recording during the
+            // load are newer than the disk snapshot and win.
+            if !self.writebackDuringLoad.contains("segments") {
                 self.selectedSegments = loaded.segments
             }
-            if self.selectedInsights.isEmpty {
+            if !self.writebackDuringLoad.contains("insights") {
                 self.selectedInsights = loaded.insights
                 self.selectedInsightIndex = 0
             }
-            if self.selectedQAs.isEmpty {
+            if !self.writebackDuringLoad.contains("qas") {
                 self.selectedQAs = loaded.qas
             }
-            if self.selectedMinutesMarkdown.isEmpty {
+            if !self.writebackDuringLoad.contains("minutes") {
                 self.selectedMinutesMarkdown = loaded.minutes
             }
+            self.writebackDuringLoad = []
             self.isLoadingSelection = false
             self.loadedRecordingID = recording.id
+            self.cacheArtifacts(for: recording.id)
             self.playback.load(
                 directory: directory, segments: self.selectedSegments)
         }
+    }
+
+    /// Minutes for display, backfilled from screen-text.json:
+    /// records composed before the 300-entry section cap carry
+    /// only the latest 60 OCR entries in minutes.md while the
+    /// entry file holds the full day. Recomposing the managed
+    /// section from the entry file (LLM body preserved by the
+    /// composer's strip/re-apply) makes the timeline show all
+    /// 300 without a storage migration. No entry file (the
+    /// common case) returns minutes.md untouched.
+    nonisolated static func recomposedMinutes(
+        store: RecordingStore, directory: URL,
+        source: AttachedWindowContext?, isChinese: Bool) -> String {
+        let minutes = store.loadMinutesMarkdown(in: directory)
+        let entries = store.loadScreenTexts(in: directory)
+        guard !entries.isEmpty else { return minutes }
+        return MinutesSourceComposer.applying(
+            source: source, screenTexts: entries, to: minutes,
+            isChinese: isChinese)
     }
 
     // MARK: - Intelligence write-backs (artifacts for the selection)
@@ -288,18 +399,24 @@ final class LibraryStore: ObservableObject {
 
     func applyInsights(_ insights: [Insight], for recordingID: String) {
         guard selectedRecordingID == recordingID else { return }
+        if isLoadingSelection { writebackDuringLoad.insert("insights") }
         selectedInsights = insights
         selectedInsightIndex = 0
+        syncCachedArtifacts(for: recordingID)
     }
 
     func applyQAs(_ entries: [QAEntry], for recordingID: String) {
         guard selectedRecordingID == recordingID else { return }
+        if isLoadingSelection { writebackDuringLoad.insert("qas") }
         selectedQAs = entries
+        syncCachedArtifacts(for: recordingID)
     }
 
     func applyMinutes(_ markdown: String, for recordingID: String) {
         guard selectedRecordingID == recordingID else { return }
+        if isLoadingSelection { writebackDuringLoad.insert("minutes") }
         selectedMinutesMarkdown = markdown
+        syncCachedArtifacts(for: recordingID)
     }
 
     /// Mutate the selected segments in place (speaker tagging, batch
@@ -310,7 +427,9 @@ final class LibraryStore: ObservableObject {
         _ mutate: (inout [Segment]) -> Void
     ) -> Bool {
         guard selectedRecordingID == recordingID else { return false }
+        if isLoadingSelection { writebackDuringLoad.insert("segments") }
         mutate(&selectedSegments)
+        syncCachedArtifacts(for: recordingID)
         return true
     }
 
@@ -375,6 +494,8 @@ final class LibraryStore: ObservableObject {
     }
 
     func delete(_ recording: Recording) {
+        artifactCache.removeValue(forKey: recording.id)
+        artifactCacheOrder.removeAll { $0 == recording.id }
         if selectedRecordingID == recording.id {
             playback.load(directory: nil, segments: [])
             selectedRecordingID = nil

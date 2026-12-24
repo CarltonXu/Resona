@@ -21,6 +21,8 @@ struct MainView: View {
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
     @ObservedObject var setup: SetupStore
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var wasNarrowWindow: Bool?
 
     private var l: L10n { settings.l10n }
 
@@ -35,15 +37,24 @@ struct MainView: View {
                 mainWorkspace
             }
         }
-        .frame(minWidth: 940, minHeight: 620)
+        .frame(minWidth: MainWindowLayoutPolicy.minWindowWidth,
+               minHeight: MainWindowLayoutPolicy.minWindowHeight)
         .background(MainWindowConfigurator())
     }
 
     private var mainWorkspace: some View {
-        NavigationSplitView {
-            sidebar
-        } detail: {
-            detailContent
+        GeometryReader { geo in
+            NavigationSplitView(columnVisibility: $columnVisibility) {
+                sidebar
+            } detail: {
+                GeometryReader { detailGeo in
+                    detailContent(width: detailGeo.size.width)
+                }
+            }
+            .onAppear { applySidebarBand(windowWidth: geo.size.width) }
+            .onChange(of: geo.size.width) { _, width in
+                applySidebarBand(windowWidth: width)
+            }
         }
         .navigationSplitViewStyle(.balanced)
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
@@ -84,9 +95,28 @@ struct MainView: View {
         }
     }
 
-    private var detailContent: some View {
-        Group {
+    /// Auto-collapse/restore the sidebar only when the window
+    /// crosses the narrow band, so a manual toggle inside a
+    /// band is never fought by the resize handler.
+    private func applySidebarBand(windowWidth: Double) {
+        let narrow = MainWindowLayoutPolicy.sidebarCollapsed(
+            windowWidth: windowWidth)
+        guard wasNarrowWindow != narrow else { return }
+        wasNarrowWindow = narrow
+        columnVisibility = narrow ? .detailOnly : .all
+    }
+
+    private func detailContent(width: Double) -> some View {
+        let pad = MainWindowLayoutPolicy.detailPadding(
+            detailWidth: width)
+        return Group {
             if session.isActive && session.viewingLiveSession {
+                let showSprouts = !intelligence.liveSprouts.isEmpty
+                    || intelligence.state(for: .copilot).isRunning
+                    || intelligence.scoutFailureNotice != nil
+                let placement = MainWindowLayoutPolicy.panelPlacement(
+                    detailWidth: width, panelWidth: 330)
+                ZStack(alignment: .trailing) {
                 HStack(spacing: 14) {
                     VStack(spacing: 14) {
                         StatusCard(settings: settings, setup: setup)
@@ -103,21 +133,35 @@ struct MainView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
-                    if !intelligence.liveSprouts.isEmpty
-                        || intelligence.state(for: .copilot).isRunning
-                        || intelligence.scoutFailureNotice != nil {
+                    if showSprouts && placement == .side {
                         LiveSproutPanel()
                             .frame(width: 330)
                             .frame(maxHeight: .infinity)
                             .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
-                .padding(.horizontal, 20)
+                if showSprouts && placement == .overlay {
+                    LiveSproutPanel()
+                        .frame(width: MainWindowLayoutPolicy
+                            .overlayPanelWidth(detailWidth: width,
+                                               panelWidth: 330))
+                        .frame(maxHeight: .infinity)
+                        .shadow(color: .black.opacity(0.18),
+                                radius: 18, x: -6, y: 0)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+                }
+                .padding(.horizontal, pad)
                 .padding(.top, 10)
                 .padding(.bottom, 20)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(Theme.window)
             } else if let recording = library.selectedRecording {
+                let showInspector = appState.insightExpanded
+                    || appState.qaExpanded
+                let placement = MainWindowLayoutPolicy.panelPlacement(
+                    detailWidth: width, panelWidth: 356)
+                ZStack(alignment: .trailing) {
                 HStack(spacing: 14) {
                     VStack(spacing: 14) {
                         topActionHeader
@@ -133,14 +177,25 @@ struct MainView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
-                    if appState.insightExpanded || appState.qaExpanded {
+                    if showInspector && placement == .side {
                         AIInspectorPanel()
                             .frame(width: 356)
                             .frame(maxHeight: .infinity)
                             .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
-                .padding(.horizontal, 20)
+                if showInspector && placement == .overlay {
+                    AIInspectorPanel()
+                        .frame(width: MainWindowLayoutPolicy
+                            .overlayPanelWidth(detailWidth: width,
+                                               panelWidth: 356))
+                        .frame(maxHeight: .infinity)
+                        .shadow(color: .black.opacity(0.18),
+                                radius: 18, x: -6, y: 0)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+                }
+                .padding(.horizontal, pad)
                 .padding(.top, 10)
                 .padding(.bottom, 20)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -157,7 +212,7 @@ struct MainView: View {
                             errorBanner(error)
                         }
                     }
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, pad)
                     .padding(.top, 10)
                     .padding(.bottom, 20)
                 }
@@ -545,7 +600,10 @@ struct MainView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .navigationTitle(l.t("library.title"))
-        .navigationSplitViewColumnWidth(min: 250, ideal: 272, max: 340)
+        .navigationSplitViewColumnWidth(
+                min: MainWindowLayoutPolicy.sidebarMinWidth,
+                ideal: MainWindowLayoutPolicy.sidebarIdealWidth,
+                max: MainWindowLayoutPolicy.sidebarMaxWidth)
     }
 
     private var groupedRecordings: [(group: LibraryGroup, items: [Recording])] {
@@ -877,11 +935,13 @@ struct MainView: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
+            .allowsHitTesting(!library.isLoadingSelection)
 
             Divider().opacity(0.6)
 
             if appState.detailTab == "minutes" {
-                SmartMinutesView()
+                SmartMinutesView(
+                    markdown: appState.displayedMinutesMarkdown)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -3792,6 +3852,28 @@ private struct MainWindowConfigurator: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window else { return }
+            // Stable identity so openMainWindow never mistakes
+            // the Settings window (also non-panel, canBecomeMain)
+            // for the main window.
+            window.identifier =
+                NSUserInterfaceItemIdentifier("resona-main")
+            // Real floor so a restored/tiny frame can never
+            // squeeze the workspace into clipping/deforming;
+            // grow a too-small restored frame once, anchored
+            // at its top-left.
+            window.contentMinSize = NSSize(
+                width: MainWindowLayoutPolicy.minWindowWidth,
+                height: MainWindowLayoutPolicy.minWindowHeight)
+            let minSize = window.contentMinSize
+            if window.frame.width < minSize.width
+                || window.frame.height < minSize.height {
+                var frame = window.frame
+                frame.origin.y += frame.height
+                    - max(frame.height, minSize.height)
+                frame.size.width = max(frame.width, minSize.width)
+                frame.size.height = max(frame.height, minSize.height)
+                window.setFrame(frame, display: true)
+            }
             DispatchQueue.main.async {
                 window.makeFirstResponder(nil)
             }
@@ -3996,22 +4078,54 @@ private struct InteractiveTranscriptText: NSViewRepresentable {
 /// Live & archived Markdown Smart Minutes view with rich formatting,
 /// tables, callouts, checklists, and visual Mermaid flowchart cards.
 private struct SmartMinutesView: View {
-    @EnvironmentObject var appState: AppState
-    @EnvironmentObject var session: SessionStore
+    let markdown: String
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
 
     private var l: L10n { settings.l10n }
 
+    /// Parsed 所见 timeline for the displayed document, resolved
+    /// in init (cache hit on every revisit; one linear parse on
+    /// first sight) so the first frame already shows the
+    /// timeline — no initialization state, no plain-text
+    /// prefix, no swap a beat later (Carlton, 2026-12-25).
+    /// Resolved once per document change, never per body
+    /// evaluation: comparing a hundreds-of-KB string on every
+    /// @Published tick is its own freeze, so body only checks
+    /// the O(1) character count and onChange does the exact
+    /// refresh in the same update cycle.
+    @State private var timeline: SeenTimeline?
+    @State private var timelineCount: Int
+
+    init(markdown: String) {
+        self.markdown = markdown
+        _timeline = State(initialValue:
+            MinutesTimelineCache.shared.timeline(for: markdown))
+        _timelineCount = State(initialValue: markdown.utf8.count)
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                let md = appState.displayedMinutesMarkdown
+                let md = markdown
                 // No trimmingCharacters here: it copies the whole
                 // (possibly hundreds-of-KB) document per body eval.
-                if md.contains(where: { !$0.isWhitespace }) {
+                if let timeline, timelineCount == md.utf8.count {
+                    SeenTimelineView(timeline: timeline, l: l)
+                } else if md.contains(where: { !$0.isWhitespace }) {
                     RichMarkdownView(markdown: md)
+                } else if library.isLoadingSelection {
+                    // First load of a large record (所见 loads
+                    // off-main): an honest spinner, not the
+                    // "generate minutes" empty state flashing
+                    // before the content lands.
+                    HStack {
+                        Spacer()
+                        ProgressView().controlSize(.small)
+                        Spacer()
+                    }
+                    .padding(.vertical, 48)
                 } else {
                     VStack(spacing: 14) {
                         ZStack {
@@ -4044,6 +4158,112 @@ private struct SmartMinutesView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxHeight: .infinity)
+        .onChange(of: markdown) {
+            timeline = MinutesTimelineCache.shared
+                .timeline(for: markdown)
+            timelineCount = markdown.utf8.count
+        }
+    }
+}
+
+/// 所见 as a structured timeline instead of one giant Markdown
+/// document: the LLM summary (when the user generated one) on
+/// top, then one card per OCR entry, newest first, rendered
+/// lazily so a 300-entry day costs only the visible cards in
+/// the first frame. Card faces show a collapsed preview; the
+/// full OCR text expands in place. Storage is untouched —
+/// this parses the existing 画面文字 section of minutes.md.
+private struct SeenTimelineView: View {
+    let timeline: SeenTimeline
+    let l: L10n
+    @State private var expanded: Set<Int> = []
+
+    var body: some View {
+        if !timeline.summaryMarkdown.isEmpty {
+            RichMarkdownView(markdown: timeline.summaryMarkdown)
+            Divider().opacity(0.6).padding(.vertical, 2)
+        }
+        HStack(spacing: 6) {
+            Image(systemName: "eye.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.accentSecondary)
+            Text(headerText)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Spacer()
+        }
+        ForEach(timeline.entries.reversed()) { entry in
+            entryCard(entry)
+        }
+    }
+
+    private var headerText: String {
+        let latest = timeline.entries.last?.timestamp ?? ""
+        if timeline.distinctSources > 1 {
+            return l.tf("seen.timelineHeaderSources",
+                        timeline.entries.count,
+                        timeline.distinctSources, latest)
+        }
+        return l.tf("seen.timelineHeader",
+                    timeline.entries.count, latest)
+    }
+
+    private func entryCard(_ entry: SeenTimelineEntry) -> some View {
+        let isExpanded = expanded.contains(entry.id)
+        return HStack(alignment: .top, spacing: 12) {
+            VStack(spacing: 4) {
+                Text(entry.timeLabel)
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(Theme.accentSecondary)
+                Circle()
+                    .fill(Theme.accentSecondary.opacity(0.55))
+                    .frame(width: 6, height: 6)
+                Rectangle()
+                    .fill(Theme.hairline)
+                    .frame(width: 1)
+                    .frame(maxHeight: .infinity)
+            }
+            .frame(width: 44)
+            VStack(alignment: .leading, spacing: 6) {
+                if !entry.source.isEmpty {
+                    Text(entry.source)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+                Text(isExpanded ? entry.text : entry.preview)
+                    .font(.callout)
+                    .lineSpacing(3)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if entry.hasMore {
+                    Button {
+                        if isExpanded {
+                            expanded.remove(entry.id)
+                        } else {
+                            expanded.insert(entry.id)
+                        }
+                    } label: {
+                        Text(l.t(isExpanded
+                                 ? "seen.collapse" : "seen.expand"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.surface,
+                        in: RoundedRectangle(cornerRadius: 10,
+                                             style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10,
+                                 style: .continuous)
+                    .stroke(Theme.hairline, lineWidth: 1))
+        }
     }
 }
 
@@ -4059,9 +4279,63 @@ struct RichMarkdownView: View {
     /// record is ~300 OCR entries / hundreds of KB, so any
     /// @Published change anywhere re-parsed and re-laid-out the
     /// whole document on the main thread — the page-switch freeze.
-    /// Now: parse once per markdown change, off-main, render lazy.
-    @State private var blocks: [Block] = []
-    @State private var parsedMarkdown: String = ""
+    /// Now: parse once per markdown change, off-main when large,
+    /// render lazy — and the parse survives view recreation in a
+    /// small shared cache, resolved in init, so switching back
+    /// to a viewed document renders blocks in the first frame
+    /// instead of flashing the plain-text prefix while an async
+    /// re-parse runs (Carlton, 2026-12-25). 所见 documents take
+    /// the SeenTimelineView path and never reach here whole.
+    @State private var blocks: [Block]
+    @State private var parsedMarkdown: String
+
+    init(markdown: String) {
+        self.markdown = markdown
+        if let cached = Self.cachedBlocks(for: markdown) {
+            _blocks = State(initialValue: cached)
+            _parsedMarkdown = State(initialValue: markdown)
+        } else if markdown.count < 20_000 {
+            let parsed = Self.parseBlocks(markdown)
+            Self.storeBlocks(parsed, for: markdown)
+            _blocks = State(initialValue: parsed)
+            _parsedMarkdown = State(initialValue: markdown)
+        } else {
+            _blocks = State(initialValue: [])
+            _parsedMarkdown = State(initialValue: "")
+        }
+    }
+
+    /// Last-few parsed documents. Exact-string keyed with a
+    /// count pre-check, like MinutesTimelineCache; lock-guarded
+    /// because view init is not main-actor annotated.
+    private static let blockCacheLock = NSLock()
+    private nonisolated(unsafe) static var blockCache:
+        [(markdown: String, blocks: [Block])] = []
+
+    private static func cachedBlocks(
+        for markdown: String) -> [Block]? {
+        blockCacheLock.lock()
+        defer { blockCacheLock.unlock() }
+        guard let hit = blockCache.firstIndex(where: {
+            $0.markdown.utf8.count == markdown.utf8.count
+                && $0.markdown.utf8.elementsEqual(markdown.utf8)
+        }) else { return nil }
+        let found = blockCache.remove(at: hit)
+        blockCache.append(found)
+        return found.blocks
+    }
+
+    private static func storeBlocks(
+        _ blocks: [Block], for markdown: String) {
+        blockCacheLock.lock()
+        defer { blockCacheLock.unlock() }
+        blockCache.removeAll {
+            $0.markdown.utf8.count == markdown.utf8.count
+                && $0.markdown.utf8.elementsEqual(markdown.utf8)
+        }
+        blockCache.append((markdown, blocks))
+        while blockCache.count > 6 { blockCache.removeFirst() }
+    }
 
     private enum Block: Identifiable, Sendable {
         case heading(id: Int, level: Int, text: String)
@@ -4100,16 +4374,27 @@ struct RichMarkdownView: View {
     private func parseIfNeeded() {
         guard parsedMarkdown != markdown else { return }
         let source = markdown
-        if source.count < 20_000 {
-            blocks = Self.parseBlocks(source)
+        // Viewed before: swap in the same beat, no placeholder.
+        if let cached = Self.cachedBlocks(for: source) {
+            blocks = cached
             parsedMarkdown = source
             return
         }
+        if source.count < 20_000 {
+            blocks = Self.parseBlocks(source)
+            parsedMarkdown = source
+            Self.storeBlocks(blocks, for: source)
+            return
+        }
+        // First sight of a large document: keep the previous
+        // blocks on screen (or the plain-text prefix when there
+        // are none) until the off-main parse lands in one beat.
         Task { @MainActor in
             let parsed = await Task.detached(
                 priority: .userInitiated) {
                 Self.parseBlocks(source)
             }.value
+            Self.storeBlocks(parsed, for: source)
             guard markdown == source else { return }
             blocks = parsed
             parsedMarkdown = source
