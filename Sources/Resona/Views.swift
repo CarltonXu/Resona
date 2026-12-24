@@ -4090,8 +4090,43 @@ struct RichMarkdownView: View {
         }
     }
 
+    /// Parse once per markdown change. Deliberately not
+    /// `.task(id:)`: SwiftUI cancels that task whenever the
+    /// view identity churns (frequent @Published updates from
+    /// the pet/session), which could leave blocks empty and
+    /// the minutes page blank forever. Small documents parse
+    /// synchronously; large ones off-main, landing only if
+    /// still current.
+    private func parseIfNeeded() {
+        guard parsedMarkdown != markdown else { return }
+        let source = markdown
+        if source.count < 20_000 {
+            blocks = Self.parseBlocks(source)
+            parsedMarkdown = source
+            return
+        }
+        Task { @MainActor in
+            let parsed = await Task.detached(
+                priority: .userInitiated) {
+                Self.parseBlocks(source)
+            }.value
+            guard markdown == source else { return }
+            blocks = parsed
+            parsedMarkdown = source
+        }
+    }
+
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 10) {
+            // Never blank: while a large document parses (or if
+            // parsing ever yields nothing), show plain text.
+            if blocks.isEmpty,
+               markdown.contains(where: { !$0.isWhitespace }) {
+                Text(String(markdown.prefix(4_000)))
+                    .font(.callout)
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+            }
             ForEach(blocks) { block in
                 switch block {
                 case .heading(_, let level, let text):
@@ -4178,16 +4213,8 @@ struct RichMarkdownView: View {
                 }
             }
         }
-        .task(id: markdown) {
-            guard parsedMarkdown != markdown else { return }
-            let source = markdown
-            let parsed = await Task.detached(priority: .userInitiated) {
-                Self.parseBlocks(source)
-            }.value
-            guard !Task.isCancelled else { return }
-            blocks = parsed
-            parsedMarkdown = source
-        }
+        .onAppear { parseIfNeeded() }
+        .onChange(of: markdown) { parseIfNeeded() }
     }
 
     /// Inline-markdown results cached by text: the same lines

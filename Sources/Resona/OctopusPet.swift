@@ -2165,6 +2165,15 @@ final class OctopusPetController: NSObject, ObservableObject,
         positionChatPanel(panel: panel)
         chatPanel.makeKeyAndOrderFront(nil)
         focusChatInput()
+        // Re-assert key + first responder after the panel is
+        // on screen: a nonactivating panel ordered front in
+        // the same beat as the menu dismissal can lose key
+        // status, leaving the input deaf to typing.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.chatOpen else { return }
+            self.chatPanel?.makeKeyAndOrderFront(nil)
+            self.focusChatInput()
+        }
     }
 
     func closeChat() {
@@ -3282,9 +3291,13 @@ private struct PetChatContainerView: View {
         let question = draft.trimmingCharacters(
             in: .whitespacesAndNewlines)
         guard !question.isEmpty, !running else { return }
+        // Only clear the draft once the turn is accepted; a
+        // busy Copilot used to silently swallow the question
+        // after the input had already been wiped.
+        guard appState.askPetAboutAttachedWindow(question)
+        else { return }
         draft = ""
         copiedID = nil
-        appState.askPetAboutAttachedWindow(question)
         controller.focusChatInput()
     }
 }
@@ -3324,14 +3337,19 @@ private struct PetChatInputView: NSViewRepresentable {
         textView.isRichText = false
         textView.allowsUndo = true
         textView.textContainerInset = NSSize(width: 2, height: 3)
-        textView.autoresizingMask = [.width]
+        // Fixed geometry inside the fixed-size panel: a
+        // vertically-resizable text view growing with typed
+        // lines feeds SwiftUI/AppKit size negotiation (the
+        // constraint-recursion crash family). The scroll
+        // view scrolls; the text view never resizes.
+        textView.frame = NSRect(x: 0, y: 0, width: 240, height: 40)
+        textView.autoresizingMask = [.width, .height]
         textView.minSize = NSSize(width: 0, height: 40)
-        textView.maxSize = NSSize(
-            width: CGFloat.greatestFiniteMagnitude,
-            height: CGFloat.greatestFiniteMagnitude)
-        textView.isVerticallyResizable = true
+        textView.maxSize = NSSize(width: 10_000, height: 40)
+        textView.isVerticallyResizable = false
         textView.isHorizontallyResizable = false
         textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.heightTracksTextView = true
         scroll.documentView = textView
         context.coordinator.textView = textView
         return scroll
@@ -3343,9 +3361,21 @@ private struct PetChatInputView: NSViewRepresentable {
         guard let textView = context.coordinator.textView else {
             return
         }
-        if textView.string != text {
+        // Never overwrite the text view while the user is
+        // typing/composing: this view re-evaluates on every
+        // pet tick (gaze/strand @Published), and writing the
+        // binding back wiped IME marked text mid-composition
+        // (Chinese input never landed) and could recurse
+        // through textDidChange. External changes (send
+        // clears the draft, example chips fill it) apply
+        // only when not composing.
+        if textView.string != text, !textView.hasMarkedText(),
+           text.isEmpty
+            || textView.string == context.coordinator.lastSyncedText
+            || textView.window?.firstResponder !== textView {
             textView.string = text
         }
+        context.coordinator.lastSyncedText = textView.string
         if context.coordinator.lastFocusSeq != focusSeq {
             context.coordinator.lastFocusSeq = focusSeq
             DispatchQueue.main.async {
@@ -3360,6 +3390,7 @@ private struct PetChatInputView: NSViewRepresentable {
         var onEscape: () -> Void
         weak var textView: NSTextView?
         var lastFocusSeq = -1
+        var lastSyncedText = ""
 
         init(text: Binding<String>, onSend: @escaping () -> Void,
              onEscape: @escaping () -> Void) {
@@ -3370,6 +3401,7 @@ private struct PetChatInputView: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView else { return }
+            lastSyncedText = textView.string
             if text != textView.string {
                 text = textView.string
             }
@@ -3387,6 +3419,11 @@ private struct PetChatInputView: NSViewRepresentable {
             else { return false }
             // IME composing: Return confirms the candidate.
             if textView.hasMarkedText() { return false }
+            // Sync the binding from the text view first: the
+            // draft may lag the final keystrokes.
+            if text != textView.string {
+                text = textView.string
+            }
             if NSApp.currentEvent?.modifierFlags
                 .contains(.shift) == true {
                 textView.insertNewline(nil)
