@@ -2435,8 +2435,8 @@ do {
         "menu: expanded height grows by five rows + spacing")
     // Un-authorized: hint + settings row + restart row.
     let permElements = PetMenuLayout.elements(flags: PetMenuFlags(
-        attached: true, continuousWatching: true,
-        permissionNeeded: true, outfitRow: true))
+        attached: true, permissionNeeded: true,
+        continuousWatching: true, outfitRow: true))
     checkEqual(permElements,
                [PetMenuElement.row, .row, .row, .divider, .hint, .summary, .row,
                 .privacy, .privacy, .row, .row, .row, .divider,
