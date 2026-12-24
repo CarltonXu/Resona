@@ -882,7 +882,8 @@ struct MainView: View {
             Divider().opacity(0.6)
 
             if appState.detailTab == "minutes" {
-                SmartMinutesView()
+                SmartMinutesView(
+                    markdown: appState.displayedMinutesMarkdown)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -4002,22 +4003,54 @@ private struct InteractiveTranscriptText: NSViewRepresentable {
 /// Live & archived Markdown Smart Minutes view with rich formatting,
 /// tables, callouts, checklists, and visual Mermaid flowchart cards.
 private struct SmartMinutesView: View {
-    @EnvironmentObject var appState: AppState
-    @EnvironmentObject var session: SessionStore
+    let markdown: String
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
 
     private var l: L10n { settings.l10n }
 
+    /// Parsed 所见 timeline for the displayed document, resolved
+    /// in init (cache hit on every revisit; one linear parse on
+    /// first sight) so the first frame already shows the
+    /// timeline — no initialization state, no plain-text
+    /// prefix, no swap a beat later (Carlton, 2026-12-25).
+    /// Resolved once per document change, never per body
+    /// evaluation: comparing a hundreds-of-KB string on every
+    /// @Published tick is its own freeze, so body only checks
+    /// the O(1) character count and onChange does the exact
+    /// refresh in the same update cycle.
+    @State private var timeline: SeenTimeline?
+    @State private var timelineCount: Int
+
+    init(markdown: String) {
+        self.markdown = markdown
+        _timeline = State(initialValue:
+            MinutesTimelineCache.shared.timeline(for: markdown))
+        _timelineCount = State(initialValue: markdown.utf8.count)
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                let md = appState.displayedMinutesMarkdown
+                let md = markdown
                 // No trimmingCharacters here: it copies the whole
                 // (possibly hundreds-of-KB) document per body eval.
-                if md.contains(where: { !$0.isWhitespace }) {
+                if let timeline, timelineCount == md.utf8.count {
+                    SeenTimelineView(timeline: timeline, l: l)
+                } else if md.contains(where: { !$0.isWhitespace }) {
                     RichMarkdownView(markdown: md)
+                } else if library.isLoadingSelection {
+                    // First load of a large record (所见 loads
+                    // off-main): an honest spinner, not the
+                    // "generate minutes" empty state flashing
+                    // before the content lands.
+                    HStack {
+                        Spacer()
+                        ProgressView().controlSize(.small)
+                        Spacer()
+                    }
+                    .padding(.vertical, 48)
                 } else {
                     VStack(spacing: 14) {
                         ZStack {
@@ -4050,6 +4083,112 @@ private struct SmartMinutesView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxHeight: .infinity)
+        .onChange(of: markdown) {
+            timeline = MinutesTimelineCache.shared
+                .timeline(for: markdown)
+            timelineCount = markdown.utf8.count
+        }
+    }
+}
+
+/// 所见 as a structured timeline instead of one giant Markdown
+/// document: the LLM summary (when the user generated one) on
+/// top, then one card per OCR entry, newest first, rendered
+/// lazily so a 300-entry day costs only the visible cards in
+/// the first frame. Card faces show a collapsed preview; the
+/// full OCR text expands in place. Storage is untouched —
+/// this parses the existing 画面文字 section of minutes.md.
+private struct SeenTimelineView: View {
+    let timeline: SeenTimeline
+    let l: L10n
+    @State private var expanded: Set<Int> = []
+
+    var body: some View {
+        if !timeline.summaryMarkdown.isEmpty {
+            RichMarkdownView(markdown: timeline.summaryMarkdown)
+            Divider().opacity(0.6).padding(.vertical, 2)
+        }
+        HStack(spacing: 6) {
+            Image(systemName: "eye.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.accentSecondary)
+            Text(headerText)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Spacer()
+        }
+        ForEach(timeline.entries.reversed()) { entry in
+            entryCard(entry)
+        }
+    }
+
+    private var headerText: String {
+        let latest = timeline.entries.last?.timestamp ?? ""
+        if timeline.distinctSources > 1 {
+            return l.tf("seen.timelineHeaderSources",
+                        timeline.entries.count,
+                        timeline.distinctSources, latest)
+        }
+        return l.tf("seen.timelineHeader",
+                    timeline.entries.count, latest)
+    }
+
+    private func entryCard(_ entry: SeenTimelineEntry) -> some View {
+        let isExpanded = expanded.contains(entry.id)
+        return HStack(alignment: .top, spacing: 12) {
+            VStack(spacing: 4) {
+                Text(entry.timeLabel)
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(Theme.accentSecondary)
+                Circle()
+                    .fill(Theme.accentSecondary.opacity(0.55))
+                    .frame(width: 6, height: 6)
+                Rectangle()
+                    .fill(Theme.hairline)
+                    .frame(width: 1)
+                    .frame(maxHeight: .infinity)
+            }
+            .frame(width: 44)
+            VStack(alignment: .leading, spacing: 6) {
+                if !entry.source.isEmpty {
+                    Text(entry.source)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+                Text(isExpanded ? entry.text : entry.preview)
+                    .font(.callout)
+                    .lineSpacing(3)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if entry.hasMore {
+                    Button {
+                        if isExpanded {
+                            expanded.remove(entry.id)
+                        } else {
+                            expanded.insert(entry.id)
+                        }
+                    } label: {
+                        Text(l.t(isExpanded
+                                 ? "seen.collapse" : "seen.expand"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.surface,
+                        in: RoundedRectangle(cornerRadius: 10,
+                                             style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10,
+                                 style: .continuous)
+                    .stroke(Theme.hairline, lineWidth: 1))
+        }
     }
 }
 
@@ -4065,9 +4204,63 @@ struct RichMarkdownView: View {
     /// record is ~300 OCR entries / hundreds of KB, so any
     /// @Published change anywhere re-parsed and re-laid-out the
     /// whole document on the main thread — the page-switch freeze.
-    /// Now: parse once per markdown change, off-main, render lazy.
-    @State private var blocks: [Block] = []
-    @State private var parsedMarkdown: String = ""
+    /// Now: parse once per markdown change, off-main when large,
+    /// render lazy — and the parse survives view recreation in a
+    /// small shared cache, resolved in init, so switching back
+    /// to a viewed document renders blocks in the first frame
+    /// instead of flashing the plain-text prefix while an async
+    /// re-parse runs (Carlton, 2026-12-25). 所见 documents take
+    /// the SeenTimelineView path and never reach here whole.
+    @State private var blocks: [Block]
+    @State private var parsedMarkdown: String
+
+    init(markdown: String) {
+        self.markdown = markdown
+        if let cached = Self.cachedBlocks(for: markdown) {
+            _blocks = State(initialValue: cached)
+            _parsedMarkdown = State(initialValue: markdown)
+        } else if markdown.count < 20_000 {
+            let parsed = Self.parseBlocks(markdown)
+            Self.storeBlocks(parsed, for: markdown)
+            _blocks = State(initialValue: parsed)
+            _parsedMarkdown = State(initialValue: markdown)
+        } else {
+            _blocks = State(initialValue: [])
+            _parsedMarkdown = State(initialValue: "")
+        }
+    }
+
+    /// Last-few parsed documents. Exact-string keyed with a
+    /// count pre-check, like MinutesTimelineCache; lock-guarded
+    /// because view init is not main-actor annotated.
+    private static let blockCacheLock = NSLock()
+    private nonisolated(unsafe) static var blockCache:
+        [(markdown: String, blocks: [Block])] = []
+
+    private static func cachedBlocks(
+        for markdown: String) -> [Block]? {
+        blockCacheLock.lock()
+        defer { blockCacheLock.unlock() }
+        guard let hit = blockCache.firstIndex(where: {
+            $0.markdown.utf8.count == markdown.utf8.count
+                && $0.markdown.utf8.elementsEqual(markdown.utf8)
+        }) else { return nil }
+        let found = blockCache.remove(at: hit)
+        blockCache.append(found)
+        return found.blocks
+    }
+
+    private static func storeBlocks(
+        _ blocks: [Block], for markdown: String) {
+        blockCacheLock.lock()
+        defer { blockCacheLock.unlock() }
+        blockCache.removeAll {
+            $0.markdown.utf8.count == markdown.utf8.count
+                && $0.markdown.utf8.elementsEqual(markdown.utf8)
+        }
+        blockCache.append((markdown, blocks))
+        while blockCache.count > 6 { blockCache.removeFirst() }
+    }
 
     private enum Block: Identifiable, Sendable {
         case heading(id: Int, level: Int, text: String)
@@ -4106,16 +4299,27 @@ struct RichMarkdownView: View {
     private func parseIfNeeded() {
         guard parsedMarkdown != markdown else { return }
         let source = markdown
-        if source.count < 20_000 {
-            blocks = Self.parseBlocks(source)
+        // Viewed before: swap in the same beat, no placeholder.
+        if let cached = Self.cachedBlocks(for: source) {
+            blocks = cached
             parsedMarkdown = source
             return
         }
+        if source.count < 20_000 {
+            blocks = Self.parseBlocks(source)
+            parsedMarkdown = source
+            Self.storeBlocks(blocks, for: source)
+            return
+        }
+        // First sight of a large document: keep the previous
+        // blocks on screen (or the plain-text prefix when there
+        // are none) until the off-main parse lands in one beat.
         Task { @MainActor in
             let parsed = await Task.detached(
                 priority: .userInitiated) {
                 Self.parseBlocks(source)
             }.value
+            Self.storeBlocks(parsed, for: source)
             guard markdown == source else { return }
             blocks = parsed
             parsedMarkdown = source

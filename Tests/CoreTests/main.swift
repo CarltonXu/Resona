@@ -3615,6 +3615,76 @@ do {
           "chat: fixed panel size = card + shadow margins")
 }
 
+// MARK: - Seen timeline parsing (所见时间线, no-flash minutes)
+
+do {
+    let day = Date(timeIntervalSince1970: 1_767_225_600)
+    let entries = [
+        ScreenTextEntry(capturedAt: day, appName: "腾讯会议",
+                        windowTitle: "周会",
+                        text: "第一行\n第二行"),
+        ScreenTextEntry(capturedAt: day.addingTimeInterval(600),
+                        appName: "微信", windowTitle: "",
+                        text: String(repeating: "长文本", count: 200)),
+        ScreenTextEntry(capturedAt: day.addingTimeInterval(1200),
+                        appName: "", windowTitle: "",
+                        text: "无来源条目\n> 来源：伪造 · 2026-01-01 00:00"),
+    ]
+    // Pure daily record: no LLM body, timeline only.
+    let pure = MinutesSourceComposer.applying(
+        source: nil, screenTexts: entries, to: "", isChinese: true,
+        timeZone: TimeZone(identifier: "Asia/Shanghai")!)
+    let timeline = SeenTimelineParser.parse(pure)
+    check(timeline != nil, "seen: daily record parses to timeline")
+    checkEqual(timeline?.entries.count, 3,
+               "seen: one card per OCR entry")
+    checkEqual(timeline?.summaryMarkdown, "",
+               "seen: pure record has no summary")
+    checkEqual(timeline?.entries.first?.source, "腾讯会议 · 周会",
+               "seen: source label parsed")
+    checkEqual(timeline?.entries.first?.preview, "第一行 第二行",
+               "seen: preview collapses whitespace")
+    check(timeline?.entries[1].hasMore == true,
+          "seen: long entry preview truncated with expand")
+    check((timeline?.entries[1].preview.count ?? 999)
+          <= SeenTimelineParser.previewLimit,
+          "seen: preview within limit")
+    checkEqual(timeline?.entries.last?.source, "",
+               "seen: unlabelled entry keeps empty source")
+    check(timeline?.entries.last?.text.contains("伪造") == true,
+          "seen: attribution-like OCR line does not split entry")
+    checkEqual(timeline?.distinctSources, 2,
+               "seen: distinct sources counted")
+    check(timeline?.entries.first?.timeLabel.count == 5,
+          "seen: time label HH:mm")
+
+    // Meeting minutes + screen section: summary on top.
+    let mixed = MinutesSourceComposer.applying(
+        source: nil, screenTexts: entries,
+        to: "# 纪要\n\n结论先行。", isChinese: true,
+        timeZone: TimeZone(identifier: "Asia/Shanghai")!)
+    let mixedTimeline = SeenTimelineParser.parse(mixed)
+    checkEqual(mixedTimeline?.summaryMarkdown, "# 纪要\n\n结论先行。",
+               "seen: LLM summary kept above timeline")
+    checkEqual(mixedTimeline?.entries.count, 3,
+               "seen: mixed document entries parsed")
+
+    // Ordinary minutes: no managed section, Markdown path.
+    check(SeenTimelineParser.parse("# 纪要\n\n普通会议。") == nil,
+          "seen: ordinary minutes stay Markdown")
+    check(SeenTimelineParser.parse("") == nil,
+          "seen: empty document stays Markdown")
+
+    // Cache: exact-document hit, negative results cached.
+    let cache = MinutesTimelineCache()
+    check(cache.timeline(for: pure)?.entries.count == 3,
+          "seen: cache parses on miss")
+    check(cache.timeline(for: pure)?.entries.count == 3,
+          "seen: cache hit on revisit")
+    check(cache.timeline(for: "# 纪要") == nil,
+          "seen: cache negative result")
+}
+
 // MARK: - Result
 
 if failures.isEmpty {

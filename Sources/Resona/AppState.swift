@@ -434,24 +434,42 @@ final class AppState: ObservableObject {
     /// 查看所见记录: recording -> live minutes (its 画面文字
     /// section); otherwise today's daily 所见 record detail.
     func openScreenRecord() {
-        detailTab = "minutes"
         if session.isActive || session.isFinalizing {
+            detailTab = "minutes"
             session.returnToLiveSession()
             return
         }
-        // No synchronous library.refresh() here: a full folder
-        // scan before the window even orders front read as
-        // "查看所见调不出主窗口". Select from the in-memory
-        // list now; refresh after, off the critical path.
-        if let record = dailyScreenRecord {
-            library.select(id: record.id)
-        }
+        // The caller orders the main window front first; the
+        // selection must not share that beat. Selecting the
+        // daily 所见 record (and switching to its minutes tab)
+        // in the same runloop turn as the window summon made
+        // the window's first frame wait on the record load +
+        // minutes render — "主窗口调出慢根源在所见页加载"
+        // (Carlton, 2026-12-25). Two hops: the first lets a
+        // recreated window exist and order front, the second
+        // runs after a runloop cycle in which it can present
+        // its previous content; only then do tab + selection
+        // swap in, progressively (the record itself loads
+        // off-main, timeline pre-parsed). No synchronous
+        // library.refresh() either: a full folder scan before
+        // the window orders front read as "调不出主窗口" —
+        // select from the in-memory list, refresh after.
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.library.refresh()
-            if self.library.selectedRecording?.kind != .screenWatch,
-               let record = self.dailyScreenRecord {
-                self.library.select(id: record.id)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.detailTab = "minutes"
+                if let record = self.dailyScreenRecord {
+                    self.library.select(id: record.id)
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.library.refresh()
+                    if self.library.selectedRecording?.kind
+                        != .screenWatch,
+                       let record = self.dailyScreenRecord {
+                        self.library.select(id: record.id)
+                    }
+                }
             }
         }
     }

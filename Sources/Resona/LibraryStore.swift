@@ -291,7 +291,16 @@ final class LibraryStore: ObservableObject {
                 atPath: directory.appendingPathComponent($1).path))?[.size]
                 as? Int ?? 0)
         }
-        if artifactBytes < 768 * 1024 {
+        // A daily 所见 record never takes the synchronous path,
+        // whatever its size: minutes.md is the day's OCR stream
+        // (record keeps 300 entries; the composed section the
+        // latest 60), and reading + decoding it
+        // in the click beat is what made summoning the main
+        // window feel slow (Carlton, 2026-12-25). It loads
+        // off-main below, timeline pre-parsed, and swaps in one
+        // beat; revisits hit the artifact cache above.
+        if artifactBytes < 768 * 1024,
+           recording.kind != .screenWatch {
             selectedSegments = store.loadSegments(in: directory)
             selectedInsights = store.loadInsights(in: directory)
             selectedInsightIndex = 0
@@ -317,11 +326,15 @@ final class LibraryStore: ObservableObject {
         let store = self.store
         Task { [weak self] in
             let loaded = await Task.detached(priority: .userInitiated) {
-                (
+                let minutes = store.loadMinutesMarkdown(in: directory)
+                // Pre-parse the 所见 timeline off-main so the
+                // swap frame only builds the visible cards.
+                _ = MinutesTimelineCache.shared.timeline(for: minutes)
+                return (
                     segments: store.loadSegments(in: directory),
                     insights: store.loadInsights(in: directory),
                     qas: store.loadQAs(in: directory),
-                    minutes: store.loadMinutesMarkdown(in: directory)
+                    minutes: minutes
                 )
             }.value
             guard let self,
