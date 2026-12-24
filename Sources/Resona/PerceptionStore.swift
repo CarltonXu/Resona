@@ -33,6 +33,10 @@ final class PerceptionStore: ObservableObject {
     /// Drag-preview target label ("松手吸附到 …"), nil when the
     /// current drag position would not snap.
     @Published private(set) var previewLabel: String?
+    /// Candidate edge + centre-to-edge distance while carried near
+    /// one, so the strands can feel for it before release.
+    @Published private(set) var previewEdge: AttachEdge?
+    @Published private(set) var previewDistance: Double = 0
     /// Transient bubble notice (attached / detached / OCR result /
     /// permission degradation). Auto-clears; the persistent
     /// "watching" chip is rendered from `attached` itself.
@@ -96,19 +100,43 @@ final class PerceptionStore: ObservableObject {
             lastPreviewPlacement = nil
             lastPreviewCandidate = nil
             if previewLabel != nil { previewLabel = nil }
+            if previewEdge != nil { previewEdge = nil }
             return nil
         }
         lastPreviewPlacement = placement
         lastPreviewCandidate = candidate
         let label = l.tf("attach.preview", candidate.context.sourceLabel)
         if previewLabel != label { previewLabel = label }
+        if previewEdge != placement.edge { previewEdge = placement.edge }
+        // Published: only republish on a visible change, or every
+        // drag mouse-move invalidates the pet's SwiftUI tree.
+        if abs(previewDistance - placement.distance) > 0.5 {
+            previewDistance = placement.distance
+        }
         return (placement, candidate)
     }
 
     func clearPreview() {
         previewLabel = nil
+        previewEdge = nil
         lastPreviewPlacement = nil
         lastPreviewCandidate = nil
+    }
+
+    /// Window tops the free pet can land and stand on. Enumerated
+    /// only while the pet is thrown / standing (never a background
+    /// scan), front-to-back, attachable windows only.
+    func windowPlatforms(ownPID: Int32) -> [PetPlatform] {
+        service.candidates()
+            .filter { AttachGeometry.isAttachable($0, ownPID: ownPID) }
+            .map { PetPlatform(windowID: $0.windowID, frame: $0.frame) }
+    }
+
+    /// Current frame of one window (standing-platform follow).
+    func windowFrame(windowID: UInt32) -> PetRect? {
+        let (candidate, presence) = service.snapshot(windowID: windowID)
+        guard presence == .present else { return nil }
+        return candidate?.frame
     }
 
     /// Bind to the previewed window. Title enrichment: CGWindowList
