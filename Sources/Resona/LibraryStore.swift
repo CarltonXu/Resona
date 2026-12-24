@@ -36,6 +36,8 @@ final class LibraryStore: ObservableObject {
     /// Segment under the playback clock, mirrored from the controller
     /// so transcript rows observing the library highlight in sync.
     @Published var activePlaybackSegmentID: UUID?
+    /// True while the selected recording's artifacts load off-main.
+    @Published private(set) var isLoadingSelection = false
 
     let playback = PlaybackController()
 
@@ -64,6 +66,8 @@ final class LibraryStore: ObservableObject {
         let snippetSource: String
     }
     private var cancellables: Set<AnyCancellable> = []
+    /// Invalidates in-flight selection loads when the user moves on.
+    private var selectionGeneration = 0
 
     init(store: RecordingStore, settings: AppSettings) {
         self.store = store
@@ -118,6 +122,7 @@ final class LibraryStore: ObservableObject {
         // Prefer the loaded selection (it may carry just-applied
         // speaker tags / translations) over a fresh disk read.
         let isSelected = recording.id == selectedRecordingID
+            && !isLoadingSelection
         return RecordingSnapshot(
             recording: recording,
             directory: directory,
@@ -201,23 +206,58 @@ final class LibraryStore: ObservableObject {
 
     func select(id: String?) {
         onSelectionChanged?()
+        selectionGeneration += 1
+        let generation = selectionGeneration
         selectedRecordingID = id
+        selectedSegments = []
+        selectedInsights = []
+        selectedInsightIndex = 0
+        selectedQAs = []
+        selectedMinutesMarkdown = ""
+        playback.load(directory: nil, segments: [])
         guard let recording = recordings.first(where: { $0.id == id }) else {
-            selectedSegments = []
-            selectedInsights = []
-            selectedInsightIndex = 0
-            selectedQAs = []
-            selectedMinutesMarkdown = ""
-            playback.load(directory: nil, segments: [])
+            isLoadingSelection = false
             return
         }
+        // Load artifacts off-main: a daily 所见 record's minutes
+        // alone can be hundreds of KB, and selection used to read
+        // segments/insights/QA/minutes + probe audio synchronously
+        // on the main thread, freezing the click that selected it.
+        isLoadingSelection = true
         let directory = store.directory(for: recording)
-        selectedSegments = store.loadSegments(in: directory)
-        selectedInsights = store.loadInsights(in: directory)
-        selectedInsightIndex = 0
-        selectedQAs = store.loadQAs(in: directory)
-        selectedMinutesMarkdown = store.loadMinutesMarkdown(in: directory)
-        playback.load(directory: directory, segments: selectedSegments)
+        let store = self.store
+        Task { [weak self] in
+            let loaded = await Task.detached(priority: .userInitiated) {
+                (
+                    segments: store.loadSegments(in: directory),
+                    insights: store.loadInsights(in: directory),
+                    qas: store.loadQAs(in: directory),
+                    minutes: store.loadMinutesMarkdown(in: directory)
+                )
+            }.value
+            guard let self,
+                  self.selectionGeneration == generation,
+                  self.selectedRecordingID == recording.id
+            else { return }
+            // Live write-backs during the load (import streaming,
+            // minutes apply) are newer than the disk snapshot.
+            if self.selectedSegments.isEmpty {
+                self.selectedSegments = loaded.segments
+            }
+            if self.selectedInsights.isEmpty {
+                self.selectedInsights = loaded.insights
+                self.selectedInsightIndex = 0
+            }
+            if self.selectedQAs.isEmpty {
+                self.selectedQAs = loaded.qas
+            }
+            if self.selectedMinutesMarkdown.isEmpty {
+                self.selectedMinutesMarkdown = loaded.minutes
+            }
+            self.isLoadingSelection = false
+            self.playback.load(
+                directory: directory, segments: self.selectedSegments)
+        }
     }
 
     // MARK: - Intelligence write-backs (artifacts for the selection)

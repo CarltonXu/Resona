@@ -1922,6 +1922,34 @@ do {
                                     text: "第二页 切换步骤")
     checkEqual(OCRTextCleaner.merging(nextSlide, into: [first]).entries.count, 2,
                "ocr: different slide appends")
+
+    // Window-hash dedup keeps exact semantics at daily-record
+    // scale (300 entries): exact dup dropped, contained dropped,
+    // richer replaces, mid-text containment found via stride index.
+    func entry(_ text: String, _ t: TimeInterval) -> ScreenTextEntry {
+        ScreenTextEntry(capturedAt: Date(timeIntervalSince1970: t),
+                        appName: "微信", windowTitle: "聊天", text: text)
+    }
+    let longA = String(repeating: "项目进度预算风险讨论纪要内容说明文字", count: 40)
+    let longB = String(repeating: "另一窗口的聊天记录回复建议拟稿上下文", count: 40)
+    let midContained = String(longA.dropFirst(200).prefix(300))
+    let dedupedAll = OCRTextCleaner.deduped([
+        entry(longA, 0), entry(longB, 1), entry(longA, 2),
+        entry(midContained, 3), entry(longB + "新增补充", 4),
+    ])
+    checkEqual(dedupedAll.count, 2,
+               "ocr: deduped drops exact + mid-contained, richer replaces")
+    check(dedupedAll[1].text.hasSuffix("新增补充"),
+          "ocr: deduped replacement keeps richer text in place")
+    // Scan-order semantics: an earlier replaceable entry wins
+    // over a later entry that contains the new text.
+    let ordered = OCRTextCleaner.merging(
+        entry("短句甲加乙", 2),
+        into: [entry("短句甲", 0),
+               entry("短句甲加乙加丙完整版内容", 1)])
+    check(ordered.changed && ordered.entries.count == 2
+          && ordered.entries[0].text == "短句甲加乙",
+          "ocr: merging scan order preserved (replace before dup)")
 }
 
 // MARK: - Perception: minutes source/screen-text composition + compat
