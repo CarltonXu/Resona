@@ -6,15 +6,32 @@ on:
   pull_request:
     branches: [main, master]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build-and-check:
-    runs-on: macos-latest
+  checks:
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Verify L10n key alignment
         run: python3 scripts/check_l10n.py
+
+  build-and-check:
+    # macOS hosted runners are capacity-constrained and queue for a long
+    # time, so only spend one on pushes to main; pull requests get the
+    # fast Ubuntu checks above.
+    if: github.event_name == 'push'
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Run core characterization tests
+        run: bash scripts/run_core_tests.sh
 
       - name: Build Swift package
         run: swift build
