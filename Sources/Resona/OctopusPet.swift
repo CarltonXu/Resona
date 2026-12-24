@@ -2531,6 +2531,92 @@ private final class PetChatPanel: NSPanel {
 /// Fixed card size from PetAuxContentSize.chatCard; appearance
 /// follows the system via semantic colours/materials.
 /// Suggestion only — nothing is filled into any app or sent.
+
+/// Opaque brand palette for the ask-pet chat card. The old
+/// regularMaterial + tertiary/subtleFill styling washed out to
+/// grey over arbitrary windows and secondary text was hard to
+/// read; every colour here is solid indigo/cyan-tinted with
+/// checked contrast in both appearances.
+private struct PetChatPalette {
+    let cardTop: Color
+    let cardBottom: Color
+    let primaryText: Color
+    let secondaryText: Color
+    let placeholder: Color
+    let assistantBubble: Color
+    let assistantBorder: Color
+    let inputFill: Color
+    let inputBorder: Color
+    let divider: Color
+    let chipFill: Color
+    let chipText: Color
+    let accentText: Color
+    let cardBorder: Color
+    let disabledFill: Color
+
+    init(_ scheme: ColorScheme) {
+        if scheme == .dark {
+            cardTop = Color(red: 0.13, green: 0.13, blue: 0.25)
+            cardBottom = Color(red: 0.07, green: 0.07, blue: 0.16)
+            primaryText = Color(red: 0.96, green: 0.96, blue: 1.0)
+            secondaryText = Color(red: 0.78, green: 0.79, blue: 0.90)
+            placeholder = Color(red: 0.68, green: 0.69, blue: 0.84)
+            assistantBubble = Color(red: 0.18, green: 0.19, blue: 0.34)
+            assistantBorder = Color(red: 0.35, green: 0.75, blue: 0.85)
+                .opacity(0.45)
+            inputFill = Color(red: 0.15, green: 0.15, blue: 0.29)
+            inputBorder = Color(red: 0.45, green: 0.48, blue: 0.95)
+                .opacity(0.65)
+            divider = Color.white.opacity(0.16)
+            chipFill = Color(red: 0.18, green: 0.19, blue: 0.34)
+            chipText = Color(red: 0.65, green: 0.95, blue: 1.0)
+            accentText = Color(red: 0.55, green: 0.90, blue: 1.0)
+            cardBorder = Color(red: 0.35, green: 0.75, blue: 0.85)
+                .opacity(0.40)
+            disabledFill = Color(red: 0.30, green: 0.31, blue: 0.45)
+        } else {
+            cardTop = .white
+            cardBottom = Color(red: 0.93, green: 0.94, blue: 1.0)
+            primaryText = Color(red: 0.09, green: 0.09, blue: 0.20)
+            secondaryText = Color(red: 0.27, green: 0.28, blue: 0.44)
+            placeholder = Color(red: 0.40, green: 0.41, blue: 0.58)
+            assistantBubble = .white
+            assistantBorder = Color(red: 0.36, green: 0.32, blue: 0.95)
+                .opacity(0.22)
+            inputFill = .white
+            inputBorder = Color(red: 0.36, green: 0.32, blue: 0.95)
+                .opacity(0.45)
+            divider = Color(red: 0.36, green: 0.32, blue: 0.95)
+                .opacity(0.16)
+            chipFill = .white
+            chipText = Color(red: 0.24, green: 0.20, blue: 0.78)
+            accentText = Color(red: 0.24, green: 0.20, blue: 0.78)
+            cardBorder = Color(red: 0.36, green: 0.32, blue: 0.95)
+                .opacity(0.35)
+            disabledFill = Color(red: 0.72, green: 0.73, blue: 0.85)
+        }
+    }
+
+    /// Indigo -> blue user bubble; white text stays readable
+    /// across the whole gradient. Cyan lives in accents.
+    var userGradient: LinearGradient {
+        LinearGradient(
+            colors: [Color(red: 0.31, green: 0.27, blue: 0.90),
+                     Color(red: 0.15, green: 0.39, blue: 0.92)],
+            startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+    var brandGradient: LinearGradient {
+        LinearGradient(
+            colors: [Color(red: 0.36, green: 0.32, blue: 0.95),
+                     Color(red: 0.05, green: 0.65, blue: 0.80)],
+            startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+    var cardGradient: LinearGradient {
+        LinearGradient(colors: [cardTop, cardBottom],
+                       startPoint: .top, endPoint: .bottom)
+    }
+}
+
 private struct PetChatContainerView: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var intelligence: IntelligenceStore
@@ -2538,8 +2624,11 @@ private struct PetChatContainerView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var perception: PerceptionStore
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var draft = ""
     @State private var copiedID: UUID?
+
+    private var pal: PetChatPalette { PetChatPalette(colorScheme) }
 
     private var l: L10n { settings.l10n }
     private var running: Bool {
@@ -2576,20 +2665,22 @@ private struct PetChatContainerView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider()
+            Rectangle().fill(pal.divider).frame(height: 1)
             messageStream
-            Divider()
+            Rectangle().fill(pal.divider).frame(height: 1)
             inputBar
         }
         .frame(width: CGFloat(PetAuxContentSize.chatCard.width),
                height: CGFloat(PetAuxContentSize.chatCard.height))
-        .background(.regularMaterial,
-                    in: RoundedRectangle(cornerRadius: 16,
+        .background(pal.cardGradient,
+                    in: RoundedRectangle(cornerRadius: 20,
                                          style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16,
+        .overlay(RoundedRectangle(cornerRadius: 20,
                                   style: .continuous)
-            .stroke(Theme.hairline, lineWidth: 1))
-        .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
+            .stroke(pal.cardBorder, lineWidth: 1))
+        .shadow(color: Color(red: 0.10, green: 0.08, blue: 0.35)
+                    .opacity(0.30),
+                radius: 18, y: 6)
         .padding(CGFloat(PetAuxGeometry.shadowMargin))
         .onExitCommand { controller.closeChat() }
     }
@@ -2600,25 +2691,26 @@ private struct PetChatContainerView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 28, height: 28)
-                .background(Theme.accentGradient, in: Circle())
+                .background(pal.brandGradient, in: Circle())
             VStack(alignment: .leading, spacing: 1) {
                 Text(l.t("askPet.title"))
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(.primary)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(pal.primaryText)
                 HStack(spacing: 4) {
                     Circle()
-                        .fill(contextLive ? Color.green
-                              : Color.secondary.opacity(0.5))
-                        .frame(width: 6, height: 6)
+                        .fill(contextLive
+                              ? Color(red: 0.05, green: 0.75, blue: 0.80)
+                              : pal.placeholder)
+                        .frame(width: 7, height: 7)
                     Text(statusText)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(pal.secondaryText)
                         .lineLimit(1)
                 }
                 Text(l.t(contextLive ? "askPet.contextOn"
                          : "askPet.contextOff"))
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .font(.caption)
+                    .foregroundStyle(pal.secondaryText)
                     .lineLimit(2)
             }
             Spacer(minLength: 0)
@@ -2628,8 +2720,12 @@ private struct PetChatContainerView: View {
                     copiedID = nil
                 } label: {
                     Image(systemName: "trash")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(pal.secondaryText)
+                        .frame(width: 26, height: 26)
+                        .background(pal.chipFill, in: Circle())
+                        .overlay(Circle().stroke(pal.divider,
+                                                 lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .help(l.t("askPet.clear"))
@@ -2637,9 +2733,13 @@ private struct PetChatContainerView: View {
             Button {
                 controller.closeChat()
             } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 15))
-                    .foregroundStyle(.tertiary)
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(pal.secondaryText)
+                    .frame(width: 26, height: 26)
+                    .background(pal.chipFill, in: Circle())
+                    .overlay(Circle().stroke(pal.divider,
+                                             lineWidth: 1))
             }
             .buttonStyle(.plain)
             .help(l.t("askPet.close"))
@@ -2663,8 +2763,8 @@ private struct PetChatContainerView: View {
                             ProgressView()
                                 .controlSize(.small)
                             Text(l.t("askPet.thinking"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(pal.secondaryText)
                             Spacer(minLength: 0)
                         }
                         .id("pet-chat-thinking")
@@ -2701,11 +2801,13 @@ private struct PetChatContainerView: View {
     private var emptyState: some View {
         VStack(spacing: 10) {
             Image(systemName: "sparkles")
-                .font(.system(size: 22))
-                .foregroundStyle(Theme.accent)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .background(pal.brandGradient, in: Circle())
             Text(l.t("askPet.emptyTitle"))
-                .font(.callout.weight(.medium))
-                .foregroundStyle(.secondary)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(pal.primaryText)
             HStack(spacing: 6) {
                 exampleChip(l.t("askPet.example1"))
                 exampleChip(l.t("askPet.example2"))
@@ -2721,13 +2823,13 @@ private struct PetChatContainerView: View {
             controller.focusChatInput()
         } label: {
             Text(text)
-                .font(.caption)
-                .foregroundStyle(Theme.accent)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Theme.accentTint, in: Capsule())
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(pal.chipText)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(pal.chipFill, in: Capsule())
                 .overlay(Capsule()
-                    .stroke(Theme.accentBorder, lineWidth: 1))
+                    .stroke(pal.inputBorder, lineWidth: 1))
         }
         .buttonStyle(.plain)
     }
@@ -2740,14 +2842,18 @@ private struct PetChatContainerView: View {
                 Spacer(minLength: 36)
                 Text(message.text)
                     .font(.callout)
+                    .lineSpacing(2)
                     .foregroundStyle(.white)
                     .textSelection(.enabled)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 7)
-                    .background(Theme.accentGradient,
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(pal.userGradient,
                                 in: RoundedRectangle(
-                                    cornerRadius: 14,
+                                    cornerRadius: 16,
                                     style: .continuous))
+                    .shadow(color: Color(red: 0.31, green: 0.27,
+                                         blue: 0.90).opacity(0.30),
+                            radius: 6, y: 2)
             }
         case .assistant, .error:
             HStack(alignment: .top, spacing: 6) {
@@ -2755,28 +2861,34 @@ private struct PetChatContainerView: View {
                       ? "exclamationmark.triangle.fill"
                       : "sparkles")
                     .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(message.role == .error
-                                     ? Color.orange : Theme.accent)
-                    .frame(width: 20, height: 20)
+                    .foregroundStyle(.white)
+                    .frame(width: 22, height: 22)
                     .background(
-                        (message.role == .error
-                         ? Color.orange.opacity(0.14)
-                         : Theme.accentTint),
+                        message.role == .error
+                            ? AnyShapeStyle(Color.orange)
+                            : AnyShapeStyle(pal.brandGradient),
                         in: Circle())
                 VStack(alignment: .leading, spacing: 3) {
                     Text(message.text)
                         .font(.callout)
-                        .foregroundStyle(.primary)
+                        .lineSpacing(2)
+                        .foregroundStyle(pal.primaryText)
                         .textSelection(.enabled)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 7)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
                         .background(
                             message.role == .error
-                                ? Color.orange.opacity(0.10)
-                                : Theme.subtleFill,
+                                ? Color.orange.opacity(0.16)
+                                : pal.assistantBubble,
                             in: RoundedRectangle(
-                                cornerRadius: 14,
+                                cornerRadius: 16,
                                 style: .continuous))
+                        .overlay(RoundedRectangle(
+                            cornerRadius: 16, style: .continuous)
+                            .stroke(message.role == .error
+                                    ? Color.orange.opacity(0.55)
+                                    : pal.assistantBorder,
+                                    lineWidth: 1))
                     if message.role == .assistant {
                         Button {
                             copy(message)
@@ -2787,8 +2899,8 @@ private struct PetChatContainerView: View {
                                     : l.t("reply.copy"),
                                 systemImage: copiedID == message.id
                                     ? "checkmark" : "doc.on.doc")
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.secondary)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(pal.accentText)
                         }
                         .buttonStyle(.plain)
                         .padding(.leading, 4)
@@ -2812,7 +2924,7 @@ private struct PetChatContainerView: View {
                 if draft.isEmpty {
                     Text(l.t("askPet.placeholder"))
                         .font(.callout)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(pal.placeholder)
                         .lineLimit(2)
                         .padding(.leading, 5)
                         .padding(.top, 3)
@@ -2825,19 +2937,29 @@ private struct PetChatContainerView: View {
                     onEscape: { controller.closeChat() })
                     .frame(height: 40)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(Theme.subtleFill,
-                        in: RoundedRectangle(cornerRadius: 12,
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .background(pal.inputFill,
+                        in: RoundedRectangle(cornerRadius: 14,
                                              style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12,
+            .overlay(RoundedRectangle(cornerRadius: 14,
                                       style: .continuous)
-                .stroke(Theme.hairline, lineWidth: 1))
+                .stroke(pal.inputBorder, lineWidth: 1.5))
             Button(action: send) {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 26))
-                    .foregroundStyle(canSend ? Theme.accent
-                                     : Color.secondary.opacity(0.35))
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(
+                        canSend
+                            ? AnyShapeStyle(pal.brandGradient)
+                            : AnyShapeStyle(pal.disabledFill),
+                        in: Circle())
+                    .shadow(color: canSend
+                            ? Color(red: 0.36, green: 0.32,
+                                    blue: 0.95).opacity(0.35)
+                            : .clear,
+                            radius: 6, y: 2)
             }
             .buttonStyle(.plain)
             .disabled(!canSend)
@@ -2886,6 +3008,9 @@ private struct PetChatInputView: NSViewRepresentable {
         let textView = NSTextView()
         textView.delegate = context.coordinator
         textView.font = .systemFont(ofSize: 13)
+        textView.textColor = .labelColor
+        textView.insertionPointColor =
+            NSColor(red: 0.36, green: 0.32, blue: 0.95, alpha: 1)
         textView.drawsBackground = false
         textView.isRichText = false
         textView.allowsUndo = true
