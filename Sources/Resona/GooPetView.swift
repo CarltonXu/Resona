@@ -50,6 +50,15 @@ struct GooPetRepresentable: NSViewRepresentable {
     func updateNSView(_ nsView: GooPetView, context: Context) {
         nsView.apply(state)
     }
+
+    /// Fixed sprite size: never let SwiftUI negotiate this view's
+    /// size (negotiation inside a hosting panel can re-enter the
+    /// window's constraint update pass).
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: GooPetView,
+                      context: Context) -> CGSize? {
+        CGSize(width: OctopusPetController.spriteWidth,
+               height: OctopusPetController.spriteHeight)
+    }
 }
 
 final class GooPetView: NSView {

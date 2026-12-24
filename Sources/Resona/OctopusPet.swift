@@ -112,6 +112,15 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
             panel.backgroundColor = .clear
             panel.hasShadow = false
             panel.isMovable = false // Handled by PetMouseCatcher + physics.
+            // Fixed-size panel: the pet never negotiates size with
+            // SwiftUI. A resizable hosting panel whose content graph
+            // changes at tick rate can re-enter AppKit's constraint
+            // update pass and crash with "more Update Constraints
+            // passes than views" (v0.14.2 field crash, 2026-12-24).
+            panel.minSize = NSSize(width: Self.panelWidth,
+                                   height: Self.panelHeight)
+            panel.maxSize = NSSize(width: Self.panelWidth,
+                                   height: Self.panelHeight)
             panel.delegate = self
 
             let hosting = NSHostingView(
@@ -125,6 +134,14 @@ final class OctopusPetController: NSObject, ObservableObject, NSWindowDelegate {
                     .environmentObject(appState.intelligence)
             )
             hosting.sizingOptions = []
+            // Keep the hosting view out of Auto Layout entirely:
+            // autoresizing only, fixed to the panel bounds, so a
+            // SwiftUI graph change can never post a constraint
+            // update for this window.
+            hosting.translatesAutoresizingMaskIntoConstraints = true
+            hosting.autoresizingMask = [.width, .height]
+            hosting.frame = NSRect(x: 0, y: 0, width: Self.panelWidth,
+                                   height: Self.panelHeight)
             panel.contentView = hosting
             panel.setFrameOrigin(restoredOrigin())
             physics.position = PetPoint(x: panel.frame.origin.x,
@@ -780,6 +797,12 @@ private struct PetMouseCatcher: NSViewRepresentable {
         return view
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: CatcherView,
+                      context: Context) -> CGSize? {
+        CGSize(width: OctopusPetController.spriteWidth,
+               height: OctopusPetController.spriteHeight)
+    }
+
     func updateNSView(_ nsView: CatcherView, context: Context) {
         nsView.controller = controller
         nsView.onSingleClick = onSingleClick
@@ -978,7 +1001,11 @@ private struct OctopusPetContainerView: View {
             }
         }
         .padding(.bottom, 6)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Fixed size, never flexible: flexible root sizing inside a
+        // hosting panel invites window content-size negotiation on
+        // every graph change (see panel setup note).
+        .frame(width: OctopusPetController.panelWidth,
+               height: OctopusPetController.panelHeight)
         .animation(.spring(response: 0.28, dampingFraction: 0.82), value: controller.isMenuOpen)
         .animation(.spring(response: 0.3, dampingFraction: 0.8), value: shouldPeek)
     }
