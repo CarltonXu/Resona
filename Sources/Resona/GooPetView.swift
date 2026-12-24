@@ -1859,6 +1859,275 @@ final class GooPetView: NSView {
                 spout.fillColor = color(0.45, 0.85, 1, 0.85)
                 spout.path = drops
             }
+        default:
+            drawFestivalOutfit(outfit, baseX: baseX, domeY: domeY,
+                               squeeze: squeeze, squashY: squashY,
+                               tilt: tilt)
+        }
+    }
+
+    /// Festival outfits: one goo-fused cap riding the dome
+    /// (squash/tilt/turn carry it like corgi/Santa) plus a
+    /// motif per festival — lanterns, heart, flower crown,
+    /// willow, pinwheel, zongzi, stars, rabbit ears + moon,
+    /// pumpkin, feather, cake candles. Palette + motif only;
+    /// geometry is shared so every piece deforms together.
+    private func drawFestivalOutfit(
+        _ outfit: PetOutfit, baseX: Double, domeY: Double,
+        squeeze: Double, squashY: Double, tilt: Double) {
+        let r = radius, c = center
+        func color(_ red: Double, _ green: Double,
+                   _ blue: Double, _ alpha: Double = 1) -> CGColor {
+            NSColor(srgbRed: red, green: green, blue: blue,
+                    alpha: alpha).cgColor
+        }
+        // (cap, accent, motif)
+        let spec: (CGColor, CGColor, String)
+        switch outfit {
+        case .springFestival:
+            spec = (color(0.82, 0.10, 0.12), color(0.98, 0.78, 0.25), "fu")
+        case .lantern:
+            spec = (color(0.85, 0.16, 0.14), color(1, 0.82, 0.35), "lanterns")
+        case .valentine:
+            spec = (color(0.96, 0.45, 0.62), color(0.85, 0.12, 0.30), "heart")
+        case .flower:
+            spec = (color(0.55, 0.80, 0.45), color(0.98, 0.55, 0.75), "flowers")
+        case .qingming:
+            spec = (color(0.35, 0.68, 0.38), color(0.75, 0.92, 0.55), "willow")
+        case .labour:
+            spec = (color(0.95, 0.55, 0.15), color(0.25, 0.35, 0.65), "star")
+        case .children:
+            spec = (color(0.30, 0.70, 0.95), color(1, 0.80, 0.25), "pinwheel")
+        case .dragonBoat:
+            spec = (color(0.20, 0.62, 0.32), color(0.92, 0.85, 0.60), "zongzi")
+        case .qixi:
+            spec = (color(0.42, 0.30, 0.78), color(1, 0.85, 0.40), "stars")
+        case .midAutumn:
+            spec = (color(0.25, 0.32, 0.72), color(1, 0.88, 0.55), "rabbitMoon")
+        case .nationalDay:
+            spec = (color(0.85, 0.12, 0.14), color(1, 0.82, 0.25), "star")
+        case .halloween:
+            spec = (color(0.95, 0.52, 0.12), color(0.30, 0.55, 0.25), "pumpkin")
+        case .thanksgiving:
+            spec = (color(0.55, 0.36, 0.20), color(0.90, 0.55, 0.25), "feather")
+        case .birthday:
+            spec = (color(0.55, 0.40, 0.95), color(1, 0.75, 0.85), "cake")
+        default:
+            spec = (color(0.5, 0.5, 0.5), color(1, 1, 1), "star")
+        }
+        let (capColor, accent, motif) = spec
+        let hw = r * 0.84 * squeeze
+        let sway = sin(clock * 2.4) * (isSleeping ? 0.4 : 1.2)
+        // Cap dome fused over the head, leaning with tilt.
+        let cap = CGMutablePath()
+        cap.move(to: pt(PetPoint(x: baseX - hw, y: domeY - 2)))
+        cap.addQuadCurve(
+            to: pt(PetPoint(x: baseX + hw, y: domeY - 2)),
+            control: pt(PetPoint(
+                x: baseX + sin(tilt) * r * 0.45,
+                y: domeY + r * 0.95 * squashY)))
+        cap.addQuadCurve(
+            to: pt(PetPoint(x: baseX - hw, y: domeY - 2)),
+            control: pt(PetPoint(x: baseX, y: domeY + r * 0.08)))
+        cap.closeSubpath()
+        hood.fillColor = capColor
+        hood.path = cap
+        hatBrim.fillColor = accent
+        hatBrim.path = ellipse(
+            PetPoint(x: baseX, y: domeY + r * 0.02), hw * 1.02,
+            r * 0.16)
+        let topY = domeY + r * 0.62 * squashY
+        func disc(_ layer: CAShapeLayer, _ x: Double, _ y: Double,
+                  _ rad: Double, _ fill: CGColor) {
+            layer.fillColor = fill
+            layer.path = ellipse(PetPoint(x: x, y: y), rad, rad)
+        }
+        func triangle(_ layer: CAShapeLayer, _ cx: Double,
+                      _ cy: Double, _ w: Double, _ h: Double,
+                      _ fill: CGColor, flip: Bool = false) {
+            let s = flip ? -1.0 : 1.0
+            let path = CGMutablePath()
+            path.move(to: pt(PetPoint(x: cx, y: cy + s * h / 2)))
+            path.addLine(to: pt(PetPoint(x: cx - w / 2,
+                                         y: cy - s * h / 2)))
+            path.addLine(to: pt(PetPoint(x: cx + w / 2,
+                                         y: cy - s * h / 2)))
+            path.closeSubpath()
+            layer.fillColor = fill
+            layer.path = path
+        }
+        func starPath(_ cx: Double, _ cy: Double,
+                      _ rad: Double) -> CGPath {
+            let path = CGMutablePath()
+            for i in 0..<10 {
+                let a = Double.pi / 2 + Double(i) * Double.pi / 5
+                let rr = i % 2 == 0 ? rad : rad * 0.45
+                let p = PetPoint(x: cx + cos(a) * rr,
+                                 y: cy + sin(a) * rr)
+                if i == 0 { path.move(to: pt(p)) }
+                else { path.addLine(to: pt(p)) }
+            }
+            path.closeSubpath()
+            return path
+        }
+        switch motif {
+        case "fu", "star":
+            bell.fillColor = accent
+            bell.path = starPath(baseX + sin(tilt) * r * 0.2,
+                                 topY, r * 0.26)
+            scarf.fillColor = capColor
+            scarf.path = ellipse(
+                PetPoint(x: baseX, y: c.y - r * 0.74 * squashY),
+                r * 0.80 * squeeze, r * 0.16)
+        case "lanterns":
+            for (side, layer, inner) in
+                [(-1.0, earL, earInnerL), (1.0, earR, earInnerR)] {
+                let x = baseX + side * hw * 1.05
+                let y = domeY + r * 0.28 + sway * side
+                layer.fillColor = capColor
+                layer.path = ellipse(PetPoint(x: x, y: y),
+                                     r * 0.30, r * 0.36)
+                inner.fillColor = accent
+                inner.path = ellipse(PetPoint(x: x, y: y),
+                                     r * 0.16, r * 0.24)
+            }
+            disc(bell, baseX, topY, r * 0.16, accent)
+        case "heart":
+            disc(earL, baseX - r * 0.18 * squeeze, topY + r * 0.10,
+                 r * 0.22, accent)
+            disc(earR, baseX + r * 0.18 * squeeze, topY + r * 0.10,
+                 r * 0.22, accent)
+            triangle(bell, baseX, topY - r * 0.12, r * 0.62,
+                     r * 0.55, accent, flip: true)
+        case "flowers", "stars":
+            let paths = (0..<4).map { _ in CGMutablePath() }
+            for i in 0..<9 {
+                let a = Double.pi * (0.12 + 0.76 * Double(i) / 8)
+                let x = baseX + cos(a) * hw * 0.92
+                let y = domeY + sin(a) * r * 0.58 * squashY
+                if motif == "stars" {
+                    paths[i % 4].addPath(starPath(x, y, r * 0.13))
+                } else {
+                    paths[i % 4].addPath(ellipse(
+                        PetPoint(x: x, y: y), r * 0.13, r * 0.13))
+                }
+            }
+            let cols = [accent, color(1, 0.85, 0.45),
+                        color(0.65, 0.85, 1), color(1, 1, 1)]
+            for (i, layer) in lightLayers.enumerated() {
+                layer.fillColor = cols[i]
+                layer.path = paths[i]
+            }
+        case "willow":
+            let strandsPath = CGMutablePath()
+            for i in -3...3 {
+                let x = baseX + Double(i) * hw * 0.26
+                strandsPath.move(to: pt(PetPoint(
+                    x: x, y: domeY + r * 0.42 * squashY)))
+                strandsPath.addQuadCurve(
+                    to: pt(PetPoint(
+                        x: x + sway + Double(i) * 1.5,
+                        y: domeY - r * 0.55)),
+                    control: pt(PetPoint(
+                        x: x + Double(i) * 3,
+                        y: domeY - r * 0.05)))
+            }
+            scarfTail.fillColor = nil
+            scarfTail.strokeColor = accent
+            scarfTail.lineWidth = 2.4
+            scarfTail.lineCap = .round
+            scarfTail.path = strandsPath
+        case "pinwheel":
+            let cx = baseX + hw * 0.75, cy = topY + r * 0.25
+            let cols = [color(0.95, 0.35, 0.35),
+                        color(1, 0.80, 0.25),
+                        color(0.35, 0.85, 0.55),
+                        color(0.40, 0.65, 1)]
+            for i in 0..<4 {
+                let a = clock * 2.2 + Double(i) * Double.pi / 2
+                let tip = PetPoint(x: cx + cos(a) * r * 0.42,
+                                   y: cy + sin(a) * r * 0.42)
+                let path = CGMutablePath()
+                path.move(to: pt(PetPoint(x: cx, y: cy)))
+                path.addLine(to: pt(tip))
+                path.addLine(to: pt(PetPoint(
+                    x: cx + cos(a + 0.7) * r * 0.20,
+                    y: cy + sin(a + 0.7) * r * 0.20)))
+                path.closeSubpath()
+                lightLayers[i].fillColor = cols[i]
+                lightLayers[i].path = path
+            }
+            disc(bell, cx, cy, r * 0.09, color(1, 1, 1))
+        case "zongzi":
+            triangle(hatCone, baseX + sin(tilt) * r * 0.2,
+                     topY + r * 0.18, r * 0.85, r * 0.80, capColor)
+            disc(bell, baseX, topY + r * 0.10, r * 0.13, accent)
+        case "rabbitMoon":
+            for (side, ear, inner) in
+                [(-1.0, earL, earInnerL), (1.0, earR, earInnerR)] {
+                let x = baseX + side * r * 0.42 * squeeze
+                ear.fillColor = color(1, 0.98, 0.96)
+                ear.path = ellipse(
+                    PetPoint(x: x + sin(tilt) * r * 0.3,
+                             y: topY + r * 0.42),
+                    r * 0.17, r * 0.52)
+                inner.fillColor = color(0.99, 0.76, 0.82)
+                inner.path = ellipse(
+                    PetPoint(x: x + sin(tilt) * r * 0.3,
+                             y: topY + r * 0.40),
+                    r * 0.09, r * 0.38)
+            }
+            disc(bell, baseX + hw * 0.85, topY + r * 0.35,
+                 r * 0.24, accent)
+            disc(hatPom, baseX + hw * 0.98, topY + r * 0.42,
+                 r * 0.20, capColor)
+        case "pumpkin":
+            disc(hatCone, baseX, topY + r * 0.05, r * 0.42, capColor)
+            triangle(bell, baseX, topY + r * 0.52, r * 0.22,
+                     r * 0.30, accent)
+            disc(earInnerL, baseX - r * 0.18, topY + r * 0.12,
+                 r * 0.08, color(0.15, 0.10, 0.08))
+            disc(earInnerR, baseX + r * 0.18, topY + r * 0.12,
+                 r * 0.08, color(0.15, 0.10, 0.08))
+        case "feather":
+            let feather = CGMutablePath()
+            feather.move(to: pt(PetPoint(x: baseX + hw * 0.4,
+                                         y: topY)))
+            feather.addQuadCurve(
+                to: pt(PetPoint(x: baseX + hw * 0.95 + sway,
+                                y: topY + r * 0.85)),
+                control: pt(PetPoint(x: baseX + hw * 0.95,
+                                     y: topY + r * 0.35)))
+            feather.addQuadCurve(
+                to: pt(PetPoint(x: baseX + hw * 0.4, y: topY)),
+                control: pt(PetPoint(x: baseX + hw * 0.55,
+                                     y: topY + r * 0.45)))
+            feather.closeSubpath()
+            earR.fillColor = accent
+            earR.path = feather
+            disc(bell, baseX, topY, r * 0.15, accent)
+        case "cake":
+            hatCone.fillColor = color(1, 0.96, 0.90)
+            hatCone.path = ellipse(
+                PetPoint(x: baseX, y: topY + r * 0.10),
+                r * 0.55 * squeeze, r * 0.30)
+            let cols = [color(0.95, 0.35, 0.45),
+                        color(1, 0.80, 0.30),
+                        color(0.40, 0.80, 1),
+                        color(0.45, 0.90, 0.55)]
+            for i in 0..<3 {
+                let x = baseX + Double(i - 1) * r * 0.34 * squeeze
+                let flame = CGMutablePath()
+                flame.addPath(ellipse(
+                    PetPoint(x: x, y: topY + r * 0.52
+                        + sin(clock * 6 + Double(i)) * 1.2),
+                    r * 0.09, r * 0.16))
+                lightLayers[i].fillColor = cols[i]
+                lightLayers[i].path = flame
+            }
+            disc(bell, baseX, topY + r * 0.08, r * 0.12, accent)
+        default:
+            disc(bell, baseX, topY, r * 0.18, accent)
         }
     }
 

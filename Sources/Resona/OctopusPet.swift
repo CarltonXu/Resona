@@ -1633,18 +1633,11 @@ final class OctopusPetController: NSObject, ObservableObject,
             return l.t("attach.hintShort")
         case .outfit:
             return l.t("pet.outfit")
-        case .outfitOccasions:
-            return l.t("pet.outfitOccasions")
-        case .outfitCorgi:
-            return l.t("pet.outfitCorgi")
-        case .outfitSanta:
-            return l.t("pet.outfitSanta")
-        case .outfitWhale:
-            return l.t("pet.outfitWhale")
-        case .outfitNone:
-            return l.t("pet.outfitNone")
-        case .activity:
-            return l.t("pet.activity")
+        case .outfitOccasions, .outfitCorgi, .outfitSanta,
+             .outfitWhale, .outfitNone, .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitFlower, .outfitQingming, .outfitLabour, .outfitChildren, .outfitDragonBoat, .outfitQixi, .outfitMidAutumn, .outfitNationalDay, .outfitHalloween, .outfitThanksgiving, .outfitBirthday:
+            let raw = String(id.rawValue.dropFirst("outfit".count))
+            appState.settings.petOutfitChoice =
+                raw.prefix(1).lowercased() + raw.dropFirst()
         case .activityQuiet:
             return l.t("pet.activityQuietShort")
         case .activityLively:
@@ -1736,6 +1729,7 @@ final class OctopusPetController: NSObject, ObservableObject,
         case .outfitSanta: symbol = "party.popper"
         case .outfitWhale: symbol = "fish.fill"
         case .outfitNone: symbol = "circle.slash"
+        case .outfitSpringFestival, .outfitLantern, .outfitValentine, .outfitFlower, .outfitQingming, .outfitLabour, .outfitChildren, .outfitDragonBoat, .outfitQixi, .outfitMidAutumn, .outfitNationalDay, .outfitHalloween, .outfitThanksgiving, .outfitBirthday: symbol = "party.popper"
         case .activity: symbol = "figure.walk"
         case .activityQuiet: symbol = "moon.zzz"
         case .activityLively: symbol = "hare.fill"
@@ -2229,7 +2223,9 @@ private struct OctopusPetContainerView: View {
                             rawValue: settings.petOutfitChoice),
                         year: parts.year ?? 2026,
                         month: parts.month ?? 1,
-                        day: parts.day ?? 1)
+                        day: parts.day ?? 1,
+                        birthdayMonth: settings.petBirthdayMonth,
+                        birthdayDay: settings.petBirthdayDay)
                 }(),
                 charGrabSeq: perception.charGrabSeq,
                 charGrabSample: perception.charGrabSample,
