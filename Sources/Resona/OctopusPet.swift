@@ -50,6 +50,7 @@ final class OctopusPetController: NSObject, ObservableObject,
     private var screenObserver: NSObjectProtocol?
     private var spaceObserver: NSObjectProtocol?
     private var appActivationObserver: NSObjectProtocol?
+    private var globalMouseMonitor: Any?
     /// Last active-Space change, for AttachSpacePolicy settle
     /// timing (re-pin). The store keeps its own copy for the
     /// suspend/resume decision.
@@ -296,9 +297,27 @@ final class OctopusPetController: NSObject, ObservableObject,
     }
 
     func openMainWindow() {
+        NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        if let win = NSApp.windows.first(where: { !($0 is NSPanel) && $0.canBecomeMain }) {
+        if let win = NSApp.windows.first(where: {
+            $0.identifier?.rawValue == "resona-main"
+        }) {
+            if win.isMiniaturized { win.deminiaturize(nil) }
             win.makeKeyAndOrderFront(nil)
+            win.orderFrontRegardless()
+            return
+        }
+        // Main window was closed: recreate via SwiftUI, then
+        // order it front once it exists.
+        appState?.openMainWindowAction?()
+        DispatchQueue.main.async { [weak self] in
+            guard let win = NSApp.windows.first(where: {
+                $0.identifier?.rawValue == "resona-main"
+            }) else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            win.makeKeyAndOrderFront(nil)
+            win.orderFrontRegardless()
+            _ = self
         }
     }
 
@@ -593,6 +612,32 @@ final class OctopusPetController: NSObject, ObservableObject,
                     self.ensureTickRate()
                 }
             }
+        // Click inside the attached app: the press brings the
+        // target window forward above pet/border, and the next
+        // tick (up to an idle interval later) re-ordered them
+        // back — one visible flash per click. A global mouse
+        // monitor re-asserts the stack in the same event beat,
+        // before the compositor shows the slipped frame.
+        if globalMouseMonitor == nil {
+            globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(
+                matching: [.leftMouseDown, .rightMouseDown]
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, let appState = self.appState,
+                          appState.perception.isAttached
+                    else { return }
+                    let now = Date()
+                    self.stackBusyUntil = now.addingTimeInterval(
+                        AttachFollowPolicy.stackBusyTail)
+                    self.attachBusyUntil = now.addingTimeInterval(
+                        AttachFollowPolicy.busyTail)
+                    self.stackCheckForced = true
+                    self.updateAttachStack(appState: appState,
+                                           now: now)
+                    self.ensureTickRate()
+                }
+            }
+        }
         // App activation (Cmd-Tab, clicking another window,
         // Mission Control exit onto a window): the target may
         // come forward or finish a switch animation — same
@@ -2084,8 +2129,10 @@ final class OctopusPetController: NSObject, ObservableObject,
         case .askPet:
             toggleChat(appState: appState)
         case .viewScreenRecord:
-            appState.openScreenRecord()
+            // Window first, selection after: the user sees the
+            // main window immediately, content swaps in place.
             openMainWindow()
+            appState.openScreenRecord()
         case .pauseResumeWatching:
             if perception.watchingPaused {
                 perception.resumeWatching()

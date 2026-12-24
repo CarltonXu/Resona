@@ -877,6 +877,7 @@ struct MainView: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
+            .allowsHitTesting(!library.isLoadingSelection)
 
             Divider().opacity(0.6)
 
@@ -3792,6 +3793,11 @@ private struct MainWindowConfigurator: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window else { return }
+            // Stable identity so openMainWindow never mistakes
+            // the Settings window (also non-panel, canBecomeMain)
+            // for the main window.
+            window.identifier =
+                NSUserInterfaceItemIdentifier("resona-main")
             DispatchQueue.main.async {
                 window.makeFirstResponder(nil)
             }

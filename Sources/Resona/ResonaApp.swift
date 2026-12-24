@@ -2,11 +2,14 @@ import SwiftUI
 
 @main
 struct ResonaApp: App {
+    @NSApplicationDelegateAdaptor(ResonaAppDelegate.self)
+    private var appDelegate
     @StateObject private var appState = AppState()
 
     var body: some Scene {
-        WindowGroup("Resona") {
+        WindowGroup("Resona", id: "main") {
             MainView(setup: appState.setup)
+                .background(OpenMainWindowCapturer(appState: appState))
                 .environmentObject(appState)
                 .environmentObject(appState.session)
                 .environmentObject(appState.settings)
@@ -15,6 +18,7 @@ struct ResonaApp: App {
                 .environmentObject(appState.intelligence)
                 .preferredColorScheme(colorScheme)
                 .onAppear {
+                    appDelegate.appState = appState
                     appState.overlay.bind(appState: appState)
                     appState.pet.updateVisibility(appState: appState)
                 }
@@ -98,5 +102,35 @@ private struct MenuBarLabelView: View {
     var body: some View {
         Image(systemName: session.isPaused ? "pause.circle.fill"
               : session.isRecording ? "waveform.circle.fill" : "captions.bubble")
+    }
+}
+
+
+/// Captures SwiftUI's openWindow so non-view code (pet menu,
+/// Dock reopen) can recreate the main window after close.
+private struct OpenMainWindowCapturer: View {
+    @Environment(\.openWindow) private var openWindow
+    let appState: AppState
+    var body: some View {
+        Color.clear.onAppear {
+            appState.openMainWindowAction = { openWindow(id: "main") }
+        }
+    }
+}
+
+/// Dock-icon click / reopen: order the main window front
+/// immediately instead of SwiftUI's default recreation path,
+/// which waited on scene restoration (seconds, with the pet
+/// panels counting as "visible windows" so nothing came
+/// forward at all).
+final class ResonaAppDelegate: NSObject, NSApplicationDelegate {
+    weak var appState: AppState?
+
+    func applicationShouldHandleReopen(
+        _ sender: NSApplication,
+        hasVisibleWindows flag: Bool
+    ) -> Bool {
+        appState?.pet.openMainWindow()
+        return false
     }
 }
