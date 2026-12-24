@@ -1292,10 +1292,28 @@ final class GooPetView: NSView {
         let side = state.isWatching
             ? state.attachedSide : state.previewSide
         let e = edge ?? .left
-        let anchor = AttachGeometry.anchorOffset(
-            edge: e, side: side,
-            spriteSize: PetSize(width: Double(bounds.width),
-                                height: Double(bounds.height)))
+        let anchor: Double
+        if state.isWatching {
+            // Attached: feet exactly on the edge line.
+            anchor = AttachGeometry.anchorOffset(
+                edge: e, side: side,
+                spriteSize: PetSize(width: Double(bounds.width),
+                                    height: Double(bounds.height)))
+        } else {
+            // Preview: feelers reach past the body toward the
+            // candidate edge, further the closer it is. (Using
+            // the attached hug anchor here shrank them to 2pt
+            // and the magnet disappeared.)
+            let centre = (e == .left || e == .right) ? c.x : c.y
+            let limit = (e == .left || e == .right)
+                ? Double(bounds.width) : Double(bounds.height)
+            anchor = petClamp(
+                centre + AttachGeometry.feelerDirection(
+                    edge: e, side: side)
+                    * (r + AttachGeometry.feelerReach(
+                        strength: state.previewStrength)),
+                2, limit - 2)
+        }
         switch e {
         case .left, .right:
             return PetPoint(x: anchor, y: c.y + offset)

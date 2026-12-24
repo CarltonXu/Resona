@@ -2288,6 +2288,47 @@ do {
                                        ownPID: 999, screens: [screen])
     checkEqual(snap?.side, .inside,
                "side: snap to flush window perches inside")
+    // Magnet preview: feelers + pull grow as the edge nears,
+    // and preview reach stays well past the body (regression:
+    // body-hug anchor shrank feelers to hugGap and the magnet
+    // vanished).
+    check(AttachGeometry.magnetStrength(
+        distance: AttachGeometry.snapThreshold) == 0,
+          "magnet: zero strength at threshold")
+    check(AttachGeometry.magnetStrength(distance: 0) == 1,
+          "magnet: full strength on edge")
+    check(AttachGeometry.magnetStrength(distance: 38) > 0.49
+          && AttachGeometry.magnetStrength(distance: 38) < 0.51,
+          "magnet: half strength halfway")
+    check(AttachGeometry.magnetPull(distance: 76) >= 0.15,
+          "magnet: lean at threshold")
+    check(AttachGeometry.magnetPull(distance: 0) > 0.5
+          && AttachGeometry.magnetPull(distance: 0) < 1,
+          "magnet: clear pull up close, cursor still in charge")
+    check(AttachGeometry.magnetPull(distance: 20)
+          > AttachGeometry.magnetPull(distance: 60),
+          "magnet: pull grows nearer")
+    check(AttachGeometry.feelerReach(strength: 0) >= 16,
+          "magnet: feelers visible at first trigger")
+    check(AttachGeometry.feelerReach(strength: 1) >= 40,
+          "magnet: feelers stretch far up close")
+    check(AttachGeometry.feelerReach(strength: 1)
+          > AttachGeometry.hugGap * 10,
+          "magnet: preview reach >> attached hug gap")
+    for edge in [AttachEdge.left, .right, .top, .bottom] {
+        for side in [AttachSide.inside, .outside] {
+            let dir = AttachGeometry.feelerDirection(
+                edge: edge, side: side)
+            // Feeler points the same way as the attached
+            // anchor sits from the body centre.
+            let anchor = AttachGeometry.anchorOffset(
+                edge: edge, side: side, spriteSize: sprite)
+            let centre = (edge == .left || edge == .right)
+                ? c.x : c.y
+            check((anchor - centre) * dir > 0,
+                  "magnet: \(edge)/\(side) feeler toward window")
+        }
+    }
 }
 
 // MARK: - Hover stability (feedback 2)

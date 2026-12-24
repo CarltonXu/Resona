@@ -631,9 +631,8 @@ final class OctopusPetController: NSObject, ObservableObject,
                let intended = dragTargetOrigin {
                 let spot = panelOrigin(
                     forSpriteOrigin: snap.placement.spriteOrigin)
-                let closeness = petClamp(
-                    1 - snap.placement.distance / 190, 0, 1)
-                let pull = 0.2 * closeness
+                let pull = AttachGeometry.magnetPull(
+                    distance: snap.placement.distance)
                 dragSpringTarget = NSPoint(
                     x: intended.x + (spot.x - intended.x) * pull,
                     y: intended.y + (spot.y - intended.y) * pull)
@@ -2443,7 +2442,8 @@ private struct OctopusSpriteView: View {
             attachedSide: perception.attachedSide,
             previewEdge: perception.previewEdge,
             previewSide: perception.previewSide,
-            previewStrength: max(0, 1 - perception.previewDistance / 150),
+            previewStrength: AttachGeometry.magnetStrength(
+                distance: perception.previewDistance),
             strandLengths: controller.strandLengths,
             strandDirection: controller.strandDirection,
             gazeOffset: gazeOffset,

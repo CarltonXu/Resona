@@ -160,6 +160,50 @@ enum AttachGeometry {
             return c.y - bodyRadius - hugGap
         }
     }
+    // MARK: Magnet preview (drag feelers + pull)
+    //
+    // While carried near a candidate edge the three strands
+    // reach for it (further the closer) and the drag spring
+    // target leans into the snap spot, so release feels pulled
+    // in. Regression note: the body-hug geometry change made
+    // the *preview* strand anchor reuse the attached anchor
+    // (hugGap past the body), shrinking feelers from ~20pt
+    // beyond the body to 2pt — the magnet vanished visually.
+    // Preview anchors are feelerReach past the body; only the
+    // attached anchor sits on the edge line.
+
+    /// 0 at the snap threshold, 1 on the edge.
+    static func magnetStrength(distance: Double) -> Double {
+        min(max(1 - distance / snapThreshold, 0), 1)
+    }
+
+    /// Fraction of the way from cursor target to snap spot the
+    /// drag spring aims at: a lean at the threshold, a clear
+    /// pull up close. Never 1 — the cursor stays in charge.
+    static func magnetPull(distance: Double) -> Double {
+        let s = magnetStrength(distance: distance)
+        return 0.15 + 0.45 * s * s
+    }
+
+    /// How far past the body surface a preview feeler reaches.
+    static func feelerReach(strength: Double) -> Double {
+        16 + 30 * min(max(strength, 0), 1)
+    }
+
+    /// Sign of the direction from body centre toward the
+    /// candidate window along the edge normal (sprite coords).
+    static func feelerDirection(edge: AttachEdge,
+                                side: AttachSide) -> Double {
+        switch (edge, side) {
+        case (.left, .outside), (.right, .inside),
+             (.top, .inside), (.bottom, .outside):
+            return 1
+        case (.left, .inside), (.right, .outside),
+             (.top, .outside), (.bottom, .inside):
+            return -1
+        }
+    }
+
     /// Windows smaller than this are palettes/utilities, not targets.
     static let minWindowWidth: Double = 260
     static let minWindowHeight: Double = 170
