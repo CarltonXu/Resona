@@ -146,4 +146,4 @@ Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before
 
 [Apache License 2.0](LICENSE) © 2026 Carlton Xu
 
-The desktop pet's goo soft-body form, attach strands, expressions, idle motion, flowing monitoring border and switchable-hat design are adapted from [Tako](https://github.com/JoeSangAI/Tako) (JoeSangAI) under its MIT License; see [NOTICE](NOTICE) for the copyright and licence text.
+The desktop pet's goo soft-body form, attach strands, expressions, idle motion, flowing monitoring border and outfit design (the corgi hood, Santa outfit and whale-maid outfit are close adaptations: shapes, entrance beats, spring motion and landing splash) are adapted from [Tako](https://github.com/JoeSangAI/Tako) (JoeSangAI) under its MIT License; see [NOTICE](NOTICE) for the copyright and licence text.

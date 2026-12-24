@@ -1843,6 +1843,123 @@ do {
         secondsSinceSpaceChange: 2, alreadyAttempted: true),
         "space: one re-pin attempt per switch")
 
+    // Frame gate: compositor-transform samples (Mission
+    // Control thumbnail, desktop swipe, tiling intermediate)
+    // are held, never followed; the stable frame is frozen
+    // and recovery is same-poll when the sample returns.
+    let stable = PetRect(origin: PetPoint(x: 200, y: 150),
+                         size: PetSize(width: 1000, height: 700))
+    let fullScreen = PetRect(origin: .zero,
+                             size: PetSize(width: 1512,
+                                           height: 982))
+    var gate = AttachFrameGate()
+    // Ordinary move/resize: accepted at once.
+    check(gate.decide(stable: stable,
+                      sample: PetRect(
+                          origin: PetPoint(x: 260, y: 180),
+                          size: PetSize(width: 1000, height: 700)),
+                      mousePressed: false, now: 0),
+          "gate: ordinary window move accepted")
+    check(gate.decide(stable: stable,
+                      sample: PetRect(
+                          origin: PetPoint(x: 200, y: 150),
+                          size: PetSize(width: 900, height: 700)),
+                      mousePressed: false, now: 0),
+          "gate: aspect-changing resize accepted")
+    // Mission Control thumbnail: deep uniform shrink, held
+    // even under a press (clicking the thumbnail), and held
+    // past the ordinary settle time.
+    let thumb = PetRect(origin: PetPoint(x: 420, y: 380),
+                        size: PetSize(width: 500, height: 350))
+    check(!gate.decide(stable: stable, sample: thumb,
+                       mousePressed: false, now: 10),
+          "gate: MC thumbnail held")
+    check(gate.isHolding, "gate: holding flag set in MC")
+    check(!gate.decide(stable: stable, sample: thumb,
+                       mousePressed: true, now: 11),
+          "gate: pressing MC thumbnail does not adopt it")
+    check(!gate.decide(stable: stable, sample: thumb,
+                       mousePressed: false, now: 12),
+          "gate: MC thumbnail held past ordinary settle")
+    // Exit MC onto the same window: sample returns to the
+    // stable frame and is accepted that very poll.
+    check(gate.decide(stable: stable, sample: stable,
+                      mousePressed: false, now: 12.1),
+          "gate: MC exit recovery same poll")
+    check(!gate.isHolding, "gate: holding cleared on recovery")
+    // Desktop swipe: origin jumps with unchanged size, held;
+    // bounce back to stable recovers at once.
+    let swiped = PetRect(origin: PetPoint(x: 900, y: 150),
+                         size: PetSize(width: 1000, height: 700))
+    check(!gate.decide(stable: stable, sample: swiped,
+                       mousePressed: false, now: 20),
+          "gate: swipe offset held")
+    check(gate.decide(stable: stable, sample: stable,
+                      mousePressed: false, now: 20.3),
+          "gate: swipe bounce-back accepted at once")
+    // Same jump under a hand drag: accepted (window flick).
+    check(gate.decide(stable: stable, sample: swiped,
+                      mousePressed: true, now: 21),
+          "gate: pressed origin jump is a hand drag")
+    // Tiling landing: abrupt size change held through the
+    // animation intermediates, accepted once stable.
+    let tiled = PetRect(origin: PetPoint(x: 0, y: 0),
+                        size: PetSize(width: 756, height: 982))
+    check(!gate.decide(stable: stable, sample: tiled,
+                       mousePressed: false, now: 30),
+          "gate: tiling landing held while settling")
+    check(!gate.decide(stable: stable, sample: tiled,
+                       mousePressed: false, now: 30.3),
+          "gate: tiling still settling")
+    check(gate.decide(stable: stable, sample: tiled,
+                      mousePressed: false, now: 30.5),
+          "gate: tiling accepted after settle")
+    // Transition intermediates keep resetting the settle
+    // clock: a moving suspect frame is never accepted.
+    var gate2 = AttachFrameGate()
+    for (i, scale) in [0.9, 0.8, 0.7, 0.6].enumerated() {
+        let mid = PetRect(
+            origin: PetPoint(x: 200 + Double(i) * 60, y: 150),
+            size: PetSize(width: 1000 * scale,
+                          height: 700 * scale))
+        check(!gate2.decide(stable: stable, sample: mid,
+                            mousePressed: false,
+                            now: 40 + Double(i) * 0.4),
+              "gate: transition intermediate \\(i) held")
+    }
+    // Full-screen landing: deep scale but screen-sized, so
+    // it settles at the ordinary rate, not the MC rate.
+    var gate3 = AttachFrameGate()
+    check(!gate3.decide(stable: stable, sample: fullScreen,
+                        mousePressed: false, screens: [fullScreen],
+                        now: 50),
+          "gate: fullscreen landing held while settling")
+    check(gate3.decide(stable: stable, sample: fullScreen,
+                       mousePressed: false, screens: [fullScreen],
+                       now: 50.5),
+          "gate: fullscreen accepted after ordinary settle")
+    // Genuine deep zoom (not MC): eventually accepted.
+    var gate4 = AttachFrameGate()
+    check(!gate4.decide(stable: stable, sample: thumb,
+                        mousePressed: false, now: 60),
+          "gate: deep zoom held at first")
+    check(gate4.decide(stable: stable, sample: thumb,
+                       mousePressed: false, now: 64.1),
+          "gate: deep zoom accepted after deep settle")
+    // Panel behaviour: transient + ignoresCycle at every
+    // level (hidden in Mission Control), Space association
+    // only from joinsAllSpaces.
+    let single = AttachPanelBehaviorPolicy.behavior(
+        joinsAllSpaces: false)
+    check(single.transient && single.ignoresCycle
+          && single.fullScreenAuxiliary
+          && !single.joinsAllSpaces,
+          "panels: attached behaviour transient, single Space")
+    let all = AttachPanelBehaviorPolicy.behavior(
+        joinsAllSpaces: true)
+    check(all.transient && all.ignoresCycle && all.joinsAllSpaces,
+          "panels: free behaviour transient, all Spaces")
+
     // Attached pet neither crawls nor sleeps; follow tick is faster.
     var attachedContext = PetBehaviourContext()
     attachedContext.isAttached = true
@@ -2662,8 +2779,7 @@ do {
                .detailSummary, .detailPrivacy, .viewScreenRecord,
                .pauseResumeWatching, .continuousToggle, .detach,
                .outfit, .outfitOccasions, .outfitCorgi,
-               .outfitSanta, .outfitWhale, .outfitSpringFestival,
-               .outfitBirthday, .outfitNone,
+               .outfitWhale, .outfitNone,
                .activity, .activityQuiet, .activityLively,
                .openMain] {
         check(idleAttached.contains(id),
@@ -2808,17 +2924,10 @@ do {
         (2027, 2, 12, .springFestival, "Spring +6"),
         (2027, 2, 20, .lantern, "Lantern 2027"),
         (2027, 2, 14, .valentine, "Valentine"),
-        (2027, 3, 8, .flower, "Women's Day flower"),
-        (2027, 4, 5, .qingming, "Qingming 2027"),
-        (2027, 5, 1, .labour, "Labour Day"),
         (2027, 6, 1, .children, "Children's Day"),
         (2027, 6, 9, .dragonBoat, "Dragon Boat 2027"),
-        (2027, 8, 8, .qixi, "Qixi 2027"),
         (2027, 9, 15, .midAutumn, "Mid-Autumn 2027"),
-        (2027, 10, 1, .nationalDay, "National Day"),
-        (2028, 10, 3, .midAutumn, "Mid-Autumn beats National"),
         (2027, 10, 31, .halloween, "Halloween"),
-        (2027, 11, 25, .thanksgiving, "Thanksgiving 2027"),
         (2030, 2, 3, .springFestival, "Spring Festival 2030"),
     ] as [(Int, Int, Int, PetOutfit, String)] {
         checkEqual(PetWardrobe.pick(choice: .occasions,
@@ -2833,15 +2942,135 @@ do {
                                 month: 12, day: 25,
                                 birthdayMonth: 12, birthdayDay: 25),
                .birthday, "wardrobe: birthday beats Santa")
-    checkEqual(PetWardrobe.thanksgivingDay(year: 2026), 26,
-               "wardrobe: Thanksgiving 2026-11-26")
+    // Deep redesign: labour/national/women's/qixi/
+    // thanksgiving back with silhouette forms; Qingming
+    // stays deleted (solemn) and falls back to occasions.
+    for (m, d, want, name) in [
+        (3, 8, PetOutfit.womensDay, "Women's Day bouquet"),
+        (5, 1, .labour, "Labour workwear"),
+        (8, 8, .qixi, "Qixi magpie bridge"),
+        (10, 1, .nationalDay, "National Day flag"),
+        (11, 25, .thanksgiving, "Thanksgiving harvest"),
+    ] as [(Int, Int, PetOutfit, String)] {
+        checkEqual(PetWardrobe.pick(choice: .occasions,
+                                    year: 2027, month: m, day: d),
+                   want, "wardrobe: \(name)")
+    }
+    checkEqual(PetWardrobe.thanksgivingDay(year: 2027), 25,
+               "wardrobe: Thanksgiving 4th Thursday 2027")
+    checkEqual(PetWardrobe.pick(choice: .occasions,
+                                year: 2027, month: 4, day: 5),
+                   Optional<PetOutfit>.none,
+                   "wardrobe: Qingming stays bare")
+    checkEqual(PetOutfitChoice.from(rawValue: "qingming"),
+               .occasions,
+               "wardrobe: stored qingming -> occasions")
+    checkEqual(PetOutfit.allCases.count, 16,
+               "wardrobe: Tako three + thirteen festival outfits")
+    // Santa loose-part physics (Tako Christmas constants).
+    check(PetSantaPhysics.bendGoal(sleeping: true, sorry: false,
+          pop: 0, happy: false, grabbed: false) > 1,
+          "santa: sleeping bend droops")
+    check(PetSantaPhysics.swingGoal(velocityX: 800, thinking: false,
+          listening: false, working: false, clock: 0) < -0.4,
+          "santa: swing lags drag direction")
+    check(PetSantaPhysics.bellGoal(swing: 0.4, velocityX: 0) < 0,
+          "santa: bell counter-swings")
+    check(PetSantaPhysics.joltImpulse(accelerationY: 100).bell == 0
+          && PetSantaPhysics.joltImpulse(
+              accelerationY: 10000).bell > 0,
+          "santa: jolt flicks bell only when hard")
+    // Whale water particles.
+    checkEqual(PetWhaleWater.splashDrops(count: 6).count, 6,
+               "whale: splash drops both sides")
+    check(PetWhaleWater.ripple(index: 0, elapsed: 0.4) != nil
+          && PetWhaleWater.ripple(index: 2, elapsed: 0.1) == nil,
+          "whale: ripples stagger")
+    check(PetWhaleWater.spoutDrop(lane: 0, phase: 0.5,
+          height: 1)!.y > PetWhaleWater.spoutDrop(
+              lane: 0, phase: 0.05, height: 1)!.y,
+          "whale: spout droplets arc up then fall")
+    // Attach ceremony (Tako Enchant parameters).
+    check(PetAttachCeremony.jellyScale(elapsed: 0) < -0.2
+          && PetAttachCeremony.jellyScale(elapsed: 0.85) == 0,
+          "ceremony: jelly ripple decays and ends")
+    checkEqual(PetAttachCeremony.spreadDuration, 0.75,
+               "ceremony: ink spread 0.75s")
+    checkEqual(PetAttachCeremony.gripPoint(edge: .right, along: 0.25).x, 1,
+               "ceremony: grip on right edge")
+    checkEqual(PetAttachCeremony.gripPoint(edge: .top, along: 0.25).y, 1,
+               "ceremony: grip on top edge")
+    // Window-drag strain: gentle drag lags, never flings;
+    // Tako shake (4 reversals >2pt in 1.1s) flings off;
+    // violent accel builds strain to fling; released decays.
+    var gentle = AttachDragStrain()
+    var gentleFling: PetPoint? = nil
+    for _ in 0..<60 {
+        gentleFling = gentle.step(dx: 8, dy: 0, dt: 1.0/60,
+                                  pressed: true) ?? gentleFling
+    }
+    check(gentleFling == nil && gentle.lag.x < -3,
+          "strain: steady drag lags behind, stays attached")
+    // Ordinary nudging into place (small back-and-forth,
+    // Carlton 2026-12-24) must never detach.
+    var nudge = AttachDragStrain()
+    var nudgeFling: PetPoint? = nil
+    for i in 0..<240 {
+        let dx = [6.0, 4, -5, -3, 5, -6, 3, -4][i % 8]
+        nudgeFling = nudge.step(dx: dx, dy: 1, dt: 1.0/60,
+                                pressed: true) ?? nudgeFling
+    }
+    check(nudgeFling == nil,
+          "strain: ordinary nudging never detaches")
+    // Normal drag start/stop transients and a fast steady
+    // drag with a hard stop stay attached.
+    var normal = AttachDragStrain()
+    var normalFling: PetPoint? = nil
+    for i in 0..<180 {
+        let dx = i < 10 ? Double(i) * 2
+            : i < 90 ? 20.0
+            : i < 100 ? Double(100 - i) * 2 : 0.0
+        normalFling = normal.step(dx: dx, dy: 0, dt: 1.0/60,
+                                  pressed: true) ?? normalFling
+    }
+    check(normalFling == nil,
+          "strain: fast drag + hard stop stays attached")
+    // Deliberate violent shake: long legs, many reversals.
+    var shake = AttachDragStrain()
+    var shakeFling: PetPoint? = nil
+    for i in 0..<200 where shakeFling == nil {
+        let leg = (i / 6) % 2 == 0
+        shakeFling = shake.step(dx: leg ? 16 : -16,
+                                dy: 0, dt: 1.0/60, pressed: true)
+    }
+    check(shakeFling != nil && shakeFling!.y > 300,
+          "strain: hard shake throws it off upward")
+    var violent = AttachDragStrain()
+    var violentFling: PetPoint? = nil
+    for i in 0..<120 where violentFling == nil {
+        violentFling = violent.step(
+            dx: i % 2 == 0 ? 60 : 4, dy: i % 3 == 0 ? 40 : -30,
+            dt: 1.0/60, pressed: true)
+    }
+    check(violentFling != nil,
+          "strain: violent accel flings off")
+    var released = AttachDragStrain()
+    _ = released.step(dx: 30, dy: 0, dt: 1.0/60, pressed: true)
+    for _ in 0..<120 {
+        _ = released.step(dx: 0, dy: 0, dt: 1.0/60, pressed: false)
+    }
+    check(released.lag == .zero && released.strain == 0,
+          "strain: release settles lag and strain to zero")
     // Explicit choice always wins, any day.
     checkEqual(PetWardrobe.pick(choice: .whale,
                                 year: 2026, month: 12, day: 25),
                .whale, "wardrobe: manual whale beats Santa day")
-    checkEqual(PetWardrobe.pick(choice: .santa,
-                                year: 2026, month: 7, day: 1),
-               .santa, "wardrobe: manual Santa in July")
+    checkEqual(PetOutfitChoice.allCases.count, 4,
+               "wardrobe: menu choices occasions/corgi/whale/none only")
+    checkEqual(PetOutfitChoice.from(rawValue: "santa"),
+               .occasions, "wardrobe: stored santa -> occasions")
+    checkEqual(PetOutfitChoice.from(rawValue: "springFestival"),
+               .occasions, "wardrobe: stored festival -> occasions")
     checkEqual(PetWardrobe.pick(choice: .none,
                                 year: 2026, month: 12, day: 25),
                Optional<PetOutfit>.none, "wardrobe: none is bare on Santa day")
@@ -2853,7 +3082,7 @@ do {
     checkEqual(PetOutfitChoice.migrated(fromHatStyle: "auto"),
                .occasions, "wardrobe: migrate auto")
     checkEqual(PetOutfitChoice.migrated(fromHatStyle: "christmas"),
-               .santa, "wardrobe: migrate christmas")
+               .occasions, "wardrobe: migrate christmas -> occasions")
     checkEqual(PetOutfitChoice.migrated(fromHatStyle: "none"),
                PetOutfitChoice.none, "wardrobe: migrate none")
     checkEqual(PetOutfitChoice.migrated(fromHatStyle: nil), Optional<PetOutfitChoice>.none,
@@ -2867,6 +3096,39 @@ do {
     check(abs(PetOutfitPolicy.tilt(turn: 5, leanX: 5,
                                    sleeping: true)) <= 0.55,
           "wardrobe: tilt bounded")
+    // Entrance timeline (Tako showOff beats).
+    checkEqual(PetOutfitEntrance.popIn(elapsed: 0.2, at: 0.35), 0,
+               "entrance: apron hidden before its beat")
+    check(PetOutfitEntrance.popIn(elapsed: 0.55, at: 0.35) > 1,
+          "entrance: pop overshoots")
+    checkEqual(PetOutfitEntrance.popIn(elapsed: 1, at: 0.35), 1,
+               "entrance: pop settles at 1")
+    check(PetOutfitEntrance.whaleSplashAt
+          < PetOutfitEntrance.whaleApronAt
+          && PetOutfitEntrance.whaleApronAt
+              < PetOutfitEntrance.whaleTailAt
+          && PetOutfitEntrance.whaleTailAt
+              < PetOutfitEntrance.whaleSpoutAt
+          && PetOutfitEntrance.whaleSpoutAt
+              < PetOutfitEntrance.whaleCelebrateAt,
+          "entrance: whale beats in Tako order")
+    check(PetOutfitEntrance.splash(elapsed: 0.1) != nil
+          && PetOutfitEntrance.splash(elapsed: 0.9) == nil,
+          "entrance: splash crown lives 0.8s")
+    check(PetOutfitEntrance.landingSplash(speed: 300) == nil,
+          "entrance: gentle landing, no splash")
+    let hard = PetOutfitEntrance.landingSplash(speed: 1250)
+    check(hard != nil && hard!.widthRadii > 3 && hard!.drops >= 8,
+          "entrance: hard landing, wide splash, many drops")
+    checkEqual(PetOutfitEntrance.spoutHeight(elapsed: 0,
+                                             power: 1), 0,
+               "entrance: spout starts at zero")
+    check(PetOutfitEntrance.spoutHeight(elapsed: 0.24,
+                                        power: 1) > 0.9,
+          "entrance: spout shoots up fast")
+    checkEqual(PetOutfitEntrance.spoutHeight(elapsed: 2,
+                                             power: 1), 0,
+               "entrance: spout sinks back")
 
     // Border runner parameters per mode.
     let watching = AttachBorderPolicy.runner(mode: .watching,
@@ -2883,7 +3145,8 @@ do {
           "border: active hurries vs watching")
     let paused = AttachBorderPolicy.runner(mode: .paused,
                                            reduceMotion: false)
-    check(!paused.animated, "border: paused static")
+    check(paused.animated && paused.period > watching.period,
+          "border: paused runner visible but slow")
     check(!AttachBorderPolicy.runner(mode: .watching,
                                      reduceMotion: true).animated,
           "border: Reduce Motion parks runner")

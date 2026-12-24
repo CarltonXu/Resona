@@ -750,6 +750,18 @@ final class IntelligenceStore: ObservableObject {
             ?? (sameSession ? attachedSource : nil)
         let texts = mergedScreenTexts(directory: directory)
         let isChinese = settings.l10n.isChinese
+        // Never generate from an empty transcript: a selection
+        // that had not finished loading used to feed zero
+        // segments into a full pass and overwrite minutes.md
+        // on disk with an empty-context draft.
+        guard !segments.isEmpty else {
+            if manual {
+                transition(.minutes, .start)
+                transition(.minutes, .fail(
+                    settings.l10n.t("minutes.noTranscript")))
+            }
+            return
+        }
         let plan = MinutesPlanner.plan(
             segments: segments,
             existingDraft: live && !sameSession ? "" : existing,
@@ -971,14 +983,15 @@ final class IntelligenceStore: ObservableObject {
     /// (PetChatPolicy — paused/gate-off never resurrects old
     /// screen-derived context), and surfaces failures in the
     /// stream instead of a toast behind the panel.
+    @discardableResult
     func askPetChat(question: String, contextSegments: [Segment],
                     recordingID: String?,
                     attachedScreenEntry: ScreenTextEntry?,
-                    contextKey: String) {
+                    contextKey: String) -> Bool {
         let trimmed = question.trimmingCharacters(
             in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
-              !state(for: .copilot).isRunning else { return }
+              !state(for: .copilot).isRunning else { return false }
         if petChatContextKey != contextKey {
             petChatMessages = []
             petChatContextKey = contextKey
@@ -1008,6 +1021,7 @@ final class IntelligenceStore: ObservableObject {
                            self.petChatMessages + [PetChatMessage(
                                role: .error, text: message)])
                    })
+        return true
     }
 
     func clearPetChat() {
@@ -1033,7 +1047,17 @@ final class IntelligenceStore: ObservableObject {
         }
         transition(.copilot, .start)
         Task { @MainActor [weak self] in
-            guard let self, let scout = self.scout else { return }
+            guard let self else { return }
+            guard let scout = self.scout else {
+                // Never leave Copilot stuck in .running (the
+                // chat send button would stay dead forever).
+                let message = self.settings.l10n.t(
+                    "error.aiNotConfigured")
+                if let onFailure { onFailure(message) }
+                else { self.onError?(message) }
+                self.transition(.copilot, .fail(message))
+                return
+            }
             do {
                 // "问问它": the latest attached-window frame,
                 // only through the screen-text-to-LLM gate.

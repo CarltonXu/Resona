@@ -557,6 +557,207 @@ enum AttachSpacePolicy {
     }
 }
 
+/// Frame gate for compositor transitions (Carlton, 2026-12-24:
+/// switching pages/desktops the pet and its runner border
+/// detached from the window mid-switch and only recovered
+/// afterwards; in Mission Control the pet jumped without
+/// stopping).
+///
+/// Root cause: during a Space swipe, a Stage Manager / tiling
+/// animation, and above all Mission Control, CGWindowList
+/// reports the *transformed* bounds — the window sliding with
+/// the desktop, or shrunk into its Mission Control thumbnail.
+/// The attach panels live on the same Space, so the compositor
+/// already moves them with the window; chasing the transformed
+/// bounds in absolute coordinates applies the transform twice,
+/// which is exactly the visible detachment, and in Mission
+/// Control each reposition re-lays-out the thumbnail, which
+/// feeds the next poll a new rect — the jumping loop.
+///
+/// The gate therefore never follows a sample that looks like a
+/// compositor transform rather than a real window move:
+/// aspect-preserved scaling (thumbnail / zoom transition), a
+/// large origin jump with unchanged size (desktop swipe), or
+/// a one-poll size change too large for a hand resize. Held
+/// samples keep the last stable frame frozen — pet, border,
+/// chip and chat stay exactly where they were relative to the
+/// window, and the compositor carries them through the
+/// transition. A held frame is accepted only once it has been
+/// stable for `settleStable` (a real tiling/zoom landing), or
+/// immediately when the sample returns to the stable frame
+/// (switch bounced back / Mission Control exited onto the
+/// same window — recovery is same-poll, no lag). A deep
+/// aspect-preserved shrink (a Mission Control thumbnail) is
+/// held far longer (`deepSettleStable`): accepting it would
+/// corrupt the stable frame and leave the pet offset for a
+/// beat after exiting Mission Control. The one legitimate
+/// deep change, entering full screen, lands on a screen-sized
+/// frame and settles at the ordinary rate. A mouse press
+/// exempts origin jumps and moderate scaling (the user is
+/// dragging/resizing the window by hand), but never a deep
+/// shrink — pressing a Mission Control thumbnail must not
+/// adopt the thumbnail rect.
+enum AttachTransitionPolicy {
+    /// How long a held (suspect) frame must stay put before it
+    /// is accepted as the window's real new geometry.
+    static let settleStable: Double = 0.45
+    /// Deep aspect-preserved shrink/grow (Mission Control
+    /// thumbnail scale): held this long before acceptance, so
+    /// a normal Mission Control visit never corrupts the
+    /// stable frame; a genuine deep zoom still lands, late.
+    static let deepSettleStable: Double = 4.0
+    /// Origin jump (points, one poll, size unchanged) that no
+    /// hand drag produces between display-rate polls.
+    static let jumpDistance: Double = 220
+    /// One-poll relative size change beyond hand resizing.
+    static let abruptSizeChange: Double = 0.35
+
+    static func approxEqual(_ a: PetRect, _ b: PetRect,
+                            tolerance: Double = 2) -> Bool {
+        abs(a.origin.x - b.origin.x) <= tolerance
+            && abs(a.origin.y - b.origin.y) <= tolerance
+            && abs(a.size.width - b.size.width) <= tolerance
+            && abs(a.size.height - b.size.height) <= tolerance
+    }
+
+    /// Aspect-preserved scale of `sample` vs `stable`, nil when
+    /// the aspect changed (an ordinary resize) or either frame
+    /// is degenerate.
+    static func uniformScale(stable: PetRect,
+                             sample: PetRect) -> Double? {
+        guard stable.size.width > 1, stable.size.height > 1,
+              sample.size.width > 1, sample.size.height > 1
+        else { return nil }
+        let sx = sample.size.width / stable.size.width
+        let sy = sample.size.height / stable.size.height
+        guard abs(sx - sy) <= 0.03 else { return nil }
+        return (sx + sy) / 2
+    }
+
+    /// A Mission Control thumbnail (or the deep end of a zoom
+    /// transition): uniformly scaled well away from 1.
+    static func isDeepScale(stable: PetRect,
+                            sample: PetRect) -> Bool {
+        guard let scale = uniformScale(stable: stable,
+                                       sample: sample)
+        else { return false }
+        return scale <= 0.82 || scale >= 1.22
+    }
+
+    /// Does this sample look like a compositor transform
+    /// rather than the window really being there?
+    static func isTransformSuspect(stable: PetRect,
+                                   sample: PetRect,
+                                   mousePressed: Bool) -> Bool {
+        if approxEqual(stable, sample) { return false }
+        if let scale = uniformScale(stable: stable, sample: sample),
+           scale < 0.94 || scale > 1.06 {
+            // Hand corner-resize can scale uniformly a little;
+            // a deep shrink under a press is a Mission Control
+            // thumbnail being clicked, never a resize.
+            if mousePressed, scale > 0.82, scale < 1.22 {
+                return false
+            }
+            return true
+        }
+        let sizeUnchanged = abs(sample.size.width
+                                - stable.size.width) <= 2
+            && abs(sample.size.height - stable.size.height) <= 2
+        if sizeUnchanged, !mousePressed {
+            let jump = hypot(sample.origin.x - stable.origin.x,
+                             sample.origin.y - stable.origin.y)
+            if jump > jumpDistance { return true }
+        }
+        if !mousePressed, stable.size.width > 1,
+           stable.size.height > 1 {
+            let dw = abs(sample.size.width - stable.size.width)
+                / stable.size.width
+            let dh = abs(sample.size.height - stable.size.height)
+                / stable.size.height
+            if dw > abruptSizeChange || dh > abruptSizeChange {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// A sample that fills a screen is a full-screen landing,
+    /// not a thumbnail: it settles at the ordinary rate even
+    /// though the scale change is deep.
+    static func fillsScreen(_ sample: PetRect,
+                            screens: [PetRect]) -> Bool {
+        screens.contains { approxEqual(sample, $0, tolerance: 6) }
+    }
+}
+
+/// Stateful gate over successive follow samples (see
+/// AttachTransitionPolicy). Pure: the store feeds it the last
+/// accepted frame, each new sample, and a monotonic clock.
+struct AttachFrameGate: Equatable {
+    private(set) var pending: PetRect?
+    private(set) var pendingSince: Double?
+    /// True while a transform-suspect sample is being held:
+    /// the controller freezes pet/border/chip/chat placement
+    /// and stack ordering for exactly this span.
+    var isHolding: Bool { pending != nil }
+
+    mutating func reset() {
+        pending = nil
+        pendingSince = nil
+    }
+
+    /// Accept `sample` as the window's real frame?
+    mutating func decide(stable: PetRect, sample: PetRect,
+                         mousePressed: Bool,
+                         screens: [PetRect] = [],
+                         now: Double) -> Bool {
+        // Back where we were (swipe bounced, Mission Control
+        // exited onto the same window): accept this very poll
+        // so recovery has no settle lag.
+        if AttachTransitionPolicy.approxEqual(stable, sample) {
+            reset()
+            return true
+        }
+        guard AttachTransitionPolicy.isTransformSuspect(
+            stable: stable, sample: sample,
+            mousePressed: mousePressed) else {
+            reset()
+            return true
+        }
+        // Suspect: hold the stable frame. The pending frame
+        // only starts its settle clock once it stops moving —
+        // transition intermediates keep resetting it, so the
+        // gate opens on the landing frame, never mid-flight.
+        if let pending,
+           AttachTransitionPolicy.approxEqual(pending, sample) {
+            let deep = AttachTransitionPolicy.isDeepScale(
+                stable: stable, sample: sample)
+                && !AttachTransitionPolicy.fillsScreen(
+                    sample, screens: screens)
+            let settle = deep
+                ? AttachTransitionPolicy.deepSettleStable
+                : AttachTransitionPolicy.settleStable
+            if let since = pendingSince, now - since >= settle {
+                reset()
+                return true
+            }
+            return false
+        }
+        // The user grabbed the (really resized) window and is
+        // moving it: a pressed origin move of the pending
+        // frame is a hand on the window, not a thumbnail.
+        if mousePressed, let pending,
+           hypot(sample.origin.x - pending.origin.x,
+                 sample.origin.y - pending.origin.y) > 8 {
+            reset()
+            return true
+        }
+        pending = sample
+        pendingSince = now
+        return false
+    }
+}
+
 // MARK: - Window identity matching / normalization
 
 enum WindowMatching {

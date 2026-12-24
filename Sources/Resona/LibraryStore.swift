@@ -68,6 +68,13 @@ final class LibraryStore: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
     /// Invalidates in-flight selection loads when the user moves on.
     private var selectionGeneration = 0
+    /// Recording whose artifacts finished loading. Guards against
+    /// same-id re-selection (SwiftUI List re-setting its selection
+    /// binding on every body evaluation) clearing the loaded
+    /// minutes/segments and invalidating the in-flight load —
+    /// that loop left every recording's minutes blank and made
+    /// regenerate run against zero segments.
+    private var loadedRecordingID: String?
 
     init(store: RecordingStore, settings: AppSettings) {
         self.store = store
@@ -142,6 +149,9 @@ final class LibraryStore: ObservableObject {
             selectedInsights = []
             selectedInsightIndex = 0
             selectedQAs = []
+            selectedMinutesMarkdown = ""
+            loadedRecordingID = nil
+            isLoadingSelection = false
         }
         weeklyRecordingCount = LibraryGrouping.weeklyCount(
             recordings, now: Date(), calendar: .current)
@@ -205,6 +215,14 @@ final class LibraryStore: ObservableObject {
     }
 
     func select(id: String?) {
+        // Same-id re-selection is a no-op once loading/loaded:
+        // the List selection binding re-fires on body updates,
+        // and clearing here would wipe the artifacts it just
+        // loaded (blank minutes) in a self-sustaining loop.
+        if id == selectedRecordingID,
+           isLoadingSelection || loadedRecordingID == id {
+            return
+        }
         onSelectionChanged?()
         selectionGeneration += 1
         let generation = selectionGeneration
@@ -215,6 +233,7 @@ final class LibraryStore: ObservableObject {
         selectedQAs = []
         selectedMinutesMarkdown = ""
         playback.load(directory: nil, segments: [])
+        loadedRecordingID = nil
         guard let recording = recordings.first(where: { $0.id == id }) else {
             isLoadingSelection = false
             return
@@ -255,6 +274,7 @@ final class LibraryStore: ObservableObject {
                 self.selectedMinutesMarkdown = loaded.minutes
             }
             self.isLoadingSelection = false
+            self.loadedRecordingID = recording.id
             self.playback.load(
                 directory: directory, segments: self.selectedSegments)
         }

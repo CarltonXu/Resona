@@ -152,6 +152,24 @@ final class GooPetView: NSView {
     private let apron = CAShapeLayer(), apronMark = CAShapeLayer()
     private let spout = CAShapeLayer()
     private let lightLayers = (0..<4).map { _ in CAShapeLayer() }
+    // Wardrobe detail/particle layers (2026-12-24 redo):
+    // shading/trim/stitch bands, front details, splash crown,
+    // tongue, airborne particles (snow/stars/hearts/bubbles/
+    // confetti), and one text layer (the Spring Festival fu).
+    private let detailA = CAShapeLayer(), detailB = CAShapeLayer()
+    private let detailC = CAShapeLayer()
+    private let splashLayer = CAShapeLayer()
+    private let tongueLayer = CAShapeLayer()
+    private let particleLayer = CAShapeLayer()
+    // Deep-redesign prop layers: silhouette changers behind
+    // the goo (wings/cape/cloud/boat), held props in front,
+    // and a dedicated water layer (ripples/drops/spout arcs).
+    private let propBack = CAShapeLayer()
+    private let propBackDetail = CAShapeLayer()
+    private let propFront = CAShapeLayer()
+    private let propFrontDetail = CAShapeLayer()
+    private let waterLayer = CAShapeLayer()
+    private let outfitText = CATextLayer()
     /// Character-grab tentacle (fused into the liquid) and the
     /// flying glyphs above everything.
     private let grabLayer = CAShapeLayer()
@@ -218,6 +236,33 @@ final class GooPetView: NSView {
     private var lastDropCount = 0
     private var lastPace: PetPace?
     // Character grab in flight (PetCharGrab timeline).
+    // Wardrobe entrance + loose-part springs (Tako Costume):
+    // ear splay, hat-tip swing, whale tail lift/wag, splash
+    // crowns and thrown drops, spout timing.
+    private var lastOutfit: PetOutfit?
+    private var outfitSeenOnce = false
+    private var dressAt: Double = -10
+    private var entranceBeatsFired: Set<Int> = []
+    private var earSplay: [Double] = [0.1, 0.1]
+    private var earSplayV: [Double] = [0, 0]
+    private var hatSwing: Double = 0
+    private var hatSwingV: Double = 0
+    private var santaBend: Double = 0.86
+    private var santaBendV: Double = 0
+    private var bellSwing: Double = 0
+    private var bellSwingV: Double = 0
+    private var scarfSwing: Double = 0
+    private var scarfSwingV: Double = 0
+    private var lastVelocity = PetPoint.zero
+    private var tailLift: Double = 0
+    private var tailLiftV: Double = 0
+    private var wagPhase: Double = 0
+    private var spoutAt: Double = -10
+    private var spoutPower: Double = 1
+    private var splashEvents: [(start: Double, widthRadii: Double)] = []
+    private var waterDrops: [(p: PetPoint, v: PetPoint,
+                              r: Double, life: Double)] = []
+    private var wasSleepingForOutfit = false
     private var lastGrabSeq = 0
     private var grabStart: Double? = nil
     private var grabChars: [Character] = []
@@ -295,11 +340,17 @@ final class GooPetView: NSView {
         // scarf/apron ride the body front, the whale tail
         // grows behind the goo. Colours set per outfit in
         // drawOutfit.
+        root.insertSublayer(propBack, below: liquid)
+        root.insertSublayer(propBackDetail, below: liquid)
         root.insertSublayer(outfitBack, below: liquid)
         for layer in [earL, earR, earInnerL, earInnerR, hood,
-                      hatCone, hatBrim, hatPom, bell, spout] {
+                      detailA, detailB, hatCone, hatBrim, hatPom,
+                      bell, spout] {
             root.addSublayer(layer)
         }
+        outfitText.alignmentMode = .center
+        outfitText.isHidden = true
+        root.addSublayer(outfitText)
 
         // Radial light from upper-left, masked to body+limbs.
         shade.type = .radial
@@ -358,7 +409,9 @@ final class GooPetView: NSView {
         // Body-front outfit pieces over the shade and face
         // layers, drawn low on the body, clear of eyes/mouth.
         for layer in [scarf, scarfTail, scarfStripe, apron,
-                      apronMark] + lightLayers {
+                      apronMark, detailC, tongueLayer,
+                      propFront, propFrontDetail, waterLayer,
+                      splashLayer, particleLayer] + lightLayers {
             root.addSublayer(layer)
         }
         for glyph in glyphLayers {
@@ -471,11 +524,75 @@ final class GooPetView: NSView {
             skin?.kickAll(strength: 150, phase: Double.random(in: 0...6.28))
             mood.celebrate()
         }
+        if newState.outfit != lastOutfit {
+            let first = !outfitSeenOnce
+            outfitSeenOnce = true
+            lastOutfit = newState.outfit
+            // Putting one on is worth showing off; starting up
+            // dressed is not (Tako Costume.check). Bare (nil)
+            // gets no show.
+            if !first, let outfit = newState.outfit, !isSleeping {
+                startOutfitEntrance(outfit)
+            }
+        }
+        if wasSleepingForOutfit, !isSleeping,
+           state.outfit == .santa {
+            // Waking in the Santa hat shakes the settled snow
+            // off (Tako Yule): hat/bell swing impulse.
+            hatSwingV += 7; bellSwingV += 14; scarfSwingV -= 4
+        }
+        wasSleepingForOutfit = isSleeping
         if newState.charGrabSeq != lastGrabSeq {
             lastGrabSeq = newState.charGrabSeq
             startCharGrab(newState)
         }
         updatePace()
+    }
+
+    /// Outfit entrance (Tako showOff): whale splash + pop-on
+    /// beats, corgi ear-flap wiggle, Santa hat drop + bell
+    /// swing, festival pop with motif particles. Timeline in
+    /// PetOutfitEntrance; beats fire from step().
+    private func startOutfitEntrance(_ outfit: PetOutfit) {
+        dressAt = clock
+        entranceBeatsFired = []
+        localPop = max(localPop, 0.7)
+        skin?.kickAll(strength: 70,
+                      phase: Double.random(in: 0...6.28))
+        switch outfit {
+        case .whale:
+            splashEvents = [(start: clock, widthRadii: 2.6)]
+            throwWaterDrops(count: 6, widthRadii: 2.6)
+        case .corgi:
+            earSplayV = [-7, 7]
+            if behaviourIsResting, !state.isRecording,
+               !state.isWatching {
+                startHop(velocity: 200)
+            }
+        case .santa:
+            hatSwingV -= 2.5; bellSwingV += 9; santaBendV -= 4
+        default:
+            break
+        }
+        updatePace()
+    }
+
+    private func throwWaterDrops(count: Int, widthRadii: Double) {
+        for i in 0..<count {
+            let side: Double = i % 2 == 0 ? -1 : 1
+            let at = PetPoint(
+                x: center.x + side * radius
+                    * Double.random(in: 0.3...0.5) * widthRadii,
+                y: groundY + radius * 0.2)
+            waterDrops.append((
+                p: at,
+                v: PetPoint(
+                    x: side * radius
+                        * Double.random(in: 0.6...1.6),
+                    y: radius * Double.random(in: 3.2...5.5)),
+                r: radius * Double.random(in: 0.10...0.14),
+                life: 1.2))
+        }
     }
 
     /// A changed OCR frame: stretch toward the content and
@@ -579,6 +696,16 @@ final class GooPetView: NSView {
                 localPop = max(localPop, 0.5)
             }
             if speed > 1500 { mood.makeDizzy(seconds: 1.6) }
+            // The whale girl comes down with a splash (Tako
+            // landsInWater): crown + drops sized by the fall.
+            if state.outfit == .whale,
+               let splash = PetOutfitEntrance.landingSplash(
+                   speed: speed) {
+                splashEvents.append((start: clock,
+                                     widthRadii: splash.widthRadii))
+                throwWaterDrops(count: splash.drops,
+                                widthRadii: splash.widthRadii)
+            }
         } else if speed > PetPhysicsState.splatSpeed {
             // Splat: flattened against the glass, oozing, dizzy.
             splatNormal = normal.unit
@@ -611,7 +738,15 @@ final class GooPetView: NSView {
                 || mood.isOops || mood.isPuddle || mood.isYawning
                 || mood.isPeeking || mood.scene != nil
                 || hopOffset > 0.5 || splatAmount > 0.01
-                || grabStart != nil,
+                || grabStart != nil
+                || (state.outfit.map {
+                    clock - dressAt
+                        < PetOutfitEntrance.duration(outfit: $0)
+                } ?? false)
+                || !splashEvents.isEmpty || !waterDrops.isEmpty
+                || PetOutfitEntrance.spoutHeight(
+                    elapsed: clock - spoutAt,
+                    power: spoutPower) > 0.01,
             reaching: armOut > 3)
         guard pace != lastPace else { return }
         lastPace = pace
@@ -752,6 +887,7 @@ final class GooPetView: NSView {
             skin?.kickAll(strength: 55, phase: Double.random(in: 0...6.28))
         }
         particles.step(dt: dt)
+        stepOutfit(dt: dt)
         stepArm(dt: dt)
 
         // Blink: irregular, lids sweeping (Tako: blink decays at 8/s).
@@ -1061,6 +1197,161 @@ final class GooPetView: NSView {
         let progress = doodleProgress() * Double(points.count - 1)
         let i = min(points.count - 2, Int(progress))
         return petMix(points[i], points[i + 1], progress - Double(i))
+    }
+
+    /// Loose-part springs and entrance beats (Tako Costume /
+    /// Yule / Whale): ears, hat tip, tail lift, water drops.
+    private func stepOutfit(dt: Double) {
+        func spring(_ x: inout Double, _ v: inout Double,
+                    goal: Double, k: Double, damping: Double) {
+            let steps = max(1, Int((dt * 240).rounded(.up)))
+            let h = dt / Double(steps)
+            for _ in 0..<steps {
+                v += ((goal - x) * k - v * damping) * h
+                x += v * h
+            }
+        }
+        // Corgi ears say the mood (Tako drawCorgi): droop in
+        // sleep, flat when caught/sorry, flap when pleased,
+        // laid back when petted/carried, perked on a pop.
+        let petted = state.isHovered && !isDragged
+        var splay = 0.1
+        if isSleeping { splay = 1.05 }
+        else if mood.isGuilty { splay = 1.15 }
+        else if petted || isDragged { splay = 0.85 }
+        else if mood.isOops { splay = 0.8 }
+        else if localPop > 0.3 { splay = -0.1 }
+        else if mood.isHappy { splay = 0.3 + 0.28 * sin(clock * 16) }
+        for e in 0..<2 {
+            let side: Double = e == 0 ? -1 : 1
+            spring(&earSplay[e], &earSplayV[e],
+                   goal: side * splay
+                       + petClamp(-Double(state.velocity.width) / 700,
+                                  -0.7, 0.7),
+                   k: 240, damping: 10)
+        }
+        // Santa: bend/swing/bell/scarf separate springs
+        // (Tako Christmas.swift constants), driven by body
+        // velocity + vertical jolt so dragging lags the tip,
+        // rings the bell on its own phase, streams scarf.
+        let vel = PetPoint(x: Double(state.velocity.width),
+                           y: Double(state.velocity.height))
+        let accelY = dt > 0 ? (vel.y - lastVelocity.y) / dt : 0
+        let jolt = PetSantaPhysics.joltImpulse(
+            accelerationY: accelY)
+        santaBendV += jolt.bend
+        bellSwingV += jolt.bell
+        spring(&santaBend, &santaBendV,
+               goal: PetSantaPhysics.bendGoal(
+                   sleeping: isSleeping,
+                   sorry: mood.isGuilty || mood.isOops,
+                   pop: localPop, happy: mood.isHappy,
+                   grabbed: isDragged),
+               k: 120, damping: 7.5)
+        spring(&hatSwing, &hatSwingV,
+               goal: PetSantaPhysics.swingGoal(
+                   velocityX: vel.x,
+                   thinking: state.isThinking,
+                   listening: state.isRecording,
+                   working: state.isWatching, clock: clock),
+               k: 150, damping: 7)
+        spring(&bellSwing, &bellSwingV,
+               goal: PetSantaPhysics.bellGoal(
+                   swing: hatSwing, velocityX: vel.x),
+               k: 240, damping: 4.5)
+        spring(&scarfSwing, &scarfSwingV,
+               goal: PetSantaPhysics.scarfGoal(
+                   velocityX: vel.x, velocityY: vel.y),
+               k: 110, damping: 6)
+        lastVelocity = vel
+        // Whale tail lift/wag by mood (Tako whaleTail).
+        var lift = 0.0, wagSpeed = 2.4
+        if isSleeping { lift = -0.45; wagSpeed = 1 }
+        else if mood.isGuilty { lift = -0.7; wagSpeed = 20 }
+        else if isDragged { lift = -0.5; wagSpeed = 9 }
+        else if mood.isDizzy { lift = -0.2; wagSpeed = 5 }
+        else if petted { lift = 0.25; wagSpeed = 18 }
+        else if mood.isHappy { lift = 0.2; wagSpeed = 12 }
+        else if mood.isOops { lift = -0.45; wagSpeed = 2 }
+        else if state.isThinking { lift = 0.15; wagSpeed = 1.4 }
+        else if state.isWatching { lift = 0.3; wagSpeed = 3 }
+        else if isCrawling { lift = 0.1; wagSpeed = 4.5 }
+        spring(&tailLift, &tailLiftV, goal: lift, k: 200,
+               damping: 12)
+        wagPhase += wagSpeed * dt
+        // Water drops fall and die at the ground/body.
+        for i in waterDrops.indices.reversed() {
+            waterDrops[i].life -= dt
+            waterDrops[i].v.y -= radius * 26 * dt
+            waterDrops[i].p = waterDrops[i].p
+                + waterDrops[i].v * dt
+            if waterDrops[i].life <= 0
+                || waterDrops[i].p.y < groundY {
+                waterDrops.remove(at: i)
+            }
+        }
+        splashEvents.removeAll { clock - $0.start > 0.8 }
+        // Entrance beats.
+        guard let outfit = state.outfit else { return }
+        let elapsed = clock - dressAt
+        func beat(_ index: Int, at: Double, _ fire: () -> Void) {
+            if elapsed >= at, !entranceBeatsFired.contains(index) {
+                entranceBeatsFired.insert(index)
+                fire()
+            }
+        }
+        switch outfit {
+        case .whale:
+            beat(1, at: PetOutfitEntrance.whaleApronAt) {
+                self.skin?.kickAll(
+                    strength: 32,
+                    phase: Double.random(in: 0...6.28))
+            }
+            beat(2, at: PetOutfitEntrance.whaleTailAt) {
+                self.skin?.kickAll(
+                    strength: 32,
+                    phase: Double.random(in: 0...6.28))
+            }
+            beat(3, at: PetOutfitEntrance.whaleSpoutAt) {
+                self.spoutAt = self.clock
+                self.spoutPower = 1
+                self.skin?.kickAll(
+                    strength: 40,
+                    phase: Double.random(in: 0...6.28))
+            }
+            beat(4, at: PetOutfitEntrance.whaleCelebrateAt) {
+                self.mood.celebrate()
+                if self.behaviourIsResting,
+                   !self.state.isRecording {
+                    self.startHop(velocity: 210)
+                }
+            }
+        case .corgi:
+            beat(1, at: 0.5) {
+                self.earSplayV = [6, -6]
+                self.mood.celebrate()
+            }
+            beat(2, at: 1.0) {
+                if self.behaviourIsResting,
+                   !self.state.isRecording,
+                   !self.state.isWatching {
+                    self.startHop(velocity: 230)
+                }
+            }
+        case .santa:
+            beat(1, at: 0.45) {
+                self.hatSwingV -= 8
+                self.mood.celebrate()
+            }
+        default:
+            beat(1, at: 0.4) { self.mood.celebrate() }
+        }
+        // Pleased whale spouts (not while petted — Tako).
+        if outfit == .whale, mood.isHappy, !petted,
+           clock - spoutAt > 2 {
+            spoutAt = clock
+            spoutPower = 0.8
+        }
     }
 
     // MARK: - Drawing helpers
@@ -1549,23 +1840,49 @@ final class GooPetView: NSView {
             || state.isWhispering ? 0.95 : 0.55
     }
 
-    /// Wardrobe following the skin (Tako outfits, Resona's
-    /// drawing): every piece rides the dome/body centre, so
-    /// squash, breath, lean and the attached side-turn carry
-    /// it; puddle/sleep flatten and tilt it. Corgi: orange
-    /// hood + upright ears with pink inners and a cream blaze.
-    /// Santa: velvet cone + brim + pom + gold bell, green
-    /// scarf with a hanging tail, fairy lights twinkling on
-    /// brim and scarf. Whale girl: black forked tail wagging
-    /// behind the goo, white lace apron with a little blue
-    /// whale, and a spout when pleased.
+    /// Wardrobe following the skin, redrawn 2026-12-24 at
+    /// Tako fidelity (Carlton: form and motion copy Tako,
+    /// colour may stay Resona; a festival outfit that cannot
+    /// be drawn this finely is deleted, not kept crude).
+    /// Every piece rides the dome/body centre, so squash,
+    /// breath, lean and the attached side-turn carry it;
+    /// puddle/sleep flatten and tilt it. Tako's three:
+    /// corgi hood with spring ears that say the mood, cream
+    /// ruff + narrow blaze, stitch seam, tongue when pleased;
+    /// Santa velvet bent-spine hat with sheen/shade/creases,
+    /// fur-puff brim and pom, swinging gold bell, knitted
+    /// scarf with knot, two lagging tails and fringe, fairy
+    /// lights twinkling/chasing, snow settling while asleep;
+    /// whale girl black forked tail lifting/wagging by mood
+    /// behind the goo, lace apron with the little blue whale,
+    /// spout, splash crown and drops, hearts/bubbles. The
+    /// whale pieces are redrawn procedurally at Tako's
+    /// placement/scale (apron low on the front, tail low on
+    /// the back) rather than bundling Tako's art files.
+    /// Entrances: PetOutfitEntrance (whale splash -> apron
+    /// pop -> tail spring -> spout -> celebrate; corgi
+    /// ear-flap wiggle; Santa hat drop + star puff; festival
+    /// pop with motif particles). Festival outfits each get
+    /// their own construction below — no shared cap+motif.
     private func drawOutfit() {
-        for layer in [outfitBack, earL, earR, earInnerL,
+        for layer in [outfitBack, propBack, propBackDetail,
+                      propFront, propFrontDetail, waterLayer,
+                      earL, earR, earInnerL,
                       earInnerR, hood, hatCone, hatBrim, hatPom,
                       bell, scarf, scarfTail, scarfStripe, apron,
-                      apronMark, spout] + lightLayers {
+                      apronMark, spout, detailA, detailB,
+                      detailC, splashLayer, tongueLayer,
+                      particleLayer] + lightLayers {
             layer.path = nil
+            layer.strokeColor = nil
+            layer.fillColor = nil
+            layer.shadowOpacity = 0
+            layer.shadowRadius = 0
+            layer.opacity = 1
+            layer.lineDashPattern = nil
+            layer.setAffineTransform(.identity)
         }
+        outfitText.isHidden = true
         guard let outfit = state.outfit else { return }
         let c = center, r = radius
         let squashY = state.squash * (mood.isPuddle ? 0.55 : 1)
@@ -1575,559 +1892,2397 @@ final class GooPetView: NSView {
         let squeeze = petClamp(cos(turn), 0.72, 1)
         let baseX = c.x + turn * r * 0.30
         let domeY = c.y + r * 0.78 * squashY
+        let elapsed = clock - dressAt
         func color(_ red: Double, _ green: Double,
                    _ blue: Double, _ alpha: Double = 1) -> CGColor {
             NSColor(srgbRed: red, green: green, blue: blue,
                     alpha: alpha).cgColor
+        }
+        func disc(_ layer: CAShapeLayer, _ x: Double, _ y: Double,
+                  _ rx: Double, _ ry: Double, _ fill: CGColor) {
+            layer.fillColor = fill
+            layer.path = ellipse(PetPoint(x: x, y: y), rx, ry)
+        }
+        // Splash crown + drops ride above every outfit piece
+        // (whale entrance/landing); drawn last in the whale
+        // case and here for safety when she is mid-splash.
+        func drawSplash() {
+            // Tako water, not a solid crown: expanding ripple
+            // rings on the surface, thin crown arcs rising and
+            // falling back, and separate drops thrown to both
+            // sides under gravity (throwWaterDrops/stepOutfit).
+            let ripples = CGMutablePath()
+            let arcs = CGMutablePath()
+            for event in splashEvents {
+                let elapsed = clock - event.start
+                guard let shape = PetOutfitEntrance.splash(
+                    elapsed: elapsed) else { continue }
+                let w = event.widthRadii * r
+                let baseY = groundY + 2
+                for i in 0..<3 {
+                    guard let ring = PetWhaleWater.ripple(
+                        index: i, elapsed: elapsed) else { continue }
+                    ripples.addPath(ellipse(
+                        PetPoint(x: c.x, y: baseY),
+                        w * 0.5 * ring.scale,
+                        r * 0.13 * ring.scale + 1))
+                }
+                // Crown: 7 thin arcs, taller in the middle,
+                // tips curling outward as they fall.
+                for i in 0..<7 {
+                    let f = Double(i) / 6 - 0.5
+                    let x = c.x + f * w * 0.82 * shape.width
+                    let h = r * 0.95 * shape.height
+                        * (1 - abs(f) * 0.85)
+                    arcs.move(to: pt(PetPoint(x: x, y: baseY)))
+                    arcs.addQuadCurve(
+                        to: pt(PetPoint(
+                            x: x + f * r * 0.55,
+                            y: baseY + h * 0.72)),
+                        control: pt(PetPoint(
+                            x: x + f * r * 0.12,
+                            y: baseY + h)))
+                }
+                splashLayer.opacity = Float(shape.opacity)
+            }
+            waterLayer.fillColor = nil
+            waterLayer.strokeColor = color(0.35, 0.75, 1, 0.75)
+            waterLayer.lineWidth = 1.6
+            waterLayer.lineCap = .round
+            waterLayer.path = ripples.isEmpty ? nil : ripples
+            let drops = CGMutablePath()
+            for drop in waterDrops {
+                // Teardrop stretched along velocity.
+                let stretch = petClamp(
+                    hypot(drop.v.x, drop.v.y) / (r * 5), 0.7, 1.8)
+                drops.addPath(ellipse(
+                    drop.p, drop.r * 0.75,
+                    drop.r * stretch))
+                drops.addPath(ellipse(
+                    drop.p + PetPoint(x: -drop.r * 0.25,
+                                      y: drop.r * 0.35),
+                    drop.r * 0.28, drop.r * 0.28))
+            }
+            arcs.addPath(drops)
+            if !arcs.isEmpty {
+                splashLayer.fillColor = color(0.55, 0.88, 1, 0.92)
+                splashLayer.strokeColor = color(0.25, 0.65, 1, 0.9)
+                splashLayer.lineWidth = 2.2
+                splashLayer.lineCap = .round
+                splashLayer.path = arcs
+            }
         }
         switch outfit {
         case .corgi:
-            let orange = color(0.91, 0.60, 0.29)
-            let pink = color(0.99, 0.76, 0.72)
-            let cream = color(1, 0.97, 0.91)
-            // Hood cap over the dome.
-            let hw = r * 0.88 * squeeze
-            let cap = CGMutablePath()
-            cap.move(to: pt(PetPoint(x: baseX - hw, y: domeY - 2)))
-            cap.addQuadCurve(
-                to: pt(PetPoint(x: baseX + hw, y: domeY - 2)),
-                control: pt(PetPoint(
-                    x: baseX + sin(tilt) * r * 0.3,
-                    y: domeY + r * 0.72 * squashY)))
-            cap.addQuadCurve(
-                to: pt(PetPoint(x: baseX - hw, y: domeY - 2)),
-                control: pt(PetPoint(x: baseX,
-                                     y: domeY + r * 0.10)))
-            cap.closeSubpath()
-            hood.fillColor = orange
-            hood.path = cap
-            // Upright ears; the far one narrows with the turn.
-            for (side, ear, inner) in
-                [(-1.0, earL, earInnerL), (1.0, earR, earInnerR)] {
-                let earSqueeze = PetFaceTurn.turned(
-                    x: side * 0.62, y: 0, turn: turn).squeeze
-                let rootX = baseX + side * r * 0.60 * squeeze
-                let rootY = domeY + r * 0.30 * squashY
-                let w = r * 0.30 * earSqueeze
-                let h = r * 0.88 * (0.8 + 0.2 * squashY)
-                let lean = sin(tilt) * h * 0.5 + side * r * 0.06
-                let tip = PetPoint(x: rootX + lean, y: rootY + h)
-                let path = CGMutablePath()
-                path.move(to: pt(PetPoint(x: rootX - w, y: rootY)))
-                path.addQuadCurve(
-                    to: pt(tip),
-                    control: pt(PetPoint(x: rootX - w * 0.9,
-                                         y: rootY + h * 0.62)))
-                path.addQuadCurve(
-                    to: pt(PetPoint(x: rootX + w, y: rootY)),
-                    control: pt(PetPoint(x: rootX + w * 0.9,
-                                         y: rootY + h * 0.62)))
-                path.closeSubpath()
-                ear.fillColor = orange
-                ear.path = path
-                let innerPath = CGMutablePath()
-                innerPath.move(to: pt(PetPoint(
-                    x: rootX - w * 0.45, y: rootY + h * 0.10)))
-                innerPath.addQuadCurve(
-                    to: pt(PetPoint(x: rootX + lean * 0.8,
-                                    y: rootY + h * 0.78)),
-                    control: pt(PetPoint(x: rootX - w * 0.4,
-                                         y: rootY + h * 0.5)))
-                innerPath.addQuadCurve(
-                    to: pt(PetPoint(x: rootX + w * 0.45,
-                                    y: rootY + h * 0.10)),
-                    control: pt(PetPoint(x: rootX + w * 0.4,
-                                         y: rootY + h * 0.5)))
-                innerPath.closeSubpath()
-                inner.fillColor = pink
-                inner.path = innerPath
-            }
-            // Cream blaze down the forehead.
-            let blaze = CGMutablePath()
-            blaze.move(to: pt(PetPoint(x: baseX,
-                                       y: domeY + r * 0.52)))
-            blaze.addQuadCurve(
-                to: pt(PetPoint(x: baseX - r * 0.16 * squeeze,
-                                y: domeY - r * 0.04)),
-                control: pt(PetPoint(x: baseX - r * 0.10 * squeeze,
-                                     y: domeY + r * 0.24)))
-            blaze.addQuadCurve(
-                to: pt(PetPoint(x: baseX, y: domeY + r * 0.52)),
-                control: pt(PetPoint(x: baseX + r * 0.10 * squeeze,
-                                     y: domeY + r * 0.24)))
-            blaze.closeSubpath()
-            bell.fillColor = cream
-            bell.path = blaze
+            drawCorgi(baseX: baseX, domeY: domeY, squeeze: squeeze,
+                      squashY: squashY, tilt: tilt, elapsed: elapsed)
         case .santa:
-            let halfWidth = r * 0.78 * squeeze
-            let height = r * 1.05 * (0.75 + 0.25 * squashY)
-            let tip = PetPoint(
-                x: baseX + sin(tilt) * height - r * 0.42 * squeeze,
-                y: domeY + cos(tilt) * height * 0.82)
-            let cone = CGMutablePath()
-            cone.move(to: pt(PetPoint(x: baseX - halfWidth,
-                                      y: domeY)))
-            cone.addQuadCurve(
-                to: pt(tip),
-                control: pt(PetPoint(
-                    x: baseX - halfWidth * 0.55
-                        + sin(tilt) * height * 0.4,
-                    y: domeY + height * 0.72)))
-            cone.addQuadCurve(
-                to: pt(PetPoint(x: baseX + halfWidth, y: domeY)),
-                control: pt(PetPoint(
-                    x: baseX + halfWidth * 0.35
-                        + sin(tilt) * height * 0.5,
-                    y: domeY + height * 0.55)))
-            cone.closeSubpath()
-            hatCone.fillColor = color(0.84, 0.12, 0.14)
-            hatCone.path = cone
-            let brimCenter = PetPoint(x: baseX, y: domeY + r * 0.04)
-            hatBrim.fillColor = color(1, 0.99, 0.97)
-            hatBrim.path = ellipse(brimCenter, halfWidth * 1.08,
-                                   r * 0.20)
-            hatBrim.setAffineTransform(CGAffineTransform(
-                translationX: brimCenter.x, y: brimCenter.y)
-                .rotated(by: -tilt * 0.6)
-                .translatedBy(x: -brimCenter.x, y: -brimCenter.y))
-            hatPom.fillColor = color(1, 0.99, 0.97)
-            hatPom.path = ellipse(tip, r * 0.21, r * 0.21)
-            // Gold bell beside the pom, swinging with the tilt.
-            let bellCenter = tip + PetPoint(
-                x: r * 0.20 * squeeze + sin(clock * 3.1) * 1.2,
-                y: -r * 0.16)
-            bell.fillColor = color(0.95, 0.72, 0.20)
-            bell.path = ellipse(bellCenter, r * 0.13, r * 0.13)
-            // Knitted scarf: band at the neck, tail hanging on
-            // the side away from the lean, cream stripe+fringe.
-            let green = color(0.10, 0.45, 0.25)
-            let neckY = c.y - r * 0.74 * squashY
-            let bandW = r * 0.82 * squeeze
-            scarf.fillColor = green
-            scarf.path = ellipse(PetPoint(x: baseX, y: neckY),
-                                 bandW, r * 0.18)
-            let tailSide: Double = leanCurrent.x >= 0 ? -1 : 1
-            let tailX = baseX + tailSide * bandW * 0.72
-            let sway = sin(clock * 2.2) * 1.6
-                - leanCurrent.x * r * 0.3
-            let tailTop = neckY - r * 0.08
-            let tailBottom = tailTop - r * 0.85 * squashY
-            let tailPath = CGMutablePath()
-            tailPath.move(to: pt(PetPoint(x: tailX - r * 0.17,
-                                          y: tailTop)))
-            tailPath.addLine(to: pt(PetPoint(x: tailX + r * 0.17,
-                                             y: tailTop)))
-            tailPath.addQuadCurve(
-                to: pt(PetPoint(x: tailX + r * 0.15 + sway,
-                                y: tailBottom)),
-                control: pt(PetPoint(x: tailX + r * 0.19,
-                                     y: (tailTop + tailBottom) / 2)))
-            tailPath.addLine(to: pt(PetPoint(
-                x: tailX - r * 0.15 + sway, y: tailBottom)))
-            tailPath.addQuadCurve(
-                to: pt(PetPoint(x: tailX - r * 0.17, y: tailTop)),
-                control: pt(PetPoint(x: tailX - r * 0.19,
-                                     y: (tailTop + tailBottom) / 2)))
-            tailPath.closeSubpath()
-            scarfTail.fillColor = green
-            scarfTail.path = tailPath
-            let stripe = CGMutablePath()
-            let stripeY = tailBottom + r * 0.22
-            stripe.addRect(CGRect(
-                x: tailX - r * 0.16 + sway * 0.8, y: stripeY,
-                width: r * 0.32, height: r * 0.10))
-            for k in 0..<3 {
-                let fx = tailX + sway + (Double(k) - 1) * r * 0.11
-                stripe.addRect(CGRect(
-                    x: fx - r * 0.035, y: tailBottom - r * 0.12,
-                    width: r * 0.07, height: r * 0.12))
-            }
-            scarfStripe.fillColor = color(1, 0.96, 0.86)
-            scarfStripe.path = stripe
-            // Fairy lights nestled in brim and scarf, twinkling
-            // in four colour groups (still when sleeping).
-            let bulbColors = [color(1, 0.35, 0.30),
-                              color(1, 0.80, 0.30),
-                              color(0.35, 0.95, 0.55),
-                              color(0.35, 0.85, 1)]
-            let bulbPaths = (0..<4).map { _ in CGMutablePath() }
-            var bulbIndex = 0
-            func bulb(_ p: PetPoint) {
-                bulbPaths[bulbIndex % 4].addPath(
-                    ellipse(p, 2.3, 2.3))
-                bulbIndex += 1
-            }
-            for k in 0..<7 {
-                let f = Double(k) / 6 - 0.5
-                bulb(PetPoint(
-                    x: brimCenter.x + f * halfWidth * 2,
-                    y: brimCenter.y - abs(f) * r * 0.10
-                        + sin(f * .pi) * r * 0.06))
-            }
-            for k in 0..<5 {
-                let f = Double(k) / 4 - 0.5
-                bulb(PetPoint(x: baseX + f * bandW * 1.7,
-                              y: neckY + sin(f * .pi) * r * 0.05))
-            }
-            for (index, layer) in lightLayers.enumerated() {
-                layer.fillColor = bulbColors[index]
-                layer.path = bulbPaths[index]
-                layer.opacity = isSleeping ? 0.35
-                    : Float(0.6 + 0.4 * sin(
-                        clock * 6 + Double(index) * 1.7))
-            }
+            drawSanta(baseX: baseX, domeY: domeY, squeeze: squeeze,
+                      squashY: squashY, tilt: tilt, elapsed: elapsed)
         case .whale:
-            // Forked black tail behind the goo, wagging; it
-            // grows opposite the face turn.
-            let side: Double = turn > 0.08 ? -1 : 1
-            let wag = sin(clock * 3.2) * r * 0.16
-            let rootTop = PetPoint(x: c.x + side * r * 0.55,
-                                   y: c.y - r * 0.30 * squashY)
-            let rootBottom = PetPoint(x: c.x + side * r * 0.62,
-                                      y: c.y - r * 0.85 * squashY)
-            let stem = PetPoint(x: c.x + side * r * 1.25,
-                                y: c.y - r * 0.55 * squashY + wag)
-            let flukeTop = PetPoint(x: c.x + side * r * 1.85,
-                                    y: stem.y + r * 0.62)
-            let notch = PetPoint(x: c.x + side * r * 1.55,
-                                 y: stem.y)
-            let flukeBottom = PetPoint(x: c.x + side * r * 1.85,
-                                       y: stem.y - r * 0.62)
-            let tail = CGMutablePath()
-            tail.move(to: pt(rootTop))
-            tail.addQuadCurve(to: pt(flukeTop),
-                              control: pt(stem + PetPoint(
-                                  x: 0, y: r * 0.30)))
-            tail.addQuadCurve(to: pt(notch),
-                              control: pt(PetPoint(
-                                  x: stem.x + side * r * 0.42,
-                                  y: stem.y + r * 0.18)))
-            tail.addQuadCurve(to: pt(flukeBottom),
-                              control: pt(PetPoint(
-                                  x: stem.x + side * r * 0.42,
-                                  y: stem.y - r * 0.18)))
-            tail.addQuadCurve(to: pt(rootBottom),
-                              control: pt(stem + PetPoint(
-                                  x: 0, y: -r * 0.30)))
-            tail.closeSubpath()
-            outfitBack.fillColor = color(0.055, 0.055, 0.09)
-            outfitBack.path = tail
-            // White lace apron on the front, low enough to
-            // leave the mouth clear, little blue whale on it.
-            let apronCenter = PetPoint(x: baseX,
-                                       y: c.y - r * 0.82 * squashY)
-            let apronW = r * 0.58 * squeeze
-            let apronH = r * 0.32 * squashY
-            let bib = CGMutablePath()
-            bib.addPath(ellipse(apronCenter, apronW, apronH))
-            for k in 0..<7 {
-                let f = Double(k) / 6 - 0.5
-                bib.addPath(ellipse(
-                    PetPoint(x: apronCenter.x + f * apronW * 1.8,
-                             y: apronCenter.y - apronH
-                                 + abs(f) * apronH * 0.5),
-                    r * 0.09, r * 0.09))
-            }
-            apron.fillColor = color(1, 1, 1, 0.96)
-            apron.path = bib
-            let mark = CGMutablePath()
-            mark.addPath(ellipse(apronCenter, r * 0.22 * squeeze,
-                                 r * 0.15))
-            mark.move(to: pt(apronCenter + PetPoint(
-                x: r * 0.20 * squeeze, y: 0)))
-            mark.addLine(to: pt(apronCenter + PetPoint(
-                x: r * 0.38 * squeeze, y: r * 0.16)))
-            mark.addLine(to: pt(apronCenter + PetPoint(
-                x: r * 0.38 * squeeze, y: -r * 0.16)))
-            mark.closeSubpath()
-            apronMark.fillColor = color(0.25, 0.55, 0.95)
-            apronMark.path = mark
-            // Spout when pleased: three droplets arcing up.
-            let amount = max(localPop,
-                             mood.isHappy ? 0.8 : 0)
-            if amount > 0.05 && !isSleeping {
-                let drops = CGMutablePath()
-                for (dx, dy, size) in
-                    [(-0.34, 0.55, 0.10), (0.0, 0.85, 0.13),
-                     (0.34, 0.55, 0.10)] as
-                    [(Double, Double, Double)] {
-                    drops.addPath(ellipse(
-                        PetPoint(x: baseX + dx * r * squeeze,
-                                 y: domeY + dy * r * amount),
-                        r * size, r * size * 1.35))
-                }
-                spout.fillColor = color(0.45, 0.85, 1, 0.85)
-                spout.path = drops
-            }
+            drawWhale(baseX: baseX, domeY: domeY, squeeze: squeeze,
+                      squashY: squashY, tilt: tilt, elapsed: elapsed)
+            drawSplash()
         default:
             drawFestivalOutfit(outfit, baseX: baseX, domeY: domeY,
                                squeeze: squeeze, squashY: squashY,
-                               tilt: tilt)
+                               tilt: tilt, elapsed: elapsed)
+            drawFestivalProps(outfit, baseX: baseX, domeY: domeY,
+                              squeeze: squeeze, squashY: squashY,
+                              elapsed: elapsed)
+        }
+        _ = disc
+        _ = color
+    }
+
+    private func outfitColor(_ red: Double, _ green: Double,
+                             _ blue: Double,
+                             _ alpha: Double = 1) -> CGColor {
+        NSColor(srgbRed: red, green: green, blue: blue,
+                alpha: alpha).cgColor
+    }
+
+    /// Corgi hood after Tako's drawCorgi: huge ears set wide,
+    /// spring splay by mood, golden fur hood cut over the
+    /// crown, cream ruff round the face, narrow blaze, stitch
+    /// seam, rosy cheeks, tongue out when pleased.
+    private func drawCorgi(baseX: Double, domeY: Double,
+                           squeeze: Double, squashY: Double,
+                           tilt: Double, elapsed: Double) {
+        let c = center, r = radius
+        let orange = outfitColor(0.91, 0.60, 0.29)
+        let orangeDark = outfitColor(0.72, 0.42, 0.16)
+        let pink = outfitColor(0.99, 0.76, 0.72)
+        let cream = outfitColor(1, 0.97, 0.91)
+        let ink = outfitColor(0.16, 0.10, 0.05)
+        let pop = PetOutfitEntrance.popIn(elapsed: elapsed, at: 0)
+        // Ears first (behind the hood edge): plump, rounded
+        // tips, soft lumpy fur edge, pink inner set inward.
+        for (index, side, ear, inner) in
+            [(0, -1.0, earL, earInnerL), (1, 1.0, earR, earInnerR)] {
+            let earSqueeze = PetFaceTurn.turned(
+                x: side * 0.62, y: 0, turn: turn).squeeze
+            let rootX = baseX + side * r * 0.58 * squeeze
+            let rootY = domeY + r * 0.22 * squashY
+            let angle = earSplay[index] + tilt * 0.5
+            let dir = PetPoint(x: sin(angle) * side * -1
+                                   + side * 0.35,
+                               y: cos(angle)).unit
+            let across = PetPoint(x: -dir.y, y: dir.x)
+            let len = r * 1.02 * pop * (0.85 + 0.15 * squashY)
+            let wid = r * 0.46 * earSqueeze
+            func P(_ along: Double, _ sideOff: Double) -> PetPoint {
+                PetPoint(x: rootX, y: rootY)
+                    + dir * (along * len)
+                    + across * (sideOff * wid * side)
+            }
+            let path = CGMutablePath()
+            path.move(to: pt(P(0, -0.95)))
+            path.addCurve(to: pt(P(0.92, -0.18)),
+                          control1: pt(P(0.42, -1.05)),
+                          control2: pt(P(0.88, -0.62)))
+            path.addCurve(to: pt(P(1.0, 0.10)),
+                          control1: pt(P(1.10, -0.02)),
+                          control2: pt(P(1.06, 0.10)))
+            path.addCurve(to: pt(P(0, 0.88)),
+                          control1: pt(P(0.80, 0.78)),
+                          control2: pt(P(0.38, 0.98)))
+            path.closeSubpath()
+            ear.fillColor = orange
+            ear.strokeColor = ink
+            ear.lineWidth = 1.2
+            ear.lineJoin = .round
+            ear.path = path
+            let innerPath = CGMutablePath()
+            innerPath.move(to: pt(P(0.20, -0.42)))
+            innerPath.addCurve(to: pt(P(0.88, 0.0)),
+                               control1: pt(P(0.50, -0.50)),
+                               control2: pt(P(0.80, -0.20)))
+            innerPath.addCurve(to: pt(P(0.22, 0.55)),
+                               control1: pt(P(0.78, 0.48)),
+                               control2: pt(P(0.44, 0.64)))
+            innerPath.closeSubpath()
+            inner.fillColor = pink
+            inner.path = innerPath
+        }
+        // Hood over the crown, thinning to the cheeks.
+        let hw = r * 1.04 * squeeze
+        let cap = CGMutablePath()
+        cap.move(to: pt(PetPoint(x: baseX - hw, y: domeY - r * 0.34)))
+        cap.addQuadCurve(
+            to: pt(PetPoint(x: baseX + hw, y: domeY - r * 0.34)),
+            control: pt(PetPoint(
+                x: baseX + sin(tilt) * r * 0.35,
+                y: domeY + r * 1.38 * squashY * pop)))
+        cap.addQuadCurve(
+            to: pt(PetPoint(x: baseX - hw, y: domeY - r * 0.34)),
+            control: pt(PetPoint(x: baseX, y: domeY + r * 0.28)))
+        cap.closeSubpath()
+        hood.fillColor = orange
+        hood.path = cap
+        // Fur shading: deeper orange low on both cheeks,
+        // short strand strokes over the crown.
+        let shade = CGMutablePath()
+        for side in [-1.0, 1.0] {
+            shade.addPath(ellipse(
+                PetPoint(x: baseX + side * hw * 0.78,
+                         y: domeY - r * 0.05),
+                r * 0.26 * squeeze, r * 0.34 * squashY))
+        }
+        detailA.fillColor = orangeDark.copy(alpha: 0.35)
+        detailA.path = shade
+        let strands = CGMutablePath()
+        for i in 0..<26 {
+            let f = Double(i) / 25 - 0.5
+            let x = baseX + f * hw * 1.7
+            let y = domeY + r * (0.52 - abs(f) * 0.55) * squashY
+            strands.move(to: pt(PetPoint(x: x, y: y)))
+            strands.addLine(to: pt(PetPoint(
+                x: x + sin(Double(i) * 2.7) * 1.6, y: y - r * 0.10)))
+        }
+        detailB.strokeColor = outfitColor(0.55, 0.30, 0.08, 0.35)
+        detailB.lineWidth = 1
+        detailB.lineCap = .round
+        detailB.path = strands
+        // Cream ruff: scalloped puffs round the face opening,
+        // deepest over the brow; narrow blaze up the forehead.
+        let ruff = CGMutablePath()
+        for i in 0..<15 {
+            let a = Double.pi * (0.06 + 0.88 * Double(i) / 14)
+            let x = baseX + cos(a) * hw * 0.94
+            let y = domeY - r * 0.30 + sin(a) * r * 0.62 * squashY
+            ruff.addPath(ellipse(PetPoint(x: x, y: y),
+                                 r * 0.15, r * 0.13))
+        }
+        let blaze = CGMutablePath()
+        blaze.move(to: pt(PetPoint(x: baseX - r * 0.035,
+                                   y: domeY + r * 0.58 * squashY)))
+        blaze.addQuadCurve(
+            to: pt(PetPoint(x: baseX + r * 0.035,
+                            y: domeY + r * 0.58 * squashY)),
+            control: pt(PetPoint(x: baseX,
+                                 y: domeY + r * 0.64 * squashY)))
+        blaze.addCurve(
+            to: pt(PetPoint(x: baseX + r * 0.15 * squeeze,
+                            y: domeY - r * 0.18)),
+            control1: pt(PetPoint(x: baseX + r * 0.06,
+                                  y: domeY + r * 0.30)),
+            control2: pt(PetPoint(x: baseX + r * 0.08,
+                                  y: domeY + r * 0.02)))
+        blaze.addLine(to: pt(PetPoint(x: baseX - r * 0.15 * squeeze,
+                                      y: domeY - r * 0.18)))
+        blaze.addCurve(
+            to: pt(PetPoint(x: baseX - r * 0.035,
+                            y: domeY + r * 0.58 * squashY)),
+            control1: pt(PetPoint(x: baseX - r * 0.08,
+                                  y: domeY + r * 0.02)),
+            control2: pt(PetPoint(x: baseX - r * 0.06,
+                                  y: domeY + r * 0.30)))
+        blaze.closeSubpath()
+        ruff.addPath(blaze)
+        bell.fillColor = cream
+        bell.path = ruff
+        // Stitch seam where hood meets lining.
+        let seam = CGMutablePath()
+        seam.addArc(center: pt(PetPoint(x: baseX,
+                                        y: domeY - r * 0.28)),
+                    radius: hw * 1.02,
+                    startAngle: .pi * 0.12, endAngle: .pi * 0.88,
+                    clockwise: false)
+        scarfStripe.strokeColor = outfitColor(0.45, 0.24, 0.06, 0.55)
+        scarfStripe.lineWidth = 1.1
+        scarfStripe.lineDashPattern = [3, 2.5]
+        scarfStripe.path = seam
+        // Rosy plush cheeks.
+        let cheeks = CGMutablePath()
+        for side in [-1.0, 1.0] {
+            cheeks.addPath(ellipse(
+                PetPoint(x: baseX + side * r * 0.62 * squeeze,
+                         y: c.y - r * 0.34 * squashY),
+                r * 0.16, r * 0.09))
+        }
+        detailC.fillColor = outfitColor(1, 0.60, 0.68, 0.55)
+        detailC.shadowColor = outfitColor(1, 0.55, 0.65)
+        detailC.shadowRadius = 3
+        detailC.shadowOpacity = 0.7
+        detailC.path = cheeks
+        // Tongue out when pleased / trotting (Tako).
+        if (mood.isHappy || isCrawling), !isSleeping {
+            let m = PetPoint(x: baseX, y: c.y - r * 0.34 * squashY)
+            let hang = r * (0.34 + 0.03 * sin(clock * 14))
+            let tongue = CGMutablePath()
+            tongue.move(to: pt(m + PetPoint(x: -r * 0.13, y: 0)))
+            tongue.addLine(to: pt(m + PetPoint(x: -r * 0.13,
+                                               y: -hang + r * 0.10)))
+            tongue.addCurve(
+                to: pt(m + PetPoint(x: r * 0.13,
+                                    y: -hang + r * 0.10)),
+                control1: pt(m + PetPoint(x: -r * 0.13, y: -hang)),
+                control2: pt(m + PetPoint(x: r * 0.13, y: -hang)))
+            tongue.addLine(to: pt(m + PetPoint(x: r * 0.13, y: 0)))
+            tongue.closeSubpath()
+            tongue.move(to: pt(m + PetPoint(x: 0, y: -r * 0.04)))
+            tongue.addLine(to: pt(m + PetPoint(x: 0,
+                                               y: -hang + r * 0.08)))
+            tongueLayer.fillColor = outfitColor(0.94, 0.46, 0.54)
+            tongueLayer.strokeColor = outfitColor(0.78, 0.30, 0.39)
+            tongueLayer.lineWidth = 1
+            tongueLayer.path = tongue
         }
     }
 
-    /// Festival outfits: one goo-fused cap riding the dome
-    /// (squash/tilt/turn carry it like corgi/Santa) plus a
-    /// motif per festival — lanterns, heart, flower crown,
-    /// willow, pinwheel, zongzi, stars, rabbit ears + moon,
-    /// pumpkin, feather, cake candles. Palette + motif only;
-    /// geometry is shared so every piece deforms together.
+    /// Santa after Tako's Christmas.swift: velvet hat on a
+    /// bent spine (sheen outside the bend, shade + creases
+    /// inside), fur-puff brim/pom, gold bell swinging under
+    /// the pom, knitted scarf with knot and two lagging
+    /// fringed tails, fairy lights on a wire twinkling (or
+    /// chasing while it works), snow settling while asleep.
+    private func drawSanta(baseX: Double, domeY: Double,
+                           squeeze: Double, squashY: Double,
+                           tilt: Double, elapsed: Double) {
+        let c = center, r = radius
+        let red = outfitColor(0.84, 0.12, 0.14)
+        let redBright = outfitColor(0.93, 0.25, 0.27)
+        let redDeep = outfitColor(0.55, 0.05, 0.09)
+        let cream = outfitColor(1, 0.97, 0.91)
+        let green = outfitColor(0.10, 0.47, 0.29)
+        let gold = outfitColor(1, 0.77, 0.20)
+        // Entrance: the hat drops on from above, then settles.
+        let drop = (1 - PetOutfitEntrance.popIn(elapsed: elapsed,
+                                                at: 0.05)) * r * 1.1
+        let hatY = domeY + drop
+        let swing = hatSwing + tilt * 0.6
+        // Bent spine: up out of the brim, flopping to the left.
+        // Bend flops the tip sideways/down; swing lags it
+        // behind body motion (separate springs, Tako).
+        let tip = PetPoint(
+            x: baseX - r * (0.18 + 0.72 * santaBend) * squeeze
+                + sin(swing) * r * 0.55,
+            y: hatY + r * (1.28 - 0.42 * santaBend) * squashY)
+        let spineBase = PetPoint(x: baseX + r * 0.08, y: hatY)
+        func spine(_ t: Double) -> (p: PetPoint, w: Double) {
+            let u = 1 - t
+            let c1 = spineBase + PetPoint(x: 0, y: r * 0.72)
+            let c2 = tip + PetPoint(x: r * 0.42, y: r * 0.10)
+            let p = spineBase * (u * u * u) + c1 * (3 * u * u * t)
+                + c2 * (3 * u * t * t) + tip * (t * t * t)
+            return (p, r * (0.05 + 0.80 * pow(u, 1.15)) * squeeze)
+        }
+        func band(_ from: Double, _ to: Double,
+                  _ inner: Double, _ outer: Double) -> CGPath {
+            var left: [CGPoint] = [], right: [CGPoint] = []
+            for i in 0...12 {
+                let t = from + (to - from) * Double(i) / 12
+                let (p, w) = spine(t)
+                let (q, _) = spine(min(1, t + 0.02))
+                let d = (q - p).unit
+                let n = PetPoint(x: -d.y, y: d.x)
+                left.append(pt(p + n * (w * inner)))
+                right.append(pt(p + n * (w * outer)))
+            }
+            let path = CGMutablePath()
+            path.addLines(between: left + right.reversed())
+            path.closeSubpath()
+            return path
+        }
+        hatCone.fillColor = red
+        hatCone.strokeColor = redDeep
+        hatCone.lineWidth = 1
+        hatCone.lineJoin = .round
+        hatCone.path = band(0, 1, -1, 1)
+        detailA.fillColor = redBright.copy(alpha: 0.55)
+        detailA.path = band(0.06, 0.62, 0.25, 0.72)
+        detailB.fillColor = redDeep.copy(alpha: 0.45)
+        let creases = CGMutablePath()
+        creases.addPath(band(0.04, 0.96, -1.0, -0.45))
+        creases.addPath(band(0.44, 0.68, -0.98, -0.55))
+        detailB.path = creases
+        // Fur brim: overlapping puffs, shaded underneath.
+        let brim = CGMutablePath(), brimShade = CGMutablePath()
+        for i in 0...8 {
+            let f = Double(i) / 8 - 0.5
+            let x = baseX + f * r * 1.72 * squeeze
+            let y = hatY + r * (0.10 - abs(f) * 0.16)
+            let pr = r * (i % 2 == 0 ? 0.20 : 0.17)
+            brim.addPath(ellipse(PetPoint(x: x, y: y), pr, pr * 0.9))
+            brimShade.addPath(ellipse(
+                PetPoint(x: x, y: y - pr * 0.45), pr * 0.9, pr * 0.5))
+        }
+        hatBrim.fillColor = cream
+        hatBrim.path = brim
+        scarfStripe.fillColor = outfitColor(0.78, 0.80, 0.88, 0.65)
+        scarfStripe.path = brimShade
+        // Pompom puffs at the tip.
+        let pom = CGMutablePath()
+        pom.addPath(ellipse(tip, r * 0.17, r * 0.17))
+        for k in 0..<7 {
+            let a = Double(k) / 7 * 2 * .pi + 0.3
+            pom.addPath(ellipse(
+                tip + PetPoint(x: cos(a), y: sin(a)) * (r * 0.11),
+                r * 0.11, r * 0.11))
+        }
+        hatPom.fillColor = cream
+        hatPom.path = pom
+        // Gold bell hanging under the pom, swinging on its own
+        // spring (hatSwing), with slot, clapper dot and shine.
+        let bellAt = tip + PetPoint(
+            x: sin(bellSwing) * r * 0.34,
+            y: -r * (0.30 - 0.05 * cos(bellSwing)))
+        let bs = r * 0.24
+        let bellPath = CGMutablePath()
+        bellPath.move(to: pt(bellAt + PetPoint(x: 0, y: bs * 0.5)))
+        bellPath.addCurve(
+            to: pt(bellAt + PetPoint(x: bs * 0.55, y: -bs * 0.35)),
+            control1: pt(bellAt + PetPoint(x: bs * 0.38, y: bs * 0.5)),
+            control2: pt(bellAt + PetPoint(x: bs * 0.5, y: bs * 0.05)))
+        bellPath.addQuadCurve(
+            to: pt(bellAt + PetPoint(x: bs * 0.68, y: -bs * 0.62)),
+            control: pt(bellAt + PetPoint(x: bs * 0.62, y: -bs * 0.55)))
+        bellPath.addLine(to: pt(bellAt + PetPoint(x: -bs * 0.68,
+                                                  y: -bs * 0.62)))
+        bellPath.addQuadCurve(
+            to: pt(bellAt + PetPoint(x: -bs * 0.55, y: -bs * 0.35)),
+            control: pt(bellAt + PetPoint(x: -bs * 0.62, y: -bs * 0.55)))
+        bellPath.addCurve(
+            to: pt(bellAt + PetPoint(x: 0, y: bs * 0.5)),
+            control1: pt(bellAt + PetPoint(x: -bs * 0.5, y: bs * 0.05)),
+            control2: pt(bellAt + PetPoint(x: -bs * 0.38, y: bs * 0.5)))
+        bellPath.closeSubpath()
+        bell.fillColor = gold
+        bell.strokeColor = outfitColor(0.58, 0.36, 0.04)
+        bell.lineWidth = 0.8
+        bell.path = bellPath
+        let bellMark = CGMutablePath()
+        bellMark.move(to: pt(bellAt + PetPoint(x: -bs * 0.4,
+                                               y: -bs * 0.42)))
+        bellMark.addLine(to: pt(bellAt + PetPoint(x: bs * 0.4,
+                                                  y: -bs * 0.42)))
+        bellMark.addPath(ellipse(
+            bellAt + PetPoint(x: 0, y: -bs * 0.72),
+            bs * 0.14, bs * 0.14))
+        detailC.strokeColor = outfitColor(0.45, 0.26, 0.02)
+        detailC.lineWidth = 1.4
+        detailC.lineCap = .round
+        detailC.fillColor = outfitColor(0.45, 0.26, 0.02)
+        detailC.path = bellMark
+        // Knitted scarf: band low on the head, knot to one
+        // side, two tails lagging behind the swing, cream
+        // stripes and fringe.
+        let neckY = c.y - r * 0.72 * squashY
+        let bandW = r * 0.86 * squeeze
+        scarf.fillColor = green
+        scarf.path = ellipse(PetPoint(x: baseX, y: neckY),
+                             bandW, r * 0.20)
+        let ribs = CGMutablePath()
+        for i in 0...16 {
+            let f = Double(i) / 16 - 0.5
+            let x = baseX + f * bandW * 1.9
+            ribs.move(to: pt(PetPoint(x: x, y: neckY + r * 0.13)))
+            ribs.addLine(to: pt(PetPoint(x: x + 1,
+                                         y: neckY - r * 0.13)))
+        }
+        earInnerL.strokeColor = outfitColor(0.03, 0.25, 0.13, 0.55)
+        earInnerL.lineWidth = 1.2
+        earInnerL.path = ribs
+        let knot = PetPoint(x: baseX + bandW * 0.55, y: neckY)
+        let lag = scarfSwing * r * 0.85
+            - leanCurrent.x * r * 0.4 + sin(clock * 2.2) * 1.4
+        let tails = CGMutablePath()
+        let fringe = CGMutablePath()
+        let stripes = CGMutablePath()
+        for (dx, len, wid) in [(0.0, 0.78, 0.20), (0.30, 0.58, 0.17)]
+            as [(Double, Double, Double)] {
+            let root = knot + PetPoint(x: dx * r * squeeze,
+                                       y: -r * 0.06)
+            let tipT = root + PetPoint(x: lag + dx * r * 0.4,
+                                       y: -len * r * squashY)
+            let w = wid * r
+            tails.move(to: pt(root + PetPoint(x: -w, y: 0)))
+            tails.addQuadCurve(
+                to: pt(tipT + PetPoint(x: -w * 0.9, y: 0)),
+                control: pt(PetPoint(x: root.x - w + lag * 0.4,
+                                     y: (root.y + tipT.y) / 2)))
+            tails.addLine(to: pt(tipT + PetPoint(x: w * 0.9, y: 0)))
+            tails.addQuadCurve(
+                to: pt(root + PetPoint(x: w, y: 0)),
+                control: pt(PetPoint(x: root.x + w + lag * 0.4,
+                                     y: (root.y + tipT.y) / 2)))
+            tails.closeSubpath()
+            for at in [0.55, 0.75] {
+                let y = root.y + (tipT.y - root.y) * at
+                let x = root.x + (tipT.x - root.x) * at
+                stripes.addRect(CGRect(x: x - w * 0.92, y: y,
+                                       width: w * 1.84,
+                                       height: r * 0.07))
+            }
+            for k in 0..<4 {
+                let fx = tipT.x + (Double(k) - 1.5) * w * 0.5
+                fringe.move(to: pt(PetPoint(x: fx, y: tipT.y)))
+                fringe.addLine(to: pt(PetPoint(
+                    x: fx + sin(clock * 3 + Double(k)) * 1.2,
+                    y: tipT.y - r * 0.12)))
+            }
+        }
+        scarfTail.fillColor = green
+        scarfTail.path = tails
+        apronMark.fillColor = cream
+        apronMark.path = stripes
+        apron.strokeColor = cream
+        apron.lineWidth = 1.6
+        apron.lineCap = .round
+        apron.path = fringe
+        // Rosy cold cheeks.
+        let cheeks = CGMutablePath()
+        for side in [-1.0, 1.0] {
+            cheeks.addPath(ellipse(
+                PetPoint(x: baseX + side * r * 0.64 * squeeze,
+                         y: c.y - r * 0.14 * squashY),
+                r * 0.17, r * 0.10))
+        }
+        earInnerR.fillColor = outfitColor(1, 0.45, 0.50, 0.55)
+        earInnerR.shadowColor = outfitColor(1, 0.40, 0.48)
+        earInnerR.shadowRadius = 3
+        earInnerR.shadowOpacity = 0.8
+        earInnerR.path = cheeks
+        // Fairy lights on a wire: nestled in the brim, wound
+        // round the scarf. Twinkle at rest, chase while
+        // working (watching/recording), still when asleep.
+        let bulbColors = [outfitColor(1, 0.30, 0.28),
+                          outfitColor(1, 0.80, 0.24),
+                          outfitColor(0.27, 0.88, 0.47),
+                          outfitColor(0.38, 0.67, 1)]
+        var bulbPoints: [PetPoint] = []
+        for k in 0..<7 {
+            let f = Double(k) / 6 - 0.5
+            bulbPoints.append(PetPoint(
+                x: baseX + f * r * 1.66 * squeeze,
+                y: hatY + r * (0.16 - abs(f) * 0.18)))
+        }
+        for k in 0..<5 {
+            let f = Double(k) / 4 - 0.5
+            bulbPoints.append(PetPoint(
+                x: baseX + f * bandW * 1.8,
+                y: neckY + sin(f * .pi) * r * 0.06))
+        }
+        let wire = CGMutablePath()
+        for (i, p) in bulbPoints.enumerated() {
+            if i == 0 || i == 7 {
+                wire.move(to: pt(p))
+            } else {
+                let prev = bulbPoints[i - 1]
+                wire.addQuadCurve(
+                    to: pt(p),
+                    control: pt(PetPoint(
+                        x: (prev.x + p.x) / 2,
+                        y: min(prev.y, p.y) - r * 0.07)))
+            }
+        }
+        earL.strokeColor = outfitColor(0.16, 0.50, 0.28, 0.9)
+        earL.lineWidth = 1.1
+        earL.path = wire
+        let working = state.isWatching || state.isRecording
+        let bulbPaths = (0..<4).map { _ in CGMutablePath() }
+        for (i, p) in bulbPoints.enumerated() {
+            bulbPaths[i % 4].addPath(ellipse(p, 2.6, 3.1))
+            bulbPaths[i % 4].addPath(ellipse(
+                p + PetPoint(x: -0.8, y: 1.0), 0.8, 0.8))
+        }
+        for (index, layer) in lightLayers.enumerated() {
+            layer.fillColor = bulbColors[index]
+            layer.shadowColor = bulbColors[index]
+            layer.shadowRadius = 4
+            layer.shadowOpacity = 0.95
+            layer.path = bulbPaths[index]
+            if isSleeping {
+                layer.opacity = 0.35
+            } else if working {
+                let chase = sin(clock * 9 - Double(index) * 1.57)
+                layer.opacity = Float(0.45 + 0.55 * max(0, chase))
+            } else {
+                layer.opacity = Float(0.65 + 0.35 * sin(
+                    clock * 5 + Double(index) * 1.7))
+            }
+        }
+        // Asleep: snow falls round it and settles on the hat;
+        // the entrance throws a puff of stars and snow.
+        let particles = CGMutablePath()
+        if isSleeping {
+            for i in 0..<22 {
+                let seed = Double(i) * 37.7
+                let x = c.x + sin(seed) * r * 1.5
+                let fall = (clock * (9 + Double(i % 5) * 2)
+                            + seed * 3)
+                    .truncatingRemainder(dividingBy: r * 3.4)
+                let y = domeY + r * 1.5 - fall
+                particles.addPath(ellipse(
+                    PetPoint(x: x + sin(clock + seed) * 3, y: y),
+                    1.6, 1.6))
+            }
+            // Settled cap along brim and pom.
+            for i in 0...7 {
+                let f = Double(i) / 7 - 0.5
+                particles.addPath(ellipse(
+                    PetPoint(x: baseX + f * r * 1.6 * squeeze,
+                             y: hatY + r * (0.26 - abs(f) * 0.14)),
+                    r * 0.13, r * 0.07))
+            }
+            particles.addPath(ellipse(
+                tip + PetPoint(x: 0, y: r * 0.18),
+                r * 0.14, r * 0.08))
+            particleLayer.fillColor = outfitColor(0.99, 1, 1, 0.95)
+            particleLayer.path = particles
+        } else if elapsed < 1.4 {
+            // Star/snow puff from the pom as the hat lands.
+            let u = petClamp((elapsed - 0.4) / 0.9, 0, 1)
+            if u > 0 {
+                for i in 0..<12 {
+                    let a = Double(i) / 12 * 2 * .pi
+                    let dist = u * r * (0.7 + Double(i % 3) * 0.25)
+                    let p = tip + PetPoint(
+                        x: cos(a) * dist,
+                        y: sin(a) * dist - u * u * r * 0.4)
+                    let s = r * 0.09 * (1 - u * 0.6)
+                    particles.move(to: pt(p + PetPoint(x: 0, y: s)))
+                    particles.addLine(to: pt(p + PetPoint(
+                        x: s * 0.3, y: s * 0.3)))
+                    particles.addLine(to: pt(p + PetPoint(x: s, y: 0)))
+                    particles.addLine(to: pt(p + PetPoint(
+                        x: s * 0.3, y: -s * 0.3)))
+                    particles.addLine(to: pt(p + PetPoint(x: 0, y: -s)))
+                    particles.addLine(to: pt(p + PetPoint(
+                        x: -s * 0.3, y: -s * 0.3)))
+                    particles.addLine(to: pt(p + PetPoint(x: -s, y: 0)))
+                    particles.addLine(to: pt(p + PetPoint(
+                        x: -s * 0.3, y: s * 0.3)))
+                    particles.closeSubpath()
+                }
+                particleLayer.fillColor = outfitColor(
+                    1, 0.92, 0.60, 0.95 * (1 - u))
+                particleLayer.path = particles
+            }
+        }
+    }
+
+    /// Whale girl after Tako's Whale.swift: black forked tail
+    /// low on her back, lifting/wagging by mood; white lace
+    /// apron low on her front with the little blue whale;
+    /// pink blush strokes; spout when pleased; hearts when
+    /// stroked, bubbles while thinking/asleep.
+    private func drawWhale(baseX: Double, domeY: Double,
+                           squeeze: Double, squashY: Double,
+                           tilt: Double, elapsed: Double) {
+        let c = center, r = radius
+        let black = outfitColor(0.055, 0.055, 0.09)
+        // Tail: springs out at 0.7 s, root tucked behind the
+        // goo, fluke forked with a notch; seen from the front
+        // it peeks round the side opposite the face turn.
+        let tailIn = PetOutfitEntrance.popIn(
+            elapsed: elapsed, at: PetOutfitEntrance.whaleTailAt)
+        if tailIn > 0.02 {
+            let side: Double = turn > 0.08 ? -1 : 1
+            let wag = sin(wagPhase) * r * 0.14
+                * (0.4 + abs(tailLift))
+            let liftY = tailLift * r * 0.55
+            let rootTop = PetPoint(x: c.x + side * r * 0.50,
+                                   y: c.y - r * 0.18 * squashY)
+            let rootBottom = PetPoint(x: c.x + side * r * 0.60,
+                                      y: c.y - r * 0.74 * squashY)
+            let stem = PetPoint(
+                x: c.x + side * r * (0.55 + 0.72 * tailIn),
+                y: c.y - r * 0.52 * squashY + liftY + wag)
+            let flukeTop = PetPoint(
+                x: c.x + side * r * (0.55 + 1.30 * tailIn),
+                y: stem.y + r * 0.82 * tailIn)
+            let notch = PetPoint(
+                x: c.x + side * r * (0.55 + 0.86 * tailIn),
+                y: stem.y)
+            let flukeBottom = PetPoint(
+                x: c.x + side * r * (0.55 + 1.30 * tailIn),
+                y: stem.y - r * 0.82 * tailIn)
+            let tail = CGMutablePath()
+            tail.move(to: pt(rootTop))
+            tail.addCurve(to: pt(flukeTop),
+                          control1: pt(stem + PetPoint(
+                              x: 0, y: r * 0.38)),
+                          control2: pt(PetPoint(
+                              x: flukeTop.x - side * r * 0.30,
+                              y: flukeTop.y - r * 0.10)))
+            tail.addQuadCurve(
+                to: pt(notch),
+                control: pt(PetPoint(
+                    x: stem.x + side * r * 0.52,
+                    y: stem.y + r * 0.22)))
+            tail.addQuadCurve(
+                to: pt(flukeBottom),
+                control: pt(PetPoint(
+                    x: stem.x + side * r * 0.52,
+                    y: stem.y - r * 0.22)))
+            tail.addCurve(to: pt(rootBottom),
+                          control1: pt(PetPoint(
+                              x: flukeBottom.x - side * r * 0.30,
+                              y: flukeBottom.y + r * 0.10)),
+                          control2: pt(stem + PetPoint(
+                              x: 0, y: -r * 0.38)))
+            tail.closeSubpath()
+            outfitBack.fillColor = black
+            outfitBack.path = tail
+            // Pale rim light along the fluke's top edge.
+            let rim = CGMutablePath()
+            rim.move(to: pt(stem + PetPoint(x: 0, y: r * 0.30)))
+            rim.addQuadCurve(
+                to: pt(flukeTop - PetPoint(x: side * r * 0.06,
+                                           y: r * 0.08)),
+                control: pt(PetPoint(
+                    x: (stem.x + flukeTop.x) / 2,
+                    y: flukeTop.y - r * 0.16)))
+            detailA.strokeColor = outfitColor(0.75, 0.85, 1, 0.55)
+            detailA.lineWidth = 1.6
+            detailA.lineCap = .round
+            detailA.path = rim
+        }
+        // Apron: pops on at 0.35 s from its middle, lace
+        // scallops round the hem, straps over the shoulders,
+        // little blue whale with eye and spout dots.
+        let apronIn = PetOutfitEntrance.popIn(
+            elapsed: elapsed, at: PetOutfitEntrance.whaleApronAt)
+        if apronIn > 0.02, !mood.isPuddle {
+            let ac = PetPoint(x: baseX, y: c.y - r * 0.92 * squashY)
+            let aw = r * 0.84 * squeeze * apronIn
+            let ah = r * 0.47 * squashY * apronIn
+            let bib = CGMutablePath()
+            bib.addPath(ellipse(ac, aw, ah))
+            for k in 0..<9 {
+                let f = Double(k) / 8 - 0.5
+                bib.addPath(ellipse(
+                    PetPoint(x: ac.x + f * aw * 1.9,
+                             y: ac.y - ah + abs(f) * ah * 0.9),
+                    r * 0.10 * apronIn, r * 0.10 * apronIn))
+            }
+            // Shoulder straps.
+            for side in [-1.0, 1.0] {
+                bib.move(to: pt(PetPoint(
+                    x: ac.x + side * aw * 0.72, y: ac.y + ah * 0.55)))
+                bib.addQuadCurve(
+                    to: pt(PetPoint(
+                        x: ac.x + side * aw * 0.95,
+                        y: ac.y + ah * 2.1)),
+                    control: pt(PetPoint(
+                        x: ac.x + side * aw * 1.05,
+                        y: ac.y + ah * 1.3)))
+                bib.addLine(to: pt(PetPoint(
+                    x: ac.x + side * aw * 0.62,
+                    y: ac.y + ah * 2.1)))
+                bib.addQuadCurve(
+                    to: pt(PetPoint(
+                        x: ac.x + side * aw * 0.45,
+                        y: ac.y + ah * 0.55)),
+                    control: pt(PetPoint(
+                        x: ac.x + side * aw * 0.72,
+                        y: ac.y + ah * 1.3)))
+                bib.closeSubpath()
+            }
+            apron.fillColor = outfitColor(1, 1, 1, 0.97)
+            apron.strokeColor = outfitColor(0.72, 0.80, 0.92, 0.9)
+            apron.lineWidth = 1
+            apron.path = bib
+            // Lace dots along the hem.
+            let lace = CGMutablePath()
+            for k in 0..<11 {
+                let f = Double(k) / 10 - 0.5
+                lace.addPath(ellipse(
+                    PetPoint(x: ac.x + f * aw * 1.85,
+                             y: ac.y - ah * 0.92 + abs(f) * ah * 0.8),
+                    1.3, 1.3))
+            }
+            detailB.fillColor = outfitColor(0.55, 0.75, 0.98, 0.9)
+            detailB.path = lace
+            // The little blue whale.
+            let mark = CGMutablePath()
+            let mw = r * 0.26 * squeeze * apronIn
+            let mh = r * 0.17 * apronIn
+            mark.addPath(ellipse(ac, mw, mh))
+            mark.move(to: pt(ac + PetPoint(x: mw * 0.85, y: mh * 0.2)))
+            mark.addLine(to: pt(ac + PetPoint(x: mw * 1.55,
+                                              y: mh * 1.05)))
+            mark.addLine(to: pt(ac + PetPoint(x: mw * 1.30, y: 0)))
+            mark.addLine(to: pt(ac + PetPoint(x: mw * 1.55,
+                                              y: -mh * 1.05)))
+            mark.closeSubpath()
+            apronMark.fillColor = outfitColor(0.25, 0.55, 0.95)
+            apronMark.path = mark
+            let eye = CGMutablePath()
+            eye.addPath(ellipse(
+                ac + PetPoint(x: -mw * 0.45, y: mh * 0.25),
+                1.6, 1.6))
+            for (dx, dy) in [(-0.2, 1.5), (0.15, 1.9), (0.5, 1.5)]
+                as [(Double, Double)] {
+                eye.addPath(ellipse(
+                    ac + PetPoint(x: dx * mw, y: dy * mh),
+                    1.4, 1.9))
+            }
+            detailC.fillColor = outfitColor(0.08, 0.16, 0.38)
+            detailC.path = eye
+        }
+        // Pink blush strokes with a glow (Tako whale cheeks).
+        let petted = state.isHovered && !isDragged
+        let blush = CGMutablePath(), glow = CGMutablePath()
+        for side in [-1.0, 1.0] {
+            for dx in [0.55, 0.69] {
+                let p = PetPoint(
+                    x: baseX + side * dx * r * squeeze,
+                    y: c.y - r * 0.10 * squashY)
+                blush.move(to: pt(p + PetPoint(x: -r * 0.03,
+                                               y: r * 0.035)))
+                blush.addLine(to: pt(p + PetPoint(x: r * 0.03,
+                                                  y: -r * 0.035)))
+            }
+            glow.addPath(ellipse(
+                PetPoint(x: baseX + side * r * 0.62 * squeeze,
+                         y: c.y - r * 0.10 * squashY),
+                r * 0.18, r * 0.10))
+        }
+        earInnerL.strokeColor = outfitColor(
+            0.95, 0.60, 0.59, petted ? 1 : 0.85)
+        earInnerL.lineWidth = r * 0.062
+        earInnerL.lineCap = .round
+        earInnerL.shadowColor = outfitColor(1, 0.45, 0.45)
+        earInnerL.shadowRadius = 2.5
+        earInnerL.shadowOpacity = 0.5
+        earInnerL.path = blush
+        earInnerR.fillColor = outfitColor(0.97, 0.45, 0.50, 0.16)
+        earInnerR.path = glow
+        // Spout: separate arcing streams, not a solid column.
+        // Droplets shoot up narrow from the crown, separate
+        // into lanes, arc under gravity and fall back round
+        // her head; a thin central jet ties them together.
+        let height = PetOutfitEntrance.spoutHeight(
+            elapsed: clock - spoutAt, power: spoutPower)
+        if height > 0.01, !mood.isPuddle, !isSleeping {
+            let base = PetPoint(x: baseX, y: domeY + r * 0.30)
+            let power = 0.55 + 0.45 * spoutPower
+            let sway = sin(clock * 7) * 0.035
+            let streams = CGMutablePath()
+            let drops = CGMutablePath()
+            for lane in -2...2 {
+                var prev: PetPoint?
+                for step in 0...10 {
+                    let phase = Double(step) / 10
+                    guard let d = PetWhaleWater.spoutDrop(
+                        lane: lane, phase: phase,
+                        height: height * power) else { continue }
+                    let p = PetPoint(
+                        x: base.x + (d.x + sway * phase) * r,
+                        y: base.y + d.y * r * 1.35)
+                    if phase < 0.55 {
+                        if let prev {
+                            streams.move(to: pt(prev))
+                            streams.addLine(to: pt(p))
+                        }
+                        prev = p
+                    }
+                    if step % 2 == 0 || phase > 0.6 {
+                        drops.addPath(ellipse(
+                            p, r * d.r * 0.8, r * d.r * 1.35))
+                    }
+                }
+            }
+            // Crown foam where the jet leaves her head.
+            drops.addPath(ellipse(base, r * 0.16, r * 0.07))
+            spout.fillColor = nil
+            spout.strokeColor = outfitColor(0.45, 0.85, 1, 0.75)
+            spout.lineWidth = 2.4
+            spout.lineCap = .round
+            spout.opacity = Float(min(1, height * 2.5))
+            spout.path = streams
+            waterLayer.fillColor = outfitColor(0.55, 0.90, 1, 0.95)
+            waterLayer.strokeColor = outfitColor(0.25, 0.65, 1, 0.85)
+            waterLayer.lineWidth = 0.8
+            waterLayer.opacity = Float(min(1, height * 2.5))
+            waterLayer.path = drops
+        }
+        // Hearts when stroked; bubbles while thinking/asleep.
+        let particles = CGMutablePath()
+        if petted, !isSleeping {
+            for i in 0..<3 {
+                let u = (clock * 0.7 + Double(i) / 3)
+                    .truncatingRemainder(dividingBy: 1)
+                let p = PetPoint(
+                    x: baseX + r * (0.85 + sin(u * 5) * 0.10),
+                    y: c.y + r * (0.35 + u * 0.85))
+                let s = r * 0.16 * (0.5 + u * 0.7)
+                particles.move(to: pt(p + PetPoint(x: 0, y: -s)))
+                particles.addCurve(
+                    to: pt(p + PetPoint(x: -s, y: s * 0.35)),
+                    control1: pt(p + PetPoint(x: -s * 0.4, y: -s * 0.2)),
+                    control2: pt(p + PetPoint(x: -s * 1.1, y: s * 0.7)))
+                particles.addCurve(
+                    to: pt(p + PetPoint(x: 0, y: s * 0.55)),
+                    control1: pt(p + PetPoint(x: -s * 0.55, y: s * 1.05)),
+                    control2: pt(p + PetPoint(x: -s * 0.2, y: s * 0.75)))
+                particles.addCurve(
+                    to: pt(p + PetPoint(x: s, y: s * 0.35)),
+                    control1: pt(p + PetPoint(x: s * 0.2, y: s * 0.75)),
+                    control2: pt(p + PetPoint(x: s * 0.55, y: s * 1.05)))
+                particles.addCurve(
+                    to: pt(p + PetPoint(x: 0, y: -s)),
+                    control1: pt(p + PetPoint(x: s * 1.1, y: s * 0.7)),
+                    control2: pt(p + PetPoint(x: s * 0.4, y: -s * 0.2)))
+                particles.closeSubpath()
+            }
+            particleLayer.fillColor = outfitColor(0.98, 0.45, 0.60, 0.9)
+            particleLayer.path = particles
+        } else if state.isThinking || isSleeping {
+            for i in 0..<5 {
+                let u = (clock * 0.35 + Double(i) / 5)
+                    .truncatingRemainder(dividingBy: 1)
+                let p = PetPoint(
+                    x: baseX + sin(clock * 3 + Double(i) * 2.1)
+                        * r * 0.22,
+                    y: domeY + r * (0.45 + u * 1.15))
+                let br = r * (0.06 + u * 0.10)
+                particles.addPath(ellipse(p, br, br))
+                particles.addPath(ellipse(
+                    p + PetPoint(x: -br * 0.35, y: br * 0.35),
+                    br * 0.32, br * 0.32))
+            }
+            particleLayer.strokeColor = outfitColor(
+                0.55, 0.85, 1, 0.85)
+            particleLayer.fillColor = outfitColor(
+                0.70, 0.92, 1, 0.18)
+            particleLayer.lineWidth = 1.2
+            particleLayer.path = particles
+        }
+    }
+
+    /// Festival outfits, each its own construction at the
+    /// Tako outfits' fidelity bar (2026-12-24 cut):标志物,
+    /// material shading, its own motion and entrance
+    /// particles. Kept: Spring Festival, Lantern, Valentine,
+    /// Children, Dragon Boat, Mid-Autumn, Halloween, Birthday.
+    /// Deleted as not drawable this finely (or duplicative /
+    /// solemn / weak-motif): flower crown, Qingming willow,
+    /// labour cap, Qixi star crown, National Day cap,
+    /// Thanksgiving feather — menu/settings/L10n/calendar
+    /// cleaned with them.
     private func drawFestivalOutfit(
         _ outfit: PetOutfit, baseX: Double, domeY: Double,
-        squeeze: Double, squashY: Double, tilt: Double) {
-        let r = radius, c = center
-        func color(_ red: Double, _ green: Double,
-                   _ blue: Double, _ alpha: Double = 1) -> CGColor {
-            NSColor(srgbRed: red, green: green, blue: blue,
-                    alpha: alpha).cgColor
-        }
-        // (cap, accent, motif)
-        let spec: (CGColor, CGColor, String)
-        switch outfit {
-        case .springFestival:
-            spec = (color(0.82, 0.10, 0.12), color(0.98, 0.78, 0.25), "fu")
-        case .lantern:
-            spec = (color(0.85, 0.16, 0.14), color(1, 0.82, 0.35), "lanterns")
-        case .valentine:
-            spec = (color(0.96, 0.45, 0.62), color(0.85, 0.12, 0.30), "heart")
-        case .flower:
-            spec = (color(0.55, 0.80, 0.45), color(0.98, 0.55, 0.75), "flowers")
-        case .qingming:
-            spec = (color(0.35, 0.68, 0.38), color(0.75, 0.92, 0.55), "willow")
-        case .labour:
-            spec = (color(0.95, 0.55, 0.15), color(0.25, 0.35, 0.65), "star")
-        case .children:
-            spec = (color(0.30, 0.70, 0.95), color(1, 0.80, 0.25), "pinwheel")
-        case .dragonBoat:
-            spec = (color(0.20, 0.62, 0.32), color(0.92, 0.85, 0.60), "zongzi")
-        case .qixi:
-            spec = (color(0.42, 0.30, 0.78), color(1, 0.85, 0.40), "stars")
-        case .midAutumn:
-            spec = (color(0.25, 0.32, 0.72), color(1, 0.88, 0.55), "rabbitMoon")
-        case .nationalDay:
-            spec = (color(0.85, 0.12, 0.14), color(1, 0.82, 0.25), "star")
-        case .halloween:
-            spec = (color(0.95, 0.52, 0.12), color(0.30, 0.55, 0.25), "pumpkin")
-        case .thanksgiving:
-            spec = (color(0.55, 0.36, 0.20), color(0.90, 0.55, 0.25), "feather")
-        case .birthday:
-            spec = (color(0.55, 0.40, 0.95), color(1, 0.75, 0.85), "cake")
-        default:
-            spec = (color(0.5, 0.5, 0.5), color(1, 1, 1), "star")
-        }
-        let (capColor, accent, motif) = spec
-        let hw = r * 0.84 * squeeze
-        let sway = sin(clock * 2.4) * (isSleeping ? 0.4 : 1.2)
-        // Cap dome fused over the head, leaning with tilt.
-        let cap = CGMutablePath()
-        cap.move(to: pt(PetPoint(x: baseX - hw, y: domeY - 2)))
-        cap.addQuadCurve(
-            to: pt(PetPoint(x: baseX + hw, y: domeY - 2)),
-            control: pt(PetPoint(
-                x: baseX + sin(tilt) * r * 0.45,
-                y: domeY + r * 0.95 * squashY)))
-        cap.addQuadCurve(
-            to: pt(PetPoint(x: baseX - hw, y: domeY - 2)),
-            control: pt(PetPoint(x: baseX, y: domeY + r * 0.08)))
-        cap.closeSubpath()
-        hood.fillColor = capColor
-        hood.path = cap
-        hatBrim.fillColor = accent
-        hatBrim.path = ellipse(
-            PetPoint(x: baseX, y: domeY + r * 0.02), hw * 1.02,
-            r * 0.16)
-        let topY = domeY + r * 0.62 * squashY
-        func disc(_ layer: CAShapeLayer, _ x: Double, _ y: Double,
-                  _ rad: Double, _ fill: CGColor) {
-            layer.fillColor = fill
-            layer.path = ellipse(PetPoint(x: x, y: y), rad, rad)
-        }
-        func triangle(_ layer: CAShapeLayer, _ cx: Double,
-                      _ cy: Double, _ w: Double, _ h: Double,
-                      _ fill: CGColor, flip: Bool = false) {
-            let s = flip ? -1.0 : 1.0
+        squeeze: Double, squashY: Double, tilt: Double,
+        elapsed: Double) {
+        let c = center, r = radius
+        let pop = PetOutfitEntrance.popIn(elapsed: elapsed, at: 0)
+        let sway = sin(clock * 2.4) * (isSleeping ? 0.4 : 1.4)
+        func heartPath(_ p: PetPoint, _ s: Double) -> CGPath {
             let path = CGMutablePath()
-            path.move(to: pt(PetPoint(x: cx, y: cy + s * h / 2)))
-            path.addLine(to: pt(PetPoint(x: cx - w / 2,
-                                         y: cy - s * h / 2)))
-            path.addLine(to: pt(PetPoint(x: cx + w / 2,
-                                         y: cy - s * h / 2)))
+            path.move(to: pt(p + PetPoint(x: 0, y: -s)))
+            path.addCurve(
+                to: pt(p + PetPoint(x: -s, y: s * 0.35)),
+                control1: pt(p + PetPoint(x: -s * 0.4, y: -s * 0.2)),
+                control2: pt(p + PetPoint(x: -s * 1.1, y: s * 0.7)))
+            path.addCurve(
+                to: pt(p + PetPoint(x: 0, y: s * 0.55)),
+                control1: pt(p + PetPoint(x: -s * 0.55, y: s * 1.05)),
+                control2: pt(p + PetPoint(x: -s * 0.2, y: s * 0.75)))
+            path.addCurve(
+                to: pt(p + PetPoint(x: s, y: s * 0.35)),
+                control1: pt(p + PetPoint(x: s * 0.2, y: s * 0.75)),
+                control2: pt(p + PetPoint(x: s * 0.55, y: s * 1.05)))
+            path.addCurve(
+                to: pt(p + PetPoint(x: 0, y: -s)),
+                control1: pt(p + PetPoint(x: s * 1.1, y: s * 0.7)),
+                control2: pt(p + PetPoint(x: s * 0.4, y: -s * 0.2)))
             path.closeSubpath()
-            layer.fillColor = fill
-            layer.path = path
+            return path
         }
-        func starPath(_ cx: Double, _ cy: Double,
-                      _ rad: Double) -> CGPath {
+        func starPath(_ p: PetPoint, _ rad: Double,
+                      _ rot: Double = 0) -> CGPath {
             let path = CGMutablePath()
             for i in 0..<10 {
-                let a = Double.pi / 2 + Double(i) * Double.pi / 5
+                let a = Double.pi / 2 + rot
+                    + Double(i) * Double.pi / 5
                 let rr = i % 2 == 0 ? rad : rad * 0.45
-                let p = PetPoint(x: cx + cos(a) * rr,
-                                 y: cy + sin(a) * rr)
-                if i == 0 { path.move(to: pt(p)) }
-                else { path.addLine(to: pt(p)) }
+                let q = PetPoint(x: p.x + cos(a) * rr,
+                                 y: p.y + sin(a) * rr)
+                if i == 0 { path.move(to: pt(q)) }
+                else { path.addLine(to: pt(q)) }
             }
             path.closeSubpath()
             return path
         }
-        switch motif {
-        case "fu", "star":
-            bell.fillColor = accent
-            bell.path = starPath(baseX + sin(tilt) * r * 0.2,
-                                 topY, r * 0.26)
-            scarf.fillColor = capColor
+        func capDome(_ fill: CGColor, _ hw: Double,
+                     _ height: Double) {
+            let cap = CGMutablePath()
+            cap.move(to: pt(PetPoint(x: baseX - hw,
+                                     y: domeY - r * 0.10)))
+            cap.addQuadCurve(
+                to: pt(PetPoint(x: baseX + hw,
+                                y: domeY - r * 0.10)),
+                control: pt(PetPoint(
+                    x: baseX + sin(tilt) * r * 0.4,
+                    y: domeY + height * pop)))
+            cap.addQuadCurve(
+                to: pt(PetPoint(x: baseX - hw,
+                                y: domeY - r * 0.10)),
+                control: pt(PetPoint(x: baseX,
+                                     y: domeY + r * 0.16)))
+            cap.closeSubpath()
+            hood.fillColor = fill
+            hood.path = cap
+        }
+        func confetti(colors: [CGColor], count: Int = 16) {
+            guard elapsed < 1.2 else { return }
+            let paths = (0..<2).map { _ in CGMutablePath() }
+            for i in 0..<count {
+                let seed = Double(i) * 47.3
+                let u = petClamp(elapsed / 1.1, 0, 1)
+                let x = c.x + sin(seed) * r * 1.5
+                    + sin(clock * 6 + seed) * 3
+                let y = domeY + r * 1.35 - u * r * 2.6
+                    + cos(seed * 2) * r * 0.3
+                let s = 2.6
+                let a = clock * 5 + seed
+                let p = PetPoint(x: x, y: y)
+                paths[i % 2].move(
+                    to: pt(p + PetPoint(x: cos(a) * s,
+                                        y: sin(a) * s)))
+                paths[i % 2].addLine(
+                    to: pt(p + PetPoint(x: -sin(a) * s * 0.5,
+                                        y: cos(a) * s * 0.5)))
+                paths[i % 2].addLine(
+                    to: pt(p + PetPoint(x: -cos(a) * s,
+                                        y: -sin(a) * s)))
+                paths[i % 2].addLine(
+                    to: pt(p + PetPoint(x: sin(a) * s * 0.5,
+                                        y: -cos(a) * s * 0.5)))
+                paths[i % 2].closeSubpath()
+            }
+            // Two spare front layers, never the light layers:
+            // birthday flames / pinwheel blades own those.
+            for (i, layer) in [particleLayer, tongueLayer]
+                .enumerated() where i < colors.count {
+                layer.fillColor = colors[i]
+                layer.opacity = Float(1 - petClamp(
+                    (elapsed - 0.8) / 0.4, 0, 1))
+                layer.path = paths[i]
+            }
+        }
+        switch outfit {
+        case .springFestival:
+            // Tang hat: red dome, gold trim, two flapping side
+            // wings, gold fu medallion, knot collar, a string
+            // of firecrackers with entrance sparks, plum dots.
+            let red = outfitColor(0.82, 0.10, 0.12)
+            let gold = outfitColor(0.98, 0.78, 0.25)
+            capDome(red, r * 0.86 * squeeze, r * 0.95 * squashY)
+            let trim = CGMutablePath()
+            trim.addPath(ellipse(
+                PetPoint(x: baseX, y: domeY - r * 0.02),
+                r * 0.88 * squeeze, r * 0.17))
+            hatBrim.fillColor = gold
+            hatBrim.path = trim
+            let wings = CGMutablePath()
+            for side in [-1.0, 1.0] {
+                let flap = sin(clock * 3.2 + (side > 0 ? 0.6 : 0))
+                    * (isSleeping ? 0.02 : 0.10)
+                let root = PetPoint(
+                    x: baseX + side * r * 0.80 * squeeze,
+                    y: domeY + r * 0.28 * squashY)
+                let tipW = root + PetPoint(
+                    x: side * r * 0.52 * squeeze,
+                    y: r * (0.30 + flap) * pop)
+                wings.move(to: pt(root))
+                wings.addQuadCurve(
+                    to: pt(tipW),
+                    control: pt(root + PetPoint(
+                        x: side * r * 0.30, y: r * 0.34)))
+                wings.addQuadCurve(
+                    to: pt(root + PetPoint(x: 0, y: -r * 0.30)),
+                    control: pt(tipW + PetPoint(
+                        x: -side * r * 0.10, y: -r * 0.34)))
+                wings.closeSubpath()
+            }
+            earL.fillColor = red
+            earL.strokeColor = gold
+            earL.lineWidth = 1.4
+            earL.path = wings
+            // Fu medallion: gold disc, red glyph.
+            let med = PetPoint(x: baseX + sin(tilt) * r * 0.25,
+                               y: domeY + r * 0.52 * squashY)
+            bell.fillColor = gold
+            bell.shadowColor = gold
+            bell.shadowRadius = 4
+            bell.shadowOpacity = 0.6
+            bell.path = ellipse(med, r * 0.30 * pop, r * 0.30 * pop)
+            outfitText.string = "福"
+            outfitText.font = NSFont.boldSystemFont(
+                ofSize: r * 0.42).fontName as CFString
+            outfitText.fontSize = r * 0.42
+            outfitText.foregroundColor = red
+            outfitText.contentsScale = window?.backingScaleFactor ?? 2
+            outfitText.frame = CGRect(
+                x: med.x - r * 0.30, y: med.y - r * 0.30,
+                width: r * 0.60, height: r * 0.60)
+            outfitText.isHidden = pop < 0.3
+            // Knot collar + plum blossom dots.
+            scarf.fillColor = red
             scarf.path = ellipse(
                 PetPoint(x: baseX, y: c.y - r * 0.74 * squashY),
                 r * 0.80 * squeeze, r * 0.16)
-        case "lanterns":
-            for (side, layer, inner) in
-                [(-1.0, earL, earInnerL), (1.0, earR, earInnerR)] {
-                let x = baseX + side * hw * 1.05
-                let y = domeY + r * 0.28 + sway * side
-                layer.fillColor = capColor
-                layer.path = ellipse(PetPoint(x: x, y: y),
-                                     r * 0.30, r * 0.36)
-                inner.fillColor = accent
-                inner.path = ellipse(PetPoint(x: x, y: y),
-                                     r * 0.16, r * 0.24)
-            }
-            disc(bell, baseX, topY, r * 0.16, accent)
-        case "heart":
-            disc(earL, baseX - r * 0.18 * squeeze, topY + r * 0.10,
-                 r * 0.22, accent)
-            disc(earR, baseX + r * 0.18 * squeeze, topY + r * 0.10,
-                 r * 0.22, accent)
-            triangle(bell, baseX, topY - r * 0.12, r * 0.62,
-                     r * 0.55, accent, flip: true)
-        case "flowers", "stars":
-            let paths = (0..<4).map { _ in CGMutablePath() }
-            for i in 0..<9 {
-                let a = Double.pi * (0.12 + 0.76 * Double(i) / 8)
-                let x = baseX + cos(a) * hw * 0.92
-                let y = domeY + sin(a) * r * 0.58 * squashY
-                if motif == "stars" {
-                    paths[i % 4].addPath(starPath(x, y, r * 0.13))
-                } else {
-                    paths[i % 4].addPath(ellipse(
-                        PetPoint(x: x, y: y), r * 0.13, r * 0.13))
+            let plum = CGMutablePath()
+            for (dx, dy) in [(-0.55, 0.30), (0.58, 0.22),
+                             (-0.30, 0.62), (0.34, 0.66)]
+                as [(Double, Double)] {
+                let p = PetPoint(x: baseX + dx * r * squeeze,
+                                 y: domeY + dy * r * squashY)
+                for k in 0..<5 {
+                    let a = Double(k) / 5 * 2 * .pi
+                    plum.addPath(ellipse(
+                        p + PetPoint(x: cos(a) * 2.6,
+                                     y: sin(a) * 2.6), 2.2, 2.2))
                 }
             }
-            let cols = [accent, color(1, 0.85, 0.45),
-                        color(0.65, 0.85, 1), color(1, 1, 1)]
-            for (i, layer) in lightLayers.enumerated() {
-                layer.fillColor = cols[i]
-                layer.path = paths[i]
+            detailA.fillColor = outfitColor(0.99, 0.72, 0.80, 0.95)
+            detailA.path = plum
+            // Firecracker string hanging at one side.
+            let crackers = CGMutablePath()
+            let caps = CGMutablePath()
+            let stringX = baseX + r * 1.02 * squeeze + sway
+            for i in 0..<5 {
+                let y = domeY + r * 0.30 - Double(i) * r * 0.30
+                crackers.addRect(CGRect(
+                    x: stringX - r * 0.10, y: y - r * 0.13,
+                    width: r * 0.20, height: r * 0.26))
+                caps.addRect(CGRect(
+                    x: stringX - r * 0.10, y: y + r * 0.09,
+                    width: r * 0.20, height: r * 0.045))
             }
-        case "willow":
-            let strandsPath = CGMutablePath()
-            for i in -3...3 {
-                let x = baseX + Double(i) * hw * 0.26
-                strandsPath.move(to: pt(PetPoint(
-                    x: x, y: domeY + r * 0.42 * squashY)))
-                strandsPath.addQuadCurve(
-                    to: pt(PetPoint(
-                        x: x + sway + Double(i) * 1.5,
-                        y: domeY - r * 0.55)),
-                    control: pt(PetPoint(
-                        x: x + Double(i) * 3,
-                        y: domeY - r * 0.05)))
+            detailB.fillColor = outfitColor(0.88, 0.14, 0.12)
+            detailB.path = crackers
+            detailC.fillColor = gold
+            detailC.path = caps
+            confetti(colors: [red, gold,
+                              outfitColor(0.99, 0.72, 0.80),
+                              outfitColor(0.30, 0.80, 0.45)])
+        case .lantern:
+            // Two ribbed lanterns swinging at the sides, a
+            // small glowing one on top, tassels, warm halo.
+            let red = outfitColor(0.85, 0.16, 0.14)
+            let gold = outfitColor(1, 0.82, 0.35)
+            capDome(outfitColor(0.55, 0.08, 0.16),
+                    r * 0.82 * squeeze, r * 0.80 * squashY)
+            hatBrim.fillColor = gold
+            hatBrim.path = ellipse(
+                PetPoint(x: baseX, y: domeY - r * 0.02),
+                r * 0.84 * squeeze, r * 0.15)
+            for (side, layer, inner) in
+                [(-1.0, earL, earInnerL), (1.0, earR, earInnerR)] {
+                let swingA = sin(clock * 2.1
+                                 + (side > 0 ? 1.2 : 0))
+                    * (isSleeping ? 0.03 : 0.14)
+                let anchor = PetPoint(
+                    x: baseX + side * r * 0.78 * squeeze,
+                    y: domeY + r * 0.42 * squashY)
+                let lp = anchor + PetPoint(
+                    x: sin(swingA) * r * 0.55 + side * r * 0.22,
+                    y: -cos(swingA) * r * 0.55)
+                let lw = r * 0.34 * pop, lh = r * 0.42 * pop
+                let body = CGMutablePath()
+                body.move(to: pt(anchor))
+                body.addLine(to: pt(lp + PetPoint(x: 0, y: lh)))
+                body.addPath(ellipse(lp, lw, lh))
+                layer.fillColor = red
+                layer.strokeColor = outfitColor(0.45, 0.05, 0.05)
+                layer.lineWidth = 1
+                layer.shadowColor = outfitColor(1, 0.55, 0.25)
+                layer.shadowRadius = 3.5
+                layer.shadowOpacity = isSleeping ? 0.25 : 0.45
+                layer.path = body
+                let ribs = CGMutablePath()
+                for k in -2...2 {
+                    let f = Double(k) / 2
+                    ribs.move(to: pt(lp + PetPoint(
+                        x: f * lw * 0.25, y: lh * 0.95)))
+                    ribs.addQuadCurve(
+                        to: pt(lp + PetPoint(
+                            x: f * lw * 0.25, y: -lh * 0.95)),
+                        control: pt(lp + PetPoint(
+                            x: f * lw * 1.05, y: 0)))
+                }
+                // Gold caps + tassel strands.
+                ribs.addRect(CGRect(x: lp.x - lw * 0.42,
+                                    y: lp.y + lh * 0.92,
+                                    width: lw * 0.84,
+                                    height: r * 0.09))
+                ribs.addRect(CGRect(x: lp.x - lw * 0.42,
+                                    y: lp.y - lh * 0.92 - r * 0.09,
+                                    width: lw * 0.84,
+                                    height: r * 0.09))
+                for k in -2...2 {
+                    ribs.move(to: pt(PetPoint(
+                        x: lp.x + Double(k) * 2.2,
+                        y: lp.y - lh - r * 0.09)))
+                    ribs.addLine(to: pt(PetPoint(
+                        x: lp.x + Double(k) * 3.0 + sway,
+                        y: lp.y - lh - r * 0.42)))
+                }
+                inner.strokeColor = gold
+                inner.fillColor = gold
+                inner.lineWidth = 1.2
+                inner.path = ribs
             }
-            scarfTail.fillColor = nil
-            scarfTail.strokeColor = accent
-            scarfTail.lineWidth = 2.4
-            scarfTail.lineCap = .round
-            scarfTail.path = strandsPath
-        case "pinwheel":
-            let cx = baseX + hw * 0.75, cy = topY + r * 0.25
-            let cols = [color(0.95, 0.35, 0.35),
-                        color(1, 0.80, 0.25),
-                        color(0.35, 0.85, 0.55),
-                        color(0.40, 0.65, 1)]
+            // Top lantern, glowing.
+            let top = PetPoint(x: baseX + sin(tilt) * r * 0.3,
+                               y: domeY + r * 0.86 * squashY)
+            bell.fillColor = outfitColor(1, 0.62, 0.22)
+            bell.shadowColor = outfitColor(1, 0.62, 0.22)
+            bell.shadowRadius = 4
+            bell.shadowOpacity = isSleeping ? 0.3
+                : Float(0.45 + 0.15 * sin(clock * 4))
+            bell.path = ellipse(top, r * 0.30 * pop, r * 0.36 * pop)
+            detailA.strokeColor = gold
+            detailA.lineWidth = 1.3
+            let topRibs = CGMutablePath()
+            for k in -1...1 {
+                topRibs.move(to: pt(top + PetPoint(
+                    x: Double(k) * r * 0.08, y: r * 0.34 * pop)))
+                topRibs.addQuadCurve(
+                    to: pt(top + PetPoint(
+                        x: Double(k) * r * 0.08,
+                        y: -r * 0.34 * pop)),
+                    control: pt(top + PetPoint(
+                        x: Double(k) * r * 0.30 * pop, y: 0)))
+            }
+            detailA.path = topRibs
+        case .valentine:
+            // Pink hood, one big glossy heart on the dome,
+            // bow at the neck, little hearts floating up.
+            let pink = outfitColor(0.96, 0.45, 0.62)
+            let deep = outfitColor(0.85, 0.12, 0.30)
+            capDome(pink, r * 0.86 * squeeze, r * 0.88 * squashY)
+            hatBrim.fillColor = outfitColor(1, 0.85, 0.90)
+            hatBrim.path = ellipse(
+                PetPoint(x: baseX, y: domeY - r * 0.02),
+                r * 0.88 * squeeze, r * 0.16)
+            let heartAt = PetPoint(
+                x: baseX + sin(tilt) * r * 0.3,
+                y: domeY + r * 0.72 * squashY
+                    + sin(clock * 2.6) * (isSleeping ? 0.5 : 2))
+            bell.fillColor = deep
+            bell.shadowColor = deep
+            bell.shadowRadius = 5
+            bell.shadowOpacity = 0.55
+            bell.path = heartPath(heartAt, r * 0.46 * pop)
+            detailA.fillColor = outfitColor(1, 1, 1, 0.75)
+            detailA.path = ellipse(
+                heartAt + PetPoint(x: -r * 0.13, y: r * 0.16),
+                r * 0.09, r * 0.13)
+            // Bow at the neck.
+            let bow = CGMutablePath()
+            let bowAt = PetPoint(x: baseX,
+                                 y: c.y - r * 0.72 * squashY)
+            for side in [-1.0, 1.0] {
+                bow.move(to: pt(bowAt))
+                bow.addQuadCurve(
+                    to: pt(bowAt + PetPoint(
+                        x: side * r * 0.52 * squeeze,
+                        y: r * 0.20)),
+                    control: pt(bowAt + PetPoint(
+                        x: side * r * 0.30, y: r * 0.30)))
+                bow.addQuadCurve(
+                    to: pt(bowAt + PetPoint(
+                        x: side * r * 0.52 * squeeze,
+                        y: -r * 0.20)),
+                    control: pt(bowAt + PetPoint(
+                        x: side * r * 0.34, y: -r * 0.26)))
+                bow.closeSubpath()
+            }
+            bow.addPath(ellipse(bowAt, r * 0.13, r * 0.13))
+            scarf.fillColor = deep
+            scarf.path = bow
+            // Floating hearts.
+            if !isSleeping {
+                let hearts = CGMutablePath()
+                for i in 0..<5 {
+                    let u = (clock * 0.28 + Double(i) / 5)
+                        .truncatingRemainder(dividingBy: 1)
+                    let p = PetPoint(
+                        x: c.x + sin(Double(i) * 2.4 + u * 4)
+                            * r * 1.15,
+                        y: c.y + r * (0.2 + u * 1.7))
+                    hearts.addPath(heartPath(
+                        p, r * 0.13 * (1 - u * 0.4)))
+                }
+                particleLayer.fillColor = outfitColor(
+                    0.98, 0.45, 0.62, 0.75)
+                particleLayer.path = hearts
+            }
+            confetti(colors: [pink, deep,
+                              outfitColor(1, 0.85, 0.90),
+                              outfitColor(1, 1, 1)], count: 12)
+        case .children:
+            // Rainbow-striped cap, a spinning pinwheel on a
+            // stick, star confetti on entrance.
+            capDome(outfitColor(0.30, 0.70, 0.95),
+                    r * 0.86 * squeeze, r * 0.88 * squashY)
+            let stripes = CGMutablePath()
+            for (i, col) in [outfitColor(0.95, 0.35, 0.35),
+                             outfitColor(1, 0.80, 0.25),
+                             outfitColor(0.35, 0.85, 0.55)]
+                .enumerated() {
+                let band = CGMutablePath()
+                band.addArc(
+                    center: pt(PetPoint(x: baseX,
+                                        y: domeY - r * 0.10)),
+                    radius: r * (0.62 - Double(i) * 0.17) * squeeze,
+                    startAngle: .pi * 0.08, endAngle: .pi * 0.92,
+                    clockwise: false)
+                let layer = [detailA, detailB, detailC][i]
+                layer.strokeColor = col
+                layer.lineWidth = r * 0.13
+                layer.lineCap = .round
+                layer.path = band
+                _ = stripes
+            }
+            hatBrim.fillColor = outfitColor(1, 0.80, 0.25)
+            hatBrim.path = ellipse(
+                PetPoint(x: baseX, y: domeY - r * 0.02),
+                r * 0.88 * squeeze, r * 0.15)
+            // Pinwheel: stick from the cap side, four blades.
+            let hub = PetPoint(
+                x: baseX + r * 0.98 * squeeze,
+                y: domeY + r * 0.72 * squashY)
+            let stick = CGMutablePath()
+            stick.move(to: pt(PetPoint(
+                x: baseX + r * 0.62 * squeeze,
+                y: domeY + r * 0.05)))
+            stick.addLine(to: pt(hub))
+            earL.strokeColor = outfitColor(0.55, 0.36, 0.20)
+            earL.lineWidth = 2.4
+            earL.lineCap = .round
+            earL.path = stick
+            let bladeColors = [outfitColor(0.95, 0.35, 0.35),
+                               outfitColor(1, 0.80, 0.25),
+                               outfitColor(0.35, 0.85, 0.55),
+                               outfitColor(0.40, 0.65, 1)]
+            let spin = isSleeping ? clock * 0.6 : clock * 5.5
             for i in 0..<4 {
-                let a = clock * 2.2 + Double(i) * Double.pi / 2
-                let tip = PetPoint(x: cx + cos(a) * r * 0.42,
-                                   y: cy + sin(a) * r * 0.42)
-                let path = CGMutablePath()
-                path.move(to: pt(PetPoint(x: cx, y: cy)))
-                path.addLine(to: pt(tip))
-                path.addLine(to: pt(PetPoint(
-                    x: cx + cos(a + 0.7) * r * 0.20,
-                    y: cy + sin(a + 0.7) * r * 0.20)))
-                path.closeSubpath()
-                lightLayers[i].fillColor = cols[i]
-                lightLayers[i].path = path
+                let a = spin + Double(i) * .pi / 2
+                let tipB = hub + PetPoint(x: cos(a), y: sin(a))
+                    * (r * 0.52 * pop)
+                let blade = CGMutablePath()
+                blade.move(to: pt(hub))
+                blade.addQuadCurve(
+                    to: pt(tipB),
+                    control: pt(hub + PetPoint(
+                        x: cos(a + 0.55), y: sin(a + 0.55))
+                        * (r * 0.34 * pop)))
+                blade.addQuadCurve(
+                    to: pt(hub),
+                    control: pt(hub + PetPoint(
+                        x: cos(a - 0.35), y: sin(a - 0.35))
+                        * (r * 0.20 * pop)))
+                blade.closeSubpath()
+                let layer = lightLayers[i]
+                layer.fillColor = bladeColors[i]
+                layer.opacity = 1
+                layer.path = blade
             }
-            disc(bell, cx, cy, r * 0.09, color(1, 1, 1))
-        case "zongzi":
-            triangle(hatCone, baseX + sin(tilt) * r * 0.2,
-                     topY + r * 0.18, r * 0.85, r * 0.80, capColor)
-            disc(bell, baseX, topY + r * 0.10, r * 0.13, accent)
-        case "rabbitMoon":
+            bell.fillColor = outfitColor(1, 1, 1)
+            bell.strokeColor = outfitColor(0.85, 0.12, 0.30)
+            bell.lineWidth = 1.4
+            bell.path = ellipse(hub, r * 0.10, r * 0.10)
+            // Star confetti (entrance only; pinwheel owns the
+            // light layers afterwards).
+            if elapsed < 1.2 {
+                let stars = CGMutablePath()
+                for i in 0..<10 {
+                    let seed = Double(i) * 39.1
+                    let u = petClamp(elapsed / 1.1, 0, 1)
+                    stars.addPath(starPath(
+                        PetPoint(x: c.x + sin(seed) * r * 1.4,
+                                 y: domeY + r * 1.3
+                                     - u * r * 2.4),
+                        r * 0.11, clock * 3 + seed))
+                }
+                particleLayer.fillColor = outfitColor(
+                    1, 0.80, 0.25, 0.95)
+                particleLayer.path = stars
+            }
+        case .dragonBoat:
+            // Zongzi hat: leaf-green pyramid with veins, rice
+            // peeking at the base, red string wrap and knot,
+            // blue wave scallops at the neck.
+            let leaf = outfitColor(0.20, 0.62, 0.32)
+            let leafDark = outfitColor(0.12, 0.42, 0.20)
+            let apex = PetPoint(
+                x: baseX + sin(tilt) * r * 0.35,
+                y: domeY + r * 1.05 * squashY * pop)
+            let baseL = PetPoint(x: baseX - r * 0.88 * squeeze,
+                                 y: domeY - r * 0.08)
+            let baseR = PetPoint(x: baseX + r * 0.88 * squeeze,
+                                 y: domeY - r * 0.08)
+            let tri = CGMutablePath()
+            tri.move(to: pt(baseL))
+            tri.addQuadCurve(to: pt(apex),
+                             control: pt(PetPoint(
+                                 x: baseX - r * 0.55 * squeeze,
+                                 y: domeY + r * 0.55 * squashY)))
+            tri.addQuadCurve(to: pt(baseR),
+                             control: pt(PetPoint(
+                                 x: baseX + r * 0.55 * squeeze,
+                                 y: domeY + r * 0.55 * squashY)))
+            tri.addQuadCurve(to: pt(baseL),
+                             control: pt(PetPoint(
+                                 x: baseX, y: domeY + r * 0.14)))
+            tri.closeSubpath()
+            hood.fillColor = leaf
+            hood.strokeColor = leafDark
+            hood.lineWidth = 1.2
+            hood.path = tri
+            // Leaf veins from apex to base + centre fold shade.
+            let veins = CGMutablePath()
+            for f in [-0.7, -0.35, 0.0, 0.35, 0.7] {
+                veins.move(to: pt(apex))
+                veins.addQuadCurve(
+                    to: pt(PetPoint(
+                        x: baseX + f * r * 1.15 * squeeze,
+                        y: domeY - r * 0.02)),
+                    control: pt(PetPoint(
+                        x: baseX + f * r * 0.75 * squeeze,
+                        y: domeY + r * 0.50 * squashY)))
+            }
+            detailA.strokeColor = leafDark.copy(alpha: 0.65)
+            detailA.lineWidth = 1.3
+            detailA.path = veins
+            let fold = CGMutablePath()
+            fold.move(to: pt(apex))
+            fold.addLine(to: pt(PetPoint(
+                x: baseX + r * 0.88 * squeeze, y: domeY - r * 0.08)))
+            fold.addLine(to: pt(PetPoint(x: baseX,
+                                         y: domeY - r * 0.08)))
+            fold.closeSubpath()
+            detailB.fillColor = leafDark.copy(alpha: 0.30)
+            detailB.path = fold
+            // Rice peeking under the leaf + red string.
+            hatBrim.fillColor = outfitColor(1, 0.98, 0.92)
+            hatBrim.path = ellipse(
+                PetPoint(x: baseX, y: domeY - r * 0.06),
+                r * 0.90 * squeeze, r * 0.17)
+            let string = CGMutablePath()
+            for at in [0.30, 0.52] {
+                let y = domeY + r * at * squashY
+                let half = r * (0.88 - at * 0.75) * squeeze
+                string.move(to: pt(PetPoint(x: baseX - half, y: y)))
+                string.addQuadCurve(
+                    to: pt(PetPoint(x: baseX + half, y: y)),
+                    control: pt(PetPoint(x: baseX,
+                                         y: y - r * 0.10)))
+            }
+            detailC.strokeColor = outfitColor(0.88, 0.14, 0.12)
+            detailC.lineWidth = 2.2
+            detailC.lineCap = .round
+            detailC.path = string
+            bell.fillColor = outfitColor(0.88, 0.14, 0.12)
+            bell.path = ellipse(
+                PetPoint(x: baseX, y: domeY + r * 0.40 * squashY),
+                r * 0.11, r * 0.11)
+            // Wave scallops at the neck.
+            let waves = CGMutablePath()
+            for i in 0..<7 {
+                let f = Double(i) / 6 - 0.5
+                waves.addPath(ellipse(
+                    PetPoint(x: baseX + f * r * 1.55 * squeeze,
+                             y: c.y - r * 0.76 * squashY
+                                 + sin(clock * 3 + Double(i)) * 1.2),
+                    r * 0.17, r * 0.11))
+            }
+            scarf.fillColor = outfitColor(0.25, 0.60, 0.92, 0.92)
+            scarf.path = waves
+        case .midAutumn:
+            // Jade-rabbit ears (long, pink inner, gentle flop),
+            // glowing moon with craters, osmanthus clusters,
+            // twinkling stars, navy cap.
+            capDome(outfitColor(0.25, 0.32, 0.72),
+                    r * 0.84 * squeeze, r * 0.78 * squashY)
+            hatBrim.fillColor = outfitColor(0.55, 0.65, 0.98)
+            hatBrim.path = ellipse(
+                PetPoint(x: baseX, y: domeY - r * 0.02),
+                r * 0.86 * squeeze, r * 0.15)
             for (side, ear, inner) in
                 [(-1.0, earL, earInnerL), (1.0, earR, earInnerR)] {
-                let x = baseX + side * r * 0.42 * squeeze
-                ear.fillColor = color(1, 0.98, 0.96)
-                ear.path = ellipse(
-                    PetPoint(x: x + sin(tilt) * r * 0.3,
-                             y: topY + r * 0.42),
-                    r * 0.17, r * 0.52)
-                inner.fillColor = color(0.99, 0.76, 0.82)
-                inner.path = ellipse(
-                    PetPoint(x: x + sin(tilt) * r * 0.3,
-                             y: topY + r * 0.40),
-                    r * 0.09, r * 0.38)
+                let flop = sin(clock * 1.8
+                               + (side > 0 ? 0.9 : 0))
+                    * (isSleeping ? 0.10 : 0.05)
+                    + (isSleeping ? 0.35 : 0)
+                let root = PetPoint(
+                    x: baseX + side * r * 0.40 * squeeze,
+                    y: domeY + r * 0.42 * squashY)
+                let tipE = root + PetPoint(
+                    x: side * r * (0.22 + flop) * squeeze,
+                    y: r * 0.95 * pop)
+                let earPath = CGMutablePath()
+                earPath.move(to: pt(root + PetPoint(
+                    x: -side * r * 0.16, y: 0)))
+                earPath.addQuadCurve(
+                    to: pt(tipE),
+                    control: pt(root + PetPoint(
+                        x: -side * r * 0.22, y: r * 0.55 * pop)))
+                earPath.addQuadCurve(
+                    to: pt(root + PetPoint(x: side * r * 0.16, y: 0)),
+                    control: pt(root + PetPoint(
+                        x: side * r * 0.30, y: r * 0.55 * pop)))
+                earPath.closeSubpath()
+                ear.fillColor = outfitColor(1, 0.98, 0.96)
+                ear.strokeColor = outfitColor(0.80, 0.78, 0.88)
+                ear.lineWidth = 1
+                ear.path = earPath
+                let innerPath = CGMutablePath()
+                let iRoot = root + PetPoint(x: 0, y: r * 0.10)
+                let iTip = tipE + PetPoint(x: 0, y: -r * 0.16)
+                innerPath.move(to: pt(iRoot + PetPoint(
+                    x: -side * r * 0.08, y: 0)))
+                innerPath.addQuadCurve(
+                    to: pt(iTip),
+                    control: pt(iRoot + PetPoint(
+                        x: -side * r * 0.11, y: r * 0.42 * pop)))
+                innerPath.addQuadCurve(
+                    to: pt(iRoot + PetPoint(x: side * r * 0.08, y: 0)),
+                    control: pt(iRoot + PetPoint(
+                        x: side * r * 0.15, y: r * 0.42 * pop)))
+                innerPath.closeSubpath()
+                inner.fillColor = outfitColor(0.99, 0.76, 0.82)
+                inner.path = innerPath
             }
-            disc(bell, baseX + hw * 0.85, topY + r * 0.35,
-                 r * 0.24, accent)
-            disc(hatPom, baseX + hw * 0.98, topY + r * 0.42,
-                 r * 0.20, capColor)
-        case "pumpkin":
-            disc(hatCone, baseX, topY + r * 0.05, r * 0.42, capColor)
-            triangle(bell, baseX, topY + r * 0.52, r * 0.22,
-                     r * 0.30, accent)
-            disc(earInnerL, baseX - r * 0.18, topY + r * 0.12,
-                 r * 0.08, color(0.15, 0.10, 0.08))
-            disc(earInnerR, baseX + r * 0.18, topY + r * 0.12,
-                 r * 0.08, color(0.15, 0.10, 0.08))
-        case "feather":
-            let feather = CGMutablePath()
-            feather.move(to: pt(PetPoint(x: baseX + hw * 0.4,
-                                         y: topY)))
-            feather.addQuadCurve(
-                to: pt(PetPoint(x: baseX + hw * 0.95 + sway,
-                                y: topY + r * 0.85)),
-                control: pt(PetPoint(x: baseX + hw * 0.95,
-                                     y: topY + r * 0.35)))
-            feather.addQuadCurve(
-                to: pt(PetPoint(x: baseX + hw * 0.4, y: topY)),
-                control: pt(PetPoint(x: baseX + hw * 0.55,
-                                     y: topY + r * 0.45)))
-            feather.closeSubpath()
-            earR.fillColor = accent
-            earR.path = feather
-            disc(bell, baseX, topY, r * 0.15, accent)
-        case "cake":
-            hatCone.fillColor = color(1, 0.96, 0.90)
-            hatCone.path = ellipse(
-                PetPoint(x: baseX, y: topY + r * 0.10),
-                r * 0.55 * squeeze, r * 0.30)
-            let cols = [color(0.95, 0.35, 0.45),
-                        color(1, 0.80, 0.30),
-                        color(0.40, 0.80, 1),
-                        color(0.45, 0.90, 0.55)]
+            // Moon at the side, glowing, craters.
+            let moon = PetPoint(
+                x: baseX + r * 1.02 * squeeze,
+                y: domeY + r * 0.78 * squashY)
+            bell.fillColor = outfitColor(1, 0.88, 0.55)
+            bell.shadowColor = outfitColor(1, 0.85, 0.45)
+            bell.shadowRadius = 4
+            bell.shadowOpacity = isSleeping ? 0.35 : 0.55
+            bell.path = ellipse(moon, r * 0.34 * pop, r * 0.34 * pop)
+            let craters = CGMutablePath()
+            for (dx, dy, cr) in [(-0.12, 0.10, 0.09),
+                                 (0.14, -0.06, 0.07),
+                                 (0.02, 0.20, 0.05)]
+                as [(Double, Double, Double)] {
+                craters.addPath(ellipse(
+                    moon + PetPoint(x: dx * r, y: dy * r),
+                    cr * r, cr * r))
+            }
+            detailA.fillColor = outfitColor(0.92, 0.74, 0.38, 0.8)
+            detailA.path = craters
+            // Osmanthus clusters on the cap.
+            let flowers = CGMutablePath()
+            for (dx, dy) in [(-0.58, 0.34), (0.52, 0.46),
+                             (-0.18, 0.60)] as [(Double, Double)] {
+                let p = PetPoint(x: baseX + dx * r * squeeze,
+                                 y: domeY + dy * r * squashY)
+                for k in 0..<6 {
+                    let a = Double(k) / 6 * 2 * .pi
+                    flowers.addPath(ellipse(
+                        p + PetPoint(x: cos(a) * 3.2,
+                                     y: sin(a) * 3.2), 2.4, 2.4))
+                }
+            }
+            detailB.fillColor = outfitColor(1, 0.78, 0.30)
+            detailB.path = flowers
+            // Twinkling stars.
+            let stars = CGMutablePath()
+            for i in 0..<8 {
+                let seed = Double(i) * 51.7
+                let twinkle = 0.6 + 0.4 * sin(clock * 3 + seed)
+                stars.addPath(starPath(
+                    PetPoint(x: c.x + sin(seed) * r * 1.45,
+                             y: domeY + r * (0.5
+                                 + abs(cos(seed)) * 0.9)),
+                    r * 0.09 * twinkle, seed))
+            }
+            particleLayer.fillColor = outfitColor(1, 0.92, 0.65, 0.9)
+            particleLayer.path = stars
+        case .halloween:
+            // Pumpkin cap: ribbed orange dome, curled stem,
+            // carved glowing face, bats fluttering round.
+            let orange = outfitColor(0.95, 0.52, 0.12)
+            capDome(orange, r * 0.92 * squeeze, r * 0.92 * squashY)
+            let ribs = CGMutablePath()
+            for k in -3...3 {
+                let f = Double(k) / 3
+                ribs.move(to: pt(PetPoint(
+                    x: baseX + f * r * 0.30 * squeeze,
+                    y: domeY + r * 0.78 * squashY)))
+                ribs.addQuadCurve(
+                    to: pt(PetPoint(
+                        x: baseX + f * r * 0.88 * squeeze,
+                        y: domeY - r * 0.06)),
+                    control: pt(PetPoint(
+                        x: baseX + f * r * 1.02 * squeeze,
+                        y: domeY + r * 0.38 * squashY)))
+            }
+            detailA.strokeColor = outfitColor(0.72, 0.34, 0.05, 0.65)
+            detailA.lineWidth = 1.6
+            detailA.path = ribs
+            // Curled stem.
+            let stem = CGMutablePath()
+            let stemBase = PetPoint(
+                x: baseX + sin(tilt) * r * 0.3,
+                y: domeY + r * 0.80 * squashY)
+            stem.move(to: pt(stemBase + PetPoint(x: -r * 0.09, y: 0)))
+            stem.addQuadCurve(
+                to: pt(stemBase + PetPoint(x: r * 0.16,
+                                           y: r * 0.34 * pop)),
+                control: pt(stemBase + PetPoint(x: -r * 0.04,
+                                                y: r * 0.26)))
+            stem.addQuadCurve(
+                to: pt(stemBase + PetPoint(x: r * 0.30,
+                                           y: r * 0.22 * pop)),
+                control: pt(stemBase + PetPoint(x: r * 0.34,
+                                                y: r * 0.42)))
+            stem.addQuadCurve(
+                to: pt(stemBase + PetPoint(x: r * 0.10, y: 0)),
+                control: pt(stemBase + PetPoint(x: r * 0.16,
+                                                y: r * 0.12)))
+            stem.closeSubpath()
+            bell.fillColor = outfitColor(0.30, 0.55, 0.25)
+            bell.path = stem
+            // Carved face, glowing from inside.
+            let glow = CGMutablePath()
+            for side in [-1.0, 1.0] {
+                let eye = PetPoint(
+                    x: baseX + side * r * 0.34 * squeeze,
+                    y: domeY + r * 0.42 * squashY)
+                glow.move(to: pt(eye + PetPoint(x: 0, y: r * 0.14)))
+                glow.addLine(to: pt(eye + PetPoint(
+                    x: -side * r * 0.15, y: -r * 0.10)))
+                glow.addLine(to: pt(eye + PetPoint(
+                    x: side * r * 0.15, y: -r * 0.10)))
+                glow.closeSubpath()
+            }
+            let grinY = domeY + r * 0.10 * squashY
+            glow.move(to: pt(PetPoint(
+                x: baseX - r * 0.52 * squeeze, y: grinY)))
+            for i in 0...6 {
+                let f = Double(i) / 6
+                let x = baseX + (f - 0.5) * r * 1.04 * squeeze
+                let y = grinY - sin(f * .pi) * r * 0.16
+                    + (i % 2 == 0 ? 0 : r * 0.09)
+                glow.addLine(to: pt(PetPoint(x: x, y: y)))
+            }
+            for i in stride(from: 6, through: 0, by: -1) {
+                let f = Double(i) / 6
+                let x = baseX + (f - 0.5) * r * 1.04 * squeeze
+                let y = grinY - sin(f * .pi) * r * 0.16
+                    - r * 0.10 + (i % 2 == 0 ? r * 0.05 : 0)
+                glow.addLine(to: pt(PetPoint(x: x, y: y)))
+            }
+            glow.closeSubpath()
+            detailB.fillColor = outfitColor(1, 0.82, 0.30)
+            detailB.shadowColor = outfitColor(1, 0.70, 0.20)
+            detailB.shadowRadius = 6
+            detailB.shadowOpacity = isSleeping ? 0.35
+                : Float(0.75 + 0.25 * sin(clock * 6))
+            detailB.path = glow
+            hatBrim.fillColor = outfitColor(0.72, 0.34, 0.05)
+            hatBrim.path = ellipse(
+                PetPoint(x: baseX, y: domeY - r * 0.06),
+                r * 0.94 * squeeze, r * 0.14)
+            // Bats fluttering round the dome.
+            if !isSleeping {
+                let bats = CGMutablePath()
+                for i in 0..<3 {
+                    let a = clock * (0.9 + Double(i) * 0.23)
+                        + Double(i) * 2.2
+                    let p = PetPoint(
+                        x: c.x + cos(a) * r * 1.45,
+                        y: domeY + r * 0.75 + sin(a * 2.3) * r * 0.28)
+                    let flap = sin(clock * 14 + Double(i) * 2)
+                        * r * 0.10
+                    let s = r * 0.20
+                    bats.move(to: pt(p))
+                    bats.addQuadCurve(
+                        to: pt(p + PetPoint(x: -s, y: flap)),
+                        control: pt(p + PetPoint(
+                            x: -s * 0.5, y: s * 0.55 + flap)))
+                    bats.addQuadCurve(
+                        to: pt(p + PetPoint(x: -s * 0.35, y: -s * 0.3)),
+                        control: pt(p + PetPoint(
+                            x: -s * 0.7, y: -s * 0.1)))
+                    bats.addLine(to: pt(p + PetPoint(
+                        x: 0, y: -s * 0.45)))
+                    bats.addLine(to: pt(p + PetPoint(
+                        x: s * 0.35, y: -s * 0.3)))
+                    bats.addQuadCurve(
+                        to: pt(p + PetPoint(x: s, y: flap)),
+                        control: pt(p + PetPoint(
+                            x: s * 0.7, y: -s * 0.1)))
+                    bats.addQuadCurve(
+                        to: pt(p),
+                        control: pt(p + PetPoint(
+                            x: s * 0.5, y: s * 0.55 + flap)))
+                    bats.closeSubpath()
+                }
+                particleLayer.fillColor = outfitColor(
+                    0.16, 0.12, 0.28, 0.92)
+                particleLayer.path = bats
+            }
+        case .birthday:
+            // Cake hat: two tiers with icing drips and
+            // sprinkles, three striped candles with flickering
+            // flames, confetti on entrance.
+            let cakeBase = PetPoint(x: baseX, y: domeY - r * 0.02)
+            let tier1 = CGMutablePath()
+            tier1.addRect(CGRect(
+                x: cakeBase.x - r * 0.78 * squeeze,
+                y: cakeBase.y,
+                width: r * 1.56 * squeeze,
+                height: r * 0.42 * pop))
+            hood.fillColor = outfitColor(0.98, 0.72, 0.82)
+            hood.path = tier1
+            let icing = CGMutablePath()
+            icing.addRect(CGRect(
+                x: cakeBase.x - r * 0.80 * squeeze,
+                y: cakeBase.y + r * 0.34 * pop,
+                width: r * 1.60 * squeeze,
+                height: r * 0.12 * pop))
+            for i in 0..<8 {
+                let f = Double(i) / 7 - 0.5
+                icing.addPath(ellipse(
+                    PetPoint(x: cakeBase.x
+                                 + f * r * 1.5 * squeeze,
+                             y: cakeBase.y + r * 0.34 * pop),
+                    r * 0.09, r * (0.10 + Double(i % 3) * 0.035)))
+            }
+            hatBrim.fillColor = outfitColor(1, 0.96, 0.90)
+            hatBrim.path = icing
+            let tier2 = CGMutablePath()
+            tier2.addRect(CGRect(
+                x: cakeBase.x - r * 0.54 * squeeze,
+                y: cakeBase.y + r * 0.46 * pop,
+                width: r * 1.08 * squeeze,
+                height: r * 0.36 * pop))
+            detailA.fillColor = outfitColor(0.72, 0.85, 0.98)
+            detailA.path = tier2
+            let icing2 = CGMutablePath()
+            icing2.addRect(CGRect(
+                x: cakeBase.x - r * 0.56 * squeeze,
+                y: cakeBase.y + r * 0.74 * pop,
+                width: r * 1.12 * squeeze,
+                height: r * 0.11 * pop))
+            for i in 0..<6 {
+                let f = Double(i) / 5 - 0.5
+                icing2.addPath(ellipse(
+                    PetPoint(x: cakeBase.x
+                                 + f * r * 1.02 * squeeze,
+                             y: cakeBase.y + r * 0.74 * pop),
+                    r * 0.08, r * 0.10))
+            }
+            detailB.fillColor = outfitColor(1, 0.96, 0.90)
+            detailB.path = icing2
+            // Sprinkles.
+            let sprinkles = CGMutablePath()
+            for i in 0..<18 {
+                let seed = Double(i) * 29.7
+                let x = cakeBase.x + sin(seed) * r * 0.68 * squeeze
+                let y = cakeBase.y + r * (0.10
+                    + abs(cos(seed * 1.7)) * 0.24) * pop
+                sprinkles.move(to: pt(PetPoint(x: x, y: y)))
+                sprinkles.addLine(to: pt(PetPoint(
+                    x: x + cos(seed) * 3.4, y: y + sin(seed) * 3.4)))
+            }
+            detailC.strokeColor = outfitColor(0.85, 0.12, 0.30)
+            detailC.lineWidth = 2
+            detailC.lineCap = .round
+            detailC.path = sprinkles
+            // Candles + flames.
+            let candleColors = [outfitColor(0.95, 0.35, 0.45),
+                                outfitColor(0.40, 0.80, 1),
+                                outfitColor(0.45, 0.90, 0.55)]
             for i in 0..<3 {
-                let x = baseX + Double(i - 1) * r * 0.34 * squeeze
+                let x = cakeBase.x + Double(i - 1) * r * 0.34
+                    * squeeze
+                let topY = cakeBase.y + r * (0.85 + 0.34) * pop
+                let candle = CGMutablePath()
+                candle.addRect(CGRect(
+                    x: x - r * 0.055, y: cakeBase.y + r * 0.85 * pop,
+                    width: r * 0.11, height: r * 0.34 * pop))
+                let layer = [earL, earR, bell][i]
+                layer.fillColor = candleColors[i]
+                layer.path = candle
+                let flicker = isSleeping ? 0.55
+                    : 1 + sin(clock * 11 + Double(i) * 2.3) * 0.16
                 let flame = CGMutablePath()
-                flame.addPath(ellipse(
-                    PetPoint(x: x, y: topY + r * 0.52
-                        + sin(clock * 6 + Double(i)) * 1.2),
-                    r * 0.09, r * 0.16))
-                lightLayers[i].fillColor = cols[i]
-                lightLayers[i].path = flame
+                flame.move(to: pt(PetPoint(x: x,
+                                           y: topY + r * 0.30
+                                               * flicker)))
+                flame.addQuadCurve(
+                    to: pt(PetPoint(x: x - r * 0.085,
+                                    y: topY + r * 0.05)),
+                    control: pt(PetPoint(x: x - r * 0.10,
+                                         y: topY + r * 0.20)))
+                flame.addQuadCurve(
+                    to: pt(PetPoint(x: x + r * 0.085,
+                                    y: topY + r * 0.05)),
+                    control: pt(PetPoint(x: x,
+                                         y: topY - r * 0.03)))
+                flame.addQuadCurve(
+                    to: pt(PetPoint(x: x,
+                                    y: topY + r * 0.30 * flicker)),
+                    control: pt(PetPoint(x: x + r * 0.10,
+                                         y: topY + r * 0.20)))
+                flame.closeSubpath()
+                let flameLayer = lightLayers[i]
+                flameLayer.fillColor = outfitColor(1, 0.72, 0.22)
+                flameLayer.shadowColor = outfitColor(1, 0.62, 0.15)
+                flameLayer.shadowRadius = 6
+                flameLayer.shadowOpacity = isSleeping ? 0.4 : 0.9
+                flameLayer.opacity = 1
+                flameLayer.path = flame
             }
-            disc(bell, baseX, topY + r * 0.08, r * 0.12, accent)
+            confetti(colors: [outfitColor(0.95, 0.35, 0.45),
+                              outfitColor(1, 0.80, 0.25),
+                              outfitColor(0.40, 0.80, 1),
+                              outfitColor(0.45, 0.90, 0.55)],
+                     count: 18)
         default:
-            disc(bell, baseX, topY, r * 0.18, accent)
+            break
+        }
+    }
+
+
+    /// Silhouette-changing festival props (2026-12-24 deep
+    /// redesign, Carlton: "not all hats"). Back layer:
+    /// lion mane, cupid/bat wings, cape, cloud, balloons,
+    /// fireworks, magpie bridge. Front layer: held lantern,
+    /// hugged heart/moon, bouquet, wrench, paddle+boat,
+    /// flag, cornucopia, cake. Each has idle motion and an
+    /// entrance beat; particles ride particleLayer only
+    /// when the base outfit is not already using it.
+    private func drawFestivalProps(
+        _ outfit: PetOutfit, baseX: Double, domeY: Double,
+        squeeze: Double, squashY: Double, elapsed: Double) {
+        let c = center, r = radius
+        let pop = PetOutfitEntrance.popIn(elapsed: elapsed, at: 0.05)
+        guard pop > 0.02, !mood.isPuddle else { return }
+        let sway = isSleeping ? 0.15 : 1.0
+        func heart(_ p: PetPoint, _ s: Double) -> CGPath {
+            let path = CGMutablePath()
+            path.move(to: pt(p + PetPoint(x: 0, y: -s)))
+            path.addCurve(to: pt(p + PetPoint(x: -s, y: s * 0.35)),
+                control1: pt(p + PetPoint(x: -s * 0.4, y: -s * 0.2)),
+                control2: pt(p + PetPoint(x: -s * 1.1, y: s * 0.7)))
+            path.addCurve(to: pt(p + PetPoint(x: 0, y: s * 0.55)),
+                control1: pt(p + PetPoint(x: -s * 0.55, y: s * 1.05)),
+                control2: pt(p + PetPoint(x: -s * 0.2, y: s * 0.75)))
+            path.addCurve(to: pt(p + PetPoint(x: s, y: s * 0.35)),
+                control1: pt(p + PetPoint(x: s * 0.2, y: s * 0.75)),
+                control2: pt(p + PetPoint(x: s * 0.55, y: s * 1.05)))
+            path.addCurve(to: pt(p + PetPoint(x: 0, y: -s)),
+                control1: pt(p + PetPoint(x: s * 1.1, y: s * 0.7)),
+                control2: pt(p + PetPoint(x: s * 0.4, y: -s * 0.2)))
+            path.closeSubpath(); return path
+        }
+        func star(_ p: PetPoint, _ rad: Double) -> CGPath {
+            let path = CGMutablePath()
+            for i in 0..<10 {
+                let a = Double.pi / 2 + Double(i) * Double.pi / 5
+                let rr = i % 2 == 0 ? rad : rad * 0.45
+                let q = PetPoint(x: p.x + cos(a) * rr,
+                                 y: p.y + sin(a) * rr)
+                if i == 0 { path.move(to: pt(q)) }
+                else { path.addLine(to: pt(q)) }
+            }
+            path.closeSubpath(); return path
+        }
+        switch outfit {
+        case .springFestival:
+            // Lion-dance mane: scalloped red/gold ring round
+            // the face, beard tassels, red packets raining.
+            let mane = CGMutablePath(), trim = CGMutablePath()
+            for i in 0..<14 {
+                let a = Double(i) / 14 * 2 * .pi
+                    + sin(clock * 2.4) * 0.03 * sway
+                let rr = r * (1.08 + 0.06 * sin(clock * 3 + Double(i))) * pop
+                let p = PetPoint(x: c.x + cos(a) * rr * squeeze,
+                                 y: c.y + r * 0.12 + sin(a) * rr * squashY)
+                mane.addPath(ellipse(p, r * 0.30, r * 0.30))
+                trim.addPath(ellipse(p, r * 0.13, r * 0.13))
+            }
+            propBack.fillColor = outfitColor(0.85, 0.10, 0.12)
+            propBack.strokeColor = outfitColor(0.98, 0.78, 0.25)
+            propBack.lineWidth = 2; propBack.path = mane
+            propBackDetail.fillColor = outfitColor(1, 0.85, 0.35)
+            propBackDetail.path = trim
+            let packets = CGMutablePath(), dots = CGMutablePath()
+            for i in 0..<9 {
+                let seed = Double(i) * 39.7
+                let u = (clock * 0.22 + Double(i) / 9)
+                    .truncatingRemainder(dividingBy: 1)
+                let x = c.x + sin(seed) * r * 1.45
+                    + sin(clock * 3 + seed) * 3
+                let y = domeY + r * 1.5 - u * r * 3.1
+                packets.addRect(CGRect(x: x - 4, y: y - 6,
+                                       width: 8, height: 12))
+                dots.addPath(ellipse(PetPoint(x: x, y: y), 2, 2))
+            }
+            propFront.fillColor = outfitColor(0.88, 0.12, 0.14, 0.95)
+            propFront.path = packets
+            propFrontDetail.fillColor = outfitColor(1, 0.82, 0.30)
+            propFrontDetail.path = dots
+        case .lantern:
+            // Held lantern on a stick, pendulum sway, warm
+            // glow; tangyuan bowl low in front.
+            let grip = PetPoint(x: c.x + r * 0.82 * squeeze,
+                                y: c.y - r * 0.25)
+            let ang = sin(clock * 1.9) * 0.22 * sway
+            let lamp = grip + PetPoint(x: sin(ang) * r * 1.15 + r * 0.35,
+                                       y: r * 0.95 * pop)
+            let stick = CGMutablePath()
+            stick.move(to: pt(grip)); stick.addLine(to: pt(lamp))
+            stick.move(to: pt(lamp + PetPoint(x: 0, y: -r * 0.42)))
+            stick.addLine(to: pt(lamp + PetPoint(
+                x: sin(clock * 2.6) * 3, y: -r * 0.78)))
+            propFront.strokeColor = outfitColor(0.45, 0.28, 0.12)
+            propFront.lineWidth = 2.4; propFront.lineCap = .round
+            propFront.path = stick
+            let body = CGMutablePath()
+            body.addPath(ellipse(lamp, r * 0.46, r * 0.40))
+            propFrontDetail.fillColor = outfitColor(0.92, 0.22, 0.16)
+            propFrontDetail.strokeColor = outfitColor(1, 0.80, 0.35)
+            propFrontDetail.lineWidth = 1.6
+            propFrontDetail.shadowColor = outfitColor(1, 0.65, 0.25)
+            propFrontDetail.shadowRadius = 9
+            propFrontDetail.shadowOpacity = Float(
+                0.65 + 0.3 * sin(clock * 2.2))
+            propFrontDetail.path = body
+            let bowl = CGMutablePath()
+            bowl.addPath(ellipse(PetPoint(x: baseX, y: c.y - r * 1.05),
+                                 r * 0.52, r * 0.20))
+            for dx in [-0.28, 0.0, 0.28] {
+                bowl.addPath(ellipse(PetPoint(
+                    x: baseX + dx * r,
+                    y: c.y - r * 0.92 + abs(sin(clock * 3 + dx * 8)) * 2),
+                    r * 0.15, r * 0.13))
+            }
+            propBack.fillColor = outfitColor(0.35, 0.55, 0.95)
+            propBack.path = bowl
+        case .valentine:
+            // Cupid wings behind, big hugged heart beating.
+            let wings = CGMutablePath()
+            for side in [-1.0, 1.0] {
+                let flap = sin(clock * 3.4) * 0.16 * sway
+                for k in 0..<3 {
+                    let root = PetPoint(x: c.x + side * r * 0.55,
+                                        y: c.y + r * (0.45 - Double(k) * 0.28))
+                    let tip = root + PetPoint(
+                        x: side * r * (1.15 - Double(k) * 0.16) * pop,
+                        y: r * (0.55 - Double(k) * 0.30 + flap))
+                    wings.move(to: pt(root))
+                    wings.addQuadCurve(to: pt(tip), control: pt(
+                        root + PetPoint(x: side * r * 0.6, y: r * 0.42)))
+                    wings.addQuadCurve(to: pt(root + PetPoint(
+                        x: side * r * 0.18, y: -r * 0.24)),
+                        control: pt(tip + PetPoint(
+                            x: -side * r * 0.3, y: -r * 0.34)))
+                    wings.closeSubpath()
+                }
+            }
+            propBack.fillColor = outfitColor(1, 0.92, 0.96, 0.97)
+            propBack.strokeColor = outfitColor(0.96, 0.65, 0.78)
+            propBack.lineWidth = 1.4; propBack.path = wings
+            let beat = 1 + 0.07 * pow(max(0, sin(clock * 5.2)), 3)
+            propFront.fillColor = outfitColor(0.96, 0.28, 0.45)
+            propFront.strokeColor = outfitColor(0.78, 0.10, 0.28)
+            propFront.lineWidth = 1.6
+            propFront.path = heart(PetPoint(
+                x: baseX, y: c.y - r * 0.72), r * 0.52 * beat * pop)
+            let shine = CGMutablePath()
+            shine.addPath(ellipse(PetPoint(
+                x: baseX - r * 0.20, y: c.y - r * 0.48),
+                r * 0.10, r * 0.16))
+            propFrontDetail.fillColor = outfitColor(1, 1, 1, 0.55)
+            propFrontDetail.path = shine
+        case .womensDay:
+            // Bouquet of mimosa + tulips held in front,
+            // petals drifting. No stereotypes.
+            let stems = CGMutablePath(), blooms = CGMutablePath()
+            let tulips = CGMutablePath()
+            let hold = PetPoint(x: baseX, y: c.y - r * 1.02)
+            for i in 0..<7 {
+                let f = Double(i) / 6 - 0.5
+                let top = PetPoint(
+                    x: baseX + f * r * 1.25 * squeeze,
+                    y: c.y - r * 0.18 + (0.5 - abs(f)) * r * 0.42)
+                stems.move(to: pt(hold))
+                stems.addQuadCurve(to: pt(top), control: pt(
+                    PetPoint(x: (hold.x + top.x) / 2,
+                             y: (hold.y + top.y) / 2)))
+                if i % 2 == 0 {
+                    for k in 0..<5 {
+                        blooms.addPath(ellipse(top + PetPoint(
+                            x: sin(Double(k) * 2.4) * 4,
+                            y: cos(Double(k) * 2.4) * 4), 3.4, 3.4))
+                    }
+                } else {
+                    tulips.addPath(ellipse(top, r * 0.13, r * 0.19))
+                }
+            }
+            propFront.strokeColor = outfitColor(0.25, 0.62, 0.35)
+            propFront.lineWidth = 2.2; propFront.lineCap = .round
+            propFront.path = stems
+            propFrontDetail.fillColor = outfitColor(1, 0.82, 0.25)
+            propFrontDetail.path = blooms
+            propBack.fillColor = outfitColor(0.92, 0.42, 0.62)
+            propBack.path = tulips
+        case .labour:
+            // Reflective vest + big wrench + sweat drops.
+            let vest = CGMutablePath()
+            vest.addPath(ellipse(PetPoint(x: c.x, y: c.y - r * 0.78),
+                                 r * 0.92 * squeeze, r * 0.52 * squashY))
+            propBack.fillColor = outfitColor(0.98, 0.48, 0.10)
+            propBack.path = vest
+            let stripes = CGMutablePath()
+            for dy in [-0.62, -0.92] {
+                stripes.addRect(CGRect(
+                    x: c.x - r * 0.82 * squeeze, y: c.y + dy * r,
+                    width: r * 1.64 * squeeze, height: r * 0.11))
+            }
+            propBackDetail.fillColor = outfitColor(0.88, 0.92, 0.97)
+            propBackDetail.path = stripes
+            let grip = PetPoint(x: c.x + r * 0.95, y: c.y - r * 0.35)
+            let ang = -0.7 + sin(clock * 2.8) * 0.18 * sway
+            let head = grip + PetPoint(x: cos(ang) * r * 1.05,
+                                       y: -sin(ang) * r * 1.05)
+            let wrench = CGMutablePath()
+            wrench.move(to: pt(grip)); wrench.addLine(to: pt(head))
+            propFront.strokeColor = outfitColor(0.55, 0.60, 0.68)
+            propFront.lineWidth = 5; propFront.lineCap = .round
+            propFront.path = wrench
+            let jaw = CGMutablePath()
+            jaw.addPath(ellipse(head, r * 0.24, r * 0.24))
+            jaw.addPath(ellipse(head + PetPoint(x: r * 0.13, y: r * 0.13),
+                                r * 0.15, r * 0.15))
+            propFrontDetail.fillColor = outfitColor(0.68, 0.73, 0.80)
+            propFrontDetail.strokeColor = outfitColor(0.38, 0.42, 0.50)
+            propFrontDetail.lineWidth = 1.4
+            propFrontDetail.path = jaw
+            let sweat = CGMutablePath()
+            for i in 0..<3 {
+                let u = (clock * 0.55 + Double(i) / 3)
+                    .truncatingRemainder(dividingBy: 1)
+                sweat.addPath(ellipse(PetPoint(
+                    x: baseX + r * (0.72 + u * 0.35),
+                    y: domeY + r * 0.28 - u * u * r * 0.8),
+                    2.6, 3.8))
+            }
+            waterLayer.fillColor = outfitColor(0.45, 0.85, 1, 0.9)
+            waterLayer.path = sweat
+        case .children:
+            // Three balloons lifting her, strings to one grip.
+            let grip = PetPoint(x: c.x + r * 0.85, y: c.y - r * 0.3)
+            let strings = CGMutablePath()
+            let balloons: [(PetPoint, CGColor)] = [
+                (PetPoint(x: c.x - r * 1.15, y: domeY + r * 0.95),
+                 outfitColor(0.95, 0.35, 0.40)),
+                (PetPoint(x: c.x + r * 0.15, y: domeY + r * 1.35),
+                 outfitColor(1, 0.80, 0.25)),
+                (PetPoint(x: c.x + r * 1.30, y: domeY + r * 0.90),
+                 outfitColor(0.35, 0.75, 1)),
+            ]
+            for (i, (p, _)) in balloons.enumerated() {
+                let bob = sin(clock * 1.8 + Double(i) * 2.1) * 3 * sway
+                let q = p + PetPoint(x: bob, y: bob * 0.6)
+                strings.move(to: pt(grip))
+                strings.addQuadCurve(to: pt(q + PetPoint(x: 0, y: -r * 0.42)),
+                    control: pt(PetPoint(x: (grip.x + q.x) / 2 + bob,
+                                         y: (grip.y + q.y) / 2)))
+                let layer = [propBack, propBackDetail, propFront][i]
+                let body = CGMutablePath()
+                body.addPath(ellipse(q, r * 0.42 * pop, r * 0.50 * pop))
+                body.addPath(ellipse(q + PetPoint(x: -r * 0.14, y: r * 0.18),
+                                     r * 0.10, r * 0.16))
+                layer.fillColor = balloons[i].1
+                layer.path = body
+            }
+            propFrontDetail.strokeColor = outfitColor(0.4, 0.4, 0.5, 0.8)
+            propFrontDetail.lineWidth = 1.2
+            propFrontDetail.path = strings
+        case .dragonBoat:
+            // Boat hull across the bottom, dragon head/tail,
+            // paddle rowing, wave scallops.
+            let rock = sin(clock * 2.2) * 0.05 * sway
+            let hull = CGMutablePath()
+            hull.move(to: pt(PetPoint(x: c.x - r * 1.55,
+                                      y: c.y - r * 0.72 + rock * r)))
+            hull.addQuadCurve(to: pt(PetPoint(
+                x: c.x + r * 1.55, y: c.y - r * 0.72 - rock * r)),
+                control: pt(PetPoint(x: c.x, y: c.y - r * 1.62)))
+            hull.addQuadCurve(to: pt(PetPoint(
+                x: c.x - r * 1.55, y: c.y - r * 0.72 + rock * r)),
+                control: pt(PetPoint(x: c.x, y: c.y - r * 0.98)))
+            hull.closeSubpath()
+            propFront.fillColor = outfitColor(0.12, 0.62, 0.40)
+            propFront.strokeColor = outfitColor(0.85, 0.18, 0.14)
+            propFront.lineWidth = 2.6; propFront.path = hull
+            let head = CGMutablePath()
+            let hp = PetPoint(x: c.x + r * 1.55, y: c.y - r * 0.55)
+            head.addPath(ellipse(hp, r * 0.30, r * 0.24))
+            head.addPath(ellipse(hp + PetPoint(x: r * 0.22, y: -r * 0.05),
+                                 r * 0.18, r * 0.13))
+            head.move(to: pt(hp + PetPoint(x: -r * 0.1, y: r * 0.2)))
+            head.addLine(to: pt(hp + PetPoint(x: -r * 0.28, y: r * 0.48)))
+            head.addLine(to: pt(hp + PetPoint(x: r * 0.08, y: r * 0.24)))
+            head.closeSubpath()
+            propFrontDetail.fillColor = outfitColor(0.92, 0.55, 0.16)
+            propFrontDetail.path = head
+            let paddle = CGMutablePath()
+            let grip = PetPoint(x: c.x + r * 0.85, y: c.y - r * 0.35)
+            let stroke = sin(clock * 3.2) * 0.35 * sway
+            let blade = grip + PetPoint(x: r * (0.55 + stroke),
+                                        y: -r * 1.05)
+            paddle.move(to: pt(grip)); paddle.addLine(to: pt(blade))
+            paddle.addPath(ellipse(blade, r * 0.13, r * 0.26))
+            propBack.strokeColor = outfitColor(0.55, 0.36, 0.18)
+            propBack.fillColor = outfitColor(0.72, 0.50, 0.28)
+            propBack.lineWidth = 3.4; propBack.lineCap = .round
+            propBack.path = paddle
+            let waves = CGMutablePath()
+            for i in 0..<6 {
+                let x = c.x - r * 1.5 + Double(i) * r * 0.6
+                    + sin(clock * 3 + Double(i)) * 2
+                waves.addPath(ellipse(PetPoint(x: x, y: groundY + 3),
+                                      r * 0.30, r * 0.09))
+            }
+            waterLayer.fillColor = outfitColor(0.35, 0.75, 1, 0.75)
+            waterLayer.path = waves
+        case .qixi:
+            // Magpie bridge arc behind, red thread, two stars.
+            let bridge = CGMutablePath()
+            for i in 0..<9 {
+                let f = Double(i) / 8 - 0.5
+                let p = PetPoint(x: c.x + f * r * 3.0,
+                                 y: c.y - r * 0.95
+                                     + (0.25 - f * f) * r * 1.5)
+                bridge.addPath(ellipse(p, r * 0.24, r * 0.15))
+            }
+            propBack.fillColor = outfitColor(0.22, 0.28, 0.55)
+            propBack.path = bridge
+            let birds = CGMutablePath()
+            for i in 0..<4 {
+                let f = Double(i) / 3 - 0.5
+                let p = PetPoint(x: c.x + f * r * 2.6,
+                                 y: c.y - r * 0.62
+                                     + (0.25 - f * f) * r * 1.5
+                                     + sin(clock * 6 + Double(i) * 2) * 2)
+                birds.addPath(ellipse(p, r * 0.17, r * 0.11))
+                birds.move(to: pt(p))
+                birds.addQuadCurve(to: pt(p + PetPoint(
+                    x: -r * 0.34, y: r * 0.20)),
+                    control: pt(p + PetPoint(x: -r * 0.18, y: r * 0.26)))
+                birds.addQuadCurve(to: pt(p), control: pt(
+                    p + PetPoint(x: -r * 0.10, y: r * 0.02)))
+            }
+            propBackDetail.fillColor = outfitColor(0.16, 0.18, 0.30)
+            propBackDetail.path = birds
+            let thread = CGMutablePath()
+            thread.move(to: pt(PetPoint(x: c.x - r * 1.35,
+                                        y: domeY + r * 0.75)))
+            thread.addQuadCurve(to: pt(PetPoint(
+                x: c.x + r * 1.35, y: domeY + r * 0.75)),
+                control: pt(PetPoint(x: c.x, y: domeY + r * 0.15)))
+            propFront.strokeColor = outfitColor(0.92, 0.20, 0.28)
+            propFront.lineWidth = 2; propFront.path = thread
+            let stars = CGMutablePath()
+            stars.addPath(star(PetPoint(x: c.x - r * 1.35,
+                                        y: domeY + r * 0.82), r * 0.20))
+            stars.addPath(star(PetPoint(x: c.x + r * 1.35,
+                                        y: domeY + r * 0.82), r * 0.20))
+            propFrontDetail.fillColor = outfitColor(1, 0.88, 0.45)
+            propFrontDetail.shadowColor = outfitColor(1, 0.82, 0.35)
+            propFrontDetail.shadowRadius = 6
+            propFrontDetail.shadowOpacity = 0.9
+            propFrontDetail.path = stars
+        case .midAutumn:
+            // Sitting on a cloud, hugging a crescent moon,
+            // full moon + rabbit ears behind.
+            let moon = CGMutablePath()
+            moon.addPath(ellipse(PetPoint(
+                x: c.x + r * 1.05, y: domeY + r * 0.72),
+                r * 0.58, r * 0.58))
+            for side in [-1.0, 1.0] {
+                moon.addPath(ellipse(PetPoint(
+                    x: c.x + r * 1.05 + side * r * 0.20,
+                    y: domeY + r * 1.38), r * 0.11, r * 0.30))
+            }
+            propBack.fillColor = outfitColor(1, 0.90, 0.62, 0.95)
+            propBack.shadowColor = outfitColor(1, 0.85, 0.45)
+            propBack.shadowRadius = 10; propBack.shadowOpacity = 0.8
+            propBack.path = moon
+            let cloud = CGMutablePath()
+            let bob = sin(clock * 1.7) * 2.2 * sway
+            for (dx, rr) in [(-0.95, 0.42), (-0.45, 0.55),
+                             (0.05, 0.62), (0.55, 0.52),
+                             (1.0, 0.40)] as [(Double, Double)] {
+                cloud.addPath(ellipse(PetPoint(
+                    x: c.x + dx * r, y: c.y - r * 1.18 + bob),
+                    r * rr, r * rr * 0.62))
+            }
+            propBackDetail.fillColor = outfitColor(0.97, 0.98, 1, 0.97)
+            propBackDetail.path = cloud
+            let crescent = CGMutablePath()
+            crescent.addPath(ellipse(PetPoint(
+                x: baseX, y: c.y - r * 0.72), r * 0.42, r * 0.42))
+            crescent.addPath(ellipse(PetPoint(
+                x: baseX + r * 0.22, y: c.y - r * 0.62),
+                r * 0.36, r * 0.36))
+            propFront.fillColor = outfitColor(1, 0.84, 0.38)
+            propFront.path = crescent
+        case .nationalDay:
+            // Waving flag held high + fireworks behind.
+            let grip = PetPoint(x: c.x + r * 0.85, y: c.y - r * 0.35)
+            let top = grip + PetPoint(x: r * 0.18, y: r * 1.85 * pop)
+            let pole = CGMutablePath()
+            pole.move(to: pt(grip)); pole.addLine(to: pt(top))
+            propFront.strokeColor = outfitColor(0.72, 0.55, 0.30)
+            propFront.lineWidth = 3; propFront.lineCap = .round
+            propFront.path = pole
+            let flag = CGMutablePath()
+            let wave = sin(clock * 6) * r * 0.10 * sway
+            flag.move(to: pt(top))
+            flag.addQuadCurve(to: pt(top + PetPoint(
+                x: r * 1.25, y: -r * 0.08 + wave)),
+                control: pt(top + PetPoint(x: r * 0.62,
+                                           y: r * 0.14 + wave)))
+            flag.addLine(to: pt(top + PetPoint(
+                x: r * 1.25, y: -r * 0.78 + wave * 0.6)))
+            flag.addQuadCurve(to: pt(top + PetPoint(x: 0, y: -r * 0.72)),
+                control: pt(top + PetPoint(x: r * 0.62,
+                                           y: -r * 0.58 + wave)))
+            flag.closeSubpath()
+            propFrontDetail.fillColor = outfitColor(0.87, 0.12, 0.10)
+            propFrontDetail.path = flag
+            let stars = CGMutablePath()
+            stars.addPath(star(top + PetPoint(x: r * 0.30,
+                                              y: -r * 0.28), r * 0.17))
+            for (dx, dy) in [(0.58, -0.14), (0.66, -0.34),
+                             (0.66, -0.54), (0.58, -0.68)]
+                as [(Double, Double)] {
+                stars.addPath(ellipse(top + PetPoint(
+                    x: dx * r, y: dy * r + wave * 0.5), 2.4, 2.4))
+            }
+            propBackDetail.fillColor = outfitColor(1, 0.87, 0.25)
+            propBackDetail.path = stars
+            let bursts = CGMutablePath()
+            for (cx, cy, phase) in [(-1.35, 1.15, 0.0),
+                                    (1.55, 1.55, 0.45)]
+                as [(Double, Double, Double)] {
+                let u = (clock * 0.45 + phase)
+                    .truncatingRemainder(dividingBy: 1)
+                let centre = PetPoint(x: c.x + cx * r,
+                                      y: domeY + cy * r)
+                for i in 0..<10 {
+                    let a = Double(i) / 10 * 2 * .pi
+                    let d = u * r * 0.62
+                    bursts.move(to: pt(centre + PetPoint(
+                        x: cos(a) * d * 0.72, y: sin(a) * d * 0.72)))
+                    bursts.addLine(to: pt(centre + PetPoint(
+                        x: cos(a) * d, y: sin(a) * d - u * u * 5)))
+                }
+            }
+            propBack.strokeColor = outfitColor(1, 0.82, 0.35, 0.9)
+            propBack.lineWidth = 2; propBack.lineCap = .round
+            propBack.path = bursts
+        case .halloween:
+            // Cape + bat wings behind, pumpkin held in front.
+            let cape = CGMutablePath()
+            for side in [-1.0, 1.0] {
+                let flap = sin(clock * 3.0) * 0.14 * sway
+                cape.move(to: pt(PetPoint(x: c.x + side * r * 0.45,
+                                          y: c.y + r * 0.55)))
+                cape.addQuadCurve(to: pt(PetPoint(
+                    x: c.x + side * r * 1.75 * pop,
+                    y: c.y + r * (0.55 + flap))),
+                    control: pt(PetPoint(x: c.x + side * r * 1.25,
+                                         y: c.y + r * 0.95)))
+                for k in 0..<3 {
+                    let f = Double(k) / 3
+                    cape.addQuadCurve(to: pt(PetPoint(
+                        x: c.x + side * r * (1.75 - f * 1.25),
+                        y: c.y - r * (0.55 + f * 0.55))),
+                        control: pt(PetPoint(
+                            x: c.x + side * r * (1.55 - f * 1.25),
+                            y: c.y - r * (0.15 + f * 0.55))))
+                }
+                cape.closeSubpath()
+            }
+            propBack.fillColor = outfitColor(0.20, 0.12, 0.34, 0.97)
+            propBack.strokeColor = outfitColor(0.42, 0.26, 0.62)
+            propBack.lineWidth = 1.6; propBack.path = cape
+            let pumpkin = CGMutablePath()
+            let pc = PetPoint(x: baseX, y: c.y - r * 0.88)
+            pumpkin.addPath(ellipse(pc, r * 0.52, r * 0.42))
+            propFront.fillColor = outfitColor(0.96, 0.50, 0.12)
+            propFront.strokeColor = outfitColor(0.72, 0.32, 0.05)
+            propFront.lineWidth = 1.6; propFront.path = pumpkin
+            let face = CGMutablePath()
+            for side in [-1.0, 1.0] {
+                face.move(to: pt(pc + PetPoint(x: side * r * 0.20,
+                                               y: r * 0.16)))
+                face.addLine(to: pt(pc + PetPoint(x: side * r * 0.34,
+                                                  y: -r * 0.02)))
+                face.addLine(to: pt(pc + PetPoint(x: side * r * 0.06,
+                                                  y: -r * 0.02)))
+                face.closeSubpath()
+            }
+            face.move(to: pt(pc + PetPoint(x: -r * 0.30, y: -r * 0.18)))
+            for k in 0..<5 {
+                face.addLine(to: pt(pc + PetPoint(
+                    x: -r * 0.30 + Double(k) * r * 0.15,
+                    y: -r * (k % 2 == 0 ? 0.18 : 0.30))))
+            }
+            face.closeSubpath()
+            propFrontDetail.fillColor = outfitColor(1, 0.82, 0.30)
+            propFrontDetail.shadowColor = outfitColor(1, 0.65, 0.15)
+            propFrontDetail.shadowRadius = 7
+            propFrontDetail.shadowOpacity = Float(
+                0.7 + 0.3 * sin(clock * 7))
+            propFrontDetail.path = face
+        case .thanksgiving:
+            // Harvest cornucopia spilling pumpkin/wheat/apples,
+            // falling leaves. No turkey costume.
+            let horn = CGMutablePath()
+            horn.move(to: pt(PetPoint(x: c.x - r * 0.25,
+                                      y: c.y - r * 0.55)))
+            horn.addQuadCurve(to: pt(PetPoint(
+                x: c.x + r * 1.25, y: c.y - r * 1.25)),
+                control: pt(PetPoint(x: c.x + r * 0.75,
+                                     y: c.y - r * 0.45)))
+            horn.addQuadCurve(to: pt(PetPoint(
+                x: c.x - r * 0.05, y: c.y - r * 1.05)),
+                control: pt(PetPoint(x: c.x + r * 0.65,
+                                     y: c.y - r * 1.05)))
+            horn.closeSubpath()
+            propFront.fillColor = outfitColor(0.78, 0.55, 0.28)
+            propFront.strokeColor = outfitColor(0.55, 0.36, 0.15)
+            propFront.lineWidth = 1.8; propFront.path = horn
+            let produce = CGMutablePath()
+            produce.addPath(ellipse(PetPoint(
+                x: c.x - r * 0.35, y: c.y - r * 0.72),
+                r * 0.34, r * 0.28))
+            produce.addPath(ellipse(PetPoint(
+                x: c.x - r * 0.78, y: c.y - r * 0.95),
+                r * 0.20, r * 0.20))
+            propFrontDetail.fillColor = outfitColor(0.94, 0.52, 0.14)
+            propFrontDetail.path = produce
+            let wheat = CGMutablePath()
+            for i in 0..<5 {
+                let f = Double(i) / 4 - 0.5
+                let base = PetPoint(x: c.x - r * 0.25,
+                                    y: c.y - r * 0.70)
+                let tip = base + PetPoint(
+                    x: f * r * 1.1 + sin(clock * 2 + Double(i)) * 2,
+                    y: r * (0.85 - abs(f) * 0.35))
+                wheat.move(to: pt(base)); wheat.addLine(to: pt(tip))
+                wheat.addPath(ellipse(tip, r * 0.09, r * 0.16))
+            }
+            propBack.strokeColor = outfitColor(0.92, 0.72, 0.30)
+            propBack.fillColor = outfitColor(0.96, 0.78, 0.38)
+            propBack.lineWidth = 2; propBack.lineCap = .round
+            propBack.path = wheat
+            let leaves = CGMutablePath()
+            for i in 0..<8 {
+                let seed = Double(i) * 43.1
+                let u = (clock * 0.18 + Double(i) / 8)
+                    .truncatingRemainder(dividingBy: 1)
+                leaves.addPath(ellipse(PetPoint(
+                    x: c.x + sin(seed) * r * 1.4
+                        + sin(clock * 2.5 + seed) * 4,
+                    y: domeY + r * 1.4 - u * r * 2.9), 3.2, 2.0))
+            }
+            propBackDetail.fillColor = outfitColor(0.90, 0.48, 0.16, 0.9)
+            propBackDetail.path = leaves
+        case .birthday:
+            // Streamer spirals behind the cake hat.
+            let streamers = CGMutablePath()
+            for side in [-1.0, 1.0] {
+                var prev: PetPoint?
+                for k in 0...16 {
+                    let u = Double(k) / 16
+                    let p = PetPoint(
+                        x: c.x + side * r * (0.75 + u * 0.95)
+                            + sin(u * 9 + clock * 3) * 3,
+                        y: domeY + r * (0.85 - u * 1.15))
+                    if let prev {
+                        streamers.move(to: pt(prev))
+                        streamers.addLine(to: pt(p))
+                    }
+                    prev = p
+                }
+            }
+            propBack.strokeColor = outfitColor(0.95, 0.42, 0.62)
+            propBack.lineWidth = 2.6; propBack.lineCap = .round
+            propBack.path = streamers
+        default:
+            break
         }
     }
 

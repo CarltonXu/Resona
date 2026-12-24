@@ -520,7 +520,8 @@ final class AppState: ObservableObject {
     /// plus live transcript when recording; the answer lands
     /// in the chat stream + live/daily record. Suggestion
     /// only — never fills or sends anything.
-    func askPetAboutAttachedWindow(_ question: String) {
+    @discardableResult
+    func askPetAboutAttachedWindow(_ question: String) -> Bool {
         let live = session.isActive || session.isFinalizing
         // Only a fresh frame of the currently attached window
         // counts as "current context" — never a stale frame
@@ -538,7 +539,7 @@ final class AppState: ObservableObject {
                 record.startedAt, Date(), calendar: .current)
                 ? record.id : nil
         }
-        intelligence.askPetChat(
+        return intelligence.askPetChat(
             question: question,
             contextSegments: live ? session.segments : [],
             recordingID: live ? session.currentRecording?.id

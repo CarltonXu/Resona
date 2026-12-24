@@ -295,10 +295,14 @@ final class AppSettings: ObservableObject {
         continuousWatchingEnabled = defaults.object(forKey: "continuousWatchingEnabled") as? Bool ?? true
         screenTextToLLMEnabled = defaults.object(forKey: "screenTextToLLMEnabled") as? Bool ?? true
         replySproutEnabled = defaults.object(forKey: "replySproutEnabled") as? Bool ?? true
-        petOutfitChoice = defaults.string(forKey: "petOutfitChoice")
-            ?? PetOutfitChoice.migrated(
-                fromHatStyle: defaults.string(forKey: "petHatStyle"))?.rawValue
-            ?? PetOutfitChoice.occasions.rawValue
+        // Normalized through from(): a stored festival outfit
+        // (selectable before 2026-12-24) falls back to
+        // occasions, so the settings picker always matches.
+        petOutfitChoice = PetOutfitChoice.from(
+            rawValue: defaults.string(forKey: "petOutfitChoice")
+                ?? PetOutfitChoice.migrated(
+                    fromHatStyle: defaults.string(
+                        forKey: "petHatStyle"))?.rawValue).rawValue
         petBirthdayMonth = defaults.integer(forKey: "petBirthdayMonth")
         petBirthdayDay = defaults.integer(forKey: "petBirthdayDay")
         proactiveScoutEnabled = defaults.object(forKey: "proactiveScoutEnabled") as? Bool ?? true
