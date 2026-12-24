@@ -2659,10 +2659,27 @@ enum PetAttachCeremony {
 struct AttachDragStrain: Equatable {
     private(set) var strain: Double = 0        // 0...1+
     private(set) var lag = PetPoint(x: 0, y: 0)  // pet offset, pt
-    private var velocity = PetPoint(x: 0, y: 0)  // window pt/s
+    private var velocity = PetPoint(x: 0, y: 0)  // smoothed pt/s
     private var lastSign: Double = 0
+    private var legTravel: Double = 0  // signed pt this leg
     private var shakes: [Double] = []
     private var clock: Double = 0
+    private var pressedFor: Double = 0
+
+    // Carlton 2026-12-24: a slight window nudge threw it off.
+    // Two misfires: Tako's >2 pt reversal rule counts ordinary
+    // nudging back-and-forth into place, and raw per-tick
+    // acceleration spikes on every drag start/stop (velocity
+    // sampled at variable tick rate). Now only a deliberate
+    // violent shake — 4 reversals whose legs each travel
+    // >=55 pt inside 1.4 s — or sustained extreme smoothed
+    // acceleration lets go. Ordinary slow/fast/steady drags,
+    // nudges and start/stop transients never detach.
+    static let shakeLegMin: Double = 55
+    static let shakeWindow: Double = 1.4
+    static let shakeReversals: Int = 4
+    static let accelThreshold: Double = 30_000
+    static let grabGrace: Double = 0.3
 
     /// Feed one window-origin delta. Returns the fling
     /// velocity when the strands let go this step, else nil.
@@ -2672,6 +2689,9 @@ struct AttachDragStrain: Equatable {
         clock += h
         guard pressed else {
             // Released: strain bleeds off, lag springs home.
+            pressedFor = 0
+            legTravel = 0
+            shakes.removeAll()
             strain = max(0, strain - h * 2.5)
             velocity = PetPoint(x: velocity.x * 0.8,
                                 y: velocity.y * 0.8)
@@ -2681,28 +2701,56 @@ struct AttachDragStrain: Equatable {
             if abs(lag.y) < 0.05 { lag.y = 0 }
             return nil
         }
-        let v = PetPoint(x: dx / h, y: dy / h)
-        let accel = hypot(v.x - velocity.x, v.y - velocity.y) / h
-        velocity = v
-        // Tako shake rule, verbatim thresholds.
-        if abs(dx) > 2 {
-            let sign: Double = dx > 0 ? 1 : -1
-            if sign != lastSign {
-                if lastSign != 0 { shakes.append(clock) }
-                lastSign = sign
+        pressedFor += h
+        // A sampling gap (poll throttle, hitch) makes the
+        // instantaneous velocity meaningless: re-baseline
+        // instead of minting a fake acceleration spike.
+        let gap = dt > 0.05
+        let raw = PetPoint(x: dx / h, y: dy / h)
+        let alpha = 1 - exp(-h * 18)
+        let smoothed = gap ? raw : PetPoint(
+            x: velocity.x + (raw.x - velocity.x) * alpha,
+            y: velocity.y + (raw.y - velocity.y) * alpha)
+        let accel = gap ? 0
+            : hypot(smoothed.x - velocity.x,
+                    smoothed.y - velocity.y) / h
+        velocity = smoothed
+        let v = smoothed
+        if pressedFor > Self.grabGrace, !gap {
+            // Violent shake: count a reversal only when the
+            // leg that just ended travelled far enough that
+            // no ordinary repositioning explains it.
+            if abs(dx) > 2 {
+                let sign: Double = dx > 0 ? 1 : -1
+                if sign != lastSign {
+                    if lastSign != 0,
+                       abs(legTravel) >= Self.shakeLegMin {
+                        shakes.append(clock)
+                    }
+                    lastSign = sign
+                    legTravel = dx
+                } else {
+                    legTravel += dx
+                }
+                shakes.removeAll {
+                    clock - $0 > Self.shakeWindow
+                }
+                if shakes.count >= Self.shakeReversals {
+                    shakes.removeAll()
+                    return PetPoint(x: sign * 260, y: 320)
+                }
+            } else {
+                legTravel += dx
             }
-            shakes.removeAll { clock - $0 > 1.1 }
-            if shakes.count >= 4 {
-                shakes.removeAll()
-                return PetPoint(x: sign * 260, y: 320)
+            // Sustained extreme acceleration builds strain;
+            // per-step cap + fast decay keep transients out.
+            if accel > Self.accelThreshold {
+                let inc = (accel - Self.accelThreshold)
+                    / Self.accelThreshold * h * 1.5
+                strain += min(inc, 0.05)
+            } else {
+                strain = max(0, strain - h * 2.5)
             }
-        }
-        // Violent acceleration builds strain; ordinary fast
-        // dragging (steady velocity, low accel) does not.
-        if accel > 9000 {
-            strain += (accel - 9000) / 9000 * h * 6
-        } else {
-            strain = max(0, strain - h * 1.8)
         }
         // Lag: pulled opposite the window's motion, capped,
         // spring-smoothed so it stretches and settles.
@@ -2755,8 +2803,11 @@ enum AttachBorderPolicy {
                        reduceMotion: Bool) -> AttachBorderRunner {
         switch mode {
         case .paused:
-            return AttachBorderRunner(period: 0, tail: 0,
-                                      animated: false)
+            // Carlton 2026-12-24: un-authorized/paused must
+            // still read as attached — a slow short runner
+            // over the ink band, never an invisible frame.
+            return AttachBorderRunner(period: 8, tail: 0.06,
+                                      animated: !reduceMotion)
         case .watching:
             return AttachBorderRunner(period: 5, tail: 0.09,
                                       animated: !reduceMotion)

@@ -3011,10 +3011,36 @@ do {
     }
     check(gentleFling == nil && gentle.lag.x < -3,
           "strain: steady drag lags behind, stays attached")
+    // Ordinary nudging into place (small back-and-forth,
+    // Carlton 2026-12-24) must never detach.
+    var nudge = AttachDragStrain()
+    var nudgeFling: PetPoint? = nil
+    for i in 0..<240 {
+        let dx = [6.0, 4, -5, -3, 5, -6, 3, -4][i % 8]
+        nudgeFling = nudge.step(dx: dx, dy: 1, dt: 1.0/60,
+                                pressed: true) ?? nudgeFling
+    }
+    check(nudgeFling == nil,
+          "strain: ordinary nudging never detaches")
+    // Normal drag start/stop transients and a fast steady
+    // drag with a hard stop stay attached.
+    var normal = AttachDragStrain()
+    var normalFling: PetPoint? = nil
+    for i in 0..<180 {
+        let dx = i < 10 ? Double(i) * 2
+            : i < 90 ? 20.0
+            : i < 100 ? Double(100 - i) * 2 : 0.0
+        normalFling = normal.step(dx: dx, dy: 0, dt: 1.0/60,
+                                  pressed: true) ?? normalFling
+    }
+    check(normalFling == nil,
+          "strain: fast drag + hard stop stays attached")
+    // Deliberate violent shake: long legs, many reversals.
     var shake = AttachDragStrain()
     var shakeFling: PetPoint? = nil
-    for i in 0..<40 where shakeFling == nil {
-        shakeFling = shake.step(dx: i % 2 == 0 ? 14 : -14,
+    for i in 0..<200 where shakeFling == nil {
+        let leg = (i / 6) % 2 == 0
+        shakeFling = shake.step(dx: leg ? 16 : -16,
                                 dy: 0, dt: 1.0/60, pressed: true)
     }
     check(shakeFling != nil && shakeFling!.y > 300,
@@ -3119,7 +3145,8 @@ do {
           "border: active hurries vs watching")
     let paused = AttachBorderPolicy.runner(mode: .paused,
                                            reduceMotion: false)
-    check(!paused.animated, "border: paused static")
+    check(paused.animated && paused.period > watching.period,
+          "border: paused runner visible but slow")
     check(!AttachBorderPolicy.runner(mode: .watching,
                                      reduceMotion: true).animated,
           "border: Reduce Motion parks runner")

@@ -427,11 +427,18 @@ final class OctopusPetController: NSObject, ObservableObject,
                         edge: appState.perception.attachedEdge ?? .left,
                         along: appState.perception.attachedAlongRatio)
                     let grip = CGPoint(x: g.x, y: g.y)
-                    Task { @MainActor [weak self] in
-                        let image = await appState.perception
+                    // Ink spreads NOW, at the attach instant;
+                    // the jelly picture joins when capture
+                    // lands (still attached, still fresh).
+                    self.borderView?.startCeremony(
+                        grip: grip, image: nil)
+                    Task { @MainActor [weak self, weak appState] in
+                        let image = await appState?.perception
                             .captureAttachedImage()
-                        self?.borderView?.startCeremony(
-                            grip: grip, image: image)
+                        guard let image, let self, let appState,
+                              appState.perception.isAttached
+                        else { return }
+                        self.borderView?.startJelly(image: image)
                     }
                 } else {
                     self.borderPeelUntil = Date()

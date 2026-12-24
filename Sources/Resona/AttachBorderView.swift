@@ -31,6 +31,7 @@ final class AttachBorderView: NSView {
     private let jelly = CALayer()
     private var jellyTimer: Timer?
     private var jellyStart: CFTimeInterval = 0
+    private var jellyImageSize = CGSize.zero
     /// Grip on the window edge, normalized AppKit axes.
     private var grip = CGPoint(x: 1, y: 0.5)
     private var ceremonySeed: UInt64 = 42
@@ -245,7 +246,7 @@ final class AttachBorderView: NSView {
             let (p, n) = Self.pointOnRoundedRect(
                 rect: rect, radius: r,
                 distance: perimeter * CGFloat(t))
-            var width = CGFloat(1.15 + 0.5 * sin(t * 37 + phase1)
+            var width = CGFloat(2.4 + 0.7 * sin(t * 37 + phase1)
                 * sin(t * 11 + phase2) + 0.3 * sin(t * 89 + phase2))
             let toGrip = hypot(p.x - grip.x, p.y - grip.y)
             width += 4.5 * exp(-(toGrip * toGrip) / (70 * 70))
@@ -255,7 +256,7 @@ final class AttachBorderView: NSView {
                     width += drip.length * exp(-dx * dx * 2.2)
                 }
             }
-            width = max(0.55, width)
+            width = max(1.4, width)
             outer.append(CGPoint(x: p.x + n.x * width,
                                  y: p.y + n.y * width))
             inner.append(p)
@@ -283,19 +284,10 @@ final class AttachBorderView: NSView {
         animatedTail = params.tail
         runner.removeAnimation(forKey: "runner-start")
         runner.removeAnimation(forKey: "runner-end")
-        guard mode != .paused else {
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = runner.presentation()?.opacity
-                ?? runner.opacity
-            fade.toValue = 0
-            fade.duration = 0.3
-            runner.add(fade, forKey: "fade")
-            runner.opacity = 0
-            return
-        }
         runner.removeAnimation(forKey: "fade")
-        runner.opacity = 1
-        runner.lineWidth = mode == .active ? 2.8 : 2.2
+        runner.opacity = mode == .paused ? 0.55 : 1
+        runner.lineWidth = mode == .active ? 2.8
+            : mode == .paused ? 2.0 : 2.2
         applyInk()
         if !shouldAnimate {
             let window = AttachBorderPolicy.strokeWindow(
@@ -333,6 +325,10 @@ final class AttachBorderView: NSView {
             onDark = dark
             applyInk()
         }
+        // Ink spread starts at the attach instant; the jelly
+        // picture is captured async and joins via startJelly
+        // (waiting for capture first made the whole ceremony
+        // late/invisible — Carlton 2026-12-24).
         needsLayout = true
         layoutSubtreeIfNeeded()
         wipe.removeAllAnimations()
@@ -348,9 +344,26 @@ final class AttachBorderView: NSView {
         }
         wipe.strokeStart = 0; wipe.strokeEnd = 1
         updateAnimation(force: true)
-        guard let image else { return }
+        if let image { startJelly(image: image) }
+    }
+
+    /// The window picture ripples from the grip. Centre and
+    /// radius are in the picture's own pixels (CIBumpDistortion
+    /// image space) — feeding view points x backing scale put
+    /// the centre outside the captured image and flattened
+    /// the ripple to nothing.
+    func startJelly(image: CGImage) {
+        if let dark = Self.sampleDark(image: image, grip: grip) {
+            onDark = dark
+            applyInk()
+        }
+        jellyImageSize = CGSize(width: image.width,
+                                height: image.height)
         jelly.contents = image
-        jelly.contentsScale = window?.backingScaleFactor ?? 2
+        if jelly.bounds.width > 0 {
+            jelly.contentsScale = CGFloat(image.width)
+                / jelly.bounds.width
+        }
         jelly.isHidden = false
         jellyStart = CACurrentMediaTime()
         jellyTimer?.invalidate()
@@ -358,6 +371,7 @@ final class AttachBorderView: NSView {
             withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
             self?.stepJelly()
         }
+        stepJelly()
     }
 
     /// Mean luminance of the strip inside the grip edge —
@@ -396,19 +410,18 @@ final class AttachBorderView: NSView {
             jelly.filters = nil; jelly.isHidden = true
             jelly.contents = nil
         } else {
-            let scale = jelly.contentsScale
-            // Ripple centre = the grip itself, in the jelly
-            // layer's coordinates (y-up like the view).
+            // Ripple centre = the grip itself, in picture
+            // pixels (CI origin bottom-left, grip y-up).
             let centre = CGPoint(
-                x: jelly.bounds.width * grip.x * scale,
-                y: jelly.bounds.height * grip.y * scale)
+                x: jellyImageSize.width * grip.x,
+                y: jellyImageSize.height * grip.y)
             let filter = CIFilter(name: "CIBumpDistortion",
                 parameters: [
                     kCIInputCenterKey: CIVector(x: centre.x, y: centre.y),
                     kCIInputRadiusKey: PetAttachCeremony.jellyRadius(
                         elapsed: t,
-                        windowLongSide: max(jelly.bounds.width,
-                                            jelly.bounds.height)) * scale,
+                        windowLongSide: max(jellyImageSize.width,
+                                            jellyImageSize.height)),
                     kCIInputScaleKey: PetAttachCeremony.jellyScale(
                         elapsed: t)])
             jelly.filters = filter.map { [$0] }

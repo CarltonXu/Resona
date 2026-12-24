@@ -188,6 +188,11 @@ final class PerceptionStore: ObservableObject {
     /// with the target last — the stack keeper's input.
     var attachedAlongRatio: Double { alongRatio }
     func captureAttachedImage() async -> CGImage? {
+        // Live permission read: the published flag can be
+        // stale after a grant/revoke in System Settings
+        // (ad-hoc rebuilds invalidate TCC), which silently
+        // killed the attach jelly.
+        updatePermissionState()
         guard screenCaptureAuthorized, let id = attachedWindowID
         else { return nil }
         return await service.captureWindowImage(windowID: id)
