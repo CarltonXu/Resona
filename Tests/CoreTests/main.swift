@@ -1017,6 +1017,56 @@ do {
     // Blink: mostly open, dips shut smoothly.
     check(PetBlink.lidFactor(time: 1.0) == 1, "blink: open between blinks")
     check(PetBlink.lidFactor(time: 3.56) < 0.3, "blink: lids close")
+
+    // Goo skin: springs settle on the rest outline; a kick dents
+    // locally and wobbles back without exploding.
+    var skin = GooSkin(center: PetPoint(x: 80, y: 60), radius: 30)
+    let rest = GooSkin.restPoints(center: PetPoint(x: 80, y: 60), radius: 30,
+                                  squashY: 1, breath: 1,
+                                  lean: .zero, swell: 1)
+    check(rest.count == GooSkin.count, "goo: rest outline has 28 points")
+    skin.kick(at: 7, velocity: PetPoint(x: 0, y: -160))
+    var dented = false
+    for _ in 0..<240 {
+        skin.step(dt: 1.0 / 60, rest: rest)
+        let dev = zip(skin.points, rest)
+            .map { hypot($0.x - $1.x, $0.y - $1.y) }.max() ?? 0
+        if dev > 1 { dented = true }
+        check(dev < 30, "goo: skin deviation stays bounded")
+    }
+    check(dented, "goo: kick visibly dents the skin")
+    let settledDev = zip(skin.points, rest)
+        .map { hypot($0.x - $1.x, $0.y - $1.y) }.max() ?? 0
+    check(settledDev < 0.5, "goo: skin settles back on the outline")
+
+    // Squash widens the outline; lean bulges toward the cursor.
+    let squashed = GooSkin.restPoints(center: .zero, radius: 30,
+                                      squashY: 0.8, breath: 1,
+                                      lean: .zero, swell: 1)
+    check((squashed.map(\.x).max() ?? 0) > 30, "goo: squash widens body")
+    check((squashed.map(\.y).max() ?? 0) < 30, "goo: squash flattens body")
+    let leaning = GooSkin.restPoints(center: .zero, radius: 30,
+                                     squashY: 1, breath: 1,
+                                     lean: PetPoint(x: 0.2, y: 0), swell: 1)
+    check((leaning.map(\.x).max() ?? 0) > 31, "goo: lean bulges to cursor")
+
+    // Strands probe out one after another and snap back in order.
+    var strands = GooStrands()
+    strands.setStuck(true)
+    var sequential = false
+    for _ in 0..<300 {
+        strands.step(dt: 1.0 / 60)
+        if strands.reach[0] > 0.6 && strands.reach[2] < 0.3 {
+            sequential = true
+        }
+    }
+    check(sequential, "goo: strands shoot out sequentially")
+    check(strands.isSettled && strands.reach.allSatisfy { $0 > 0.98 },
+          "goo: strands fully stuck")
+    strands.setStuck(false)
+    for _ in 0..<300 { strands.step(dt: 1.0 / 60) }
+    check(strands.isSettled && strands.reach.allSatisfy { $0 < 0.02 },
+          "goo: strands snap back in")
 }
 
 // MARK: - Presentation slice: pet behaviour machine
@@ -1136,9 +1186,9 @@ do {
     }
     check(!outsideRecognised, "pat: scrubbing outside the head does not count")
 
-    check(PetHitTest.isOnBody(normalizedX: 0.5, normalizedY: 0.42),
+    check(PetHitTest.isOnBody(normalizedX: 0.5, normalizedY: 0.60),
           "hit: dome centre is body")
-    check(PetHitTest.isOnBody(normalizedX: 0.145, normalizedY: 0.44),
+    check(PetHitTest.isOnBody(normalizedX: 0.31, normalizedY: 0.58),
           "hit: ear cup is body")
     check(PetHitTest.isOnBody(normalizedX: 0.5, normalizedY: 0.85),
           "hit: tentacle band is body")
@@ -1146,7 +1196,7 @@ do {
           "hit: top corner is click-through")
     check(!PetHitTest.isOnBody(normalizedX: 0.97, normalizedY: 0.97),
           "hit: bottom corner is click-through")
-    check(PetHitTest.isOnHead(normalizedX: 0.5, normalizedY: 0.22),
+    check(PetHitTest.isOnHead(normalizedX: 0.5, normalizedY: 0.42),
           "hit: head zone covers dome top")
     check(!PetHitTest.isOnHead(normalizedX: 0.5, normalizedY: 0.85),
           "hit: tentacles are not head zone")

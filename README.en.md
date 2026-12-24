@@ -145,3 +145,5 @@ Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before
 ## License
 
 [Apache License 2.0](LICENSE) © 2026 Carlton Xu
+
+The desktop pet's goo soft-body form and motion are adapted from [Tako](https://github.com/JoeSangAI/Tako) (JoeSangAI) under its MIT License; see [NOTICE](NOTICE) for the copyright and licence text.

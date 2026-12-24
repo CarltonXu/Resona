@@ -413,6 +413,137 @@ enum PetBlink {
     }
 }
 
+// MARK: - Goo soft body (Tako-style form, Resona colours)
+//
+// Third pet iteration (Carlton, 2026-12-24): the form and motion
+// follow the goo soft-body approach popularised by Tako
+// (github.com/JoeSangAI/Tako, MIT): one liquid blob whose skin is a
+// ring of spring points coupled to their neighbours, limbs and
+// attach strands drawn into the same blurred/thresholded layer so
+// everything fuses. Implemented here from that idea; no Tako code
+// is copied. Pure logic lives here so CoreTests cover it; the
+// CALayer rendering is in GooPetView.swift.
+
+/// Ring of skin points, each springing toward its rest position on
+/// the body outline and coupled to its neighbours, so a poke,
+/// landing or drag deforms the whole outline like jelly instead of
+/// moving a rigid shape.
+struct GooSkin: Equatable {
+    static let count = 28
+    var points: [PetPoint]
+    var velocities: [PetPoint]
+    static let stiffness: Double = 420
+    static let damping: Double = 17
+    static let coupling: Double = 260
+
+    init(center: PetPoint, radius: Double) {
+        points = (0..<Self.count).map { i in
+            let a = Double(i) / Double(Self.count) * 2 * .pi
+            return PetPoint(x: center.x + cos(a) * radius,
+                            y: center.y + sin(a) * radius)
+        }
+        velocities = Array(repeating: .zero, count: Self.count)
+    }
+
+    /// Rest outline for one frame: breathing, squash, lean bulge
+    /// toward the cursor and a voice swell, all as outline shaping
+    /// (the springs then chase it, which is where the jelly lag
+    /// comes from).
+    static func restPoints(center: PetPoint, radius: Double,
+                           squashY: Double, breath: Double,
+                           lean: PetPoint, swell: Double) -> [PetPoint] {
+        let squashX = 1 + (1 - squashY) * 0.62
+        return (0..<count).map { i in
+            let a = Double(i) / Double(count) * 2 * .pi
+            let d = PetPoint(x: cos(a), y: sin(a))
+            let leanMag = hypot(lean.x, lean.y)
+            let toward = leanMag > 0
+                ? max(0, (d.x * lean.x + d.y * lean.y) / leanMag) : 0
+            let bulge = toward * toward * toward * leanMag * radius
+            let r = radius * breath * swell
+            return PetPoint(x: center.x + d.x * r * squashX + d.x * bulge,
+                            y: center.y + d.y * r * squashY + d.y * bulge)
+        }
+    }
+
+    mutating func step(dt rawDt: Double, rest: [PetPoint]) {
+        let dt = min(max(rawDt, 0), PetPhysicsState.maxStep)
+        guard dt > 0, rest.count == Self.count else { return }
+        let steps = 2
+        let h = dt / Double(steps)
+        for _ in 0..<steps {
+            var accel = [PetPoint](repeating: .zero, count: Self.count)
+            for i in 0..<Self.count {
+                let prev = points[(i + Self.count - 1) % Self.count]
+                let next = points[(i + 1) % Self.count]
+                accel[i].x = (rest[i].x - points[i].x) * Self.stiffness
+                    + ((prev.x + next.x) / 2 - points[i].x) * Self.coupling
+                    - velocities[i].x * Self.damping
+                accel[i].y = (rest[i].y - points[i].y) * Self.stiffness
+                    + ((prev.y + next.y) / 2 - points[i].y) * Self.coupling
+                    - velocities[i].y * Self.damping
+            }
+            for i in 0..<Self.count {
+                velocities[i].x += accel[i].x * h
+                velocities[i].y += accel[i].y * h
+                points[i].x += velocities[i].x * h
+                points[i].y += velocities[i].y * h
+            }
+        }
+    }
+
+    /// Impulse at one outline point (poke / landing kick): nearby
+    /// points take a share, so the dent is local and wobbles out.
+    mutating func kick(at index: Int, velocity: PetPoint) {
+        for offset in -3...3 {
+            let i = (index + offset + Self.count) % Self.count
+            let falloff = 1 - Double(abs(offset)) / 4
+            velocities[i].x += velocity.x * falloff
+            velocities[i].y += velocity.y * falloff
+        }
+    }
+}
+
+/// Three attach strands: they shoot out one after another when the
+/// pet sticks to a window and snap back one after another when it
+/// is torn off (reach 0 = tucked in, 1 = fully stuck).
+struct GooStrands: Equatable {
+    static let count = 3
+    var reach: [Double] = [0, 0, 0]
+    var velocity: [Double] = [0, 0, 0]
+    private(set) var stuck = false
+
+    mutating func setStuck(_ value: Bool) { stuck = value }
+
+    mutating func step(dt rawDt: Double) {
+        let dt = min(max(rawDt, 0), PetPhysicsState.maxStep)
+        guard dt > 0 else { return }
+        for i in 0..<Self.count {
+            // Stagger: strand i only starts once the previous one is
+            // mostly out (or mostly back), giving the sequential
+            // probe / snap feel.
+            let gate: Double
+            if stuck {
+                gate = i == 0 ? 1 : min(1, max(0, (reach[i - 1] - 0.45) / 0.4))
+            } else {
+                gate = i == 0 ? 1 : min(1, max(0, (0.55 - reach[i - 1]) / 0.4))
+            }
+            let target = stuck ? 1.0 : 0.0
+            let stiffness = 300.0 * gate
+            velocity[i] += ((target - reach[i]) * stiffness
+                            - velocity[i] * 19) * dt
+            reach[i] += velocity[i] * dt
+            if reach[i] < 0 { reach[i] = 0; velocity[i] = 0 }
+            if reach[i] > 1.12 { reach[i] = 1.12; velocity[i] = 0 }
+        }
+    }
+
+    var isSettled: Bool {
+        let target = stuck ? 1.0 : 0.0
+        return reach.allSatisfy { abs($0 - target) < 0.01 }
+    }
+}
+
 // MARK: - Pet behaviour state machine
 //
 // Bounded autonomy: crawling only when the activity level allows it, never
@@ -656,15 +787,16 @@ struct HeadPatDetector: Equatable {
 
 enum PetHitTest {
     static func isOnBody(normalizedX x: Double, normalizedY y: Double) -> Bool {
-        // Head dome ellipse.
-        if ellipse(x, y, cx: 0.5, cy: 0.42, rx: 0.34, ry: 0.34) { return true }
+        // Goo body (radius 30 in the 160x140 sprite, centre y 0.40
+        // from the bottom = 0.60 from the top).
+        if ellipse(x, y, cx: 0.5, cy: 0.60, rx: 0.21, ry: 0.24) { return true }
         // Ear cups.
-        if ellipse(x, y, cx: 0.145, cy: 0.44, rx: 0.075, ry: 0.13) { return true }
-        if ellipse(x, y, cx: 0.855, cy: 0.44, rx: 0.075, ry: 0.13) { return true }
-        // Tentacle band under the dome.
-        if y >= 0.68 && y <= 0.97 && x >= 0.10 && x <= 0.90 {
+        if ellipse(x, y, cx: 0.31, cy: 0.58, rx: 0.055, ry: 0.09) { return true }
+        if ellipse(x, y, cx: 0.69, cy: 0.58, rx: 0.055, ry: 0.09) { return true }
+        // Leg band under the body.
+        if y >= 0.76 && y <= 0.94 && x >= 0.28 && x <= 0.72 {
             // Taper the corners so the far corners stay click-through.
-            let cornerCut = 0.10 + max(0, y - 0.86) * 0.9
+            let cornerCut = 0.28 + max(0, y - 0.88) * 0.9
             if x >= cornerCut && x <= 1 - cornerCut { return true }
         }
         return false
@@ -680,7 +812,7 @@ enum PetHitTest {
 
     /// Head zone for pat detection (top of the dome).
     static func isOnHead(normalizedX x: Double, normalizedY y: Double) -> Bool {
-        ellipse(x, y, cx: 0.5, cy: 0.30, rx: 0.30, ry: 0.26)
+        ellipse(x, y, cx: 0.5, cy: 0.52, rx: 0.19, ry: 0.20)
     }
 }
 
