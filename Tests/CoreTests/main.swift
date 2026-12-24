@@ -1645,8 +1645,8 @@ do {
     let leftSnap = AttachGeometry.bestSnap(spriteFrame: leftDrop,
                                            candidates: [window], ownPID: 999)
     checkEqual(leftSnap?.edge, .left, "attach: drop near left edge snaps left")
-    checkEqual(leftSnap?.spriteOrigin.x, 400 - 160 + AttachGeometry.gripOverlap,
-               "attach: left placement overlaps window by grip")
+    checkEqual(leftSnap?.spriteOrigin.x, 400 - 112,
+               "attach: left placement body-hugs the edge")
     check(abs((leftSnap?.alongRatio ?? -1) - 0.5) < 0.01,
           "attach: mid-height drop ratio ~0.5")
 
@@ -1655,8 +1655,8 @@ do {
     let topSnap = AttachGeometry.bestSnap(spriteFrame: topDrop,
                                           candidates: [window], ownPID: 999)
     checkEqual(topSnap?.edge, .top, "attach: drop near top edge snaps top")
-    checkEqual(topSnap?.spriteOrigin.y, 900 - AttachGeometry.gripOverlap,
-               "attach: top placement grips the top edge")
+    check(abs((topSnap?.spriteOrigin.y ?? 0) - 867.6) < 0.001,
+          "attach: top placement body-hugs the top edge")
 
     // Deep inside the window / far away: no snap (free placement).
     let inside = PetRect(origin: PetPoint(x: 770, y: 530), size: sprite)
@@ -1695,8 +1695,8 @@ do {
                         size: PetSize(width: 600, height: 400))
     let followed = AttachGeometry.origin(edge: .left, ratio: 0.5,
                                          spriteSize: sprite, window: moved)
-    checkEqual(followed, PetPoint(x: 100 - 160 + AttachGeometry.gripOverlap,
-                                  y: 100 + 200 - 70),
+    checkEqual(followed, PetPoint(x: 100 - 112,
+                                  y: 100 + 200 - 64.4),
                "attach: follow preserves ratio on move/resize")
     // Ratio extremes clamp so the sprite never slides past a corner.
     let corner = AttachGeometry.origin(edge: .right, ratio: 1,
@@ -1729,7 +1729,7 @@ do {
     let half = AttachGeometry.followOrigin(
         edge: .right, ratio: 0.5, spriteSize: sprite,
         window: nearEdge, screens: [screen])
-    checkEqual(half.x, 1360 - AttachGeometry.gripOverlap,
+    checkEqual(half.x, 1360 + 2 - 50,
                "attach: mostly-visible grip overhang left alone")
 
     // Presence classification: closed vs minimized/hidden vs present.
@@ -2039,6 +2039,1041 @@ do {
     check(CrossTrackEchoFilter.similarity(
         "我们需要在周五之前完成容灾演练", "演练的时间我觉得可以推迟到下周再安排") < 0.5,
         "echo: different sentences score low")
+}
+
+
+// MARK: - Pet panel / aux menu placement (v0.14.4 feedback 1+7)
+
+do {
+    let screen = PetRect(origin: .zero,
+                         size: PetSize(width: 1440, height: 900))
+    let sprite = PetSize(width: 160, height: 140)
+
+    // Tight panel: sprite centred, no menu slab above the body.
+    checkEqual(PetPanelGeometry.panelSize,
+               PetSize(width: 240, height: 168),
+               "panel: fixed tight size")
+    checkEqual(PetPanelGeometry.spriteOrigin, PetPoint(x: 40, y: 14),
+               "panel: sprite centred in panel")
+
+    // Body-aware clamp: pushed to the top, the visual body hugs
+    // the visible top while transparent margin hangs off-screen.
+    let top = PetPanelGeometry.clampPanelOrigin(
+        PetPoint(x: 600, y: 5000), screens: [screen])
+    let visualTop = top.y + PetPanelGeometry.visualRect.origin.y
+        + PetPanelGeometry.visualRect.size.height
+    checkEqual(visualTop, 900 - 4, "panel: body hugs screen top")
+    check(top.y + PetPanelGeometry.panelSize.height > 900,
+          "panel: transparent top margin may leave the screen")
+    // Bottom/left/right hug the same way.
+    let bottom = PetPanelGeometry.clampPanelOrigin(
+        PetPoint(x: 600, y: -5000), screens: [screen])
+    checkEqual(bottom.y + PetPanelGeometry.visualRect.origin.y, 4,
+               "panel: feet hug screen bottom")
+    let left = PetPanelGeometry.clampPanelOrigin(
+        PetPoint(x: -5000, y: 400), screens: [screen])
+    checkEqual(left.x + PetPanelGeometry.visualRect.origin.x, 4,
+               "panel: body hugs screen left")
+    let right = PetPanelGeometry.clampPanelOrigin(
+        PetPoint(x: 5000, y: 400), screens: [screen])
+    checkEqual(right.x + PetPanelGeometry.visualRect.origin.x
+               + PetPanelGeometry.visualRect.size.width, 1440 - 4,
+               "panel: body hugs screen right")
+    // Origin bounds agree with the clamp extremes.
+    let bounds = PetPanelGeometry.originBounds(screen: screen)
+    checkEqual(bounds.maxY, top.y, "panel: origin bounds ceiling = clamp")
+    checkEqual(bounds.minY, bottom.y, "panel: origin bounds floor = clamp")
+    checkEqual(bounds.minX, left.x, "panel: origin bounds left = clamp")
+    checkEqual(bounds.maxX, right.x, "panel: origin bounds right = clamp")
+
+    // Aux placement: attached at the top edge, the card goes
+    // below the pet, fully on-screen, not covering it. (The
+    // menu itself is a native NSMenu now; AppKit places it.)
+    let menuSize = PetSize(width: PetAuxGeometry.width,
+                           height: 340)
+    let topSprite = PetRect(origin: PetPoint(x: 640, y: 746),
+                            size: sprite)
+    let below = PetAuxGeometry.place(contentSize: menuSize,
+                                     sprite: topSprite,
+                                     screens: [screen])
+    checkEqual(below.side, .below, "aux: top-edge card opens below")
+    checkEqual(below.frame.intersectionArea(with: topSprite), 0,
+               "aux: card does not cover the pet")
+    check(below.frame.minX >= 8 && below.frame.maxX <= 1440 - 8
+          && below.frame.minY >= 8 && below.frame.maxY <= 900 - 8,
+          "aux: card fully inside visible screen")
+
+    // Bottom edge: menu above. Left/right edges: clamped in,
+    // still no pet overlap.
+    let bottomSprite = PetRect(origin: PetPoint(x: 640, y: 14),
+                               size: sprite)
+    let above = PetAuxGeometry.place(contentSize: menuSize,
+                                     sprite: bottomSprite,
+                                     screens: [screen])
+    checkEqual(above.side, .above, "aux: bottom-edge card opens above")
+    checkEqual(above.frame.intersectionArea(with: bottomSprite), 0,
+               "aux: above card does not cover the pet")
+    for (name, origin) in [("left", PetPoint(x: -36, y: 380)),
+                           ("right", PetPoint(x: 1316, y: 380)),
+                           ("corner", PetPoint(x: 1316, y: 746))] {
+        let s = PetRect(origin: origin, size: sprite)
+        let placed = PetAuxGeometry.place(contentSize: menuSize,
+                                          sprite: s, screens: [screen])
+        checkEqual(placed.frame.intersectionArea(with: s), 0,
+                   "aux: \(name)-edge card avoids the pet")
+        check(placed.frame.minX >= 8 && placed.frame.maxX <= 1432
+              && placed.frame.minY >= 8 && placed.frame.maxY <= 892,
+              "aux: \(name)-edge card fully on-screen")
+    }
+
+    // Multi-screen: pet on the second display keeps its menu
+    // on that display.
+    let second = PetRect(origin: PetPoint(x: 1440, y: 0),
+                         size: PetSize(width: 1280, height: 800))
+    let farSprite = PetRect(origin: PetPoint(x: 2000, y: 646),
+                            size: sprite)
+    let far = PetAuxGeometry.place(contentSize: menuSize,
+                                   sprite: farSprite,
+                                   screens: [screen, second])
+    check(far.frame.minX >= 1440 && far.frame.maxX <= 2720 - 8
+          && far.frame.maxY <= 800 - 8,
+          "aux: card stays on the pet's screen")
+
+    // Small screen: capped + scrollable instead of clipped.
+    let tiny = PetRect(origin: .zero,
+                       size: PetSize(width: 800, height: 320))
+    let capped = PetAuxGeometry.place(
+        contentSize: menuSize,
+        sprite: PetRect(origin: PetPoint(x: 320, y: 90), size: sprite),
+        screens: [tiny])
+    check(capped.scrollable, "aux: oversize card scrolls on small screen")
+    check(capped.frame.size.height <= 320 - 16,
+          "aux: capped card fits visible height")
+
+    checkEqual(PetAuxContentSize.chip.width, 232,
+               "aux: fixed chip width")
+    checkEqual(PetAuxContentSize.cardWidth, 216,
+               "aux: card width inside shadow margins")
+}
+
+// MARK: - Attach inside/outside perch (feedback 4)
+
+do {
+    let screen = PetRect(origin: .zero,
+                         size: PetSize(width: 1440, height: 900))
+    let sprite = PetSize(width: 160, height: 140)
+    func side(_ edge: AttachEdge, _ window: PetRect,
+              screens: [PetRect] = [screen],
+              previous: AttachSide? = nil) -> AttachSide {
+        AttachGeometry.placementSide(edge: edge, ratio: 0.5,
+                                     spriteSize: sprite,
+                                     window: window, screens: screens,
+                                     previous: previous)
+    }
+    // Window flush with each screen edge: perch inside.
+    let flushLeft = PetRect(origin: .zero,
+                            size: PetSize(width: 900, height: 900))
+    checkEqual(side(.left, flushLeft), .inside,
+               "side: flush left edge perches inside")
+    checkEqual(side(.top, flushLeft), .inside,
+               "side: flush top edge perches inside")
+    checkEqual(side(.bottom, flushLeft), .inside,
+               "side: flush bottom edge perches inside")
+    let flushRight = PetRect(origin: PetPoint(x: 540, y: 0),
+                             size: PetSize(width: 900, height: 900))
+    checkEqual(side(.right, flushRight), .inside,
+               "side: flush right edge perches inside")
+    // Room outside: perch outside (all four edges).
+    let centred = PetRect(origin: PetPoint(x: 400, y: 250),
+                          size: PetSize(width: 640, height: 400))
+    for edge in [AttachEdge.left, .right, .top, .bottom] {
+        checkEqual(side(edge, centred), .outside,
+                   "side: room outside \(edge) perches outside")
+    }
+    // A sliver of desktop is not room: inside.
+    let sliver = PetRect(origin: PetPoint(x: 60, y: 250),
+                         size: PetSize(width: 640, height: 400))
+    checkEqual(side(.left, sliver), .inside,
+               "side: 60pt sliver is not outside room")
+    // Adjacent display counts as room (cross-screen follow).
+    let neighbour = PetRect(origin: PetPoint(x: 1440, y: 0),
+                            size: PetSize(width: 1280, height: 900))
+    checkEqual(side(.right, flushRight, screens: [screen, neighbour]),
+               .outside,
+               "side: neighbouring display is outside room")
+    // Hysteresis: near-threshold gap keeps the previous side.
+    let borderline = PetRect(origin: PetPoint(x: 100, y: 250),
+                             size: PetSize(width: 640, height: 400))
+    checkEqual(side(.left, borderline, previous: .inside), .inside,
+               "side: hysteresis holds inside")
+    checkEqual(side(.left, borderline, previous: .outside), .outside,
+               "side: hysteresis holds outside")
+
+    // Inside origins mirror the grip across the edge.
+    let inLeft = AttachGeometry.origin(edge: .left, side: .inside,
+                                       ratio: 0.5, spriteSize: sprite,
+                                       window: flushLeft)
+    checkEqual(inLeft.x, -48,
+               "side: inside-left body hugs the edge")
+    let inRight = AttachGeometry.origin(edge: .right, side: .inside,
+                                        ratio: 0.5, spriteSize: sprite,
+                                        window: flushRight)
+    checkEqual(inRight.x + sprite.width, 1440 + 48,
+               "side: inside-right body hugs the edge")
+    let inTop = AttachGeometry.origin(edge: .top, side: .inside,
+                                      ratio: 0.5, spriteSize: sprite,
+                                      window: flushLeft)
+    check(abs(inTop.y + sprite.height - 943.6) < 0.001,
+          "side: inside-top dome hugs the edge (no blank gap)")
+    let inBottom = AttachGeometry.origin(edge: .bottom, side: .inside,
+                                         ratio: 0.5, spriteSize: sprite,
+                                         window: flushLeft)
+    check(abs(inBottom.y - -32.4) < 0.001,
+          "side: inside-bottom body hugs the edge")
+    // Body-to-edge gap is hugGap on ALL edges and sides —
+    // top-inside included (window flush with screen top,
+    // under the menu bar: dome hugGap below the top edge).
+    let hugWindow = PetRect(origin: PetPoint(x: 200, y: 150),
+                            size: PetSize(width: 800, height: 600))
+    let c = AttachGeometry.bodyCentre(spriteSize: sprite)
+    let r = AttachGeometry.bodyRadius
+    for edge in [AttachEdge.left, .right, .top, .bottom] {
+        for side in [AttachSide.inside, .outside] {
+            let o = AttachGeometry.origin(
+                edge: edge, side: side, ratio: 0.5,
+                spriteSize: sprite, window: hugWindow)
+            let gap: Double
+            switch (edge, side) {
+            case (.left, .outside):
+                gap = hugWindow.minX - (o.x + c.x + r)
+            case (.left, .inside):
+                gap = (o.x + c.x - r) - hugWindow.minX
+            case (.right, .outside):
+                gap = (o.x + c.x - r) - hugWindow.maxX
+            case (.right, .inside):
+                gap = hugWindow.maxX - (o.x + c.x + r)
+            case (.top, .outside):
+                gap = (o.y + c.y - r) - hugWindow.maxY
+            case (.top, .inside):
+                gap = hugWindow.maxY - (o.y + c.y + r)
+            case (.bottom, .outside):
+                gap = hugWindow.minY - (o.y + c.y + r)
+            case (.bottom, .inside):
+                gap = (o.y + c.y - r) - hugWindow.minY
+            }
+            check(abs(gap - AttachGeometry.hugGap) < 0.001,
+                  "hug: \(edge)/\(side) gap == hugGap")
+            // Strand anchor lands exactly on the edge line.
+            let anchor = AttachGeometry.anchorOffset(
+                edge: edge, side: side, spriteSize: sprite)
+            let anchorOnEdge: Double
+            switch edge {
+            case .left: anchorOnEdge = o.x + anchor - hugWindow.minX
+            case .right: anchorOnEdge = o.x + anchor - hugWindow.maxX
+            case .top: anchorOnEdge = o.y + anchor - hugWindow.maxY
+            case .bottom: anchorOnEdge = o.y + anchor - hugWindow.minY
+            }
+            check(abs(anchorOnEdge) < 0.001,
+                  "hug: \(edge)/\(side) anchor on edge line")
+        }
+    }
+    // bestSnap carries the side for a flush window.
+    let drop = PetRect(origin: PetPoint(x: -60, y: 380), size: sprite)
+    let candidate = WindowCandidate(
+        windowID: 9, pid: 100, appName: "微信", bundleID: nil,
+        title: "", frame: flushLeft, layer: 0, isOnScreen: true,
+        zIndex: 0)
+    let snap = AttachGeometry.bestSnap(spriteFrame: drop,
+                                       candidates: [candidate],
+                                       ownPID: 999, screens: [screen])
+    checkEqual(snap?.side, .inside,
+               "side: snap to flush window perches inside")
+    // Magnet preview: feelers + pull grow as the edge nears,
+    // and preview reach stays well past the body (regression:
+    // body-hug anchor shrank feelers to hugGap and the magnet
+    // vanished).
+    check(AttachGeometry.magnetStrength(
+        distance: AttachGeometry.snapThreshold) == 0,
+          "magnet: zero strength at threshold")
+    check(AttachGeometry.magnetStrength(distance: 0) == 1,
+          "magnet: full strength on edge")
+    check(AttachGeometry.magnetStrength(distance: 38) > 0.49
+          && AttachGeometry.magnetStrength(distance: 38) < 0.51,
+          "magnet: half strength halfway")
+    check(AttachGeometry.magnetPull(distance: 76) >= 0.15,
+          "magnet: lean at threshold")
+    check(AttachGeometry.magnetPull(distance: 0) > 0.5
+          && AttachGeometry.magnetPull(distance: 0) < 1,
+          "magnet: clear pull up close, cursor still in charge")
+    check(AttachGeometry.magnetPull(distance: 20)
+          > AttachGeometry.magnetPull(distance: 60),
+          "magnet: pull grows nearer")
+    check(AttachGeometry.feelerReach(strength: 0) >= 16,
+          "magnet: feelers visible at first trigger")
+    check(AttachGeometry.feelerReach(strength: 1) >= 40,
+          "magnet: feelers stretch far up close")
+    check(AttachGeometry.feelerReach(strength: 1)
+          > AttachGeometry.hugGap * 10,
+          "magnet: preview reach >> attached hug gap")
+    for edge in [AttachEdge.left, .right, .top, .bottom] {
+        for side in [AttachSide.inside, .outside] {
+            let dir = AttachGeometry.feelerDirection(
+                edge: edge, side: side)
+            // Feeler points the same way as the attached
+            // anchor sits from the body centre.
+            let anchor = AttachGeometry.anchorOffset(
+                edge: edge, side: side, spriteSize: sprite)
+            let centre = (edge == .left || edge == .right)
+                ? c.x : c.y
+            check((anchor - centre) * dir > 0,
+                  "magnet: \(edge)/\(side) feeler toward window")
+        }
+    }
+}
+
+// MARK: - Hover stability (feedback 2)
+
+do {
+    // Latch: enter on the body, stay through the outline band,
+    // leave only beyond the expanded exit zone.
+    var latch = PetHoverLatch()
+    check(latch.update(normalizedX: 0.5, normalizedY: 0.54),
+          "hover: enters on body centre")
+    check(latch.update(normalizedX: 0.5 + 0.21 + 0.05,
+                       normalizedY: 0.54),
+          "hover: outline band keeps hover (hysteresis)")
+    check(!latch.update(normalizedX: 0.98, normalizedY: 0.54),
+          "hover: far outside exits")
+    check(!latch.update(normalizedX: 0.5 + 0.21 + 0.05,
+                        normalizedY: 0.54),
+          "hover: outline band alone does not re-enter")
+
+    // Lean: zero at the centre, continuous across it (no
+    // left/right sign flip), bounded.
+    let centre = PetLeanPolicy.vector(cursorOffset: .zero,
+                                      gazeOffset: .zero)
+    checkEqual(centre, .zero, "lean: centred cursor leans nowhere")
+    var previous = PetLeanPolicy.vector(
+        cursorOffset: PetPoint(x: -60, y: 0), gazeOffset: .zero)
+    var maxStep = 0.0
+    for x in stride(from: -59.0, through: 60.0, by: 1.0) {
+        let v = PetLeanPolicy.vector(
+            cursorOffset: PetPoint(x: x, y: 0), gazeOffset: .zero)
+        maxStep = max(maxStep, abs(v.x - previous.x))
+        previous = v
+    }
+    check(maxStep < 0.02,
+          "lean: crossing the centre is continuous (max step \(maxStep))")
+    check(abs(previous.x) <= 0.3, "lean: bounded strength")
+
+    // Shy glance: one smooth sweep, sign fixed, no square wave.
+    var signs: Set<Int> = []
+    var lastX = 0.0
+    var maxGlanceStep = 0.0
+    for step in 0...100 {
+        let t = PetHoverLook.start
+            + Double(step) / 100 * PetHoverLook.duration
+        guard let look = PetHoverLook.look(hoverTime: t,
+                                           cursorSide: 40) else {
+            continue
+        }
+        if abs(look.x) > 0.05 { signs.insert(look.x > 0 ? 1 : -1) }
+        maxGlanceStep = max(maxGlanceStep, abs(look.x - lastX))
+        lastX = look.x
+    }
+    checkEqual(signs.count, 1, "glance: direction never flips")
+    check(maxGlanceStep < 0.08,
+          "glance: smooth sweep (max step \(maxGlanceStep))")
+    check(PetHoverLook.look(hoverTime: 0.05, cursorSide: 40) == nil,
+          "glance: quiet before the glance window")
+    check(PetHoverLook.look(hoverTime: 2.0, cursorSide: 40) == nil,
+          "glance: back to gaze following after")
+}
+
+
+// MARK: - Continuous watching policy (feedback 3)
+
+do {
+    let t0 = Date(timeIntervalSince1970: 1_000_000)
+    // Start gate (2026-12-24 attach stack-overflow regression):
+    // only attached + enabled + not already running may start;
+    // a permission refresh must never re-enter the starter.
+    check(ContinuousWatchPolicy.shouldStart(
+        attached: true, enabled: true, alreadyRunning: false),
+        "continuous: start when attached+enabled+idle")
+    for (name, attached, enabled, running) in [
+        ("detached", false, true, false),
+        ("disabled", true, false, false),
+        ("already running", true, true, true),
+    ] {
+        check(!ContinuousWatchPolicy.shouldStart(
+            attached: attached, enabled: enabled,
+            alreadyRunning: running),
+            "continuous: no start when \(name)")
+    }
+    // Generation gate: a stopped loop's generation is stale,
+    // so it cannot clear a newer loop's handle.
+    var gate = ContinuousWatchGate()
+    let first = gate.begin()
+    check(gate.isCurrent(first), "continuous gate: first current")
+    gate.invalidate()
+    check(!gate.isCurrent(first),
+          "continuous gate: stopped generation stale")
+    let second = gate.begin()
+    check(gate.isCurrent(second) && !gate.isCurrent(first),
+          "continuous gate: only newest generation current")
+    check(ContinuousWatchPolicy.shouldCapture(
+        now: t0, lastCaptureAt: nil, attached: true, paused: false,
+        enabled: true, authorized: true),
+        "continuous: first capture after attach")
+    check(!ContinuousWatchPolicy.shouldCapture(
+        now: t0.addingTimeInterval(5), lastCaptureAt: t0,
+        attached: true, paused: false, enabled: true,
+        authorized: true),
+        "continuous: throttled inside interval")
+    check(ContinuousWatchPolicy.shouldCapture(
+        now: t0.addingTimeInterval(ContinuousWatchPolicy.interval),
+        lastCaptureAt: t0, attached: true, paused: false,
+        enabled: true, authorized: true),
+        "continuous: captures at interval")
+    for (name, paused, enabled, authorized, attached) in [
+        ("paused", true, true, true, true),
+        ("disabled", false, false, true, true),
+        ("unauthorized degrades listen-only", false, true, false, true),
+        ("detached", false, true, true, false),
+    ] {
+        check(!ContinuousWatchPolicy.shouldCapture(
+            now: t0, lastCaptureAt: nil, attached: attached,
+            paused: paused, enabled: enabled, authorized: authorized),
+            "continuous: no capture when \(name)")
+    }
+
+    // Material change: new slide / new messages yes; clock tick
+    // in a dense frame no; identical/empty no.
+    let slide1 = (1...10).map { "第\($0)行内容" }.joined(separator: "\n")
+    check(ContinuousWatchPolicy.isMaterialChange(
+        previous: "", next: slide1),
+        "continuous: first frame is material")
+    check(!ContinuousWatchPolicy.isMaterialChange(
+        previous: slide1, next: slide1),
+        "continuous: identical frame is not material")
+    check(!ContinuousWatchPolicy.isMaterialChange(
+        previous: slide1, next: ""),
+        "continuous: empty frame is not material")
+    let clockTick = slide1.replacingOccurrences(
+        of: "第10行内容", with: "12:46")
+    check(!ContinuousWatchPolicy.isMaterialChange(
+        previous: slide1, next: clockTick),
+        "continuous: one-line churn in dense frame is noise")
+    let slide2 = (11...20).map { "第\($0)行内容" }.joined(separator: "\n")
+    check(ContinuousWatchPolicy.isMaterialChange(
+        previous: slide1, next: slide2),
+        "continuous: new slide is material")
+    check(ContinuousWatchPolicy.isMaterialChange(
+        previous: "你好\n在吗", next: "你好\n在吗\n明天十点开会"),
+        "continuous: new chat line in small frame is material")
+
+    // Summary one-liner.
+    checkEqual(ContinuousWatchPolicy.summary(
+        of: "容灾演练计划\nRTO 30 分钟\nRPO 5 分钟"),
+        "容灾演练计划 · RTO 30 分钟 · RPO 5 分钟",
+        "continuous: summary joins lines")
+    check(ContinuousWatchPolicy.summary(
+        of: String(repeating: "长", count: 300)).count <= 84,
+        "continuous: summary bounded")
+
+    // Entry cap keeps the latest.
+    let many = (0..<80).map {
+        ScreenTextEntry(capturedAt: t0.addingTimeInterval(Double($0)),
+                        appName: "A", windowTitle: "T",
+                        text: "frame \($0)")
+    }
+    let capped = OCRTextCleaner.capped(many)
+    checkEqual(capped.count, ContinuousWatchPolicy.maxSessionEntries,
+               "continuous: session entries capped")
+    checkEqual(capped.last?.text, "frame 79",
+               "continuous: cap keeps latest")
+
+    // Context block: continuous wording, timestamps, budget.
+    let entry = ScreenTextEntry(
+        capturedAt: Date(timeIntervalSince1970: 1_767_225_600),
+        appName: "微信", windowTitle: "项目群", text: "明天十点开会")
+    let block = MinutesSourceComposer.contextBlock(
+        source: AttachedWindowContext(appName: "微信",
+                                      windowTitle: "项目群"),
+        screenTexts: [entry], isChinese: true)
+    check(block.contains("持续本地 OCR"),
+          "continuous: context block states continuous local OCR")
+    check(block.contains("微信 · 项目群 · 2026-"),
+          "continuous: context entries carry source + timestamp")
+    let huge = (0..<40).map {
+        ScreenTextEntry(capturedAt: t0, appName: "A", windowTitle: "T",
+                        text: String(repeating: "字", count: 1000)
+                            + " \($0)")
+    }
+    check(MinutesSourceComposer.contextBlock(
+        source: nil, screenTexts: huge, isChinese: true).count < 14000,
+        "continuous: context block stays within prompt budget")
+
+    // Native menu model: grouped, no entry lost in any state.
+    func menuIDs(_ flags: PetMenuFlags) -> [PetMenuItemID] {
+        PetNativeMenu.entries(flags: flags).flatMap(\.allIDs)
+    }
+    let idleAttached = menuIDs(PetMenuFlags(
+        attached: true, continuousWatching: true,
+        canViewScreenRecord: true))
+    checkEqual(Array(idleAttached.prefix(3)),
+               [.startMeeting, .startMemo, .importMedia],
+               "menu: session group first")
+    for id in [PetMenuItemID.watchingHeader, .perceptionDetails,
+               .detailSummary, .detailPrivacy, .viewScreenRecord,
+               .pauseResumeWatching, .continuousToggle, .detach,
+               .outfit, .outfitOccasions, .outfitCorgi,
+               .outfitSanta, .outfitWhale, .outfitNone,
+               .activity, .activityQuiet, .activityLively,
+               .openMain] {
+        check(idleAttached.contains(id),
+              "menu: attached continuous keeps \(id)")
+    }
+    check(!idleAttached.contains(.lookOnce),
+          "menu: continuous on hides look-once (pause instead)")
+    let lookOnceIDs = menuIDs(PetMenuFlags(attached: true))
+    check(lookOnceIDs.contains(.lookOnce)
+          && lookOnceIDs.contains(.continuousToggle)
+          && !lookOnceIDs.contains(.pauseResumeWatching),
+          "menu: continuous off keeps look-once + toggle")
+    let permIDs = menuIDs(PetMenuFlags(
+        attached: true, permissionNeeded: true,
+        continuousWatching: true))
+    check(permIDs.contains(.detailPermissionHint)
+          && permIDs.contains(.openPermissionSettings)
+          && permIDs.contains(.restartApp),
+          "menu: permission guidance folded into details + rows")
+    let activeIDs = menuIDs(PetMenuFlags(
+        isActive: true, whisperAvailable: true, attached: true,
+        continuousWatching: true, canViewScreenRecord: true))
+    checkEqual(Array(activeIDs.prefix(4)),
+               [.sessionStatus, .pauseResumeSession,
+                .stopSession, .whisper],
+               "menu: recording group first with whisper")
+    check(!activeIDs.contains(.startMemo),
+          "menu: recording hides start rows")
+    let freeIDs = menuIDs(PetMenuFlags(canViewScreenRecord: true))
+    check(freeIDs.contains(.attachHint)
+          && freeIDs.contains(.viewScreenRecord)
+          && !freeIDs.contains(.detach),
+          "menu: unattached hint + record entry, no detach")
+    // Checked state: outfit + activity + continuous.
+    let checkedEntries = PetNativeMenu.entries(flags: PetMenuFlags(
+        attached: true, continuousWatching: true,
+        outfitChoice: .whale, activityLevel: .quiet))
+    func findEntry(_ id: PetMenuItemID,
+                   in entries: [PetMenuEntry]) -> PetMenuEntry? {
+        for entry in entries {
+            if entry.id == id { return entry }
+            if case .submenu(let children) = entry.kind,
+               let found = findEntry(id, in: children) {
+                return found
+            }
+        }
+        return nil
+    }
+    check(findEntry(.outfitWhale, in: checkedEntries)?.checked == true
+          && findEntry(.outfitCorgi, in: checkedEntries)?.checked == false,
+          "menu: outfit checkmark follows choice")
+    check(findEntry(.activityQuiet, in: checkedEntries)?.checked == true
+          && findEntry(.activityLively, in: checkedEntries)?.checked == false,
+          "menu: activity checkmark follows level")
+    check(findEntry(.continuousToggle, in: checkedEntries)?.checked == true,
+          "menu: continuous toggle checked when on")
+    // Separators group the menu (session / attach / pet).
+    let separatorCount = PetNativeMenu.entries(
+        flags: PetMenuFlags(attached: true,
+                            continuousWatching: true))
+        .filter { $0.kind == .separator }.count
+    checkEqual(separatorCount, 2, "menu: two group separators")
+}
+
+// MARK: - Pet wardrobe / border runner / char grab / prompt
+// (Carlton's five-point feedback on PR #16)
+
+do {
+    // Mixed bounds: top/left/right from the full frame, bottom
+    // from the visible frame (Dock). Menu bar 37, Dock 70.
+    let full = PetRect(origin: .zero,
+                       size: PetSize(width: 1440, height: 900))
+    let visible = PetRect(origin: PetPoint(x: 0, y: 70),
+                          size: PetSize(width: 1440, height: 793))
+    let mixed = PetPanelGeometry.mixedBounds(full: full,
+                                             visible: visible)
+    checkEqual(mixed.minX, 0, "bounds: left is full frame")
+    checkEqual(mixed.maxX, 1440, "bounds: right is full frame")
+    checkEqual(mixed.maxY, 900, "bounds: top is full frame, no menu-bar strip")
+    checkEqual(mixed.minY, 70, "bounds: bottom respects Dock")
+    // All four sides hug consistently against the mixed rect:
+    // same 4pt margin top (into the menu-bar strip) as sides,
+    // feet above the Dock at the bottom.
+    let top = PetPanelGeometry.clampPanelOrigin(
+        PetPoint(x: 600, y: 5000), screens: [mixed])
+    checkEqual(top.y + PetPanelGeometry.visualRect.origin.y
+               + PetPanelGeometry.visualRect.size.height,
+               900 - 4, "bounds: dome hugs full-frame top")
+    let bottom = PetPanelGeometry.clampPanelOrigin(
+        PetPoint(x: 600, y: -5000), screens: [mixed])
+    checkEqual(bottom.y + PetPanelGeometry.visualRect.origin.y,
+               70 + 4, "bounds: feet rest above Dock")
+    let left = PetPanelGeometry.clampPanelOrigin(
+        PetPoint(x: -5000, y: 400), screens: [mixed])
+    checkEqual(left.x + PetPanelGeometry.visualRect.origin.x, 4,
+               "bounds: body hugs left")
+    let right = PetPanelGeometry.clampPanelOrigin(
+        PetPoint(x: 5000, y: 400), screens: [mixed])
+    checkEqual(right.x + PetPanelGeometry.visualRect.origin.x
+               + PetPanelGeometry.visualRect.size.width,
+               1440 - 4, "bounds: body hugs right")
+    let bounds = PetPanelGeometry.originBounds(screen: mixed)
+    checkEqual(bounds.maxY, top.y,
+               "bounds: origin ceiling = top clamp")
+    checkEqual(bounds.minY, bottom.y,
+               "bounds: origin floor = bottom clamp")
+    // Tightened visual rect: no spare headroom above the hat.
+    checkEqual(PetPanelGeometry.visualRect,
+               PetRect(origin: PetPoint(x: 80, y: 28),
+                       size: PetSize(width: 80, height: 100)),
+               "bounds: visual rect tight to dome/hat/feet")
+
+    // Wardrobe pick: occasions follows the festivals.
+    checkEqual(PetWardrobe.pick(choice: .occasions,
+                                year: 2026, month: 12, day: 18),
+               .santa, "wardrobe: Santa from Dec 18")
+    checkEqual(PetWardrobe.pick(choice: .occasions,
+                                year: 2026, month: 12, day: 26),
+               .santa, "wardrobe: Santa through Dec 26")
+    checkEqual(PetWardrobe.pick(choice: .occasions,
+                                year: 2026, month: 12, day: 17),
+               Optional<PetOutfit>.none, "wardrobe: bare before Dec 18")
+    checkEqual(PetWardrobe.pick(choice: .occasions,
+                                year: 2026, month: 12, day: 27),
+               .corgi, "wardrobe: corgi debut Dec 27")
+    checkEqual(PetWardrobe.pick(choice: .occasions,
+                                year: 2027, month: 1, day: 9),
+               .corgi, "wardrobe: corgi debut window 14 days")
+    checkEqual(PetWardrobe.pick(choice: .occasions,
+                                year: 2027, month: 1, day: 10),
+               Optional<PetOutfit>.none, "wardrobe: debut window ends")
+    checkEqual(PetWardrobe.pick(choice: .occasions,
+                                year: 2028, month: 1, day: 3),
+               .corgi, "wardrobe: corgi every New Year Jan 1-7")
+    checkEqual(PetWardrobe.pick(choice: .occasions,
+                                year: 2028, month: 7, day: 1),
+               Optional<PetOutfit>.none, "wardrobe: whale never automatic, summer bare")
+    // Explicit choice always wins, any day.
+    checkEqual(PetWardrobe.pick(choice: .whale,
+                                year: 2026, month: 12, day: 25),
+               .whale, "wardrobe: manual whale beats Santa day")
+    checkEqual(PetWardrobe.pick(choice: .santa,
+                                year: 2026, month: 7, day: 1),
+               .santa, "wardrobe: manual Santa in July")
+    checkEqual(PetWardrobe.pick(choice: .none,
+                                year: 2026, month: 12, day: 25),
+               Optional<PetOutfit>.none, "wardrobe: none is bare on Santa day")
+    checkEqual(PetOutfitChoice.from(rawValue: "bogus"),
+               .occasions, "wardrobe: unknown choice -> occasions")
+    checkEqual(PetOutfitChoice.from(rawValue: nil),
+               .occasions, "wardrobe: unset choice -> occasions")
+    // Migration from the old hat setting keeps the choice.
+    checkEqual(PetOutfitChoice.migrated(fromHatStyle: "auto"),
+               .occasions, "wardrobe: migrate auto")
+    checkEqual(PetOutfitChoice.migrated(fromHatStyle: "christmas"),
+               .santa, "wardrobe: migrate christmas")
+    checkEqual(PetOutfitChoice.migrated(fromHatStyle: "none"),
+               PetOutfitChoice.none, "wardrobe: migrate none")
+    checkEqual(PetOutfitChoice.migrated(fromHatStyle: nil), Optional<PetOutfitChoice>.none,
+               "wardrobe: migrate absent is nil")
+    check(PetOutfitPolicy.tilt(turn: 0.55, leanX: 0,
+                               sleeping: false) > 0,
+          "wardrobe: tilt follows side turn")
+    check(PetOutfitPolicy.tilt(turn: -0.55, leanX: 0,
+                               sleeping: false) < 0,
+          "wardrobe: tilt flips with attach side")
+    check(abs(PetOutfitPolicy.tilt(turn: 5, leanX: 5,
+                                   sleeping: true)) <= 0.55,
+          "wardrobe: tilt bounded")
+
+    // Border runner parameters per mode.
+    let watching = AttachBorderPolicy.runner(mode: .watching,
+                                             reduceMotion: false)
+    checkEqual(watching.period, 5, "border: watching period")
+    checkEqual(watching.tail, 0.09, "border: watching tail")
+    check(watching.animated, "border: watching animates")
+    let active = AttachBorderPolicy.runner(mode: .active,
+                                           reduceMotion: false)
+    checkEqual(active.period, 2.2, "border: active period")
+    checkEqual(active.tail, 0.16, "border: active longer tail")
+    check(active.period < watching.period
+          && active.tail > watching.tail,
+          "border: active hurries vs watching")
+    let paused = AttachBorderPolicy.runner(mode: .paused,
+                                           reduceMotion: false)
+    check(!paused.animated, "border: paused static")
+    check(!AttachBorderPolicy.runner(mode: .watching,
+                                     reduceMotion: true).animated,
+          "border: Reduce Motion parks runner")
+    let window = AttachBorderPolicy.strokeWindow(t: 0.5,
+                                                 tail: 0.09)
+    check(abs((window.end - window.start) - 0.09) < 0.0001,
+          "border: stroke window keeps tail length")
+    checkEqual(window.end, 0.5, "border: runner head at t")
+
+    // Prompt-on-attach: once ever, only when un-authorized.
+    check(ScreenCapturePromptPolicy.shouldPromptOnAttach(
+            authorized: false, askedBefore: false),
+          "prompt: first attach un-authorized asks")
+    check(!ScreenCapturePromptPolicy.shouldPromptOnAttach(
+            authorized: false, askedBefore: true),
+          "prompt: never re-asks after refusal")
+    check(!ScreenCapturePromptPolicy.shouldPromptOnAttach(
+            authorized: true, askedBefore: false),
+          "prompt: authorized is zero-disturbance")
+
+    // Character grab: gating, selection, trajectory.
+    check(PetCharGrab.shouldPlay(activityLively: true,
+                                 reduceMotion: false,
+                                 isWatching: true),
+          "grab: lively watching plays")
+    check(!PetCharGrab.shouldPlay(activityLively: false,
+                                  reduceMotion: false,
+                                  isWatching: true),
+          "grab: quiet activity off")
+    check(!PetCharGrab.shouldPlay(activityLively: true,
+                                  reduceMotion: true,
+                                  isWatching: true),
+          "grab: Reduce Motion off")
+    check(!PetCharGrab.shouldPlay(activityLively: true,
+                                  reduceMotion: false,
+                                  isWatching: false),
+          "grab: detached off")
+    checkEqual(PetCharGrab.characterLimit(isRecording: false),
+               PetCharGrab.maxCharacters, "grab: full count idle")
+    check(PetCharGrab.characterLimit(isRecording: true)
+          < PetCharGrab.maxCharacters,
+          "grab: shrinks while recording")
+    checkEqual(PetCharGrab.characters(from: "明天十点开会",
+                                      limit: 6).count, 6,
+               "grab: real OCR characters picked")
+    checkEqual(PetCharGrab.characters(from: "a b\nc", limit: 6),
+               ["a", "b", "c"],
+               "grab: whitespace skipped")
+    check(PetCharGrab.characters(from: "   ", limit: 6).isEmpty,
+          "grab: blank frame picks nothing")
+    checkEqual(PetCharGrab.extensionAmount(elapsed: 0), 0,
+               "grab: tentacle starts in")
+    checkEqual(PetCharGrab.extensionAmount(
+                   elapsed: PetCharGrab.reachDuration), 1,
+               "grab: tentacle fully out at reach end")
+    check(PetCharGrab.extensionAmount(
+              elapsed: PetCharGrab.totalDuration) < 0.05,
+          "grab: tentacle retracted by the end")
+    let center = PetPoint(x: 80, y: 64)
+    let dir = PetPoint(x: 1, y: 0)
+    check(PetCharGrab.grabPoint(center: center, direction: dir,
+                                radius: 30).x > center.x + 60,
+          "grab: reaches toward content side")
+    check(PetCharGrab.particle(index: 0, count: 3, elapsed: 0,
+                               center: center, direction: dir,
+                               radius: 30) == nil,
+          "grab: no particle before boarding")
+    let mid = PetCharGrab.particle(
+        index: 0, count: 3,
+        elapsed: PetCharGrab.reachDuration + 0.3,
+        center: center, direction: dir, radius: 30)
+    check(mid != nil && mid!.position.x > center.x
+          && mid!.alpha > 0 && mid!.scale < 1,
+          "grab: particle flies home shrinking")
+    let landed = PetCharGrab.particle(
+        index: 0, count: 3,
+        elapsed: PetCharGrab.totalDuration + 0.5,
+        center: center, direction: dir, radius: 30)
+    check(landed == nil, "grab: particle absorbed after flight")
+    // Stagger: later characters board later.
+    let early = PetCharGrab.reachDuration * 0.8 + 0.02
+    check(PetCharGrab.particle(index: 0, count: 3, elapsed: early,
+                               center: center, direction: dir,
+                               radius: 30) != nil
+          && PetCharGrab.particle(index: 2, count: 3,
+                                  elapsed: early, center: center,
+                                  direction: dir, radius: 30) == nil,
+          "grab: characters stagger")
+}
+
+
+// MARK: - Attach stacking / follow cadence / watch status /
+// daily screen record (Carlton's three-point + 所见 follow-up)
+
+do {
+    // Levels: attached+not dragging is ordinary level in the
+    // target's Space; free or carried is above the menu bar,
+    // all Spaces.
+    checkEqual(AttachLevelPolicy.petLevel(attached: true,
+                                          dragging: false),
+               .attachedNormal, "stack: attached pet normal level")
+    checkEqual(AttachLevelPolicy.petLevel(attached: true,
+                                          dragging: true),
+               .freeTop, "stack: carried pet back on top")
+    checkEqual(AttachLevelPolicy.petLevel(attached: false,
+                                          dragging: false),
+               .freeTop, "stack: free pet keeps top level")
+    check(!AttachLevelPolicy.petJoinsAllSpaces(attached: true,
+                                               dragging: false),
+          "stack: attached pet stays in target Space")
+    check(AttachLevelPolicy.petJoinsAllSpaces(attached: false,
+                                              dragging: false),
+          "stack: free pet joins all Spaces")
+
+    // Z-order front-to-back above target (target last):
+    // [newWindow, aux, pet, border, target] is already correct
+    // — the new window covers border/pet, no re-order (the
+    // stamped-trace bug).
+    checkEqual(AttachStackPolicy.orders(
+        zOrderFrontToBack: [900, 30, 20, 10, 1], target: 1,
+        border: 10, pet: 20, aux: 30),
+        [], "stack: new front window covers, no re-order")
+    // Target brought forward: border/pet/aux fell below it
+    // (absent from above-list) — lift all three, back to front.
+    checkEqual(AttachStackPolicy.orders(
+        zOrderFrontToBack: [1], target: 1,
+        border: 10, pet: 20, aux: 30),
+        [.borderAboveTarget, .petAboveBorderOrTarget,
+         .auxAbovePetOrBorderOrTarget],
+        "stack: target forward lifts border/pet/chip")
+    // Another window slipped between target and border.
+    checkEqual(AttachStackPolicy.orders(
+        zOrderFrontToBack: [30, 20, 10, 900, 1], target: 1,
+        border: 10, pet: 20, aux: 30),
+        [.borderAboveTarget, .petAboveBorderOrTarget,
+         .auxAbovePetOrBorderOrTarget],
+        "stack: interloper under border re-stacks all")
+    // Only the pet slipped below the border.
+    checkEqual(AttachStackPolicy.orders(
+        zOrderFrontToBack: [30, 10, 1], target: 1,
+        border: 10, pet: 20, aux: 30),
+        [.petAboveBorderOrTarget,
+         .auxAbovePetOrBorderOrTarget],
+        "stack: pet below border lifted, chip follows")
+    // Carried pet (nil) leaves the border stacked alone.
+    checkEqual(AttachStackPolicy.orders(
+        zOrderFrontToBack: [10, 1], target: 1,
+        border: 10, pet: nil, aux: nil),
+        [], "stack: carried pet does not disturb border")
+    checkEqual(AttachStackPolicy.orders(
+        zOrderFrontToBack: [1], target: 1,
+        border: 10, pet: nil, aux: nil),
+        [.borderAboveTarget],
+        "stack: border alone lifted over target")
+
+    // Follow cadence: busy polls every tick, idle throttles;
+    // tick is display-rate only while attached+busy.
+    checkEqual(AttachFollowPolicy.pollInterval(busy: true), 0,
+               "follow: busy polls every tick")
+    checkEqual(AttachFollowPolicy.pollInterval(busy: false), 0.1,
+               "follow: idle poll throttled")
+    checkEqual(PetFramePolicy.tickInterval(
+        behaviour: .idle, isAttached: true, attachBusy: true),
+        1.0 / 120.0, "follow: attached busy tick display-rate")
+    checkEqual(PetFramePolicy.tickInterval(
+        behaviour: .idle, isAttached: true, attachBusy: false),
+        1.0 / 30.0, "follow: attached idle tick 30Hz")
+    checkEqual(PetFramePolicy.tickInterval(
+        behaviour: .idle, isAttached: false, attachBusy: false),
+        1.0 / 20.0, "follow: free idle tick unchanged")
+
+    // Watch status: explicit states with timestamps.
+    let t0 = Date(timeIntervalSince1970: 1_767_225_600)
+    checkEqual(ScreenWatchStatus.decide(
+        attached: true, paused: false, authorized: true,
+        continuousEnabled: true, attachedAt: t0,
+        summary: nil, summaryAt: nil, entriesThisAttach: 0,
+        framesRead: 0, lastAttemptAt: nil,
+        consecutiveFailures: 0),
+        .waitingFirstFrame(since: t0),
+        "status: waiting carries since-when")
+    checkEqual(ScreenWatchStatus.decide(
+        attached: true, paused: false, authorized: true,
+        continuousEnabled: true, attachedAt: t0,
+        summary: nil, summaryAt: nil, entriesThisAttach: 0,
+        framesRead: 4, lastAttemptAt: t0,
+        consecutiveFailures: 0),
+        .noTextYet(framesRead: 4, lastAttemptAt: t0),
+        "status: frames read, no text yet")
+    checkEqual(ScreenWatchStatus.decide(
+        attached: true, paused: false, authorized: true,
+        continuousEnabled: true, attachedAt: t0,
+        summary: "应用程序", summaryAt: t0, entriesThisAttach: 2,
+        framesRead: 9, lastAttemptAt: t0,
+        consecutiveFailures: 0),
+        .seen(summary: "应用程序", updatedAt: t0, entries: 2),
+        "status: seen with update time + entry count")
+    checkEqual(ScreenWatchStatus.decide(
+        attached: true, paused: true, authorized: true,
+        continuousEnabled: true, attachedAt: t0,
+        summary: "x", summaryAt: t0, entriesThisAttach: 1,
+        framesRead: 1, lastAttemptAt: t0,
+        consecutiveFailures: 0),
+        .paused, "status: paused wins")
+    checkEqual(ScreenWatchStatus.decide(
+        attached: true, paused: false, authorized: false,
+        continuousEnabled: true, attachedAt: t0,
+        summary: nil, summaryAt: nil, entriesThisAttach: 0,
+        framesRead: 0, lastAttemptAt: nil,
+        consecutiveFailures: 0),
+        .unauthorized, "status: unauthorized listen-only")
+    checkEqual(ScreenWatchStatus.decide(
+        attached: true, paused: false, authorized: true,
+        continuousEnabled: true, attachedAt: t0,
+        summary: nil, summaryAt: nil, entriesThisAttach: 0,
+        framesRead: 0, lastAttemptAt: t0,
+        consecutiveFailures: 3),
+        .failed(lastAttemptAt: t0),
+        "status: repeated failure is explicit")
+    checkEqual(ScreenWatchStatus.decide(
+        attached: false, paused: false, authorized: true,
+        continuousEnabled: true, attachedAt: nil,
+        summary: nil, summaryAt: nil, entriesThisAttach: 0,
+        framesRead: 0, lastAttemptAt: nil,
+        consecutiveFailures: 0),
+        .notAttached, "status: unattached")
+
+    // Daily 所见 record: same-day reuse + bounded entries.
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+    let morning = Date(timeIntervalSince1970: 1_767_225_600)
+    check(ScreenWatchDailyPolicy.isSameDay(
+        morning, morning.addingTimeInterval(3600),
+        calendar: calendar),
+        "daily: same local day reuses record")
+    check(!ScreenWatchDailyPolicy.isSameDay(
+        morning, morning.addingTimeInterval(86400),
+        calendar: calendar),
+        "daily: next day is a new record")
+    let manyEntries = (0..<400).map {
+        ScreenTextEntry(capturedAt: morning,
+                        appName: "A", windowTitle: "T",
+                        text: "entry \($0)")
+    }
+    let cappedDaily = ScreenWatchDailyPolicy.cappedDaily(manyEntries)
+    checkEqual(cappedDaily.count,
+               ScreenWatchDailyPolicy.maxEntriesPerDay,
+               "daily: entries bounded per day")
+    checkEqual(cappedDaily.last?.text, "entry 399",
+               "daily: cap keeps latest")
+    check(!RecordingKind.screenWatch.isLiveCaptureKind,
+          "daily: screenWatch never starts capture")
+    check(RecordingKind.meeting.isLiveCaptureKind
+          && RecordingKind.memo.isLiveCaptureKind
+          && !RecordingKind.imported.isLiveCaptureKind,
+          "daily: live kinds unchanged")
+}
+
+// MARK: - Reply sprout policy + parser + menu
+
+do {
+    let t0 = Date(timeIntervalSince1970: 1_767_225_600)
+    // First frame after attach is baseline, never a trigger.
+    checkEqual(ReplySproutPolicy.decide(
+        hasBaseline: false, now: t0, pendingSince: nil,
+        suppressedUntil: nil),
+        .baseline, "reply: first frame is baseline")
+    // Material change arms the stability timer.
+    checkEqual(ReplySproutPolicy.decide(
+        hasBaseline: true, now: t0, pendingSince: nil,
+        suppressedUntil: nil),
+        .arm(delay: ReplySproutPolicy.stabilityDelay),
+        "reply: change arms stability timer")
+    // Busy chat: debounce caps at maxStabilityWait.
+    checkEqual(ReplySproutPolicy.decide(
+        hasBaseline: true,
+        now: t0.addingTimeInterval(30),
+        pendingSince: t0,
+        suppressedUntil: nil),
+        .arm(delay: 2), "reply: debounce capped")
+    // Cooldown and dismiss-snooze suppress.
+    checkEqual(ReplySproutPolicy.decide(
+        hasBaseline: true, now: t0, pendingSince: nil,
+        suppressedUntil: t0.addingTimeInterval(60)),
+        .suppressed(until: t0.addingTimeInterval(60)),
+        "reply: cooldown suppresses but keeps candidate")
+    check(!ReplySproutPolicy.mayGenerate(
+        now: t0,
+        suppressedUntil: t0.addingTimeInterval(10)),
+        "reply: mayGenerate respects suppression")
+    check(ReplySproutPolicy.mayGenerate(
+        now: t0, suppressedUntil: t0.addingTimeInterval(-1)),
+        "reply: mayGenerate after suppression")
+    check(ReplySproutPolicy.negativeCooldown
+          > ReplySproutPolicy.cooldown,
+          "reply: negative verdict cools down longer")
+    // Context keeps the tail, bounded.
+    let long = String(repeating: "旧", count: 5000) + "最新消息"
+    let ctx = ReplySproutPolicy.contextText(from: long)
+    check(ctx.count == ReplySproutPolicy.maxContextCharacters
+          && ctx.hasSuffix("最新消息"),
+          "reply: context bounded to tail")
+
+    // Parser: explicit needed + reply only; anything else nil.
+    let ok = ReplySuggestionParser.parse(
+        #"{"needed": true, "reply": "好的，我确认下时间", "alternatives": ["收到，稍后回复你", "好的，我确认下时间", "可以，就这么定", "第四条"]}"#,
+        sourceLabel: "微信 · 张三", now: t0)
+    checkEqual(ok?.reply, "好的，我确认下时间",
+               "reply: parser recommendation")
+    checkEqual(ok?.alternatives, ["收到，稍后回复你", "可以，就这么定"],
+               "reply: parser alternatives deduped+capped")
+    check(ReplySuggestionParser.parse(
+        #"{"needed": false}"#, sourceLabel: "微信") == nil,
+        "reply: needed=false is silent")
+    check(ReplySuggestionParser.parse(
+        "不是 JSON", sourceLabel: "微信") == nil,
+        "reply: garbage is silent")
+    check(ReplySuggestionParser.parse(
+        #"{"needed": true, "reply": "  "}"#,
+        sourceLabel: "微信") == nil,
+        "reply: empty reply is silent")
+    let fenced = ReplySuggestionParser.parse(
+        "```json\n{\"needed\": true, \"reply\": \"行\"}\n```",
+        sourceLabel: "微信", now: t0)
+    checkEqual(fenced?.reply, "行", "reply: fenced JSON parsed")
+    let longReply = String(repeating: "长", count: 301)
+    check(ReplySuggestionParser.parse(
+        "{\"needed\": true, \"reply\": \"" + longReply + "\"}",
+        sourceLabel: "微信") == nil,
+        "reply: overlong reply rejected")
+
+    // Menu: toggle present+checked while attached+continuous.
+    func menuIDs(_ flags: PetMenuFlags) -> [PetMenuItemID] {
+        PetNativeMenu.entries(flags: flags).flatMap(\.allIDs)
+    }
+    let attachedIDs = menuIDs(PetMenuFlags(
+        attached: true, continuousWatching: true,
+        replySprout: true))
+    check(attachedIDs.contains(.replySproutToggle)
+          && attachedIDs.contains(.detailReplyHint),
+          "reply: menu toggle+hint while attached")
+    let freeIDs2 = menuIDs(PetMenuFlags())
+    check(!freeIDs2.contains(.replySproutToggle),
+          "reply: no toggle while free")
+    let checked = PetNativeMenu.entries(flags: PetMenuFlags(
+        attached: true, continuousWatching: true,
+        replySprout: true))
+    func findEntry(_ entries: [PetMenuEntry],
+                   _ id: PetMenuItemID) -> PetMenuEntry? {
+        for e in entries {
+            if e.id == id { return e }
+            if case .submenu(let kids) = e.kind,
+               let hit = findEntry(kids, id) { return hit }
+        }
+        return nil
+    }
+    check(findEntry(checked, .replySproutToggle)?.checked == true,
+          "reply: menu toggle checked state")
 }
 
 // MARK: - Result

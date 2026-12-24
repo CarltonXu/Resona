@@ -191,7 +191,7 @@ final class AppState: ObservableObject {
             self.intelligence.setAttachedSource(source)
             self.session.updateAttachedSource(source)
         }
-        perception.onScreenText = { [weak self] entry in
+        perception.onScreenText = { [weak self] entry, isContinuous in
             guard let self else { return false }
             if (self.session.isActive || self.session.isFinalizing),
                let recording = self.session.currentRecording,
@@ -204,9 +204,43 @@ final class AppState: ObservableObject {
                         segments: self.session.segments,
                         directory: directory)
                 }
+                if isNew, isContinuous {
+                    self.intelligence.noteScreenTextForReplySprout(
+                        entry, recordingID: recording.id)
+                }
                 return isNew
             }
-            return self.perception.queuePendingScreenText(entry)
+            // Not recording: the entry's durable home is today's
+            // 所见 record in the library (local, deletable). It
+            // also queues in memory so attach-then-record still
+            // joins the imminent session, as before.
+            let isNew = self.perception.queuePendingScreenText(entry)
+            if isNew {
+                let dailyID = self.appendToDailyScreenRecord(entry)
+                if isContinuous {
+                    self.intelligence.noteScreenTextForReplySprout(
+                        entry, recordingID: dailyID)
+                }
+            }
+            return isNew
+        }
+        perception.onReplyCandidateFrame = { [weak self] entry in
+            guard let self else { return }
+            let recordingID = (self.session.isActive
+                || self.session.isFinalizing)
+                ? self.session.currentRecording?.id
+                : self.dailyScreenRecord?.id
+            self.intelligence.noteScreenTextForReplySprout(
+                entry, recordingID: recordingID)
+        }
+        perception.onWatchingInterrupted = { [weak self] in
+            self?.intelligence.replyWatchingInterrupted()
+        }
+        intelligence.replyWatchingAllowed = { [weak self] in
+            guard let self else { return false }
+            return self.perception.isAttached
+                && !self.perception.watchingPaused
+                && self.perception.continuousWatchingEnabled
         }
         session.selectedRecordingIDProvider = { [weak self] in
             self?.library.selectedRecordingID
@@ -280,6 +314,127 @@ final class AppState: ObservableObject {
                 self.library.select(id: nil)
             }
             self.library.refresh()
+        }
+    }
+
+    // MARK: - Daily screen-watch record (所见记录)
+    //
+    // Screen text collected while attached but not recording
+    // lands here: one Recording(kind: .screenWatch) per local
+    // day in the library, payload screen-text.json plus the
+    // deterministic 画面文字 section in minutes.md. Local only;
+    // kept until the user deletes it in the library; sent to an
+    // LLM only if the user explicitly generates minutes/insight/
+    // QA on it and the screen-text-to-LLM setting is on (the
+    // intelligence layer's llmScreenTexts gate). No big new
+    // system — the library's list/detail/delete/search already
+    // cover it.
+
+    private var lastDailyRefreshAt: Date = .distantPast
+
+    /// Today's (or the latest) daily screen-watch recording.
+    var dailyScreenRecord: Recording? {
+        let candidates = library.recordings
+            .filter { $0.kind == .screenWatch }
+        return candidates.first {
+            ScreenWatchDailyPolicy.isSameDay(
+                $0.startedAt, Date(), calendar: .current)
+        } ?? candidates.first
+    }
+
+    /// Whether 查看所见记录 has somewhere to go.
+    var hasScreenRecordToView: Bool {
+        (session.isActive || session.isFinalizing)
+            ? !intelligence.screenTexts.isEmpty
+                || perception.entriesThisAttach > 0
+            : dailyScreenRecord != nil
+    }
+
+    /// Returns the daily record's id (reply-sprout records
+    /// persist there), nil when creation failed.
+    @discardableResult
+    private func appendToDailyScreenRecord(
+        _ entry: ScreenTextEntry) -> String? {
+        let calendar = Calendar.current
+        var recording = library.recordings.first {
+            $0.kind == .screenWatch
+                && ScreenWatchDailyPolicy.isSameDay(
+                    $0.startedAt, entry.capturedAt,
+                    calendar: calendar)
+        }
+        let directory: URL
+        if let existing = recording {
+            directory = store.directory(for: existing)
+        } else {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyy-MM-dd"
+            let title = settings.l10n.tf(
+                "attach.dailyTitle",
+                formatter.string(from: entry.capturedAt))
+            guard let created = try? store.create(
+                kind: .screenWatch, title: title) else { return nil }
+            recording = created.recording
+            directory = created.directory
+            // Refresh at once on creation (once a day): the
+            // next entry finds today's record in the list
+            // instead of minting a second one while the
+            // throttled refresh is still pending.
+            lastDailyRefreshAt = Date()
+            library.refresh()
+        }
+        guard var record = recording else { return nil }
+        let merged = OCRTextCleaner.merging(
+            entry, into: store.loadScreenTexts(in: directory))
+        let all = ScreenWatchDailyPolicy.cappedDaily(
+            OCRTextCleaner.deduped(merged.entries))
+        try? store.saveScreenTexts(all, in: directory)
+        // The 画面文字 section is the readable face of the
+        // record; any LLM minutes body the user generated on it
+        // is preserved by the composer's strip/re-apply.
+        let existingMinutes = store.loadMinutesMarkdown(in: directory)
+        let composed = MinutesSourceComposer.applying(
+            source: nil, screenTexts: all, to: existingMinutes,
+            isChinese: settings.l10n.isChinese)
+        try? store.saveMinutesMarkdown(composed, in: directory)
+        // endedAt is always set: this is a finished-for-now
+        // daily record, never an interrupted capture (the
+        // launch prune must never eat it).
+        record.endedAt = entry.capturedAt
+        let timeFormatter = DateFormatter()
+        timeFormatter.locale = Locale(identifier: "en_US_POSIX")
+        timeFormatter.dateFormat = "HH:mm"
+        record.summary = settings.l10n.tf(
+            "attach.dailySummary", all.count,
+            timeFormatter.string(from: entry.capturedAt))
+        if record.sourceContext == nil {
+            record.sourceContext = perception.attached
+        }
+        try? store.save(recording: record, segments: [],
+                        in: directory)
+        if library.selectedRecordingID == record.id {
+            library.applyMinutes(composed, for: record.id)
+        }
+        // Library list/index refresh is a full folder scan;
+        // throttle it — entries can land every ~10 s.
+        if Date().timeIntervalSince(lastDailyRefreshAt) >= 30 {
+            lastDailyRefreshAt = Date()
+            library.refresh()
+        }
+        return record.id
+    }
+
+    /// 查看所见记录: recording -> live minutes (its 画面文字
+    /// section); otherwise today's daily 所见 record detail.
+    func openScreenRecord() {
+        detailTab = "minutes"
+        if session.isActive || session.isFinalizing {
+            session.returnToLiveSession()
+            return
+        }
+        library.refresh()
+        if let record = dailyScreenRecord {
+            library.select(id: record.id)
         }
     }
 

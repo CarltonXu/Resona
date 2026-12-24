@@ -98,12 +98,24 @@ enum AttachEdge: String, Equatable {
     case left, right, top, bottom
 }
 
+/// Which side of the window edge the pet perches on. Carlton's
+/// rule: when the window edge is flush with (or too near) the
+/// screen edge, the pet perches *inside* the window content,
+/// hugging that edge from within; when there is room outside
+/// the window, it perches outside as before. Decided by how
+/// much of the outside placement would actually be visible.
+enum AttachSide: String, Equatable {
+    case outside
+    case inside
+}
+
 /// Where the sprite lands when it snaps to a window edge, plus the
 /// along-edge ratio (0...1, sprite centre projection) that follow
 /// mode preserves across window moves/resizes.
 struct AttachPlacement: Equatable {
     var windowID: UInt32
     var edge: AttachEdge
+    var side: AttachSide = .outside
     var spriteOrigin: PetPoint
     var alongRatio: Double
     var distance: Double
@@ -112,9 +124,86 @@ struct AttachPlacement: Equatable {
 enum AttachGeometry {
     /// Sprite centre within this distance of an edge segment snaps.
     static let snapThreshold: Double = 76
-    /// How much of the sprite overlaps the window when attached —
-    /// the tentacle grip. The rest hangs outside the window.
+    /// Legacy sprite-frame grip. Kept for reference; placement
+    /// is body-hug based (below), because the drawn body sits
+    /// low in the sprite frame (centre y = 0.46·height), so a
+    /// uniform frame grip left the dome ~16pt off a top edge
+    /// it perched inside, vs ~4pt at the bottom — Carlton's
+    /// "top attach has a blank gap" feedback.
     static let gripOverlap: Double = 30
+    /// Body-to-window-edge gap on every edge and side.
+    static let hugGap: Double = 2
+    /// Drawn body radius / centre in sprite coordinates
+    /// (GooPetView: radius 30, centre x mid, y 0.46·height).
+    static let bodyRadius: Double = 30
+
+    static func bodyCentre(spriteSize: PetSize) -> PetPoint {
+        PetPoint(x: spriteSize.width / 2,
+                 y: spriteSize.height * 0.46)
+    }
+
+    /// Where the window edge line falls inside the sprite
+    /// (strand anchor coordinate along the edge normal), for
+    /// the body-hug origin below. The goo view anchors its
+    /// strand feet exactly here, on the glass.
+    static func anchorOffset(edge: AttachEdge, side: AttachSide,
+                             spriteSize: PetSize) -> Double {
+        let c = bodyCentre(spriteSize: spriteSize)
+        switch (edge, side) {
+        case (.left, .outside), (.right, .inside):
+            return c.x + bodyRadius + hugGap
+        case (.left, .inside), (.right, .outside):
+            return c.x - bodyRadius - hugGap
+        case (.top, .inside), (.bottom, .outside):
+            return c.y + bodyRadius + hugGap
+        case (.top, .outside), (.bottom, .inside):
+            return c.y - bodyRadius - hugGap
+        }
+    }
+    // MARK: Magnet preview (drag feelers + pull)
+    //
+    // While carried near a candidate edge the three strands
+    // reach for it (further the closer) and the drag spring
+    // target leans into the snap spot, so release feels pulled
+    // in. Regression note: the body-hug geometry change made
+    // the *preview* strand anchor reuse the attached anchor
+    // (hugGap past the body), shrinking feelers from ~20pt
+    // beyond the body to 2pt — the magnet vanished visually.
+    // Preview anchors are feelerReach past the body; only the
+    // attached anchor sits on the edge line.
+
+    /// 0 at the snap threshold, 1 on the edge.
+    static func magnetStrength(distance: Double) -> Double {
+        min(max(1 - distance / snapThreshold, 0), 1)
+    }
+
+    /// Fraction of the way from cursor target to snap spot the
+    /// drag spring aims at: a lean at the threshold, a clear
+    /// pull up close. Never 1 — the cursor stays in charge.
+    static func magnetPull(distance: Double) -> Double {
+        let s = magnetStrength(distance: distance)
+        return 0.15 + 0.45 * s * s
+    }
+
+    /// How far past the body surface a preview feeler reaches.
+    static func feelerReach(strength: Double) -> Double {
+        16 + 30 * min(max(strength, 0), 1)
+    }
+
+    /// Sign of the direction from body centre toward the
+    /// candidate window along the edge normal (sprite coords).
+    static func feelerDirection(edge: AttachEdge,
+                                side: AttachSide) -> Double {
+        switch (edge, side) {
+        case (.left, .outside), (.right, .inside),
+             (.top, .inside), (.bottom, .outside):
+            return 1
+        case (.left, .inside), (.right, .outside),
+             (.top, .outside), (.bottom, .inside):
+            return -1
+        }
+    }
+
     /// Windows smaller than this are palettes/utilities, not targets.
     static let minWindowWidth: Double = 260
     static let minWindowHeight: Double = 170
@@ -145,7 +234,8 @@ enum AttachGeometry {
     /// window = free placement, the pre-attach behaviour).
     static func bestSnap(spriteFrame: PetRect,
                          candidates: [WindowCandidate],
-                         ownPID: Int32) -> AttachPlacement? {
+                         ownPID: Int32,
+                         screens: [PetRect] = []) -> AttachPlacement? {
         var best: (placement: AttachPlacement, score: Double)?
         for candidate in candidates where isAttachable(candidate, ownPID: ownPID) {
             for edge in [AttachEdge.left, .right, .top, .bottom] {
@@ -156,10 +246,16 @@ enum AttachGeometry {
                 if let current = best, score >= current.score { continue }
                 let ratio = alongRatio(spriteFrame: spriteFrame,
                                        edge: edge, window: candidate.frame)
+                let side = placementSide(
+                    edge: edge, ratio: ratio,
+                    spriteSize: spriteFrame.size,
+                    window: candidate.frame, screens: screens)
                 best = (AttachPlacement(
                     windowID: candidate.windowID,
                     edge: edge,
-                    spriteOrigin: origin(edge: edge, ratio: ratio,
+                    side: side,
+                    spriteOrigin: origin(edge: edge, side: side,
+                                         ratio: ratio,
                                          spriteSize: spriteFrame.size,
                                          window: candidate.frame),
                     alongRatio: ratio,
@@ -208,41 +304,107 @@ enum AttachGeometry {
         }
     }
 
-    /// Sprite origin for an edge + ratio against a (possibly moved /
-    /// resized) window frame. The along-edge coordinate is clamped
-    /// so the sprite never slides fully past a corner.
-    static func origin(edge: AttachEdge, ratio: Double,
+    /// Sprite origin for an edge + ratio against a (possibly
+    /// moved / resized) window frame. The normal-axis position
+    /// is body-hug: the drawn body's edge sits `hugGap` from
+    /// the window edge on all four edges, inside or outside —
+    /// no blank strip at the top (or anywhere). The along-edge
+    /// coordinate is clamped so the sprite never slides fully
+    /// past a corner. No screen/visibleFrame clamp applies
+    /// here: a window flush with the screen top (under the
+    /// menu bar) perches inside with the dome hugGap below its
+    /// top edge; the transparent panel margin may slide under
+    /// the menu bar, the body never does.
+    static func origin(edge: AttachEdge, side: AttachSide = .outside,
+                       ratio: Double,
                        spriteSize: PetSize, window: PetRect) -> PetPoint {
         let r = min(max(ratio, 0), 1)
+        let c = bodyCentre(spriteSize: spriteSize)
         switch edge {
         case .left, .right:
             let centreY = window.minY + r * window.size.height
-            let y = clamp(centreY - spriteSize.height / 2,
+            let y = clamp(centreY - c.y,
                           window.minY - spriteSize.height * 0.35,
                           window.maxY - spriteSize.height * 0.65)
-            let x = edge == .left
-                ? window.minX - spriteSize.width + gripOverlap
-                : window.maxX - gripOverlap
+            let x: Double
+            switch (edge, side) {
+            case (.left, .outside), (.right, .inside):
+                // Body's right edge hugGap from the window edge.
+                let edgeX = edge == .left ? window.minX : window.maxX
+                x = edgeX - hugGap - (c.x + bodyRadius)
+            case (.left, .inside), (.right, .outside):
+                // Body's left edge hugGap from the window edge.
+                let edgeX = edge == .left ? window.minX : window.maxX
+                x = edgeX + hugGap - (c.x - bodyRadius)
+            default:
+                x = window.minX
+            }
             return PetPoint(x: x, y: y)
         case .top, .bottom:
             let centreX = window.minX + r * window.size.width
-            let x = clamp(centreX - spriteSize.width / 2,
+            let x = clamp(centreX - c.x,
                           window.minX - spriteSize.width * 0.35,
                           window.maxX - spriteSize.width * 0.65)
-            let y = edge == .top
-                ? window.maxY - gripOverlap
-                : window.minY - spriteSize.height + gripOverlap
+            let y: Double
+            switch (edge, side) {
+            case (.top, .inside), (.bottom, .outside):
+                // Dome hugGap from the window edge.
+                let edgeY = edge == .top ? window.maxY : window.minY
+                y = edgeY - hugGap - (c.y + bodyRadius)
+            case (.top, .outside), (.bottom, .inside):
+                // Body's underside hugGap from the window edge.
+                let edgeY = edge == .top ? window.maxY : window.minY
+                y = edgeY + hugGap - (c.y - bodyRadius)
+            default:
+                y = window.minY
+            }
             return PetPoint(x: x, y: y)
+        }
+    }
+
+    /// Inside/outside decision for one edge. The outside
+    /// placement is used only when (nearly) all of it would be
+    /// visible on some screen — a window flush with the screen
+    /// edge, or with only a sliver of desktop beside it, puts
+    /// the pet inside instead. Adjacent displays count: an
+    /// outside placement landing on the neighbouring screen is
+    /// visible and stays outside. `previous` adds hysteresis
+    /// while following a moving window so the pet does not
+    /// flip sides when the gap hovers at the threshold.
+    static func placementSide(edge: AttachEdge, ratio: Double,
+                              spriteSize: PetSize, window: PetRect,
+                              screens: [PetRect],
+                              previous: AttachSide? = nil) -> AttachSide {
+        guard !screens.isEmpty else { return .outside }
+        let outsideOrigin = origin(edge: edge, side: .outside,
+                                   ratio: ratio,
+                                   spriteSize: spriteSize, window: window)
+        let frame = PetRect(origin: outsideOrigin, size: spriteSize)
+        let visible = screens.reduce(0) {
+            $0 + frame.intersectionArea(with: $1)
+        }
+        let fraction = visible
+            / max(1, spriteSize.width * spriteSize.height)
+        switch previous {
+        case .inside:
+            // Come back out only when clearly roomy again.
+            return fraction >= 0.98 ? .outside : .inside
+        case .outside:
+            return fraction >= 0.90 ? .outside : .inside
+        case nil:
+            return fraction >= 0.95 ? .outside : .inside
         }
     }
 
     /// Follow position: edge origin for the window's current frame,
     /// clamped into the visible screens so a window dragged partly
     /// off-screen never takes the pet fully off-screen with it.
-    static func followOrigin(edge: AttachEdge, ratio: Double,
+    static func followOrigin(edge: AttachEdge,
+                             side: AttachSide = .outside,
+                             ratio: Double,
                              spriteSize: PetSize, window: PetRect,
                              screens: [PetRect]) -> PetPoint {
-        let raw = origin(edge: edge, ratio: ratio,
+        let raw = origin(edge: edge, side: side, ratio: ratio,
                          spriteSize: spriteSize, window: window)
         guard !screens.isEmpty else { return raw }
         let frame = PetRect(origin: raw, size: spriteSize)
@@ -447,9 +609,10 @@ enum MinutesSourceComposer {
                                                isChinese: isChinese) {
             body = body.isEmpty ? header : header + "\n\n" + body
         }
-        let entries = OCRTextCleaner.deduped(screenTexts)
-            .filter { !$0.text.trimmingCharacters(
-                in: .whitespacesAndNewlines).isEmpty }
+        let entries = OCRTextCleaner.capped(
+            OCRTextCleaner.deduped(screenTexts)
+                .filter { !$0.text.trimmingCharacters(
+                    in: .whitespacesAndNewlines).isEmpty })
         guard !entries.isEmpty else { return body }
         var section = [screenTextMarker,
                        isChinese ? "## 画面文字" : "## Screen Text", ""]
@@ -503,16 +666,28 @@ enum MinutesSourceComposer {
                 ? "来源窗口：\(source.sourceLabel)"
                 : "Source window: \(source.sourceLabel)")
         }
-        let entries = OCRTextCleaner.deduped(screenTexts)
-            .filter { !$0.text.isEmpty }
+        // Latest entries within a character budget: continuous
+        // watching can accrue many frames; prompts stay bounded
+        // and the freshest screen state wins.
+        var entries: [ScreenTextEntry] = []
+        var budget = 12000
+        for entry in OCRTextCleaner.deduped(screenTexts)
+            .filter({ !$0.text.isEmpty }).reversed() {
+            if entry.text.count > budget, !entries.isEmpty { break }
+            budget -= entry.text.count
+            entries.insert(entry, at: 0)
+            if budget <= 0 { break }
+        }
         if !entries.isEmpty {
             let heading = isChinese
-                ? "画面文字（用户手动触发的本地 OCR，可能有识别误差）："
-                : "Screen text (local OCR, manually triggered by the user; may contain recognition errors):"
+                ? "画面文字（吸附期间持续本地 OCR，可能有识别误差；与逐字稿一起理解）："
+                : "Screen text (continuous local OCR while attached; may contain recognition errors; read together with the transcript):"
             let body = entries.map { entry -> String in
-                entry.sourceLabel.isEmpty
-                    ? entry.text
-                    : "[\(entry.sourceLabel)]\n\(entry.text)"
+                let stamp = timestamp(entry.capturedAt,
+                                      timeZone: .current)
+                return entry.sourceLabel.isEmpty
+                    ? "[\(stamp)]\n\(entry.text)"
+                    : "[\(entry.sourceLabel) · \(stamp)]\n\(entry.text)"
             }.joined(separator: "\n---\n")
             parts.append(heading + "\n" + body)
         }
@@ -525,5 +700,385 @@ enum MinutesSourceComposer {
         formatter.timeZone = timeZone
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
         return formatter.string(from: date)
+    }
+}
+
+// MARK: - Continuous watching (sustained perception)
+//
+// Carlton's product upgrade: attaching is not "look once" any
+// more. While attached (and not paused, and Screen Recording
+// granted), the attached window is OCR'd locally on a throttled
+// cadence; only material changes become screen-text entries, so
+// a static slide costs one entry and a changing chat/document
+// accrues timestamped context for minutes/Scout/Copilot. The
+// image is still never persisted or uploaded; only cleaned OCR
+// text is kept, and whether that text may join LLM context is
+// a separate user setting (see AppSettings.screenTextToLLM).
+// Generic attached-window OCR only — no per-app (e.g. WeChat)
+// scraping, no Accessibility content reads, no hands.
+
+enum ContinuousWatchPolicy {
+    /// Seconds between captures while attached. OCR is local
+    /// Vision on a capped frame; 10s keeps CPU negligible while
+    /// still tracking slides/chat closely enough for minutes.
+    static let interval: Double = 10
+    /// First capture happens this soon after attach/resume so
+    /// the summary chip is useful immediately.
+    static let initialDelay: Double = 1.5
+    /// Consecutive capture failures before degrading to
+    /// listen-only with a notice (permission loss stops at once).
+    static let maxConsecutiveFailures = 3
+    /// Session screen-text entries kept (latest wins).
+    static let maxSessionEntries = 60
+
+    /// Whether the watching loop may be started at all. The
+    /// store must consult this *before* creating the task and
+    /// must never re-enter the start path from a permission
+    /// refresh: refreshPermissions() once called the starter,
+    /// which refreshed permissions again, recursing until the
+    /// main-thread stack overflowed on attach (SIGSEGV,
+    /// 2026-12-24). Authorization is checked separately after
+    /// a leaf permission read, so it is not an input here.
+    static func shouldStart(attached: Bool, enabled: Bool,
+                            alreadyRunning: Bool) -> Bool {
+        attached && enabled && !alreadyRunning
+    }
+
+    static func shouldCapture(now: Date, lastCaptureAt: Date?,
+                              attached: Bool, paused: Bool,
+                              enabled: Bool,
+                              authorized: Bool) -> Bool {
+        guard attached, enabled, authorized, !paused else { return false }
+        guard let lastCaptureAt else { return true }
+        return now.timeIntervalSince(lastCaptureAt) >= interval
+    }
+
+    /// Material change between two cleaned OCR texts: enough
+    /// new lines (by comparison key) that this is a new slide /
+    /// new messages, not a clock tick or cursor blink. A first
+    /// frame is always material; an empty frame never is.
+    static func isMaterialChange(previous: String, next: String) -> Bool {
+        let nextLines = lineKeys(next)
+        guard !nextLines.isEmpty else { return false }
+        let previousLines = lineKeys(previous)
+        guard !previousLines.isEmpty else { return true }
+        if previousLines == nextLines { return false }
+        let added = nextLines.subtracting(previousLines)
+        let removed = previousLines.subtracting(nextLines)
+        let churn = Double(added.count + removed.count)
+            / Double(max(previousLines.count, nextLines.count))
+        // One genuinely new line in a small frame counts; in a
+        // dense frame require proportional churn so timestamps
+        // and read-receipts do not mint entries.
+        if nextLines.count <= 6, !added.isEmpty { return true }
+        return churn >= 0.22
+    }
+
+    private static func lineKeys(_ text: String) -> Set<String> {
+        Set(text.split(separator: "\n").map {
+            OCRTextCleaner.comparisonKey(String($0))
+        }.filter { !$0.isEmpty })
+    }
+
+    /// One-line "what I currently see" for the pet menu.
+    static func summary(of text: String, maxCharacters: Int = 84) -> String {
+        let lines = text.split(separator: "\n")
+            .map { WindowMatching.cleaned(String($0)) }
+            .filter { !$0.isEmpty }
+        var out = ""
+        for line in lines {
+            let candidate = out.isEmpty ? line : out + " · " + line
+            if candidate.count > maxCharacters {
+                if out.isEmpty {
+                    out = String(line.prefix(maxCharacters))
+                }
+                break
+            }
+            out = candidate
+        }
+        return out
+    }
+}
+
+/// Generation gate for the continuous-watching loop: every
+/// start mints a generation, every stop invalidates it. A loop
+/// that ends (cancelled, detached, failed) may clear the
+/// store's task handle only while its generation is still
+/// current — otherwise a slow-exiting old loop would nil out
+/// the handle of a newer loop, orphaning it (duplicate OCR
+/// loops, stop no longer stopping anything).
+struct ContinuousWatchGate: Equatable {
+    private(set) var generation = 0
+
+    mutating func begin() -> Int {
+        generation += 1
+        return generation
+    }
+
+    mutating func invalidate() {
+        generation += 1
+    }
+
+    func isCurrent(_ candidate: Int) -> Bool {
+        candidate == generation
+    }
+}
+
+extension OCRTextCleaner {
+    /// Keep only the latest `max` entries (continuous watching
+    /// over a long session must not grow without bound).
+    static func capped(_ entries: [ScreenTextEntry],
+                       max: Int = ContinuousWatchPolicy.maxSessionEntries)
+        -> [ScreenTextEntry] {
+        entries.count <= max ? entries : Array(entries.suffix(max))
+    }
+}
+
+// MARK: - Screen-watch status + daily record (所见记录)
+//
+// Carlton's follow-up: the menu said "正在看，画面文字马上就来…"
+// forever, and screen text collected while *not* recording had
+// no visible home. Two fixes, both pure logic here:
+//
+// 1. Status is explicit: waiting-for-first-frame (with since
+//    when), seen (summary + when it last updated + how many
+//    entries this attachment minted), no-text-yet (frames read,
+//    nothing recognized, last attempt), paused, unauthorized,
+//    failed. "马上就来" is only ever the first-frame state and
+//    always carries its start time, so a stuck state is visible
+//    as a stuck state instead of a promise.
+//
+// 2. Non-recording screen text lands in a daily 所见 record: a
+//    Recording of kind .screenWatch in the library (one per
+//    local day), screen-text.json + the deterministic 画面文字
+//    minutes section, deletable like any recording, kept until
+//    the user deletes it. It is local-only: nothing is sent to
+//    an LLM from it unless the user explicitly generates
+//    minutes/insight/QA on it *and* the screen-text-to-LLM
+//    setting is on. Entries taken just before a recording still
+//    also queue in memory and join that session, as before.
+
+enum ScreenWatchStatus: Equatable {
+    case notAttached
+    case paused
+    case unauthorized
+    /// Attached + authorized, no frame read yet.
+    case waitingFirstFrame(since: Date)
+    /// Frames read but no text recognized yet.
+    case noTextYet(framesRead: Int, lastAttemptAt: Date)
+    /// Latest recognized summary and when it last changed/was
+    /// confirmed; entries = material entries this attachment.
+    case seen(summary: String, updatedAt: Date, entries: Int)
+    /// Capture is failing (degraded to listen-only).
+    case failed(lastAttemptAt: Date)
+
+    static func decide(attached: Bool, paused: Bool,
+                       authorized: Bool, continuousEnabled: Bool,
+                       attachedAt: Date?,
+                       summary: String?, summaryAt: Date?,
+                       entriesThisAttach: Int,
+                       framesRead: Int,
+                       lastAttemptAt: Date?,
+                       consecutiveFailures: Int) -> ScreenWatchStatus {
+        guard attached else { return .notAttached }
+        if paused { return .paused }
+        if !authorized { return .unauthorized }
+        if let summary, !summary.isEmpty, let summaryAt {
+            return .seen(summary: summary, updatedAt: summaryAt,
+                         entries: entriesThisAttach)
+        }
+        if consecutiveFailures
+            >= ContinuousWatchPolicy.maxConsecutiveFailures,
+           let lastAttemptAt {
+            return .failed(lastAttemptAt: lastAttemptAt)
+        }
+        if framesRead > 0, let lastAttemptAt {
+            return .noTextYet(framesRead: framesRead,
+                              lastAttemptAt: lastAttemptAt)
+        }
+        // Continuous off: no frame is coming until the user asks
+        // for one — still "waiting", anchored at attach time so
+        // the menu can say since when, not "马上".
+        _ = continuousEnabled
+        return .waitingFirstFrame(since: attachedAt ?? Date())
+    }
+}
+
+enum ScreenWatchDailyPolicy {
+    /// Latest entries kept per day. At one material entry per
+    /// ~10 s of continuous change this is hours of watching;
+    /// older same-day entries roll off rather than growing the
+    /// record without bound.
+    static let maxEntriesPerDay = 300
+
+    /// One daily record per local calendar day: reuse the
+    /// screenWatch recording started on the entry's day.
+    static func isSameDay(_ a: Date, _ b: Date,
+                          calendar: Calendar) -> Bool {
+        calendar.isDate(a, inSameDayAs: b)
+    }
+
+    static func cappedDaily(
+        _ entries: [ScreenTextEntry]) -> [ScreenTextEntry] {
+        entries.count <= maxEntriesPerDay
+            ? entries
+            : Array(entries.suffix(maxEntriesPerDay))
+    }
+}
+
+// MARK: - Reply sprout (拟回复发芽)
+//
+// Carlton's ask: attached to a chat window (WeChat or any
+// other), the pet watches the conversation and, when a new
+// message from the other side looks unanswered, sprouts in
+// the background and bubbles "要我帮你拟回复吗？可以这样回：…".
+// Hard boundary, unchanged from his earlier rejection of
+// computer-use / replying on his behalf: the suggestion is
+// copy-only. It is never typed into the input box and never
+// sent — the send key stays with the user.
+//
+// Trigger discipline (this policy, pure + tested):
+// - The first material frame after attach is a baseline, never
+//   a trigger: attaching to an old conversation must not
+//   immediately draft a reply to history.
+// - A later material change arms a pending candidate; it only
+//   fires after the content has been stable for
+//   `stabilityDelay` (debounce: a newer material change
+//   supersedes and re-arms, so the user typing / replying /
+//   the other side still sending all cancel the stale draft).
+//   A hard cap (`maxStabilityWait`) stops a busy chat from
+//   deferring forever.
+// - Cooldown between bubbles, and a longer snooze after the
+//   user dismisses one: default-on but restrained.
+// - Whether the change is even a chat awaiting a reply is the
+//   LLM's judgement at generation time (needed=false = silent);
+//   this policy only decides *when* asking is allowed.
+// Gates (reply-sprout toggle, screen-text-to-LLM master gate,
+// LLM configured) are checked by the store before any text
+// leaves the machine; recording/quiet mode suppress the
+// bubble but still record the sprout.
+
+struct ReplySuggestion: Identifiable, Equatable {
+    var id: UUID = UUID()
+    var sourceLabel: String
+    /// The one recommended reply (copy target).
+    var reply: String
+    /// Up to two alternatives, different tone/length.
+    var alternatives: [String] = []
+    var createdAt: Date = Date()
+}
+
+enum ReplySproutPolicy {
+    /// Content must be unchanged this long before generating.
+    /// Longer than the 10 s OCR interval, so at least one
+    /// confirming frame lands before generating: if the user
+    /// replied meanwhile, that frame supersedes the candidate.
+    static let stabilityDelay: Double = 12
+    /// Debounce cap: fire at most this long after first arm.
+    static let maxStabilityWait: Double = 32
+    /// Minimum seconds between two bubbles.
+    static let cooldown: Double = 90
+    /// After a needed=false verdict or a failed request, do
+    /// not ask again this long: a non-chat window that keeps
+    /// changing must not re-send its text every OCR cycle.
+    static let negativeCooldown: Double = 240
+    /// A suggestion bubbles at most this long; after that it
+    /// is stale (recording/quiet suppression must not turn
+    /// into a delayed bubble minutes later).
+    static let bubbleLifetime: Double = 180
+    /// After the user dismisses a bubble, stay quiet this long.
+    static let dismissSnooze: Double = 600
+    /// OCR text handed to the LLM is capped (latest lines win
+    /// upstream; this is the hard bound).
+    static let maxContextCharacters = 4000
+
+    enum Decision: Equatable {
+        /// First frame after attach: remember, never trigger.
+        case baseline
+        /// Arm/re-arm the stability timer; fire after `delay`.
+        case arm(delay: Double)
+        /// Cooldown/snooze: keep the candidate, re-check then.
+        case suppressed(until: Date)
+    }
+
+    /// Decide on one material screen-text change.
+    /// `hasBaseline` false = first frame of this attachment.
+    /// `pendingSince` = when the current candidate first armed
+    /// (nil = no candidate pending).
+    static func decide(hasBaseline: Bool,
+                       now: Date,
+                       pendingSince: Date?,
+                       suppressedUntil: Date?) -> Decision {
+        guard hasBaseline else { return .baseline }
+        if let suppressedUntil, now < suppressedUntil {
+            return .suppressed(until: suppressedUntil)
+        }
+        if let pendingSince {
+            let waited = now.timeIntervalSince(pendingSince)
+            if waited >= maxStabilityWait - stabilityDelay {
+                // Busy chat kept changing: fire on the cap
+                // instead of deferring forever.
+                return .arm(delay: max(0, maxStabilityWait - waited))
+            }
+        }
+        return .arm(delay: stabilityDelay)
+    }
+
+    /// Whether a fired timer may still generate (suppression
+    /// may have started while it slept).
+    static func mayGenerate(now: Date,
+                            suppressedUntil: Date?) -> Bool {
+        guard let suppressedUntil else { return true }
+        return now >= suppressedUntil
+    }
+
+    /// Latest-lines context for the LLM, bounded. Chat replies
+    /// hinge on the tail of the conversation, not its head.
+    static func contextText(from screenText: String) -> String {
+        let trimmed = screenText.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        guard trimmed.count > maxContextCharacters else {
+            return trimmed
+        }
+        return String(trimmed.suffix(maxContextCharacters))
+    }
+}
+
+/// Parse the LLM's reply-draft verdict. Strict: anything that
+/// is not an explicit needed=true with a non-empty reply is
+/// "do not disturb" (nil). Alternatives are deduped against
+/// the recommendation and capped at two.
+enum ReplySuggestionParser {
+    static func parse(_ raw: String, sourceLabel: String,
+                      now: Date = Date()) -> ReplySuggestion? {
+        var text = raw.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if let s = text.firstIndex(of: "{"),
+           let e = text.lastIndex(of: "}"), s < e {
+            text = String(text[s...e])
+        }
+        guard let data = text.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data)
+                as? [String: Any],
+              (obj["needed"] as? Bool) == true,
+              let reply = (obj["reply"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              !reply.isEmpty, reply.count <= 300
+        else { return nil }
+        var alternatives: [String] = []
+        if let rawAlts = obj["alternatives"] as? [Any] {
+            for rawAlt in rawAlts {
+                guard let alt = (rawAlt as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                      !alt.isEmpty, alt.count <= 200, alt != reply,
+                      !alternatives.contains(alt)
+                else { continue }
+                alternatives.append(alt)
+                if alternatives.count >= 2 { break }
+            }
+        }
+        return ReplySuggestion(
+            sourceLabel: sourceLabel, reply: reply,
+            alternatives: alternatives, createdAt: now)
     }
 }

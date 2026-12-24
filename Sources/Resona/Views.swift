@@ -9,6 +9,7 @@ extension RecordingKind {
         case .meeting: return Theme.accent
         case .memo: return Theme.memoAccent
         case .imported: return Theme.accent.opacity(0.65)
+        case .screenWatch: return Theme.accentSecondary
         }
     }
 }
@@ -2743,6 +2744,47 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Toggle(l.t("pet.autoPeek"), isOn: $settings.petAutoPeek)
+                    Picker(l.t("pet.outfit"),
+                           selection: $settings.petOutfitChoice) {
+                        Text(l.t("pet.outfitOccasions")).tag("occasions")
+                        Text(l.t("pet.outfitCorgi")).tag("corgi")
+                        Text(l.t("pet.outfitSanta")).tag("santa")
+                        Text(l.t("pet.outfitWhale")).tag("whale")
+                        Text(l.t("pet.outfitNone")).tag("none")
+                    }
+                    Text(l.t("pet.outfitHint"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Toggle(l.t("settings.continuousWatching"),
+                           isOn: $settings.continuousWatchingEnabled)
+                        .onChange(
+                            of: settings.continuousWatchingEnabled) {
+                            if !settings.continuousWatchingEnabled {
+                                appState.intelligence
+                                    .replyWatchingInterrupted()
+                            }
+                        }
+                    Toggle(l.t("settings.screenTextToLLM"),
+                           isOn: $settings.screenTextToLLMEnabled)
+                        .onChange(
+                            of: settings.screenTextToLLMEnabled) {
+                            if !settings.screenTextToLLMEnabled {
+                                appState.intelligence
+                                    .replyWatchingInterrupted()
+                            }
+                        }
+                    Toggle(l.t("settings.replySprout"),
+                           isOn: $settings.replySproutEnabled)
+                        .onChange(of: settings.replySproutEnabled) {
+                            appState.intelligence
+                                .replySproutSettingChanged()
+                        }
+                    Text(l.t("settings.replySproutHint"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(l.t("settings.screenTextPrivacy"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 Button(l.t("settings.rerunOnboarding")) {
                     setup.rerunOnboarding()

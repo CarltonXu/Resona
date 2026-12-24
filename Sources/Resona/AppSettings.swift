@@ -152,6 +152,37 @@ final class AppSettings: ObservableObject {
     @Published var voiceprintEnabled: Bool {
         didSet { UserDefaults.standard.set(voiceprintEnabled, forKey: "voiceprintEnabled") }
     }
+    /// Continuous watching while attached: throttled local OCR
+    /// of the attached window only. Default on — attaching is
+    /// the explicit opt-in, pause/detach stops it instantly,
+    /// and without Screen Recording permission it degrades to
+    /// listen-only. See PerceptionStore.
+    @Published var continuousWatchingEnabled: Bool {
+        didSet { UserDefaults.standard.set(continuousWatchingEnabled, forKey: "continuousWatchingEnabled") }
+    }
+    /// Whether OCR screen text may join LLM context (minutes /
+    /// insight / QA / Scout / Copilot), same boundary class as
+    /// the Scout toggle. Off = screen text stays local (still
+    /// shown in the minutes' screen-text section on-device).
+    @Published var screenTextToLLMEnabled: Bool {
+        didSet { UserDefaults.standard.set(screenTextToLLMEnabled, forKey: "screenTextToLLMEnabled") }
+    }
+    /// Reply sprout while attached to a chat window: when a new
+    /// message looks unanswered, draft a suggested reply in the
+    /// background and bubble it (copy-only, never typed/sent).
+    /// Default on but restrained (stability debounce + cooldown
+    /// + dismiss snooze in ReplySproutPolicy); still bounded by
+    /// the screenTextToLLMEnabled master gate above.
+    @Published var replySproutEnabled: Bool {
+        didSet { UserDefaults.standard.set(replySproutEnabled, forKey: "replySproutEnabled") }
+    }
+    /// Pet wardrobe choice: "occasions" (follow the festivals,
+    /// default) | "corgi" | "santa" | "whale" | "none".
+    /// Migrated once from the old petHatStyle key, which is left
+    /// untouched in defaults for rollback.
+    @Published var petOutfitChoice: String {
+        didSet { UserDefaults.standard.set(petOutfitChoice, forKey: "petOutfitChoice") }
+    }
     @Published var proactiveScoutEnabled: Bool {
         didSet { UserDefaults.standard.set(proactiveScoutEnabled, forKey: "proactiveScoutEnabled") }
     }
@@ -254,6 +285,13 @@ final class AppSettings: ObservableObject {
         petActivityLevel = defaults.string(forKey: "petActivityLevel") ?? "lively"
         speakerModelPath = defaults.string(forKey: "speakerModelPath") ?? ""
         voiceprintEnabled = defaults.object(forKey: "voiceprintEnabled") as? Bool ?? true
+        continuousWatchingEnabled = defaults.object(forKey: "continuousWatchingEnabled") as? Bool ?? true
+        screenTextToLLMEnabled = defaults.object(forKey: "screenTextToLLMEnabled") as? Bool ?? true
+        replySproutEnabled = defaults.object(forKey: "replySproutEnabled") as? Bool ?? true
+        petOutfitChoice = defaults.string(forKey: "petOutfitChoice")
+            ?? PetOutfitChoice.migrated(
+                fromHatStyle: defaults.string(forKey: "petHatStyle"))?.rawValue
+            ?? PetOutfitChoice.occasions.rawValue
         proactiveScoutEnabled = defaults.object(forKey: "proactiveScoutEnabled") as? Bool ?? true
         historySourceEnabled = defaults.object(forKey: "historySourceEnabled") as? Bool ?? true
         notionEnabled = defaults.object(forKey: "notionEnabled") as? Bool ?? false

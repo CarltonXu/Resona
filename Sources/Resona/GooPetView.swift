@@ -43,8 +43,12 @@ struct GooPetState: Equatable {
     var hasUpdate = false
     var isWatching = false
     var attachedEdge: AttachEdge? = nil
+    /// Inside/outside perch: flips strand/face direction when
+    /// the pet perches inside a screen-edge window.
+    var attachedSide: AttachSide = .outside
     /// Candidate edge while carried near one: strands feel for it.
     var previewEdge: AttachEdge? = nil
+    var previewSide: AttachSide = .outside
     var previewStrength: Double = 0
     /// While an attached pet is being pulled off: body-centre to
     /// anchor distance per strand, and the unit direction from the
@@ -63,6 +67,13 @@ struct GooPetState: Equatable {
     var cursorOffset: CGSize = .zero
     var activityLively = true
     var isMenuOpen = false
+    /// Effective outfit (choice + festival resolved by the
+    /// view via PetWardrobe.pick); nil is bare.
+    var outfit: PetOutfit? = nil
+    /// Character-grab event: sequence + sample of the changed
+    /// OCR frame's real text (transient, never persisted).
+    var charGrabSeq = 0
+    var charGrabSample = ""
     // Event counters: a change is one event (poke, pat, impact…).
     var pokeCount = 0
     var patCount = 0
@@ -126,6 +137,26 @@ final class GooPetView: NSView {
     private let blushL = CAShapeLayer(), blushR = CAShapeLayer()
     private let mouth = CAShapeLayer()
     private let sprout = CAShapeLayer()
+    private let hatCone = CAShapeLayer()
+    private let hatBrim = CAShapeLayer()
+    private let hatPom = CAShapeLayer()
+    // Wardrobe pieces (drawOutfit): corgi ears/hood, Santa
+    // bell/scarf/fairy lights, whale tail/apron/spout.
+    private let outfitBack = CAShapeLayer()   // whale tail, behind goo
+    private let earL = CAShapeLayer(), earR = CAShapeLayer()
+    private let earInnerL = CAShapeLayer(), earInnerR = CAShapeLayer()
+    private let hood = CAShapeLayer()
+    private let bell = CAShapeLayer()
+    private let scarf = CAShapeLayer(), scarfTail = CAShapeLayer()
+    private let scarfStripe = CAShapeLayer()
+    private let apron = CAShapeLayer(), apronMark = CAShapeLayer()
+    private let spout = CAShapeLayer()
+    private let lightLayers = (0..<4).map { _ in CAShapeLayer() }
+    /// Character-grab tentacle (fused into the liquid) and the
+    /// flying glyphs above everything.
+    private let grabLayer = CAShapeLayer()
+    private let glyphLayers = (0..<PetCharGrab.maxCharacters)
+        .map { _ in CATextLayer() }
     private let badge = CAShapeLayer()
     private let bitsLayer = CAShapeLayer()
     private let inkLayer = CAShapeLayer()
@@ -151,6 +182,7 @@ final class GooPetView: NSView {
     private var turn: Double = 0
     private var creep: Double = 0
     private var hoverTime: Double = 0
+    private var leanCurrent = PetPoint.zero
     private var cursorStillTime: Double = 0
     private var lastCursorOffset = CGSize.zero
     private var hopOffset: Double = 0
@@ -185,6 +217,12 @@ final class GooPetView: NSView {
     private var lastImpactCount = 0
     private var lastDropCount = 0
     private var lastPace: PetPace?
+    // Character grab in flight (PetCharGrab timeline).
+    private var lastGrabSeq = 0
+    private var grabStart: Double? = nil
+    private var grabChars: [Character] = []
+    private var grabDirection = PetPoint(x: 1, y: 0)
+    private var grabScale: Double = 1
 
     private let radius: Double = 30
     /// Body centre before hop/peek offsets. Stance is Tako's:
@@ -232,6 +270,8 @@ final class GooPetView: NSView {
         }
         armsLayer.fillColor = Self.goo
         liquid.addSublayer(armsLayer)
+        grabLayer.fillColor = Self.goo
+        liquid.addSublayer(grabLayer)
         legsLayer.fillColor = Self.goo
         liquid.addSublayer(legsLayer)
         bodyLayer.fillColor = Self.goo
@@ -249,6 +289,17 @@ final class GooPetView: NSView {
         cupR.fillColor = Self.cyan
         cyanLiquid.addSublayer(cupL)
         cyanLiquid.addSublayer(cupR)
+
+        // Wardrobe (Tako-style outfits, Resona's drawing):
+        // pieces above the headphone band, below the face;
+        // scarf/apron ride the body front, the whale tail
+        // grows behind the goo. Colours set per outfit in
+        // drawOutfit.
+        root.insertSublayer(outfitBack, below: liquid)
+        for layer in [earL, earR, earInnerL, earInnerR, hood,
+                      hatCone, hatBrim, hatPom, bell, spout] {
+            root.addSublayer(layer)
+        }
 
         // Radial light from upper-left, masked to body+limbs.
         shade.type = .radial
@@ -304,6 +355,27 @@ final class GooPetView: NSView {
             root.addSublayer(layer)
         }
         root.addSublayer(zLayer)
+        // Body-front outfit pieces over the shade and face
+        // layers, drawn low on the body, clear of eyes/mouth.
+        for layer in [scarf, scarfTail, scarfStripe, apron,
+                      apronMark] + lightLayers {
+            root.addSublayer(layer)
+        }
+        for glyph in glyphLayers {
+            glyph.font = NSFont.boldSystemFont(ofSize: 13)
+                .fontName as CFString
+            glyph.fontSize = 13
+            glyph.alignmentMode = .center
+            glyph.foregroundColor = NSColor(
+                srgbRed: 0.55, green: 0.95, blue: 1, alpha: 1).cgColor
+            glyph.shadowColor = NSColor(
+                srgbRed: 0.10, green: 0.08, blue: 0.42, alpha: 1).cgColor
+            glyph.shadowOffset = .zero
+            glyph.shadowRadius = 3
+            glyph.shadowOpacity = 0.9
+            glyph.isHidden = true
+            root.addSublayer(glyph)
+        }
     }
 
     @available(*, unavailable)
@@ -336,7 +408,7 @@ final class GooPetView: NSView {
                 // glass flattens, it pops with pleasure.
                 strands.stick()
                 if let edge = newState.attachedEdge {
-                    skin?.squashTowards(side: edgeDirection(edge),
+                    skin?.squashTowards(side: edgeDirection(edge, side: newState.attachedSide),
                                         strength: 150)
                 }
                 localPop = max(localPop, 0.7)
@@ -399,7 +471,35 @@ final class GooPetView: NSView {
             skin?.kickAll(strength: 150, phase: Double.random(in: 0...6.28))
             mood.celebrate()
         }
+        if newState.charGrabSeq != lastGrabSeq {
+            lastGrabSeq = newState.charGrabSeq
+            startCharGrab(newState)
+        }
         updatePace()
+    }
+
+    /// A changed OCR frame: stretch toward the content and
+    /// fly a few of its real characters home (PetCharGrab).
+    /// Quiet activity and Reduce Motion stay still; while
+    /// recording the grab shrinks instead of vanishing.
+    private func startCharGrab(_ newState: GooPetState) {
+        let reduceMotion = NSWorkspace.shared
+            .accessibilityDisplayShouldReduceMotion
+        guard PetCharGrab.shouldPlay(
+                activityLively: newState.activityLively,
+                reduceMotion: reduceMotion,
+                isWatching: newState.isWatching),
+              !isSleeping, !isDragged,
+              let edge = newState.attachedEdge else { return }
+        let chars = PetCharGrab.characters(
+            from: newState.charGrabSample,
+            limit: PetCharGrab.characterLimit(
+                isRecording: newState.isRecording))
+        guard !chars.isEmpty else { return }
+        grabChars = chars
+        grabDirection = contentDirection(edge)
+        grabScale = newState.isRecording ? 0.72 : 1
+        grabStart = clock
     }
 
     private func randoms(_ n: Int) -> [Double] {
@@ -424,13 +524,25 @@ final class GooPetView: NSView {
     /// Direction from the body toward the window it holds (or
     /// would hold): attached to the window's left edge, the pet
     /// sits left of it and reaches right, and so on.
-    private func edgeDirection(_ edge: AttachEdge?) -> PetPoint {
+    private func edgeDirection(_ edge: AttachEdge?,
+                               side: AttachSide = .outside) -> PetPoint {
+        let outward: PetPoint
         switch edge ?? .left {
-        case .left: return PetPoint(x: 1, y: 0)
-        case .right: return PetPoint(x: -1, y: 0)
-        case .top: return PetPoint(x: 0, y: -1)
-        case .bottom: return PetPoint(x: 0, y: 1)
+        case .left: outward = PetPoint(x: 1, y: 0)
+        case .right: outward = PetPoint(x: -1, y: 0)
+        case .top: outward = PetPoint(x: 0, y: -1)
+        case .bottom: outward = PetPoint(x: 0, y: 1)
         }
+        // Perched inside the window, the edge it grips lies
+        // the other way (strands/squash use this).
+        return side == .inside ? outward * -1 : outward
+    }
+
+    /// Direction of the window *content* it watches: face and
+    /// arm look this way on both perches (inside the left edge,
+    /// content is to the right even though the grip is left).
+    private func contentDirection(_ edge: AttachEdge?) -> PetPoint {
+        edgeDirection(edge, side: .outside)
     }
 
     private func poked() {
@@ -498,7 +610,8 @@ final class GooPetView: NSView {
             moodActive: mood.isHappy || mood.isDizzy || mood.isGuilty
                 || mood.isOops || mood.isPuddle || mood.isYawning
                 || mood.isPeeking || mood.scene != nil
-                || hopOffset > 0.5 || splatAmount > 0.01,
+                || hopOffset > 0.5 || splatAmount > 0.01
+                || grabStart != nil,
             reaching: armOut > 3)
         guard pace != lastPace else { return }
         lastPace = pace
@@ -601,7 +714,7 @@ final class GooPetView: NSView {
         // the crawl direction, facing out otherwise.
         let turnGoal: Double
         if state.isWatching, let edge = state.attachedEdge {
-            turnGoal = edgeDirection(edge).x * PetFaceTurn.sideTurn
+            turnGoal = contentDirection(edge).x * PetFaceTurn.sideTurn
         } else if isCrawling {
             turnGoal = crawlDirection * 0.25
         } else {
@@ -660,6 +773,12 @@ final class GooPetView: NSView {
         sproutPopV += ((sproutTarget - sproutPop) * 260 - sproutPopV * 15) * dt
         sproutPop += sproutPopV * dt
 
+        if let start = grabStart,
+           clock - start > PetCharGrab.totalDuration + 0.1 {
+            grabStart = nil
+            grabChars = []
+            localPop = max(localPop, 0.35)   // absorbed: a gulp
+        }
         // Gaze spring toward the look vector.
         let look = lookVector()
         gaze = petMix(gaze, look, min(1, dt * (mood.isDizzy ? 40 : 11)))
@@ -688,7 +807,7 @@ final class GooPetView: NSView {
         case .attachedPat:
             armPatUntil = clock + 1.1
             if let edge = state.attachedEdge {
-                let dir = edgeDirection(edge)
+                let dir = contentDirection(edge)
                 let along = dir.normal
                 armPatGoal = center + dir * (radius * 1.7)
                     + along * Double.random(in: -24...24)
@@ -704,18 +823,24 @@ final class GooPetView: NSView {
     private func leanVector() -> PetPoint {
         if isDragged || isSleeping || state.isWatching
             || state.isRecording || mood.isPuddle {
-            return PetPoint(x: state.isWhispering ? -0.16 : 0, y: 0)
+            leanCurrent = petMix(leanCurrent,
+                                 PetPoint(x: state.isWhispering ? -0.16 : 0,
+                                          y: 0),
+                                 0.2)
+            return leanCurrent
         }
-        let o = PetPoint(x: Double(state.cursorOffset.width),
-                         y: Double(state.cursorOffset.height))
-        let distance = o.length
-        guard distance > 3, distance < 210 else {
-            return PetPoint(
-                x: petClamp(Double(state.gazeOffset.width) * 0.045, -0.22, 0.22),
-                y: petClamp(-Double(state.gazeOffset.height) * 0.035, -0.12, 0.12))
-        }
-        let amount = petClamp(1 - distance / 210, 0, 1) * 0.3
-        return o.unit * amount
+        // PetLeanPolicy is continuous through the centre (no
+        // sign-flip bulge); smoothing here absorbs the tick-rate
+        // steps in cursorOffset so hover never shakes sideways.
+        let target = PetLeanPolicy.vector(
+            cursorOffset: PetPoint(
+                x: Double(state.cursorOffset.width),
+                y: Double(state.cursorOffset.height)),
+            gazeOffset: PetPoint(
+                x: Double(state.gazeOffset.width),
+                y: Double(state.gazeOffset.height)))
+        leanCurrent = petMix(leanCurrent, target, 0.18)
+        return leanCurrent
     }
 
     private func lookVector() -> PetPoint {
@@ -734,7 +859,7 @@ final class GooPetView: NSView {
         }
         if state.isWhispering { return PetPoint(x: -0.8, y: 0.2) }
         if let edge = state.previewEdge, isDragged {
-            return edgeDirection(edge)
+            return contentDirection(edge)
         }
         if armOut > 6 {
             let to = armTip - center
@@ -742,12 +867,12 @@ final class GooPetView: NSView {
         }
         if state.isWatching && state.isRecording, let edge = state.attachedEdge {
             // Reading the window it holds, scanning a little.
-            let dir = edgeDirection(edge)
+            let dir = contentDirection(edge)
             return dir + dir.normal * (sin(clock * 2) * 0.4)
         }
         if mood.isLookingAside {
             if state.isWatching, let edge = state.attachedEdge {
-                return edgeDirection(edge)
+                return contentDirection(edge)
             }
             return mood.lookDirection
         }
@@ -759,9 +884,13 @@ final class GooPetView: NSView {
             return PetPoint(x: Double(state.velocity.width),
                             y: Double(state.velocity.height)).unit
         }
-        if hoverTime > 0.15 && hoverTime < 1 {
-            // Close up it won't meet your eye for long.
-            return PetPoint(x: sin(hoverTime * 9) > 0 ? 1 : -1, y: -0.1)
+        if let glance = PetHoverLook.look(
+            hoverTime: hoverTime,
+            cursorSide: Double(state.cursorOffset.width)) {
+            // Close up it won't meet your eye for long: one
+            // smooth glance aside and back (the old sign-of-sine
+            // square wave snapped the eyes left/right ~3x/s).
+            return glance
         }
         if isCrawling {
             return PetPoint(x: crawlDirection, y: 0.15)
@@ -775,7 +904,7 @@ final class GooPetView: NSView {
 
     private func armRest() -> PetPoint {
         if state.isWatching, let edge = state.attachedEdge {
-            return center + edgeDirection(edge) * (radius * 0.55)
+            return center + contentDirection(edge) * (radius * 0.55)
         }
         return legPoints(armLeg)[2]
     }
@@ -797,13 +926,13 @@ final class GooPetView: NSView {
            state.activityLively, !state.isRecording { return goal }
         if state.isWatching, state.isRecording, let edge = state.attachedEdge {
             // Working the window: a limb in it, feeling about.
-            let dir = edgeDirection(edge)
+            let dir = contentDirection(edge)
             return center + dir * (radius * 1.9)
                 + dir.normal * (sin(clock * 2.3) * 26
                                 + cos(clock * 1.7) * 18)
         }
         if state.isWatching, state.isThinking, let edge = state.attachedEdge {
-            let dir = edgeDirection(edge)
+            let dir = contentDirection(edge)
             return center + dir * (radius * 1.6)
                 + dir.normal * (sin(clock * 0.9) * 14)
         }
@@ -1152,23 +1281,44 @@ final class GooPetView: NSView {
 
     // MARK: - Strands
 
-    /// Anchor on the window edge line (the sprite overlaps the
-    /// window by the grip; the edge sits that far inside it).
+    /// Anchor on the window edge line: body-hug placement
+    /// (AttachGeometry) puts the edge exactly anchorOffset
+    /// inside the sprite, so strand feet land on the glass
+    /// with the body hugGap away — same on all four edges.
     private func anchorPoint(_ i: Int, edge: AttachEdge?) -> PetPoint {
         let c = center, r = radius
-        let grip = AttachGeometry.gripOverlap
         let offset = [-0.42, 0, 0.42][i] * r
             + sin(clock * 0.8 + Double(i) * 2) * 1.2
-        switch edge ?? .left {
-        case .left:
-            return PetPoint(x: Double(bounds.width) - grip, y: c.y + offset)
-        case .right:
-            return PetPoint(x: grip, y: c.y + offset)
-        case .top:
-            return PetPoint(x: c.x + offset, y: grip)
-        case .bottom:
-            return PetPoint(x: c.x + offset,
-                            y: Double(bounds.height) - grip)
+        let side = state.isWatching
+            ? state.attachedSide : state.previewSide
+        let e = edge ?? .left
+        let anchor: Double
+        if state.isWatching {
+            // Attached: feet exactly on the edge line.
+            anchor = AttachGeometry.anchorOffset(
+                edge: e, side: side,
+                spriteSize: PetSize(width: Double(bounds.width),
+                                    height: Double(bounds.height)))
+        } else {
+            // Preview: feelers reach past the body toward the
+            // candidate edge, further the closer it is. (Using
+            // the attached hug anchor here shrank them to 2pt
+            // and the magnet disappeared.)
+            let centre = (e == .left || e == .right) ? c.x : c.y
+            let limit = (e == .left || e == .right)
+                ? Double(bounds.width) : Double(bounds.height)
+            anchor = petClamp(
+                centre + AttachGeometry.feelerDirection(
+                    edge: e, side: side)
+                    * (r + AttachGeometry.feelerReach(
+                        strength: state.previewStrength)),
+                2, limit - 2)
+        }
+        switch e {
+        case .left, .right:
+            return PetPoint(x: anchor, y: c.y + offset)
+        case .top, .bottom:
+            return PetPoint(x: c.x + offset, y: anchor)
         }
     }
 
@@ -1203,7 +1353,7 @@ final class GooPetView: NSView {
         let foot = (i == 1 ? r * 0.34 : r * 0.24) * gripped + neck * 0.5
         let root = r * (i == 1 ? 0.55 : 0.42)
         // A gripping foot lies flat along the window edge.
-        let edgeDir = edgeDirection(edge)
+        let edgeDir = edgeDirection(edge, side: state.isWatching ? state.attachedSide : state.previewSide)
         let alongEdge = edgeDir.normal
         let flat = petMix(n, alongEdge, gripped).unit
         let sag = PetPoint(x: 0,
@@ -1283,6 +1433,8 @@ final class GooPetView: NSView {
         gloss.path = highlight(pts)
         rim.path = rimLight(pts)
         drawHeadphone()
+        drawOutfit()
+        drawCharGrab()
         drawFace()
         drawBitsAndScenes()
         drawSproutAndBadge()
@@ -1395,6 +1547,377 @@ final class GooPetView: NSView {
         cyanLiquid.shadowRadius = glow
         cyanLiquid.shadowOpacity = (state.isRecording && !state.isPaused)
             || state.isWhispering ? 0.95 : 0.55
+    }
+
+    /// Wardrobe following the skin (Tako outfits, Resona's
+    /// drawing): every piece rides the dome/body centre, so
+    /// squash, breath, lean and the attached side-turn carry
+    /// it; puddle/sleep flatten and tilt it. Corgi: orange
+    /// hood + upright ears with pink inners and a cream blaze.
+    /// Santa: velvet cone + brim + pom + gold bell, green
+    /// scarf with a hanging tail, fairy lights twinkling on
+    /// brim and scarf. Whale girl: black forked tail wagging
+    /// behind the goo, white lace apron with a little blue
+    /// whale, and a spout when pleased.
+    private func drawOutfit() {
+        for layer in [outfitBack, earL, earR, earInnerL,
+                      earInnerR, hood, hatCone, hatBrim, hatPom,
+                      bell, scarf, scarfTail, scarfStripe, apron,
+                      apronMark, spout] + lightLayers {
+            layer.path = nil
+        }
+        guard let outfit = state.outfit else { return }
+        let c = center, r = radius
+        let squashY = state.squash * (mood.isPuddle ? 0.55 : 1)
+        let tilt = PetOutfitPolicy.tilt(turn: turn,
+                                        leanX: leanCurrent.x,
+                                        sleeping: isSleeping)
+        let squeeze = petClamp(cos(turn), 0.72, 1)
+        let baseX = c.x + turn * r * 0.30
+        let domeY = c.y + r * 0.78 * squashY
+        func color(_ red: Double, _ green: Double,
+                   _ blue: Double, _ alpha: Double = 1) -> CGColor {
+            NSColor(srgbRed: red, green: green, blue: blue,
+                    alpha: alpha).cgColor
+        }
+        switch outfit {
+        case .corgi:
+            let orange = color(0.91, 0.60, 0.29)
+            let pink = color(0.99, 0.76, 0.72)
+            let cream = color(1, 0.97, 0.91)
+            // Hood cap over the dome.
+            let hw = r * 0.88 * squeeze
+            let cap = CGMutablePath()
+            cap.move(to: pt(PetPoint(x: baseX - hw, y: domeY - 2)))
+            cap.addQuadCurve(
+                to: pt(PetPoint(x: baseX + hw, y: domeY - 2)),
+                control: pt(PetPoint(
+                    x: baseX + sin(tilt) * r * 0.3,
+                    y: domeY + r * 0.72 * squashY)))
+            cap.addQuadCurve(
+                to: pt(PetPoint(x: baseX - hw, y: domeY - 2)),
+                control: pt(PetPoint(x: baseX,
+                                     y: domeY + r * 0.10)))
+            cap.closeSubpath()
+            hood.fillColor = orange
+            hood.path = cap
+            // Upright ears; the far one narrows with the turn.
+            for (side, ear, inner) in
+                [(-1.0, earL, earInnerL), (1.0, earR, earInnerR)] {
+                let earSqueeze = PetFaceTurn.turned(
+                    x: side * 0.62, y: 0, turn: turn).squeeze
+                let rootX = baseX + side * r * 0.60 * squeeze
+                let rootY = domeY + r * 0.30 * squashY
+                let w = r * 0.30 * earSqueeze
+                let h = r * 0.88 * (0.8 + 0.2 * squashY)
+                let lean = sin(tilt) * h * 0.5 + side * r * 0.06
+                let tip = PetPoint(x: rootX + lean, y: rootY + h)
+                let path = CGMutablePath()
+                path.move(to: pt(PetPoint(x: rootX - w, y: rootY)))
+                path.addQuadCurve(
+                    to: pt(tip),
+                    control: pt(PetPoint(x: rootX - w * 0.9,
+                                         y: rootY + h * 0.62)))
+                path.addQuadCurve(
+                    to: pt(PetPoint(x: rootX + w, y: rootY)),
+                    control: pt(PetPoint(x: rootX + w * 0.9,
+                                         y: rootY + h * 0.62)))
+                path.closeSubpath()
+                ear.fillColor = orange
+                ear.path = path
+                let innerPath = CGMutablePath()
+                innerPath.move(to: pt(PetPoint(
+                    x: rootX - w * 0.45, y: rootY + h * 0.10)))
+                innerPath.addQuadCurve(
+                    to: pt(PetPoint(x: rootX + lean * 0.8,
+                                    y: rootY + h * 0.78)),
+                    control: pt(PetPoint(x: rootX - w * 0.4,
+                                         y: rootY + h * 0.5)))
+                innerPath.addQuadCurve(
+                    to: pt(PetPoint(x: rootX + w * 0.45,
+                                    y: rootY + h * 0.10)),
+                    control: pt(PetPoint(x: rootX + w * 0.4,
+                                         y: rootY + h * 0.5)))
+                innerPath.closeSubpath()
+                inner.fillColor = pink
+                inner.path = innerPath
+            }
+            // Cream blaze down the forehead.
+            let blaze = CGMutablePath()
+            blaze.move(to: pt(PetPoint(x: baseX,
+                                       y: domeY + r * 0.52)))
+            blaze.addQuadCurve(
+                to: pt(PetPoint(x: baseX - r * 0.16 * squeeze,
+                                y: domeY - r * 0.04)),
+                control: pt(PetPoint(x: baseX - r * 0.10 * squeeze,
+                                     y: domeY + r * 0.24)))
+            blaze.addQuadCurve(
+                to: pt(PetPoint(x: baseX, y: domeY + r * 0.52)),
+                control: pt(PetPoint(x: baseX + r * 0.10 * squeeze,
+                                     y: domeY + r * 0.24)))
+            blaze.closeSubpath()
+            bell.fillColor = cream
+            bell.path = blaze
+        case .santa:
+            let halfWidth = r * 0.78 * squeeze
+            let height = r * 1.05 * (0.75 + 0.25 * squashY)
+            let tip = PetPoint(
+                x: baseX + sin(tilt) * height - r * 0.42 * squeeze,
+                y: domeY + cos(tilt) * height * 0.82)
+            let cone = CGMutablePath()
+            cone.move(to: pt(PetPoint(x: baseX - halfWidth,
+                                      y: domeY)))
+            cone.addQuadCurve(
+                to: pt(tip),
+                control: pt(PetPoint(
+                    x: baseX - halfWidth * 0.55
+                        + sin(tilt) * height * 0.4,
+                    y: domeY + height * 0.72)))
+            cone.addQuadCurve(
+                to: pt(PetPoint(x: baseX + halfWidth, y: domeY)),
+                control: pt(PetPoint(
+                    x: baseX + halfWidth * 0.35
+                        + sin(tilt) * height * 0.5,
+                    y: domeY + height * 0.55)))
+            cone.closeSubpath()
+            hatCone.fillColor = color(0.84, 0.12, 0.14)
+            hatCone.path = cone
+            let brimCenter = PetPoint(x: baseX, y: domeY + r * 0.04)
+            hatBrim.fillColor = color(1, 0.99, 0.97)
+            hatBrim.path = ellipse(brimCenter, halfWidth * 1.08,
+                                   r * 0.20)
+            hatBrim.setAffineTransform(CGAffineTransform(
+                translationX: brimCenter.x, y: brimCenter.y)
+                .rotated(by: -tilt * 0.6)
+                .translatedBy(x: -brimCenter.x, y: -brimCenter.y))
+            hatPom.fillColor = color(1, 0.99, 0.97)
+            hatPom.path = ellipse(tip, r * 0.21, r * 0.21)
+            // Gold bell beside the pom, swinging with the tilt.
+            let bellCenter = tip + PetPoint(
+                x: r * 0.20 * squeeze + sin(clock * 3.1) * 1.2,
+                y: -r * 0.16)
+            bell.fillColor = color(0.95, 0.72, 0.20)
+            bell.path = ellipse(bellCenter, r * 0.13, r * 0.13)
+            // Knitted scarf: band at the neck, tail hanging on
+            // the side away from the lean, cream stripe+fringe.
+            let green = color(0.10, 0.45, 0.25)
+            let neckY = c.y - r * 0.74 * squashY
+            let bandW = r * 0.82 * squeeze
+            scarf.fillColor = green
+            scarf.path = ellipse(PetPoint(x: baseX, y: neckY),
+                                 bandW, r * 0.18)
+            let tailSide: Double = leanCurrent.x >= 0 ? -1 : 1
+            let tailX = baseX + tailSide * bandW * 0.72
+            let sway = sin(clock * 2.2) * 1.6
+                - leanCurrent.x * r * 0.3
+            let tailTop = neckY - r * 0.08
+            let tailBottom = tailTop - r * 0.85 * squashY
+            let tailPath = CGMutablePath()
+            tailPath.move(to: pt(PetPoint(x: tailX - r * 0.17,
+                                          y: tailTop)))
+            tailPath.addLine(to: pt(PetPoint(x: tailX + r * 0.17,
+                                             y: tailTop)))
+            tailPath.addQuadCurve(
+                to: pt(PetPoint(x: tailX + r * 0.15 + sway,
+                                y: tailBottom)),
+                control: pt(PetPoint(x: tailX + r * 0.19,
+                                     y: (tailTop + tailBottom) / 2)))
+            tailPath.addLine(to: pt(PetPoint(
+                x: tailX - r * 0.15 + sway, y: tailBottom)))
+            tailPath.addQuadCurve(
+                to: pt(PetPoint(x: tailX - r * 0.17, y: tailTop)),
+                control: pt(PetPoint(x: tailX - r * 0.19,
+                                     y: (tailTop + tailBottom) / 2)))
+            tailPath.closeSubpath()
+            scarfTail.fillColor = green
+            scarfTail.path = tailPath
+            let stripe = CGMutablePath()
+            let stripeY = tailBottom + r * 0.22
+            stripe.addRect(CGRect(
+                x: tailX - r * 0.16 + sway * 0.8, y: stripeY,
+                width: r * 0.32, height: r * 0.10))
+            for k in 0..<3 {
+                let fx = tailX + sway + (Double(k) - 1) * r * 0.11
+                stripe.addRect(CGRect(
+                    x: fx - r * 0.035, y: tailBottom - r * 0.12,
+                    width: r * 0.07, height: r * 0.12))
+            }
+            scarfStripe.fillColor = color(1, 0.96, 0.86)
+            scarfStripe.path = stripe
+            // Fairy lights nestled in brim and scarf, twinkling
+            // in four colour groups (still when sleeping).
+            let bulbColors = [color(1, 0.35, 0.30),
+                              color(1, 0.80, 0.30),
+                              color(0.35, 0.95, 0.55),
+                              color(0.35, 0.85, 1)]
+            let bulbPaths = (0..<4).map { _ in CGMutablePath() }
+            var bulbIndex = 0
+            func bulb(_ p: PetPoint) {
+                bulbPaths[bulbIndex % 4].addPath(
+                    ellipse(p, 2.3, 2.3))
+                bulbIndex += 1
+            }
+            for k in 0..<7 {
+                let f = Double(k) / 6 - 0.5
+                bulb(PetPoint(
+                    x: brimCenter.x + f * halfWidth * 2,
+                    y: brimCenter.y - abs(f) * r * 0.10
+                        + sin(f * .pi) * r * 0.06))
+            }
+            for k in 0..<5 {
+                let f = Double(k) / 4 - 0.5
+                bulb(PetPoint(x: baseX + f * bandW * 1.7,
+                              y: neckY + sin(f * .pi) * r * 0.05))
+            }
+            for (index, layer) in lightLayers.enumerated() {
+                layer.fillColor = bulbColors[index]
+                layer.path = bulbPaths[index]
+                layer.opacity = isSleeping ? 0.35
+                    : Float(0.6 + 0.4 * sin(
+                        clock * 6 + Double(index) * 1.7))
+            }
+        case .whale:
+            // Forked black tail behind the goo, wagging; it
+            // grows opposite the face turn.
+            let side: Double = turn > 0.08 ? -1 : 1
+            let wag = sin(clock * 3.2) * r * 0.16
+            let rootTop = PetPoint(x: c.x + side * r * 0.55,
+                                   y: c.y - r * 0.30 * squashY)
+            let rootBottom = PetPoint(x: c.x + side * r * 0.62,
+                                      y: c.y - r * 0.85 * squashY)
+            let stem = PetPoint(x: c.x + side * r * 1.25,
+                                y: c.y - r * 0.55 * squashY + wag)
+            let flukeTop = PetPoint(x: c.x + side * r * 1.85,
+                                    y: stem.y + r * 0.62)
+            let notch = PetPoint(x: c.x + side * r * 1.55,
+                                 y: stem.y)
+            let flukeBottom = PetPoint(x: c.x + side * r * 1.85,
+                                       y: stem.y - r * 0.62)
+            let tail = CGMutablePath()
+            tail.move(to: pt(rootTop))
+            tail.addQuadCurve(to: pt(flukeTop),
+                              control: pt(stem + PetPoint(
+                                  x: 0, y: r * 0.30)))
+            tail.addQuadCurve(to: pt(notch),
+                              control: pt(PetPoint(
+                                  x: stem.x + side * r * 0.42,
+                                  y: stem.y + r * 0.18)))
+            tail.addQuadCurve(to: pt(flukeBottom),
+                              control: pt(PetPoint(
+                                  x: stem.x + side * r * 0.42,
+                                  y: stem.y - r * 0.18)))
+            tail.addQuadCurve(to: pt(rootBottom),
+                              control: pt(stem + PetPoint(
+                                  x: 0, y: -r * 0.30)))
+            tail.closeSubpath()
+            outfitBack.fillColor = color(0.055, 0.055, 0.09)
+            outfitBack.path = tail
+            // White lace apron on the front, low enough to
+            // leave the mouth clear, little blue whale on it.
+            let apronCenter = PetPoint(x: baseX,
+                                       y: c.y - r * 0.82 * squashY)
+            let apronW = r * 0.58 * squeeze
+            let apronH = r * 0.32 * squashY
+            let bib = CGMutablePath()
+            bib.addPath(ellipse(apronCenter, apronW, apronH))
+            for k in 0..<7 {
+                let f = Double(k) / 6 - 0.5
+                bib.addPath(ellipse(
+                    PetPoint(x: apronCenter.x + f * apronW * 1.8,
+                             y: apronCenter.y - apronH
+                                 + abs(f) * apronH * 0.5),
+                    r * 0.09, r * 0.09))
+            }
+            apron.fillColor = color(1, 1, 1, 0.96)
+            apron.path = bib
+            let mark = CGMutablePath()
+            mark.addPath(ellipse(apronCenter, r * 0.22 * squeeze,
+                                 r * 0.15))
+            mark.move(to: pt(apronCenter + PetPoint(
+                x: r * 0.20 * squeeze, y: 0)))
+            mark.addLine(to: pt(apronCenter + PetPoint(
+                x: r * 0.38 * squeeze, y: r * 0.16)))
+            mark.addLine(to: pt(apronCenter + PetPoint(
+                x: r * 0.38 * squeeze, y: -r * 0.16)))
+            mark.closeSubpath()
+            apronMark.fillColor = color(0.25, 0.55, 0.95)
+            apronMark.path = mark
+            // Spout when pleased: three droplets arcing up.
+            let amount = max(localPop,
+                             mood.isHappy ? 0.8 : 0)
+            if amount > 0.05 && !isSleeping {
+                let drops = CGMutablePath()
+                for (dx, dy, size) in
+                    [(-0.34, 0.55, 0.10), (0.0, 0.85, 0.13),
+                     (0.34, 0.55, 0.10)] as
+                    [(Double, Double, Double)] {
+                    drops.addPath(ellipse(
+                        PetPoint(x: baseX + dx * r * squeeze,
+                                 y: domeY + dy * r * amount),
+                        r * size, r * size * 1.35))
+                }
+                spout.fillColor = color(0.45, 0.85, 1, 0.85)
+                spout.path = drops
+            }
+        }
+    }
+
+    /// Character grab: a tentacle stretches toward the watched
+    /// content, plucks the changed frame's real characters and
+    /// flies them into the body (PetCharGrab timeline).
+    private func drawCharGrab() {
+        guard let start = grabStart, !grabChars.isEmpty else {
+            grabLayer.path = nil
+            for glyph in glyphLayers { glyph.isHidden = true }
+            return
+        }
+        let elapsed = clock - start
+        let c = center, r = radius
+        let dir = grabDirection.unit
+        let ext = PetCharGrab.extensionAmount(elapsed: elapsed)
+        let root = c + dir * (r * 0.55)
+        var tip = petMix(root,
+                         PetCharGrab.grabPoint(center: c,
+                                               direction: dir,
+                                               radius: r),
+                         ext)
+        tip.x = petClamp(tip.x, 8, Double(bounds.width) - 8)
+        tip.y = petClamp(tip.y, 8, Double(bounds.height) - 8)
+        if ext > 0.03 {
+            let mid = petMix(root, tip, 0.5)
+                + dir.normal * (sin(clock * 9) * 3)
+                + PetPoint(x: 0, y: -ext * 4)
+            let path = CGMutablePath()
+            taper([root, mid, tip], r * 0.30, r * 0.16,
+                  r * 0.20, into: path)
+            path.addPath(ellipse(tip, r * 0.20, r * 0.20))
+            grabLayer.path = path
+        } else {
+            grabLayer.path = nil
+        }
+        for (index, glyph) in glyphLayers.enumerated() {
+            guard index < grabChars.count,
+                  let particle = PetCharGrab.particle(
+                    index: index, count: grabChars.count,
+                    elapsed: elapsed, center: c,
+                    direction: dir, radius: r) else {
+                glyph.isHidden = true
+                continue
+            }
+            let scale = particle.scale * grabScale
+            glyph.string = String(grabChars[index])
+            glyph.fontSize = 14 * scale
+            glyph.contentsScale = window?.backingScaleFactor ?? 2
+            let w = 22 * scale, h = 17 * scale
+            glyph.frame = CGRect(
+                x: particle.position.x - w / 2,
+                y: particle.position.y - h / 2,
+                width: w, height: h)
+            glyph.opacity = Float(particle.alpha)
+            glyph.setAffineTransform(CGAffineTransform(
+                rotationAngle: sin(clock * 7 + Double(index)) * 0.18))
+            glyph.isHidden = false
+        }
     }
 
     // MARK: - Face (Tako's looks, Resona's colours)

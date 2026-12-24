@@ -6,8 +6,9 @@ import ScreenCaptureKit
 import Vision
 
 /// Platform layer for perception (blueprint §2.9): read-only window
-/// enumeration/geometry/title, and one manually-triggered frame of
-/// the attached window OCR'd locally with Vision.
+/// enumeration/geometry/title, and frames of the one attached
+/// window OCR'd locally with Vision (manual look-once, plus
+/// throttled continuous watching while attached).
 ///
 /// No-hands boundary: Accessibility is used only to *read* window
 /// titles when CGWindowList cannot provide them (no Screen
@@ -85,6 +86,25 @@ final class WindowAttachService {
         let presence = AttachedWindowPresence.classify(
             infoExists: true, isOnScreen: isOnScreen, alpha: alpha)
         return (parse(dict, zIndex: 0), presence)
+    }
+
+    /// Layer-0 window numbers strictly above `windowID`,
+    /// front-to-back, for the attach stack keeper
+    /// (AttachStackPolicy). Only the windows above the target
+    /// are asked for — cheap enough at the keeper's cadence,
+    /// and floating panels (layer > 0) never break the
+    /// border/pet adjacency to the target. Geometry/identity
+    /// only, like the rest of this service.
+    func zOrderAbove(windowID: UInt32) -> [Int] {
+        guard let info = CGWindowListCopyWindowInfo(
+            [.optionOnScreenAboveWindow], windowID)
+            as? [[String: Any]] else { return [] }
+        return info.compactMap { dict in
+            guard (dict[kCGWindowLayer as String] as? Int) == 0,
+                  let number = dict[kCGWindowNumber as String] as? Int
+            else { return nil }
+            return number
+        }
     }
 
     private func parse(_ dict: [String: Any], zIndex: Int) -> WindowCandidate? {
@@ -184,12 +204,15 @@ final class WindowAttachService {
             + abs(Double(size.height) - appKitFrame.size.height)
     }
 
-    // MARK: One-frame capture + local OCR (manual trigger only)
+    // MARK: Frame capture + local OCR (attached window only)
 
     /// Capture exactly the attached window, OCR locally, return
     /// recognized lines in reading order. The image never leaves
-    /// this function.
-    func captureScreenTextLines(windowID: UInt32) async throws -> [String] {
+    /// this function. Continuous watching passes a smaller cap:
+    /// it runs every few seconds and only needs change-level
+    /// fidelity; look-once keeps the sharper frame.
+    func captureScreenTextLines(windowID: UInt32,
+                                maxWidth: Double = 2560) async throws -> [String] {
         guard screenCaptureAuthorized else {
             throw PerceptionServiceError.screenCaptureDenied
         }
@@ -208,8 +231,18 @@ final class WindowAttachService {
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let configuration = SCStreamConfiguration()
         // Cap resolution: OCR gains nothing past ~2560px wide and
-        // Vision cost scales with pixels.
-        let scale = min(2.0, 2560 / max(window.frame.width, 1))
+        // Vision cost scales with pixels. Height is capped too —
+        // a tall narrow window must not mint a giant bitmap
+        // (memory spike / jetsam risk on the capture path).
+        guard window.frame.width > 0, window.frame.height > 0,
+              window.frame.width.isFinite,
+              window.frame.height.isFinite else {
+            throw PerceptionServiceError.captureFailed(
+                "degenerate window frame \(window.frame)")
+        }
+        let scale = min(2.0,
+                        maxWidth / window.frame.width,
+                        2560 / window.frame.height)
         configuration.width = max(1, Int(window.frame.width * scale))
         configuration.height = max(1, Int(window.frame.height * scale))
         configuration.showsCursor = false

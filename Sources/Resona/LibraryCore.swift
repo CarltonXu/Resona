@@ -268,7 +268,9 @@ enum LibraryGrouping {
     /// same cutoff the library refresh used before the slice).
     static func weeklyCount(_ recordings: [Recording], now: Date, calendar: Calendar) -> Int {
         let weekAgo = calendar.date(byAdding: .day, value: -7, to: now) ?? now
-        return recordings.filter { $0.startedAt >= weekAgo }.count
+        return recordings.filter {
+            $0.startedAt >= weekAgo && $0.kind != .screenWatch
+        }.count
     }
 }
 

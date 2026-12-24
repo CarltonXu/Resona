@@ -235,7 +235,9 @@ final class RecordingStore {
     /// transcript segments, and no real audio frames written).
     func pruneEmptyInterruptedRecordings() {
         let fm = FileManager.default
-        for recording in list() where recording.endedAt == nil {
+        for recording in list()
+        where recording.endedAt == nil
+            && recording.kind != .screenWatch {
             let dir = directory(for: recording)
             guard loadSegments(in: dir).isEmpty else { continue }
             let hasAudioData = Track.allCases.contains { track in

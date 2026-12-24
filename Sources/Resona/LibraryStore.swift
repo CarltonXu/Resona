@@ -143,6 +143,12 @@ final class LibraryStore: ObservableObject {
 
         let snapshot = recordings
         let store = self.store
+        // Screen text enters the history-connector index (which
+        // feeds LLM search) only under the same user boundary
+        // as every other LLM path; local search still sees the
+        // full minutes. Daily 所见 records contribute title +
+        // summary only, never their screen text, to history.
+        let screenTextToLLM = settings.screenTextToLLMEnabled
         indexTask?.cancel()
         indexTask = Task { [weak self] in
             let (bytes, index, history, sprouts) = await Task.detached(priority: .utility) {
@@ -158,13 +164,19 @@ final class LibraryStore: ObservableObject {
                         segmentTexts: segmentTexts)
                     let minutes = store.loadMinutesMarkdown(in: directory)
                     let transcriptText = segmentTexts.joined(separator: " ")
-                    let historyText = "\(recording.title)\n\(recording.summary ?? "")\n\(minutes)\n\(transcriptText)"
+                    let historyMinutes = recording.kind == .screenWatch
+                        ? ""
+                        : screenTextToLLM
+                            ? minutes
+                            : MinutesSourceComposer.strippingManaged(
+                                from: minutes)
+                    let historyText = "\(recording.title)\n\(recording.summary ?? "")\n\(historyMinutes)\n\(transcriptText)"
                     builtHistory[recording.id] = HistoryIndexEntry(
                         title: recording.title,
                         entry: LibrarySearch.IndexEntry(
                             text: LibrarySearch.normalize(historyText)),
-                        snippetSource: !minutes.isEmpty
-                            ? minutes
+                        snippetSource: !historyMinutes.isEmpty
+                            ? historyMinutes
                             : (!(recording.summary ?? "").isEmpty
                                 ? recording.summary! : transcriptText))
                     if collectedSprouts.count < 4,
