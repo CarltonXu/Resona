@@ -660,32 +660,210 @@ enum OCRTextCleaner {
     /// same frame (equal key, or one text containing the other)
     /// keeps the longer text instead of stacking duplicates.
     /// Returns the merged list and whether anything changed.
+    // Containment dedup used to recompute every entry's comparison
+    // key for every pair and run naive String.contains over
+    // multi-thousand-character OCR texts: 300 daily 所见 entries
+    // took 16–48 s on the main thread (measured on Mac mini),
+    // freezing the whole UI on every OCR entry and page switch.
+    // The helpers below keep the exact same semantics (same scan
+    // order, same equal/contained/replace outcomes) but compute
+    // each key once as scalars and use a 32-scalar window-hash
+    // index to find containment candidates: if A contains B, B's
+    // first window occurs in A, so only owners of that window
+    // hash can contain B. Candidates are verified exactly.
+    private static let windowSize = 32
+
+    private static func comparisonScalars(_ text: String) -> [UInt32] {
+        text.lowercased().unicodeScalars
+            .filter { CharacterSet.alphanumerics.contains($0) }
+            .map { $0.value }
+    }
+
+    private static func windowHash(_ scalars: ArraySlice<UInt32>) -> UInt64 {
+        var hash: UInt64 = 0
+        for value in scalars {
+            hash = hash &* 31 &+ UInt64(value) &+ 1
+        }
+        return hash
+    }
+
+    private static func firstWindowHash(_ scalars: [UInt32]) -> UInt64? {
+        guard scalars.count >= windowSize else { return nil }
+        return windowHash(scalars.prefix(windowSize))
+    }
+
+    private static func allWindowHashes(_ scalars: [UInt32]) -> Set<UInt64> {
+        guard scalars.count >= windowSize else { return [] }
+        var hashes = Set<UInt64>()
+        hashes.reserveCapacity(scalars.count)
+        var hash = windowHash(scalars.prefix(windowSize))
+        hashes.insert(hash)
+        var power: UInt64 = 1
+        for _ in 0..<(windowSize - 1) { power = power &* 31 }
+        for index in windowSize..<scalars.count {
+            hash = (hash &- (UInt64(scalars[index - windowSize]) &+ 1) &* power)
+                &* 31 &+ UInt64(scalars[index]) &+ 1
+            hashes.insert(hash)
+        }
+        return hashes
+    }
+
+    /// Window hashes at stride offsets, for the owner index:
+    /// indexing every window of every kept entry is 1.8M entries
+    /// at daily-record scale; stride 8 keeps the index small and
+    /// probing the new key's windows at offsets 0..<8 still finds
+    /// every possible containment (the aligned window is one of
+    /// those probes whenever the new key is at least
+    /// windowSize + stride long).
+    private static let indexStride = 8
+
+    private static func indexedWindowHashes(
+        _ scalars: [UInt32]
+    ) -> Set<UInt64> {
+        guard scalars.count >= windowSize else { return [] }
+        var hashes = Set<UInt64>()
+        var start = 0
+        while start + windowSize <= scalars.count {
+            hashes.insert(windowHash(
+                scalars[start..<(start + windowSize)]))
+            start += indexStride
+        }
+        return hashes
+    }
+
+    /// Probe hashes for finding owners that could contain a key:
+    /// nil when the key is too short for the stride index (caller
+    /// falls back to checking every entry; the needle is short).
+    private static func probeHashes(_ scalars: [UInt32]) -> [UInt64]? {
+        guard scalars.count >= windowSize + indexStride else {
+            return nil
+        }
+        return (0..<indexStride).map {
+            windowHash(scalars[$0..<($0 + windowSize)])
+        }
+    }
+
+    private static func containsScalars(
+        _ haystack: [UInt32], _ needle: [UInt32]
+    ) -> Bool {
+        guard !needle.isEmpty, needle.count <= haystack.count else {
+            return false
+        }
+        let first = needle[0]
+        outer: for start in 0...(haystack.count - needle.count)
+        where haystack[start] == first {
+            for offset in 1..<needle.count
+            where haystack[start + offset] != needle[offset] {
+                continue outer
+            }
+            return true
+        }
+        return false
+    }
+
+    /// One ordered merge scan over precomputed keys. `ownersOfNew`
+    /// restricts the existing-contains-new check to entries whose
+    /// first window could match; nil means check every entry
+    /// (short new key). Returns the index to replace, or nil with
+    /// `isDuplicate` distinguishing dup from append.
+    private static func mergeDecision(
+        newKey: [UInt32],
+        keys: [[UInt32]],
+        ownersOfNew: Set<Int>?
+    ) -> (replaceIndex: Int?, isDuplicate: Bool) {
+        let newWindows = allWindowHashes(newKey)
+        for (index, existingKey) in keys.enumerated() {
+            if existingKey == newKey {
+                return (nil, true)
+            }
+            if existingKey.count >= newKey.count,
+               ownersOfNew?.contains(index) ?? true,
+               containsScalars(existingKey, newKey) {
+                return (nil, true)
+            }
+            if existingKey.count < newKey.count {
+                let contained: Bool
+                if let first = firstWindowHash(existingKey) {
+                    contained = newWindows.contains(first)
+                        && containsScalars(newKey, existingKey)
+                } else {
+                    contained = containsScalars(newKey, existingKey)
+                }
+                if contained {
+                    return (index, false)
+                }
+            }
+        }
+        return (nil, false)
+    }
+
     static func merging(_ entry: ScreenTextEntry,
                         into entries: [ScreenTextEntry])
         -> (entries: [ScreenTextEntry], changed: Bool) {
-        let newKey = comparisonKey(entry.text)
+        let newKey = comparisonScalars(entry.text)
         guard !newKey.isEmpty else { return (entries, false) }
-        for (index, existing) in entries.enumerated() {
-            let existingKey = comparisonKey(existing.text)
-            if existingKey == newKey {
-                return (entries, false)
-            }
-            if existingKey.contains(newKey) {
-                return (entries, false)
-            }
-            if newKey.contains(existingKey) {
-                var out = entries
-                out[index] = entry
-                return (out, true)
-            }
+        let keys = entries.map { comparisonScalars($0.text) }
+        var owners: Set<Int>? = nil
+        if let probes = probeHashes(newKey) {
+            let probeSet = Set(probes)
+            owners = Set(keys.indices.filter {
+                keys[$0].count >= newKey.count
+                    && !indexedWindowHashes(keys[$0])
+                        .isDisjoint(with: probeSet)
+            })
+        }
+        let decision = mergeDecision(
+            newKey: newKey, keys: keys, ownersOfNew: owners)
+        if decision.isDuplicate {
+            return (entries, false)
+        }
+        if let index = decision.replaceIndex {
+            var out = entries
+            out[index] = entry
+            return (out, true)
         }
         return (entries + [entry], true)
     }
 
     static func deduped(_ entries: [ScreenTextEntry]) -> [ScreenTextEntry] {
-        entries.reduce(into: [ScreenTextEntry]()) { acc, entry in
-            acc = merging(entry, into: acc).entries
+        var kept: [ScreenTextEntry] = []
+        var keys: [[UInt32]] = []
+        // First-window hash -> kept indices that contain that
+        // window somewhere (candidate owners for containment).
+        var ownersByWindow: [UInt64: [Int]] = [:]
+        for entry in entries {
+            let newKey = comparisonScalars(entry.text)
+            guard !newKey.isEmpty else { continue }
+            var owners: Set<Int>? = nil
+            if let probes = probeHashes(newKey) {
+                owners = Set(probes.flatMap {
+                    ownersByWindow[$0] ?? []
+                })
+            }
+            let decision = mergeDecision(
+                newKey: newKey, keys: keys, ownersOfNew: owners)
+            if decision.isDuplicate {
+                continue
+            }
+            if let index = decision.replaceIndex {
+                kept[index] = entry
+                keys[index] = newKey
+                // Stale owner entries for the replaced slot are
+                // harmless: candidates are verified against the
+                // slot's current key. Index the new key's windows.
+                for hash in indexedWindowHashes(newKey) {
+                    ownersByWindow[hash, default: []].append(index)
+                }
+                continue
+            }
+            let index = kept.count
+            kept.append(entry)
+            keys.append(newKey)
+            for hash in indexedWindowHashes(newKey) {
+                ownersByWindow[hash, default: []].append(index)
+            }
         }
+        return kept
     }
 }
 

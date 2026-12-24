@@ -386,8 +386,10 @@ final class AppState: ObservableObject {
         guard var record = recording else { return nil }
         let merged = OCRTextCleaner.merging(
             entry, into: store.loadScreenTexts(in: directory))
-        let all = ScreenWatchDailyPolicy.cappedDaily(
-            OCRTextCleaner.deduped(merged.entries))
+        // merged.entries is already deduped (disk list was saved
+        // deduped; merging maintains it) — re-deduping the whole
+        // daily record per OCR entry was part of the freeze.
+        let all = ScreenWatchDailyPolicy.cappedDaily(merged.entries)
         try? store.saveScreenTexts(all, in: directory)
         // The 画面文字 section is the readable face of the
         // record; any LLM minutes body the user generated on it

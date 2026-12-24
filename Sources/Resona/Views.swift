@@ -381,7 +381,10 @@ struct MainView: View {
     // MARK: - Sidebar
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        // Grouping/filtering once per body evaluation (it used to
+        // run twice: ForEach + isEmpty, each re-filtering the list).
+        let grouped = groupedRecordings
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -464,7 +467,7 @@ struct MainView: View {
             .padding(.vertical, 10)
 
             List(selection: selectionBinding) {
-                ForEach(groupedRecordings, id: \.group) { group in
+                ForEach(grouped, id: \.group) { group in
                     Section(l.t(group.group.titleKey)) {
                         ForEach(group.items) { recording in
                             recordingRow(recording)
@@ -473,7 +476,7 @@ struct MainView: View {
                         }
                     }
                 }
-                if groupedRecordings.isEmpty {
+                if grouped.isEmpty {
                     Text(l.t("library.empty"))
                         .font(.callout).foregroundStyle(.secondary)
                         .padding(.vertical, 16)
@@ -806,7 +809,7 @@ struct MainView: View {
                     if !session.isActive
                         && intelligence.isConfigured
                         && library.selectedSegments.contains(where: {
-                            ($0.translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ($0.translation ?? "").isEmpty
                         }) {
                         Button {
                             intelligence.translateSelectedRecording()
@@ -4003,9 +4006,11 @@ private struct SmartMinutesView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 let md = appState.displayedMinutesMarkdown
-                if !md.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                // No trimmingCharacters here: it copies the whole
+                // (possibly hundreds-of-KB) document per body eval.
+                if md.contains(where: { !$0.isWhitespace }) {
                     RichMarkdownView(markdown: md)
                 } else {
                     VStack(spacing: 14) {
@@ -4048,7 +4053,17 @@ private struct SmartMinutesView: View {
 struct RichMarkdownView: View {
     let markdown: String
 
-    private enum Block: Identifiable {
+    /// Parsed blocks, cached across body evaluations. Parsing used
+    /// to run inline in `body` (and every block built an
+    /// AttributedString) inside a non-lazy VStack: a daily 所见
+    /// record is ~300 OCR entries / hundreds of KB, so any
+    /// @Published change anywhere re-parsed and re-laid-out the
+    /// whole document on the main thread — the page-switch freeze.
+    /// Now: parse once per markdown change, off-main, render lazy.
+    @State private var blocks: [Block] = []
+    @State private var parsedMarkdown: String = ""
+
+    private enum Block: Identifiable, Sendable {
         case heading(id: Int, level: Int, text: String)
         case quote(id: Int, text: String)
         case todo(id: Int, checked: Bool, text: String)
@@ -4076,8 +4091,8 @@ struct RichMarkdownView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(parseBlocks(markdown)) { block in
+        LazyVStack(alignment: .leading, spacing: 10) {
+            ForEach(blocks) { block in
                 switch block {
                 case .heading(_, let level, let text):
                     VStack(alignment: .leading, spacing: 4) {
@@ -4163,10 +4178,34 @@ struct RichMarkdownView: View {
                 }
             }
         }
+        .task(id: markdown) {
+            guard parsedMarkdown != markdown else { return }
+            let source = markdown
+            let parsed = await Task.detached(priority: .userInitiated) {
+                Self.parseBlocks(source)
+            }.value
+            guard !Task.isCancelled else { return }
+            blocks = parsed
+            parsedMarkdown = source
+        }
     }
 
+    /// Inline-markdown results cached by text: the same lines
+    /// re-render on every scroll/state change, and
+    /// AttributedString(markdown:) is a full parse per line.
+    private static let inlineCache: NSCache<NSString, NSAttributedString> = {
+        let cache = NSCache<NSString, NSAttributedString>()
+        cache.countLimit = 2000
+        return cache
+    }()
+
     private func inlineMarkdown(_ text: String) -> Text {
+        if let cached = Self.inlineCache.object(forKey: text as NSString) {
+            return Text(AttributedString(cached))
+        }
         if let attr = try? AttributedString(markdown: text) {
+            Self.inlineCache.setObject(
+                NSAttributedString(attr), forKey: text as NSString)
             return Text(attr)
         }
         return Text(text)
@@ -4303,7 +4342,7 @@ struct RichMarkdownView: View {
         return labels[s] ?? s
     }
 
-    private func parseBlocks(_ md: String) -> [Block] {
+    private static func parseBlocks(_ md: String) -> [Block] {
         let lines = md.components(separatedBy: "\n")
         var blocks: [Block] = []
         var i = 0
@@ -4397,7 +4436,7 @@ struct RichMarkdownView: View {
         return blocks
     }
 
-    private func splitTableRow(_ line: String) -> [String] {
+    private static func splitTableRow(_ line: String) -> [String] {
         var s = line.trimmingCharacters(in: .whitespaces)
         if s.hasPrefix("|") { s.removeFirst() }
         if s.hasSuffix("|") { s.removeLast() }
