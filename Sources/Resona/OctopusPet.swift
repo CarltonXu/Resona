@@ -813,7 +813,7 @@ private struct PetMouseCatcher: NSViewRepresentable {
         }
 
         override func mouseDragged(with event: NSEvent) {
-            guard let window else { return }
+            guard window != nil else { return }
             let current = NSEvent.mouseLocation
             let dx = current.x - dragStartMouse.x
             let dy = current.y - dragStartMouse.y
@@ -1408,11 +1408,12 @@ private struct OctopusSpriteView: View {
             let angle = (205 + u * 78) * .pi / 180
             let thick = 0.055 * sin(u * .pi)
             outer.append(CGPoint(
-                x: center.x + cos(angle) * bodyW * 0.455,
-                y: center.y + bodyH * 0.04 + sin(angle) * bodyH * 0.455))
+                x: center.x + CGFloat(cos(angle)) * bodyW * 0.455,
+                y: center.y + bodyH * 0.04 + CGFloat(sin(angle)) * bodyH * 0.455))
             inner.append(CGPoint(
-                x: center.x + cos(angle) * bodyW * (0.455 - CGFloat(thick)),
-                y: center.y + bodyH * 0.04 + sin(angle) * bodyH * (0.455 - CGFloat(thick))))
+                x: center.x + CGFloat(cos(angle)) * bodyW * (0.455 - CGFloat(thick)),
+                y: center.y + bodyH * 0.04
+                    + CGFloat(sin(angle)) * bodyH * (0.455 - CGFloat(thick))))
         }
         var path = Path()
         path.move(to: outer[0])
