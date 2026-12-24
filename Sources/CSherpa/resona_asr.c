@@ -554,3 +554,169 @@ const char *resona_asr_version(ResonaASR *asr) {
   if (!asr || !asr->version) return "";
   return asr->version();
 }
+
+// MARK: - Keyword spotting (wake word)
+//
+// One spotter + one stream over the same dlopen'ed library.
+// The caller owns microphone capture and fans PCM in; audio is
+// consumed frame by frame and never buffered to disk here.
+
+typedef const SherpaOnnxKeywordSpotter *(*CreateKwsFn)(
+    const SherpaOnnxKeywordSpotterConfig *);
+typedef void (*DestroyKwsFn)(const SherpaOnnxKeywordSpotter *);
+typedef const SherpaOnnxOnlineStream *(*CreateKwsStreamFn)(
+    const SherpaOnnxKeywordSpotter *);
+typedef int32_t (*KwsReadyFn)(const SherpaOnnxKeywordSpotter *,
+                              const SherpaOnnxOnlineStream *);
+typedef void (*KwsDecodeFn)(const SherpaOnnxKeywordSpotter *,
+                            const SherpaOnnxOnlineStream *);
+typedef void (*KwsResetFn)(const SherpaOnnxKeywordSpotter *,
+                           const SherpaOnnxOnlineStream *);
+typedef const SherpaOnnxKeywordResult *(*KwsResultFn)(
+    const SherpaOnnxKeywordSpotter *, const SherpaOnnxOnlineStream *);
+typedef void (*DestroyKwsResultFn)(const SherpaOnnxKeywordResult *);
+
+struct ResonaKWS {
+  void *handle;
+  const SherpaOnnxKeywordSpotter *spotter;
+  const SherpaOnnxOnlineStream *stream;
+  KwsReadyFn is_ready;
+  KwsDecodeFn decode;
+  KwsResetFn reset;
+  KwsResultFn get_result;
+  DestroyKwsResultFn destroy_result;
+  DestroyKwsFn destroy_spotter;
+  SpkDestroyOnlineStreamFn destroy_stream;
+  SpkAcceptWaveFn accept_waveform;
+};
+
+ResonaKWS *resona_kws_create(const char *lib_dir, const char *encoder,
+                             const char *decoder, const char *joiner,
+                             const char *tokens, const char *keywords_buf,
+                             float keywords_score, float keywords_threshold,
+                             char *err, int32_t err_len) {
+  char path[4096];
+  snprintf(path, sizeof(path), "%s/libsherpa-onnx-c-api.dylib", lib_dir);
+  void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+  if (!handle) {
+    set_err(err, err_len, dlerror());
+    return NULL;
+  }
+  ResonaKWS *kws = (ResonaKWS *)calloc(1, sizeof(ResonaKWS));
+  if (!kws) {
+    dlclose(handle);
+    set_err(err, err_len, "out of memory");
+    return NULL;
+  }
+  kws->handle = handle;
+
+  CreateKwsFn create_spotter = (CreateKwsFn)sym(
+      handle, "SherpaOnnxCreateKeywordSpotter", err, err_len);
+  CreateKwsStreamFn create_stream = (CreateKwsStreamFn)sym(
+      handle, "SherpaOnnxCreateKeywordStream", err, err_len);
+  kws->destroy_spotter = (DestroyKwsFn)sym(
+      handle, "SherpaOnnxDestroyKeywordSpotter", err, err_len);
+  kws->is_ready = (KwsReadyFn)sym(
+      handle, "SherpaOnnxIsKeywordStreamReady", err, err_len);
+  kws->decode = (KwsDecodeFn)sym(
+      handle, "SherpaOnnxDecodeKeywordStream", err, err_len);
+  kws->reset = (KwsResetFn)sym(
+      handle, "SherpaOnnxResetKeywordStream", err, err_len);
+  kws->get_result = (KwsResultFn)sym(
+      handle, "SherpaOnnxGetKeywordResult", err, err_len);
+  kws->destroy_result = (DestroyKwsResultFn)sym(
+      handle, "SherpaOnnxDestroyKeywordResult", err, err_len);
+  kws->accept_waveform = (SpkAcceptWaveFn)sym(
+      handle, "SherpaOnnxOnlineStreamAcceptWaveform", err, err_len);
+  kws->destroy_stream = (SpkDestroyOnlineStreamFn)sym(
+      handle, "SherpaOnnxDestroyOnlineStream", err, err_len);
+
+  if (!create_spotter || !create_stream || !kws->destroy_spotter ||
+      !kws->is_ready || !kws->decode || !kws->reset ||
+      !kws->get_result || !kws->destroy_result ||
+      !kws->accept_waveform || !kws->destroy_stream) {
+    // Older library without the KWS API: fail closed, the
+    // caller surfaces "wake word unavailable" honestly.
+    resona_kws_destroy(kws);
+    return NULL;
+  }
+
+  SherpaOnnxKeywordSpotterConfig config;
+  memset(&config, 0, sizeof(config));
+  config.feat_config.sample_rate = kSampleRate;
+  config.feat_config.feature_dim = 80;
+  config.model_config.transducer.encoder = encoder;
+  config.model_config.transducer.decoder = decoder;
+  config.model_config.transducer.joiner = joiner;
+  config.model_config.tokens = tokens;
+  config.model_config.num_threads = 1;
+  config.model_config.provider = "cpu";
+  config.max_active_paths = 4;
+  config.num_trailing_blanks = 1;
+  config.keywords_score = keywords_score;
+  config.keywords_threshold = keywords_threshold;
+  config.keywords_buf = keywords_buf;
+  config.keywords_buf_size = (int32_t)strlen(keywords_buf);
+
+  kws->spotter = create_spotter(&config);
+  if (!kws->spotter) {
+    set_err(err, err_len, "failed to create keyword spotter");
+    resona_kws_destroy(kws);
+    return NULL;
+  }
+  kws->stream = create_stream(kws->spotter);
+  if (!kws->stream) {
+    set_err(err, err_len, "failed to create keyword stream");
+    resona_kws_destroy(kws);
+    return NULL;
+  }
+  return kws;
+}
+
+int32_t resona_kws_feed(ResonaKWS *kws, const int16_t *pcm,
+                        int32_t num_samples) {
+  if (!kws || !kws->spotter || !kws->stream || !pcm ||
+      num_samples <= 0) {
+    return 0;
+  }
+  // Convert in bounded chunks so a large capture buffer never
+  // forces a large allocation on the audio path.
+  float chunk[4096];
+  int32_t offset = 0;
+  while (offset < num_samples) {
+    int32_t take = num_samples - offset;
+    if (take > 4096) take = 4096;
+    for (int32_t i = 0; i < take; i++) {
+      chunk[i] = (float)pcm[offset + i] / 32768.0f;
+    }
+    kws->accept_waveform(kws->stream, kSampleRate, chunk, take);
+    offset += take;
+    while (kws->is_ready(kws->spotter, kws->stream)) {
+      kws->decode(kws->spotter, kws->stream);
+      const SherpaOnnxKeywordResult *result =
+          kws->get_result(kws->spotter, kws->stream);
+      int32_t triggered =
+          result && result->keyword && result->keyword[0] != '\0';
+      if (result) kws->destroy_result(result);
+      if (triggered) {
+        // Reset immediately (upstream pattern) so the tail of
+        // this wake phrase cannot retrigger the next one.
+        kws->reset(kws->spotter, kws->stream);
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+void resona_kws_destroy(ResonaKWS *kws) {
+  if (!kws) return;
+  if (kws->stream && kws->destroy_stream) {
+    kws->destroy_stream(kws->stream);
+  }
+  if (kws->spotter && kws->destroy_spotter) {
+    kws->destroy_spotter(kws->spotter);
+  }
+  if (kws->handle) dlclose(kws->handle);
+  free(kws);
+}

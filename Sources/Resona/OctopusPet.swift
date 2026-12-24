@@ -866,10 +866,41 @@ final class OctopusPetController: NSObject, ObservableObject,
 
     // MARK: Interaction entry points (from the mouse catcher / menu)
 
-    /// A click on the body is a poke, answered at once (the menu
-    /// still opens on the same click, as before).
+    /// A click on the body is a poke, answered at once.
+    /// Voice first: a click interrupts spoken replies and
+    /// cancels an open command window (the spec's click
+    /// interrupt/cancel), otherwise it pokes as before.
     func pressPet() {
+        if let voice = appState?.voice {
+            if voice.isCommandListening {
+                voice.cancelVoiceInput()
+                return
+            }
+            if voice.isSpeaking {
+                voice.interruptSpeech()
+                return
+            }
+        }
         pokeCount += 1
+    }
+
+    /// Long-press (0.45 s hold, no drag): click-voice. Single
+    /// click poke, double-click record and drag are unchanged;
+    /// the catcher suppresses the release click after a hold.
+    func longPressPet() {
+        appState?.voice.beginVoiceInput()
+    }
+
+    /// Wake phrase spotted: visible reaction (poke squash).
+    func reactToWake() {
+        pokeCount += 1
+    }
+
+    /// Open the 问问它 chat from voice (question route /
+    /// "问问你" command); no-op when already open.
+    func openChatFromVoice() {
+        guard let appState, !chatOpen else { return }
+        openChat(appState: appState)
     }
 
     func beginDrag() {
@@ -1778,7 +1809,8 @@ final class OctopusPetController: NSObject, ObservableObject,
         let hosting = PetAuxHostingView(
             rootView: PetAuxContainerView(
                 controller: self, settings: appState.settings,
-                perception: appState.perception)
+                perception: appState.perception,
+                voice: appState.voice)
                 .environmentObject(appState)
                 .environmentObject(appState.session)
                 .environmentObject(appState.settings)
@@ -1838,6 +1870,11 @@ final class OctopusPetController: NSObject, ObservableObject,
         if perception.previewLabel != nil {
             kind = .chipPreview
             contentSize = PetAuxContentSize.chip
+        } else if appState.voice.bubbleText != nil {
+            // Voice feedback / listening waveform outranks
+            // sprouts: it answers something the user just said.
+            kind = .voiceBubble
+            contentSize = PetAuxContentSize.bubble
         } else if perception.notice != nil {
             kind = .chipNotice
             contentSize = PetAuxContentSize.chip
@@ -1942,7 +1979,9 @@ final class OctopusPetController: NSObject, ObservableObject,
             outfitChoice: PetOutfitChoice.from(
                 rawValue: appState.settings.petOutfitChoice),
             activityLevel: PetActivityLevel.from(
-                rawValue: appState.settings.petActivityLevel))
+                rawValue: appState.settings.petActivityLevel),
+            wakeEnabled: appState.settings.petWakeEnabled,
+            speechEnabled: appState.settings.petSpeechEnabled)
     }
 
     // MARK: Native right-click menu (PetNativeMenu model)
@@ -2035,7 +2074,7 @@ final class OctopusPetController: NSObject, ObservableObject,
         case .watchingHeader:
             return watchStatusTitle(appState: appState)
         case .askPet:
-            return l.t("askPet.menu")
+            return l.tf("askPet.menu", appState.voice.petName)
         case .viewScreenRecord:
             return l.t("attach.viewRecord")
         case .perceptionDetails:
@@ -2096,6 +2135,13 @@ final class OctopusPetController: NSObject, ObservableObject,
             return l.t("pet.activityQuietShort")
         case .activityLively:
             return l.t("pet.activityLivelyShort")
+        case .voiceTalk:
+            return l.tf("voice.menuTalk", appState.voice.petName)
+        case .wakeToggle:
+            let name = appState.voice.petName
+            return l.tf("voice.menuWake", name, name)
+        case .speechToggle:
+            return l.t("voice.menuSpeech")
         case .openMain:
             return l.t("pet.openMain")
         }
@@ -2185,6 +2231,9 @@ final class OctopusPetController: NSObject, ObservableObject,
         case .activity: symbol = "figure.walk"
         case .activityQuiet: symbol = "moon.zzz"
         case .activityLively: symbol = "hare.fill"
+        case .voiceTalk: symbol = "mic.fill"
+        case .wakeToggle: symbol = "ear.fill"
+        case .speechToggle: symbol = "speaker.wave.2.fill"
         case .openMain: symbol = "macwindow"
         }
         guard let symbol else { return nil }
@@ -2210,6 +2259,8 @@ final class OctopusPetController: NSObject, ObservableObject,
             return l.t("pet.activityLively")
         case .continuousToggle:
             return l.t("settings.screenTextPrivacy")
+        case .wakeToggle:
+            return l.t("voice.privacy")
         case .replySproutToggle:
             return l.t("reply.toggleHint")
         default:
@@ -2282,6 +2333,12 @@ final class OctopusPetController: NSObject, ObservableObject,
         case .activityLively:
             appState.settings.petActivityLevel =
                 PetActivityLevel.lively.rawValue
+        case .voiceTalk:
+            appState.voice.beginVoiceInput()
+        case .wakeToggle:
+            appState.settings.petWakeEnabled.toggle()
+        case .speechToggle:
+            appState.settings.petSpeechEnabled.toggle()
         case .openMain:
             openMainWindow()
         case .sessionStatus, .watchingHeader, .perceptionDetails,
@@ -2370,7 +2427,8 @@ final class OctopusPetController: NSObject, ObservableObject,
         let hosting = PetAuxHostingView(
             rootView: PetChatContainerView(
                 controller: self, settings: appState.settings,
-                perception: appState.perception)
+                perception: appState.perception,
+                voice: appState.voice)
                 .environmentObject(appState)
                 .environmentObject(appState.session)
                 .environmentObject(appState.settings)
@@ -2526,7 +2584,7 @@ final class OctopusPetController: NSObject, ObservableObject,
 /// quick menu and confirm-stop are native NSMenus now.
 enum PetAuxKind: Equatable {
     case none, chipPreview, chipNotice, chipWatching, bubble
-    case replyBubble
+    case replyBubble, voiceBubble
 }
 
 /// Aux hosting view: the transparent shadow ring around the
@@ -2587,6 +2645,11 @@ private struct PetMouseCatcher: NSViewRepresentable {
         private var dragStartMouse: NSPoint = .zero
         private var dragStartOrigin: NSPoint = .zero
         private var didDrag = false
+        /// Long-press (click-voice): fires after a 0.45 s hold
+        /// with no drag; the release click is then suppressed
+        /// so poke/double-click semantics stay untouched.
+        private var longPressWork: DispatchWorkItem?
+        private var didLongPress = false
         private var samples: [(time: TimeInterval, point: NSPoint)] = []
 
         override func hitTest(_ point: NSPoint) -> NSView? {
@@ -2602,7 +2665,19 @@ private struct PetMouseCatcher: NSViewRepresentable {
             dragStartMouse = NSEvent.mouseLocation
             dragStartOrigin = window.frame.origin
             didDrag = false
+            didLongPress = false
             samples = [(event.timestamp, dragStartMouse)]
+            longPressWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, !self.didDrag else { return }
+                self.didLongPress = true
+                Task { @MainActor [weak controller] in
+                    controller?.longPressPet()
+                }
+            }
+            longPressWork = work
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + 0.45, execute: work)
         }
 
         override func mouseDragged(with event: NSEvent) {
@@ -2612,6 +2687,7 @@ private struct PetMouseCatcher: NSViewRepresentable {
             let dy = current.y - dragStartMouse.y
             if !didDrag && hypot(dx, dy) > 3.5 {
                 didDrag = true
+                longPressWork?.cancel()
                 Task { @MainActor [weak controller] in controller?.beginDrag() }
             }
             if didDrag {
@@ -2630,6 +2706,11 @@ private struct PetMouseCatcher: NSViewRepresentable {
         }
 
         override func mouseUp(with event: NSEvent) {
+            longPressWork?.cancel()
+            if didLongPress {
+                didLongPress = false
+                return
+            }
             if didDrag {
                 samples.append((event.timestamp, NSEvent.mouseLocation))
                 let velocity = currentVelocity()
@@ -2771,6 +2852,7 @@ private struct PetAuxContainerView: View {
     @ObservedObject var controller: OctopusPetController
     @ObservedObject var settings: AppSettings
     @ObservedObject var perception: PerceptionStore
+    @ObservedObject var voice: PetVoiceStore
 
     private var l: L10n { settings.l10n }
     private var cardWidth: CGFloat {
@@ -2836,6 +2918,8 @@ private struct PetAuxContainerView: View {
             if let suggestion = intelligence.replySuggestion {
                 replyBubble(suggestion)
             }
+        case .voiceBubble:
+            PetVoiceBubbleView(voice: voice, settings: settings)
         case .none:
             Color.clear
         }
@@ -3101,6 +3185,7 @@ private struct PetChatContainerView: View {
     @ObservedObject var controller: OctopusPetController
     @ObservedObject var settings: AppSettings
     @ObservedObject var perception: PerceptionStore
+    @ObservedObject var voice: PetVoiceStore
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var draft = ""
@@ -3171,7 +3256,7 @@ private struct PetChatContainerView: View {
                 .frame(width: 28, height: 28)
                 .background(pal.brandGradient, in: Circle())
             VStack(alignment: .leading, spacing: 1) {
-                Text(l.t("askPet.title"))
+                Text(l.tf("askPet.title", voice.petName))
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(pal.primaryText)
                 HStack(spacing: 4) {
@@ -3423,6 +3508,25 @@ private struct PetChatContainerView: View {
             .overlay(RoundedRectangle(cornerRadius: 14,
                                       style: .continuous)
                 .stroke(pal.inputBorder, lineWidth: 1.5))
+            Button {
+                if voice.isCommandListening {
+                    voice.cancelVoiceInput()
+                } else {
+                    voice.beginVoiceInput()
+                }
+            } label: {
+                Image(systemName: voice.isCommandListening
+                      ? "waveform" : "mic.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(voice.isCommandListening
+                                     ? Color.red : pal.accentText)
+                    .frame(width: 34, height: 34)
+                    .background(pal.chipFill, in: Circle())
+                    .overlay(Circle()
+                        .stroke(pal.inputBorder, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .help(l.tf("voice.talk", voice.petName))
             Button(action: send) {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 15, weight: .bold))

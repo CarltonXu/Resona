@@ -1751,6 +1751,9 @@ enum PetMenuItemID: String, Equatable, CaseIterable {
     case activity             // submenu
     case activityQuiet
     case activityLively
+    case voiceTalk            // click-voice: speak a command/question
+    case wakeToggle           // checked: wake-word listening
+    case speechToggle         // checked: spoken replies (TTS)
     case openMain
 }
 
@@ -1810,6 +1813,11 @@ struct PetMenuFlags: Equatable {
     var askPetAvailable = false
     var outfitChoice: PetOutfitChoice = .occasions
     var activityLevel: PetActivityLevel = .lively
+    /// Wake-word listening enabled (checked state; the live
+    /// status line lives in settings).
+    var wakeEnabled = true
+    /// Spoken replies enabled (checked state).
+    var speechEnabled = true
 }
 
 enum PetNativeMenu {
@@ -1910,6 +1918,14 @@ enum PetNativeMenu {
             .item(.activityLively,
                   checked: flags.activityLevel == .lively),
         ]))
+        // Group 4: voice — talk to it, and the two explicit
+        // switches (wake listening is on by default, so its
+        // off switch must be one right-click away).
+        out.append(.separator)
+        out.append(.item(.voiceTalk))
+        out.append(.item(.wakeToggle, checked: flags.wakeEnabled))
+        out.append(.item(.speechToggle,
+                         checked: flags.speechEnabled))
         out.append(.item(.openMain))
         return out
     }

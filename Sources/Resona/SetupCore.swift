@@ -26,6 +26,7 @@ enum SetupJob: Equatable {
     case engine
     case whisper
     case voiceprint
+    case wakeWord
 }
 
 /// Install lifecycle. The store mirrors this into its published
@@ -133,8 +134,20 @@ enum SetupAssets {
         sizeBytes: 28_281_165
     )
 
+    /// Wake-word (KWS) model: sherpa-onnx Zipformer trained on
+    /// WenetSpeech, mobile/int8 variant (~15 MB archive). Pin
+    /// measured from the official kws-models release asset
+    /// 2026-12-25, same trust-on-first-use rule as above.
+    static let wakeWord = SetupAsset(
+        id: "wakeWord",
+        urlString: "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01-mobile.tar.bz2",
+        sha256: "b812a043aef628a6915f89cb9a94e55f8e87e89ff904b516f822d7e0a3e6de2b",
+        sizeBytes: 15_292_881
+    )
+
     static let all: [SetupAsset] = [
         nativeLibrary, senseVoice, sileroVAD, whisperSmall, voiceprint,
+        wakeWord,
     ]
 }
 

@@ -2841,7 +2841,7 @@ do {
         flags: PetMenuFlags(attached: true,
                             continuousWatching: true))
         .filter { $0.kind == .separator }.count
-    checkEqual(separatorCount, 2, "menu: two group separators")
+    checkEqual(separatorCount, 3, "menu: group separators incl. voice")
 }
 
 // MARK: - Pet wardrobe / border runner / char grab / prompt
@@ -3730,6 +3730,177 @@ do {
             - MainWindowLayoutPolicy.detailPadding(detailWidth: 720) * 2
             >= MainWindowLayoutPolicy.mainColumnMinWidth,
           "layout: minimum window fits main column")
+}
+
+
+// MARK: - Pet voice (name / wake / commands / speech policy)
+
+do {
+    // Name defaults + normalization.
+    checkEqual(PetNamePolicy.normalized("", isChinese: true),
+               "小鸣", "voice: zh default name")
+    checkEqual(PetNamePolicy.normalized("  ", isChinese: false),
+               "Xiaoming", "voice: en default name")
+    checkEqual(PetNamePolicy.normalized(" 小  星 ", isChinese: true),
+               "小 星", "voice: name whitespace collapsed")
+    checkEqual(PetNamePolicy.wakePhrase(name: "小鸣"), "小鸣小鸣",
+               "voice: wake phrase is the doubled name")
+    check(PetNamePolicy.isWakeable("小鸣")
+          && !PetNamePolicy.isWakeable("鸣"),
+          "voice: wakeable needs two characters")
+
+    // Pinyin keyword construction (wenetspeech token split).
+    checkEqual(PinyinKeyword.tokens(forSyllable: "xiǎo"),
+               ["x", "iǎo"], "voice: xiao splits initial/final")
+    checkEqual(PinyinKeyword.tokens(forSyllable: "míng"),
+               ["m", "íng"], "voice: ming splits initial/final")
+    checkEqual(PinyinKeyword.tokens(forSyllable: "ài"),
+               ["ài"], "voice: vowel-initial stays whole")
+    checkEqual(PinyinKeyword.tokens(forSyllable: "zhī"),
+               ["zh", "ī"], "voice: zh initial wins over z")
+    checkEqual(
+        PinyinKeyword.keywordLine(
+            syllables: ["xiǎo", "míng", "xiǎo", "míng"],
+            surface: "小鸣小鸣"),
+        "x iǎo m íng x iǎo m íng @小鸣小鸣",
+        "voice: keyword line for default wake phrase")
+    checkEqual(PinyinKeyword.latinKeywordLine(name: "Reso"),
+               "R E S O R E S O @RESORESO",
+               "voice: latin name spots as spelled letters")
+    check(PinyinKeyword.latinKeywordLine(name: "小鸣") == nil,
+          "voice: latin line rejects CJK")
+
+    // Transcript wake stripping.
+    let phrases = WakeStripper.phrases(forName: "小鸣")
+    check(phrases.contains("小鸣小鸣")
+          && phrases.contains("小明小明"),
+          "voice: strip phrases include homophones")
+    check(WakeStripper.strip("小鸣小鸣", wakePhrases: phrases) == nil,
+          "voice: bare wake phrase dropped")
+    checkEqual(WakeStripper.strip("小鸣，小鸣，结束录制",
+                                  wakePhrases: phrases),
+               "结束录制", "voice: wake prefix stripped")
+    checkEqual(WakeStripper.strip("小明小明帮我看看",
+                                  wakePhrases: phrases),
+               "帮我看看", "voice: homophone wake stripped")
+    checkEqual(WakeStripper.strip("今天讨论小鸣小鸣这个词",
+                                  wakePhrases: phrases),
+               "今天讨论小鸣小鸣这个词",
+               "voice: mid-sentence name kept")
+    check(WakeStripper.strip(
+        "小鸣小鸣结束录制", wakePhrases: phrases,
+        dropPhrases: ["结束录制"]) == nil,
+          "voice: routed command utterance dropped whole")
+    check(WakeStripper.strip(
+        "结束录制", wakePhrases: phrases,
+        dropPhrases: ["结束录制"]) == nil,
+          "voice: bare routed command dropped")
+
+    // Fast-command routing.
+    func route(_ text: String) -> PetCommand? {
+        CommandRouter.route(text, petName: "小鸣").command
+    }
+    checkEqual(route("开始录制"), .startMeeting,
+               "voice: start recording")
+    checkEqual(route("小鸣小鸣，开始速记"), .startMemo,
+               "voice: wake + memo")
+    checkEqual(route("帮我结束录制吧"), .stopRecording,
+               "voice: polite stop")
+    checkEqual(route("暂停看画面"), .pauseWatching,
+               "voice: pause watching beats pause")
+    checkEqual(route("暂停"), .pauseRecording,
+               "voice: bare pause is recording")
+    checkEqual(route("别说了"), .stopSpeaking,
+               "voice: stop speaking beats stop")
+    checkEqual(route("去玩吧"), .goPlay, "voice: go play")
+    checkEqual(route("回来"), .comeBack, "voice: come back")
+    checkEqual(route("摘下来"), .detach, "voice: detach")
+    checkEqual(route("打开主窗口"), .openMain,
+               "voice: open main")
+    checkEqual(route("关掉唤醒"), .disableWake,
+               "voice: disable wake by voice")
+    checkEqual(route("start recording"), .startMeeting,
+               "voice: english start")
+    check(route("帮我总结一下为什么结束录制按钮没有反应") == nil,
+          "voice: long question mentioning a command stays a question")
+    checkEqual(
+        CommandRouter.route("小鸣小鸣，这条消息该怎么回？",
+                            petName: "小鸣").question,
+        "这条消息该怎么回？",
+        "voice: question keeps wording minus wake phrase")
+
+    // Listening state machine: wake, cooldown, timeout.
+    var machine = VoiceInteractionMachine()
+    check(!machine.wakeDetected(now: 0),
+          "voice: wake ignored while off")
+    machine.enable()
+    check(machine.wakeDetected(now: 10),
+          "voice: wake opens command window")
+    check(!machine.wakeDetected(now: 11),
+          "voice: wake ignored while listening")
+    machine.finishCommand(now: 12, wakeEnabled: true)
+    check(!machine.wakeDetected(now: 13),
+          "voice: cooldown swallows echo")
+    _ = machine.tick(now: 16, wakeEnabled: true)
+    check(machine.wakeDetected(now: 16),
+          "voice: wake works after cooldown")
+    check(machine.tick(
+        now: 16 + WakeTuning.commandTimeoutSeconds + 1,
+        wakeEnabled: true),
+          "voice: command window times out")
+    var clickOnly = VoiceInteractionMachine()
+    check(clickOnly.beginCommand(now: 0),
+          "voice: click-voice works with wake off")
+    clickOnly.finishCommand(now: 1, wakeEnabled: false)
+    checkEqual(clickOnly.state, .off,
+               "voice: click-only returns to off")
+
+    // Speech policy: never into a live recording.
+    check(SpeechPolicy.shouldSpeak(
+        enabled: true, isRecording: false, isFinalizing: false),
+          "voice: speaks when idle")
+    check(!SpeechPolicy.shouldSpeak(
+        enabled: true, isRecording: true, isFinalizing: false),
+          "voice: silent while recording")
+    check(!SpeechPolicy.shouldSpeak(
+        enabled: false, isRecording: false, isFinalizing: false),
+          "voice: toggle off silences")
+    checkEqual(SpeechPolicy.spokenText("**好**，开始。"),
+               "好，开始。", "voice: markdown stripped for TTS")
+    let long = String(repeating: "这是一个很长的回答。", count: 40)
+    check(SpeechPolicy.spokenText(long).count <= 141,
+          "voice: spoken answer capped at sentence")
+
+    // Wake model file picking (int8 preferred).
+    let picked = WakeModelFiles.pick(names: [
+        "encoder-epoch-12-avg-2-chunk-16-left-64.onnx",
+        "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+        "decoder-epoch-12-avg-2-chunk-16-left-64.onnx",
+        "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+        "tokens.txt", "keywords.txt",
+    ])
+    check(picked?.encoder.hasSuffix(".int8.onnx") == true
+          && picked?.tokens == "tokens.txt",
+          "voice: wake model files picked, int8 preferred")
+    check(WakeModelFiles.pick(names: ["tokens.txt"]) == nil,
+          "voice: incomplete wake model rejected")
+
+    // Setup asset pin present and mirror-rewritable.
+    check(SetupAssets.wakeWord.sizeBytes == 15_292_881
+          && SetupAssets.wakeWord.sha256.count == 64,
+          "voice: wake asset pinned with size + sha256")
+    check(SetupAssets.wakeWord.resolvedURLString(useMirror: true)
+            .hasPrefix("https://gh-proxy.com/https://github.com/"),
+          "voice: wake asset uses mirror logic")
+
+    // Menu voice group present with checked switches.
+    let voiceIDs = PetNativeMenu.entries(flags: PetMenuFlags(
+        wakeEnabled: true, speechEnabled: false))
+        .flatMap(\.allIDs)
+    check(voiceIDs.contains(.voiceTalk)
+          && voiceIDs.contains(.wakeToggle)
+          && voiceIDs.contains(.speechToggle),
+          "voice: menu carries talk + both switches")
 }
 
 // MARK: - Result
