@@ -419,9 +419,9 @@ final class OctopusPetController: NSObject, ObservableObject,
                         edge: appState.perception.attachedEdge ?? .left,
                         along: appState.perception.attachedAlongRatio,
                         width: Double(appState.perception
-                            .attachedWindowFrame?.width ?? 800),
+                            .attachedWindowFrame?.size.width ?? 800),
                         height: Double(appState.perception
-                            .attachedWindowFrame?.height ?? 600))
+                            .attachedWindowFrame?.size.height ?? 600))
                     Task { @MainActor [weak self] in
                         let image = await appState.perception
                             .captureAttachedImage()
