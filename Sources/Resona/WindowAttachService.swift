@@ -23,6 +23,11 @@ enum PerceptionServiceError: Error {
 
 final class WindowAttachService {
     private var bundleIDCache: [Int32: String?] = [:]
+    /// Throttled Accessibility minimized check (see snapshot):
+    /// AX round-trips can block on a busy target app, so while a
+    /// window reads off-screen it is asked at most ~1 Hz.
+    private var minimizedCache:
+        (windowID: UInt32, at: Date, value: Bool?)?
 
     // MARK: Permissions (explicit, user-triggered only)
 
@@ -74,18 +79,135 @@ final class WindowAttachService {
 
     /// Current state of one window by id (follow poll while
     /// attached). `candidate` is nil when the window is gone.
-    func snapshot(windowID: UInt32)
-        -> (candidate: WindowCandidate?, presence: AttachedWindowPresence) {
-        guard let info = CGWindowListCopyWindowInfo(
-            [.optionIncludingWindow], windowID) as? [[String: Any]],
-              let dict = info.first else {
-            return (nil, .gone)
+    /// The signals distinguish "on another Space" from
+    /// "minimized/hidden" — CGWindowList alone cannot (both read
+    /// isOnScreen=false), so an off-screen window additionally
+    /// reports owner-app hidden state and, when Accessibility is
+    /// trusted, whether this window is positively minimized.
+    /// `title`/`appName`/`frame` identify the bound window among
+    /// the owner's minimized windows.
+    func snapshot(windowID: UInt32, title: String? = nil,
+                  appName: String? = nil, frame: PetRect? = nil)
+        -> (candidate: WindowCandidate?,
+            signals: AttachedWindowSignals) {
+        // .optionIncludingWindow only ever returns the window
+        // while it is on screen: minimized, hidden, and
+        // other-Space windows all read as an empty list
+        // (measured on Mac mini, 2026-12-24), which used to
+        // classify every Space switch as "window closed" and
+        // detach. Fall back to .optionAll (matched by window
+        // number) whenever the cheap query misses, so gone vs
+        // merely off-screen stays distinguishable. The fallback
+        // runs only while the target is missing/off-Space, never
+        // on the display-rate present path.
+        func lookup(_ options: CGWindowListOption,
+                    relativeTo: CGWindowID) -> [String: Any]? {
+            let info = CGWindowListCopyWindowInfo(options, relativeTo)
+                as? [[String: Any]]
+            return info?.first {
+                ($0[kCGWindowNumber as String] as? UInt32) == windowID
+            }
         }
+        guard let dict = lookup(.optionIncludingWindow,
+                                relativeTo: windowID)
+                ?? lookup(.optionAll, relativeTo: kCGNullWindowID)
+        else {
+            return (nil, AttachedWindowSignals(
+                infoExists: false, isOnScreen: false, alpha: 1))
+        }
+        let candidate = parse(dict, zIndex: 0)
         let isOnScreen = (dict[kCGWindowIsOnscreen as String] as? Bool) ?? false
         let alpha = (dict[kCGWindowAlpha as String] as? Double) ?? 1
-        let presence = AttachedWindowPresence.classify(
-            infoExists: true, isOnScreen: isOnScreen, alpha: alpha)
-        return (parse(dict, zIndex: 0), presence)
+        let ownerHidden = candidate.flatMap {
+            NSRunningApplication(processIdentifier: $0.pid)?.isHidden
+        } ?? false
+        var minimized: Bool?
+        if !isOnScreen, alpha > 0.01, !ownerHidden, let candidate {
+            minimized = minimizedState(
+                windowID: windowID, pid: candidate.pid,
+                title: title, appName: appName, frame: frame)
+        }
+        return (candidate, AttachedWindowSignals(
+            infoExists: true, isOnScreen: isOnScreen, alpha: alpha,
+            ownerHidden: ownerHidden, minimized: minimized))
+    }
+
+    /// Is this window positively minimized? Read-only AX, like
+    /// the title enrichment. True only on a title/frame match
+    /// among the owner's minimized windows; false when the owner
+    /// has no minimized windows at all (the bound window is then
+    /// on another Space or an inactive tab); nil when untrusted
+    /// or the minimized set cannot be matched to this window.
+    private func minimizedState(windowID: UInt32, pid: Int32,
+                                title: String?, appName: String?,
+                                frame: PetRect?) -> Bool? {
+        let now = Date()
+        if let cache = minimizedCache, cache.windowID == windowID,
+           now.timeIntervalSince(cache.at) < 0.8 {
+            return cache.value
+        }
+        let value = queryMinimizedState(
+            pid: pid, title: title, appName: appName, frame: frame)
+        minimizedCache = (windowID, now, value)
+        return value
+    }
+
+    private func queryMinimizedState(pid: Int32, title: String?,
+                                     appName: String?,
+                                     frame: PetRect?) -> Bool? {
+        guard accessibilityTrusted else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        // A hung target app must not stall the follow poll.
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var minimizedValue: CFTypeRef?
+        let minimized: [AXUIElement]
+        // No kAXMinimizedWindowsAttribute constant in the SDK;
+        // the attribute name itself is stable, and the scan
+        // below covers apps that do not vend it.
+        if AXUIElementCopyAttributeValue(
+            app, "AXMinimizedWindows" as CFString,
+            &minimizedValue) == .success,
+           let list = minimizedValue as? [AXUIElement] {
+            minimized = list
+        } else {
+            // Fall back to scanning all windows' minimized flag.
+            var windowsValue: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(
+                app, kAXWindowsAttribute as CFString,
+                &windowsValue) == .success,
+                  let windows = windowsValue as? [AXUIElement],
+                  !windows.isEmpty
+            else { return nil }
+            minimized = windows.filter {
+                axBool($0, kAXMinimizedAttribute) == true
+            }
+        }
+        if minimized.isEmpty { return false }
+        for window in minimized {
+            if let title, !title.isEmpty,
+               let axTitle = axString(window, kAXTitleAttribute),
+               WindowMatching.cleaned(axTitle)
+                   == WindowMatching.cleaned(title)
+                   || WindowMatching.cleanedTitle(
+                       axTitle, appName: appName ?? "") == title {
+                return true
+            }
+            if let frame,
+               axFrameDistance(window, to: frame) < 80 {
+                return true
+            }
+        }
+        return nil
+    }
+
+    private func axBool(_ element: AXUIElement,
+                        _ attribute: String) -> Bool? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            element, attribute as CFString, &value) == .success,
+              let number = value as? NSNumber
+        else { return nil }
+        return number.boolValue
     }
 
     /// Layer-0 window numbers strictly above `windowID`,

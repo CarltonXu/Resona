@@ -1732,19 +1732,116 @@ do {
     checkEqual(half.x, 1360 + 2 - 50,
                "attach: mostly-visible grip overhang left alone")
 
-    // Presence classification: closed vs minimized/hidden vs present.
-    checkEqual(AttachedWindowPresence.classify(
-        infoExists: false, isOnScreen: false, alpha: 1), .gone,
-        "attach: missing window info = gone")
-    checkEqual(AttachedWindowPresence.classify(
-        infoExists: true, isOnScreen: false, alpha: 1), .hiddenOrMinimized,
-        "attach: off-screen window = hidden/minimized")
-    checkEqual(AttachedWindowPresence.classify(
-        infoExists: true, isOnScreen: true, alpha: 0), .hiddenOrMinimized,
-        "attach: transparent window = hidden")
-    checkEqual(AttachedWindowPresence.classify(
-        infoExists: true, isOnScreen: true, alpha: 1), .present,
-        "attach: visible window = present")
+    // Presence classification: closed vs minimized/hidden vs
+    // present vs suspended on another Space. A Space switch
+    // must never detach (Carlton: swiping desktops pushed the
+    // pet to the other desktop and detached it).
+    func presence(infoExists: Bool = true, isOnScreen: Bool,
+                  alpha: Double = 1, ownerHidden: Bool = false,
+                  minimized: Bool? = nil,
+                  spaceSwitch: Bool = false,
+                  wasOffSpace: Bool = false)
+        -> AttachedWindowPresence {
+        AttachedWindowPresence.classify(
+            signals: AttachedWindowSignals(
+                infoExists: infoExists, isOnScreen: isOnScreen,
+                alpha: alpha, ownerHidden: ownerHidden,
+                minimized: minimized),
+            spaceSwitchSincePresent: spaceSwitch,
+            wasOffSpace: wasOffSpace)
+    }
+    checkEqual(presence(infoExists: false, isOnScreen: false), .gone,
+               "attach: missing window info = gone")
+    checkEqual(presence(infoExists: false, isOnScreen: false,
+                        wasOffSpace: true), .gone,
+               "attach: closed while on another Space = gone")
+    checkEqual(presence(isOnScreen: true), .present,
+               "attach: visible window = present")
+    checkEqual(presence(isOnScreen: true, alpha: 0),
+               .hiddenOrMinimized,
+               "attach: transparent window = hidden")
+    checkEqual(presence(isOnScreen: false, ownerHidden: true),
+               .hiddenOrMinimized,
+               "attach: hidden owner app = hidden")
+    checkEqual(presence(isOnScreen: false, minimized: true),
+               .hiddenOrMinimized,
+               "attach: positively minimized = hidden")
+    checkEqual(presence(isOnScreen: false, minimized: true,
+                        spaceSwitch: true, wasOffSpace: true),
+               .hiddenOrMinimized,
+               "attach: minimized while away still detaches")
+    checkEqual(presence(isOnScreen: false, spaceSwitch: true),
+               .offSpace,
+               "attach: off-screen after Space switch = suspended")
+    checkEqual(presence(isOnScreen: false, wasOffSpace: true),
+               .offSpace,
+               "attach: still off-screen while suspended = suspended")
+    checkEqual(presence(isOnScreen: false, minimized: false),
+               .offSpace,
+               "attach: not minimized (other Space/tab) = suspended")
+    checkEqual(presence(isOnScreen: false), .missing,
+               "attach: unexplained disappearance = missing (grace)")
+    checkEqual(presence(isOnScreen: false, alpha: 0,
+                        spaceSwitch: true),
+               .hiddenOrMinimized,
+               "attach: transparent off-screen = hidden, not suspended")
+
+    // Returned-but-target-gone: back on the pet's Space after a
+    // switch, target still missing => minimized/hidden while
+    // away, detach. Still away, unsettled, tabbed, or no switch
+    // after suspension => keep waiting.
+    check(AttachSpacePolicy.shouldDetachReturnedTarget(
+        wasOffSpace: true, panelOnActiveSpace: true,
+        minimizedKnownNotMinimized: false,
+        spaceChangedAfterSuspension: true,
+        secondsSinceSpaceChange: 2),
+        "space: returned, target gone = detach")
+    check(!AttachSpacePolicy.shouldDetachReturnedTarget(
+        wasOffSpace: true, panelOnActiveSpace: false,
+        minimizedKnownNotMinimized: false,
+        spaceChangedAfterSuspension: true,
+        secondsSinceSpaceChange: 2),
+        "space: still on another desktop = keep suspended")
+    check(!AttachSpacePolicy.shouldDetachReturnedTarget(
+        wasOffSpace: true, panelOnActiveSpace: true,
+        minimizedKnownNotMinimized: false,
+        spaceChangedAfterSuspension: true,
+        secondsSinceSpaceChange: 0.2),
+        "space: mid-transition readings do not detach")
+    check(!AttachSpacePolicy.shouldDetachReturnedTarget(
+        wasOffSpace: true, panelOnActiveSpace: true,
+        minimizedKnownNotMinimized: true,
+        spaceChangedAfterSuspension: true,
+        secondsSinceSpaceChange: 2),
+        "space: positively tabbed target keeps waiting")
+    check(!AttachSpacePolicy.shouldDetachReturnedTarget(
+        wasOffSpace: true, panelOnActiveSpace: true,
+        minimizedKnownNotMinimized: false,
+        spaceChangedAfterSuspension: false,
+        secondsSinceSpaceChange: nil),
+        "space: no switch after suspension = keep waiting")
+
+    // Re-pin: target present here, panel left on old desktop.
+    check(AttachSpacePolicy.shouldRepinPanels(
+        targetPresent: true, panelOnActiveSpace: false,
+        secondsSinceSpaceChange: 2, alreadyAttempted: false),
+        "space: target carried across = re-pin panels")
+    check(!AttachSpacePolicy.shouldRepinPanels(
+        targetPresent: true, panelOnActiveSpace: true,
+        secondsSinceSpaceChange: 2, alreadyAttempted: false),
+        "space: panel already here = no re-pin")
+    check(!AttachSpacePolicy.shouldRepinPanels(
+        targetPresent: false, panelOnActiveSpace: false,
+        secondsSinceSpaceChange: 2, alreadyAttempted: false),
+        "space: target absent = no re-pin (suspended)")
+    check(!AttachSpacePolicy.shouldRepinPanels(
+        targetPresent: true, panelOnActiveSpace: false,
+        secondsSinceSpaceChange: 0.2, alreadyAttempted: false),
+        "space: re-pin waits for transition settle")
+    check(!AttachSpacePolicy.shouldRepinPanels(
+        targetPresent: true, panelOnActiveSpace: false,
+        secondsSinceSpaceChange: 2, alreadyAttempted: true),
+        "space: one re-pin attempt per switch")
 
     // Attached pet neither crawls nor sleeps; follow tick is faster.
     var attachedContext = PetBehaviourContext()
@@ -2439,6 +2536,11 @@ do {
         lastCaptureAt: t0, attached: true, paused: false,
         enabled: true, authorized: true),
         "continuous: captures at interval")
+    check(!ContinuousWatchPolicy.shouldCapture(
+        now: t0.addingTimeInterval(ContinuousWatchPolicy.interval),
+        lastCaptureAt: t0, attached: true, paused: false,
+        enabled: true, authorized: true, offSpace: true),
+        "continuous: no capture while suspended on another Space")
     for (name, paused, enabled, authorized, attached) in [
         ("paused", true, true, true, true),
         ("disabled", false, false, true, true),

@@ -433,20 +433,127 @@ enum AttachGeometry {
     }
 }
 
-/// What happened to the attached window between polls. Closing,
-/// minimizing/hiding and moving to another Space all detach — the
-/// pet never pretends to still watch a window it cannot see — but
-/// the notice wording differs, so the cases stay distinct.
+/// Raw signals about the attached window between polls, gathered
+/// by the platform layer (CGWindowList + owner-app state +
+/// Accessibility minimized state). `minimized` is tri-state:
+/// true/false only when Accessibility positively answered, nil
+/// when untrusted or ambiguous (another window of the app is
+/// minimized but cannot be matched to the bound one).
+struct AttachedWindowSignals: Equatable {
+    var infoExists: Bool
+    var isOnScreen: Bool
+    var alpha: Double
+    var ownerHidden: Bool = false
+    var minimized: Bool? = nil
+}
+
+/// What happened to the attached window between polls.
+///
+/// Switching Space must NOT detach (Carlton, 2026-12-24: swiping
+/// left/right between desktops pushed the attached pet onto the
+/// other desktop and detached it): the binding suspends
+/// (`.offSpace`), pet/border/chip stay pinned to the target's
+/// Space where macOS hides them, OCR pauses, and switching back
+/// resumes in place. Only a truly closed window (`.gone`) or a
+/// positively minimized/hidden one (`.hiddenOrMinimized`)
+/// detaches. `.missing` is the ambiguous disappearance — off
+/// screen with no positive signal and no Space switch to explain
+/// it (minimize/hide without Accessibility trust, or the first
+/// polls of a Space transition before the notification lands);
+/// the store gives it AttachSpacePolicy.missingGrace to resolve
+/// into present/offSpace before detaching as hidden.
 enum AttachedWindowPresence: Equatable {
     case present
+    case offSpace
+    case missing
     case hiddenOrMinimized
     case gone
 
-    static func classify(infoExists: Bool, isOnScreen: Bool,
-                         alpha: Double) -> AttachedWindowPresence {
-        guard infoExists else { return .gone }
-        if !isOnScreen || alpha <= 0.01 { return .hiddenOrMinimized }
-        return .present
+    /// `spaceSwitchSincePresent`: an active-Space change was
+    /// noted after the last poll that saw the window present —
+    /// the disappearance is explained by the user switching
+    /// desktops, not by the window minimizing (a minimize after
+    /// switching back has a present poll after the change, so
+    /// this is false again). `wasOffSpace`: already suspended;
+    /// staying off screen keeps the suspension until the window
+    /// returns, closes, or positively minimizes/hides.
+    static func classify(signals: AttachedWindowSignals,
+                         spaceSwitchSincePresent: Bool = false,
+                         wasOffSpace: Bool = false)
+        -> AttachedWindowPresence {
+        guard signals.infoExists else { return .gone }
+        if signals.ownerHidden || signals.minimized == true {
+            return .hiddenOrMinimized
+        }
+        if signals.isOnScreen {
+            return signals.alpha > 0.01 ? .present : .hiddenOrMinimized
+        }
+        if signals.alpha <= 0.01 { return .hiddenOrMinimized }
+        // Off screen, opaque, app not hidden, not positively
+        // minimized: another Space (or an inactive tab, which
+        // Accessibility reports as not minimized) when any
+        // signal says so; otherwise ambiguous.
+        if signals.minimized == false || spaceSwitchSincePresent
+            || wasOffSpace {
+            return .offSpace
+        }
+        return .missing
+    }
+}
+
+/// Timing/decision rules for Space switches around an
+/// attachment (see AttachedWindowPresence). Pure so the
+/// transition races are unit-tested without a window server.
+enum AttachSpacePolicy {
+    /// How long an ambiguous disappearance may last before it
+    /// is treated as minimize/hide and detaches. Covers a Space
+    /// transition whose activeSpaceDidChange notification lands
+    /// after the window already reads off-screen, and a swipe
+    /// that bounces back; short enough that a real minimize
+    /// (no Accessibility signal) still detaches promptly.
+    static let missingGrace: Double = 1.2
+    /// After a Space change, wait this long before concluding
+    /// "we are back on the pet's Space but the target is gone"
+    /// (minimized/hidden while away) or re-pinning panels —
+    /// mid-transition isOnActiveSpace/isOnScreen readings are
+    /// not settled yet.
+    static let settle: Double = 0.8
+
+    /// Suspended on another Space, a later Space change brought
+    /// the pet's own Space back to the front, yet the target is
+    /// still not on screen and not positively merely tabbed
+    /// (`minimizedKnownNotMinimized`): it was minimized/hidden
+    /// while the user was away — detach instead of leaving a
+    /// border watching empty desktop. No Space change after
+    /// suspension (e.g. an inactive tab on this very Space)
+    /// never detaches here; selecting the tab resumes.
+    static func shouldDetachReturnedTarget(
+        wasOffSpace: Bool, panelOnActiveSpace: Bool,
+        minimizedKnownNotMinimized: Bool,
+        spaceChangedAfterSuspension: Bool,
+        secondsSinceSpaceChange: Double?) -> Bool {
+        guard wasOffSpace, panelOnActiveSpace,
+              !minimizedKnownNotMinimized,
+              spaceChangedAfterSuspension,
+              let secondsSinceSpaceChange else { return false }
+        return secondsSinceSpaceChange >= settle
+    }
+
+    /// The target is present on the active Space but the pet
+    /// panel is not (the window was carried to another Space,
+    /// or it joins all Spaces itself): re-pin the attach panels
+    /// onto the active Space once per switch instead of leaving
+    /// the pet behind on the old desktop. One attempt only — if
+    /// the re-pin does not take, repeating it every tick would
+    /// flicker; the next Space change re-arms it.
+    static func shouldRepinPanels(
+        targetPresent: Bool, panelOnActiveSpace: Bool,
+        secondsSinceSpaceChange: Double?,
+        alreadyAttempted: Bool) -> Bool {
+        guard targetPresent, !panelOnActiveSpace,
+              !alreadyAttempted else { return false }
+        guard let secondsSinceSpaceChange else { return true }
+        return secondsSinceSpaceChange >= settle
     }
 }
 
@@ -752,8 +859,12 @@ enum ContinuousWatchPolicy {
     static func shouldCapture(now: Date, lastCaptureAt: Date?,
                               attached: Bool, paused: Bool,
                               enabled: Bool,
-                              authorized: Bool) -> Bool {
-        guard attached, enabled, authorized, !paused else { return false }
+                              authorized: Bool,
+                              offSpace: Bool = false) -> Bool {
+        // Suspended on another Space: never capture a window
+        // the user is not looking at; resume on switch-back.
+        guard attached, enabled, authorized, !paused, !offSpace
+        else { return false }
         guard let lastCaptureAt else { return true }
         return now.timeIntervalSince(lastCaptureAt) >= interval
     }
