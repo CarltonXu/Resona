@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// Dedicated full-window first-launch setup wizard:
-/// welcome → language/appearance → permissions → engine download →
-/// LLM service (optional) → done with customizable hot key.
+/// welcome → language/appearance → data storage → permissions →
+/// engine download → LLM service (optional) → done with hot key.
 struct OnboardingView: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var intelligence: IntelligenceStore
@@ -19,6 +19,7 @@ struct OnboardingView: View {
         [
             (l.t("onboard.welcome"), "sparkles"),
             (l.t("onboard.preferences"), "paintbrush.fill"),
+            (l.t("onboard.storage"), "externaldrive.fill"),
             (l.t("onboard.permissions"), "lock.shield.fill"),
             (l.t("onboard.engine"), "cpu.fill"),
             (l.t("onboard.ai"), "brain.head.profile"),
@@ -181,9 +182,10 @@ struct OnboardingView: View {
         switch setup.onboardingStep {
         case 0: welcomeStep
         case 1: preferencesStep
-        case 2: permissionStep
-        case 3: engineStep
-        case 4: aiStep
+        case 2: storageStep
+        case 3: permissionStep
+        case 4: engineStep
+        case 5: aiStep
         default: doneStep
         }
     }
@@ -279,12 +281,26 @@ struct OnboardingView: View {
             }
             .padding(22)
             .cardStyle()
+        }
+    }
 
-            VStack(alignment: .leading, spacing: 10) {
-                let isDefault = appState.currentDataDirectoryURL.standardizedFileURL
-                    == DataStoragePaths.defaultRootURL.standardizedFileURL
+    // MARK: Step 2 - Data Storage
+
+    private var storageStep: some View {
+        let isDefault = appState.currentDataDirectoryURL.standardizedFileURL
+            == DataStoragePaths.defaultRootURL.standardizedFileURL
+        return VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(l.t("storage.onboardingTitle"))
+                    .font(.system(size: 28, weight: .bold))
+                Text(l.t("storage.onboardingBody"))
+                    .font(.system(size: 15))
+                    .foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 16) {
                 HStack {
-                    Label(l.t("storage.onboardingTitle"), systemImage: "externaldrive.fill")
+                    Label(l.t("storage.currentLocation"), systemImage: "externaldrive.fill")
                         .font(.headline)
                     Spacer()
                     Text(isDefault ? l.t("storage.defaultTag") : l.t("storage.customTag"))
@@ -297,18 +313,15 @@ struct OnboardingView: View {
                             in: Capsule()
                         )
                 }
-                Text(l.t("storage.onboardingBody"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(2)
 
                 HStack(spacing: 10) {
                     Text(appState.currentDataDirectoryURL.path)
-                        .font(.caption.monospaced())
+                        .font(.callout.monospaced())
                         .lineLimit(1)
                         .truncationMode(.middle)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
                             Color(nsColor: .textBackgroundColor),
@@ -316,7 +329,7 @@ struct OnboardingView: View {
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+                                .stroke(Color.primary.opacity(0.18), lineWidth: 1)
                         )
 
                     Button(l.t("storage.changeLocation")) {
@@ -331,8 +344,20 @@ struct OnboardingView: View {
                         .buttonStyle(SoftButtonStyle())
                     }
                 }
+
+                Divider().opacity(0.5)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(l.t("storage.scopeNote"), systemImage: "lock.fill")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Label(l.t("storage.onboardingHint"), systemImage: "info.circle")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineSpacing(2)
+                }
             }
-            .padding(20)
+            .padding(22)
             .cardStyle()
         }
     }
@@ -818,30 +843,15 @@ struct OnboardingView: View {
             .padding(18)
             .cardStyle()
 
-            VStack(alignment: .leading, spacing: 12) {
-                Label(l.t("onboard.privacyDefaultsTitle"), systemImage: "lock.shield.fill")
-                    .font(.subheadline.weight(.semibold))
+            HStack(spacing: 8) {
+                Image(systemName: "lock.shield")
+                    .font(.caption)
                     .foregroundStyle(Theme.accent)
-                Text(l.t("onboard.privacyDefaultsBody"))
+                Text(l.t("onboard.donePrivacyNote"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineSpacing(2)
-
-                Toggle(l.t("onboard.optVoiceprint"), isOn: $settings.voiceprintEnabled)
-                    .font(.callout)
-                Toggle(l.t("onboard.optPetWake"), isOn: $settings.petWakeEnabled)
-                    .font(.callout)
-                Toggle(l.t("onboard.optContinuousWatch"), isOn: $settings.continuousWatchingEnabled)
-                    .font(.callout)
-                Toggle(l.t("onboard.optScreenToLLM"), isOn: $settings.screenTextToLLMEnabled)
-                    .font(.callout)
-                Toggle(l.t("onboard.optScout"), isOn: $settings.proactiveScoutEnabled)
-                    .font(.callout)
-                Toggle(l.t("onboard.optReplySprout"), isOn: $settings.replySproutEnabled)
-                    .font(.callout)
             }
-            .padding(18)
-            .cardStyle()
+            .padding(.top, 2)
         }
     }
 
@@ -854,7 +864,7 @@ struct OnboardingView: View {
                     .buttonStyle(SoftButtonStyle())
             }
             Spacer()
-            if setup.onboardingStep == 4 {
+            if setup.onboardingStep == SetupOnboardingFlow.aiStep {
                 Button(l.t("onboard.skip")) {
                     settings.applyTranslationPreset("none")
                     setup.onboardingStep += 1

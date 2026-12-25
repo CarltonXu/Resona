@@ -255,11 +255,12 @@ enum SetupReadiness {
     }
 }
 
-/// Onboarding wizard flow: six steps, the engine step (3) blocks
-/// advancing until the engine is ready (existing behaviour).
+/// Onboarding wizard flow: seven steps, the engine step (4) blocks
+/// advancing until the engine is ready.
 enum SetupOnboardingFlow {
-    static let stepCount = 6
-    static let engineStep = 3
+    static let stepCount = 7
+    static let engineStep = 4
+    static let aiStep = 5
 
     static func clampedStep(_ step: Int) -> Int {
         min(max(step, 0), stepCount - 1)

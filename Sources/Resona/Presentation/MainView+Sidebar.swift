@@ -17,7 +17,11 @@ extension MainView {
                         .fill(Theme.accentGradient)
                         .frame(width: 32, height: 32)
                         .shadow(color: Theme.accent.opacity(0.28), radius: 6, y: 2)
-                    ResonanceWave(level: 0.55, active: session.isRecording, color: .white)
+                    ResonanceWave(
+                        level: session.isRecording ? 0.68 : 0.45,
+                        active: true,
+                        color: .white
+                    )
                         .frame(width: 20, height: 13)
                 }
                 VStack(alignment: .leading, spacing: 1) {

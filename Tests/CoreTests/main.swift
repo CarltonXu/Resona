@@ -538,14 +538,16 @@ do {
         "setup readiness: no runtime not ready")
 
     checkEqual(SetupOnboardingFlow.clampedStep(-1), 0, "setup flow: clamp low")
-    checkEqual(SetupOnboardingFlow.clampedStep(99), 5, "setup flow: clamp high")
+    checkEqual(SetupOnboardingFlow.clampedStep(99), 6, "setup flow: clamp high")
     check(SetupOnboardingFlow.canAdvance(from: 0, engineReady: false),
           "setup flow: welcome advances")
-    check(!SetupOnboardingFlow.canAdvance(from: 3, engineReady: false),
+    check(SetupOnboardingFlow.canAdvance(from: 2, engineReady: false),
+          "setup flow: storage step advances freely")
+    check(!SetupOnboardingFlow.canAdvance(from: 4, engineReady: false),
           "setup flow: engine step blocks until ready")
-    check(SetupOnboardingFlow.canAdvance(from: 3, engineReady: true),
+    check(SetupOnboardingFlow.canAdvance(from: 4, engineReady: true),
           "setup flow: engine step advances when ready")
-    check(!SetupOnboardingFlow.canAdvance(from: 5, engineReady: true),
+    check(!SetupOnboardingFlow.canAdvance(from: 6, engineReady: true),
           "setup flow: last step does not advance")
 }
 
