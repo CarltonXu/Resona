@@ -79,6 +79,34 @@ final class AppSettings: ObservableObject {
     @Published var memoHotKeyModifiers: UInt32 {
         didSet { UserDefaults.standard.set(Int(memoHotKeyModifiers), forKey: "memoHotKeyModifiers") }
     }
+    /// Global memo hotkey mode: "toggle" | "hold" (Push-to-Talk).
+    @Published var memoHotKeyMode: String {
+        didSet { UserDefaults.standard.set(memoHotKeyMode, forKey: "memoHotKeyMode") }
+    }
+    /// Copy + auto-paste finished memo transcript at the active cursor when Accessibility permits.
+    @Published var memoAutoPasteEnabled: Bool {
+        didSet { UserDefaults.standard.set(memoAutoPasteEnabled, forKey: "memoAutoPasteEnabled") }
+    }
+    /// Lightly clean filler words from memo transcript via configured LLM before auto-paste.
+    @Published var memoAutoPolishEnabled: Bool {
+        didSet { UserDefaults.standard.set(memoAutoPolishEnabled, forKey: "memoAutoPolishEnabled") }
+    }
+    /// Alert when an active recording stays completely silent for 5+ minutes.
+    @Published var silenceAlertEnabled: Bool {
+        didSet { UserDefaults.standard.set(silenceAlertEnabled, forKey: "silenceAlertEnabled") }
+    }
+    /// Smart Minutes template preset: "default" | "weekly" | "customer" | "interview" | "memoDigest".
+    @Published var minutesTemplate: String {
+        didSet { UserDefaults.standard.set(minutesTemplate, forKey: "minutesTemplate") }
+    }
+    /// Days to keep raw audio files before cleaning audio (0 = keep forever; transcripts/minutes always kept).
+    @Published var audioRetentionDays: Int {
+        didSet { UserDefaults.standard.set(audioRetentionDays, forKey: "audioRetentionDays") }
+    }
+    /// Prompt gently (notification, never auto-record) when a meeting app plays audio while idle.
+    @Published var meetingAlertEnabled: Bool {
+        didSet { UserDefaults.standard.set(meetingAlertEnabled, forKey: "meetingAlertEnabled") }
+    }
     /// ASR engine selection: "auto" | "native" | "python".
     @Published var asrEngineMode: String {
         didSet { UserDefaults.standard.set(asrEngineMode, forKey: "asrEngineMode") }
@@ -341,6 +369,15 @@ final class AppSettings: ObservableObject {
         memoHotKeyModifiers = defaults.object(forKey: "memoHotKeyModifiers") != nil
             ? UInt32(defaults.integer(forKey: "memoHotKeyModifiers"))
             : UInt32(optionKey)
+        memoHotKeyMode = defaults.string(forKey: "memoHotKeyMode") ?? "toggle"
+        memoAutoPasteEnabled = defaults.object(forKey: "memoAutoPasteEnabled") as? Bool ?? false
+        memoAutoPolishEnabled = defaults.object(forKey: "memoAutoPolishEnabled") as? Bool ?? false
+        silenceAlertEnabled = defaults.object(forKey: "silenceAlertEnabled") as? Bool ?? true
+        minutesTemplate = defaults.string(forKey: "minutesTemplate") ?? "default"
+        audioRetentionDays = defaults.object(forKey: "audioRetentionDays") != nil
+            ? defaults.integer(forKey: "audioRetentionDays")
+            : 0
+        meetingAlertEnabled = defaults.object(forKey: "meetingAlertEnabled") as? Bool ?? true
         asrEngineMode = defaults.string(forKey: "asrEngineMode") ?? "auto"
         languageMode = defaults.string(forKey: "languageMode") ?? "system"
         appearanceMode = defaults.string(forKey: "appearanceMode") ?? "system"

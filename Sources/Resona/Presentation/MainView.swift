@@ -115,6 +115,13 @@ struct MainView: View {
         } message: {
             Text(l.t("action.confirmDeleteBody"))
         }
+        .environment(\.openURL, OpenURLAction { url in
+            if let link = TimestampCitationPolicy.parseDeepLink(url) {
+                appState.handleResonaDeepLink(link)
+                return .handled
+            }
+            return .systemAction
+        })
     }
 
     /// Auto-collapse/restore the sidebar only when the window
@@ -148,6 +155,9 @@ struct MainView: View {
                         }
                         if let notice = session.echoNotice {
                             echoNoticeBanner(notice)
+                        }
+                        if let notice = session.silenceNotice {
+                            silenceNoticeBanner(notice)
                         }
                         if let error = appState.lastError {
                             errorBanner(error)
@@ -187,6 +197,9 @@ struct MainView: View {
                 HStack(spacing: 14) {
                     VStack(spacing: 14) {
                         topActionHeader
+                        if let meetingApp = appState.detectedMeetingApp {
+                            meetingAlertBanner(meetingApp)
+                        }
                         if session.isImportingMedia {
                             importProgressBanner
                         } else {
@@ -225,6 +238,9 @@ struct MainView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 16) {
+                        if let meetingApp = appState.detectedMeetingApp {
+                            meetingAlertBanner(meetingApp)
+                        }
                         if session.isImportingMedia {
                             importProgressBanner
                         }

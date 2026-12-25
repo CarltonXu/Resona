@@ -149,6 +149,6 @@ enum ASRGlossary {
     }
 
     static func apply(_ pairs: [(String, String)], to text: String) -> String {
-        pairs.reduce(text) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
+        FuzzyGlossaryMatcher.apply(pairs, to: text)
     }
 }

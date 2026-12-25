@@ -89,6 +89,8 @@ final class InsightService {
         segments: [Segment],
         existingMarkdown: String = "",
         isFinal: Bool = true,
+        template: MinutesTemplate = .default,
+        scratchpad: String = "",
         source: AttachedWindowContext? = nil,
         screenTexts: [ScreenTextEntry] = [],
         onPartial: (@Sendable (String) -> Void)? = nil
@@ -106,13 +108,14 @@ final class InsightService {
         let phaseNote = isFinal
             ? "录音已结束，请输出最终精炼版智能纪要（允许彻底合并同类议题、删减铺垫与已被推翻的讨论，只保留高价值结论与行动项）。"
             : "录音仍在进行中，请基于新增内容滚动更新纪要：将新信息合并进已有议题，精简过时或被后续推翻的表述，不要流水账追加。"
+        let tplNote = template.promptGuidance.isEmpty ? "" : "\n        \(template.promptGuidance)"
         let system = """
-        你是 Resona 的高信噪比智能纪要引擎（参考飞书智能纪要与首席幕僚标准）。\(phaseNote)
+        你是 Resona 的高信噪比智能纪要引擎（参考飞书智能纪要与首席幕僚标准）。\(phaseNote)\(tplNote)
 
         降噪与组织铁律：
         1. 彻底过滤寒暄、试音、口头禅（“嗯/那个/就是”）、无实质增量的重复确认、已放弃或未收敛的发散闲聊。
         2. 严禁写成按时间线或发言人逐条复述的流水账（禁止“02:15 张三表示… / 02:40 李四认为…”写法，禁止汇总“发言时间 / 发言人 / 表述”列表或表格）。
-        3. 按「主题与结论」合并同类项：同一议题无论前后谈过几次，都归入同一个 `## 议题` 下，只保留核心观点、分歧点与最终结论/依据（精准保留人名、产品名、数字、指标、日期）。
+        3. 按「主题与结论」合并同类项：同一议题无论前后谈过几次，都归入同一个 `## 议题` 下，只保留核心观点、分歧点与最终结论/依据（精准保留人名、产品名、数字、指标、日期）；关键决策或待办后可附轻量时间点（如 `[04:18]`）以便点击回听原话。
         4. 不要编造逐字稿与画面文字里没有的信息；使用逐字稿的主要语言输出。
 
         排版规范（直接输出 Markdown，不要用 ```markdown 包裹整篇）：
@@ -122,6 +125,10 @@ final class InsightService {
         - 仅在确实存在**多方案/多维度对比或排期分工**时才画 Markdown 表格；仅在确实讨论了**清晰步骤流转或系统链路**时才附 ` ```mermaid ` 流程图，切忌为了凑格式而硬画图表。
         """
         var user = "记录类型：\(recording.kind.displayName(L10n(mode: "zh")))\n标题：\(recording.title)"
+        let cleanNotes = scratchpad.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanNotes.isEmpty {
+            user += "\n\n用户会中手写要点（高优先级参考，请融入核心结论与待办）：\n\(cleanNotes)"
+        }
         let context = MinutesSourceComposer.contextBlock(
             source: source ?? recording.sourceContext,
             screenTexts: screenTexts, isChinese: true)
@@ -182,6 +189,41 @@ final class InsightService {
             screenTexts: screenTexts, isChinese: true)
         if !context.isEmpty { user += "\n\n" + context }
         user += "\n\n逐字稿：\n\(transcript)\n\n问题：\(question)"
+        if let onPartial {
+            final class StreamBuffer: @unchecked Sendable {
+                var text = ""
+            }
+            let buf = StreamBuffer()
+            return try await client.chatStream(system: system, user: user, temperature: 0.2) { delta in
+                buf.text += delta
+                onPartial(buf.text)
+            }
+        }
+        return try await client.chat(system: system, user: user, temperature: 0.2)
+    }
+
+    func polishMemoText(_ rawText: String) async throws -> String {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let system = """
+        你是一个语音听写文字润色器。请保留说话者的原意、所有专有名词、数字与语言风格，仅去除口头禅（嗯/啊/那个/就是）、明显口误重复并补全标点。直接输出最终文本，不要解释。
+        """
+        return try await client.chat(system: system, user: trimmed, temperature: 0.1)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func askAcrossLibrary(
+        question: String,
+        chunks: [LibraryEvidenceChunk],
+        onPartial: (@Sendable (String) -> Void)? = nil
+    ) async throws -> String {
+        let context = LibrarySearchScorer.formatPromptContext(chunks: chunks)
+        let system = """
+        你是 Resona 的跨会议资料库问答助手。请只依据下方多条本地记录片段作答，严禁编造记录里不存在的承诺、人名或日期。
+        引用依据时请附上可点击来源链接，格式严格使用 `[《记录标题》 mm:ss](resona://recording/<recordingID>?t=<sec>)`（直接复用片段中给出的 recordingID 与 t=秒数）。
+        用提问的语言直接、结构化回答；若检索片段未涉及，请明确告知未找到相关记录。
+        """
+        let user = "检索到的相关记录片段：\n\(context)\n\n问题：\(question)"
         if let onPartial {
             final class StreamBuffer: @unchecked Sendable {
                 var text = ""

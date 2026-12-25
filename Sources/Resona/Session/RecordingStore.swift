@@ -136,6 +136,20 @@ final class RecordingStore {
         )
     }
 
+    func saveScratchpad(_ notes: String, in directory: URL) {
+        let url = directory.appendingPathComponent("scratchpad.txt")
+        let trimmed = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            try? FileManager.default.removeItem(at: url)
+        } else {
+            try? notes.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+
+    func loadScratchpad(in directory: URL) -> String {
+        (try? String(contentsOf: directory.appendingPathComponent("scratchpad.txt"), encoding: .utf8)) ?? ""
+    }
+
     // MARK: - Load
 
     func list() -> [Recording] {
@@ -351,17 +365,70 @@ final class RecordingStore {
         return hasLegacy && !hasCurrent ? "meeting" : "recording"
     }
 
-    private static func encoder() -> JSONEncoder {
+    static func encoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         return encoder
     }
 
-    private static func decoder() -> JSONDecoder {
+    static func decoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return decoder
+    }
+
+    func audioCleanupStats(retentionDays: Int, now: Date = Date()) -> (recordingCount: Int, reclaimableBytes: Int64) {
+        let targets = expiredAudioFiles(retentionDays: retentionDays, now: now)
+        let bytes = targets.reduce(Int64(0)) { acc, item in
+            acc + item.files.reduce(Int64(0)) { fAcc, url in
+                let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+                return fAcc + size
+            }
+        }
+        return (targets.count, bytes)
+    }
+
+    @discardableResult
+    func cleanExpiredAudio(retentionDays: Int, now: Date = Date()) -> (cleanedRecordings: Int, freedBytes: Int64) {
+        let fm = FileManager.default
+        let targets = expiredAudioFiles(retentionDays: retentionDays, now: now)
+        var freed: Int64 = 0
+        var cleaned = 0
+        for item in targets {
+            var anyRemoved = false
+            for url in item.files {
+                let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+                if (try? fm.removeItem(at: url)) != nil {
+                    freed += size
+                    anyRemoved = true
+                }
+            }
+            if anyRemoved { cleaned += 1 }
+        }
+        return (cleaned, freed)
+    }
+
+    private func expiredAudioFiles(retentionDays: Int, now: Date) -> [(recording: Recording, files: [URL])] {
+        guard retentionDays > 0 else { return [] }
+        let fm = FileManager.default
+        var results: [(Recording, [URL])] = []
+        for rec in list() where AudioRetentionPolicy.isEligibleForAudioCleanup(
+            recording: rec, retentionDays: retentionDays, now: now
+        ) {
+            let dir = directory(for: rec)
+            guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
+            let audioURLs = names.compactMap { name -> URL? in
+                let lower = name.lowercased()
+                let isAudio = (lower.hasSuffix(".m4a") || lower.hasSuffix(".wav"))
+                    && (lower.hasPrefix("system") || lower.hasPrefix("mic"))
+                return isAudio ? dir.appendingPathComponent(name) : nil
+            }
+            if !audioURLs.isEmpty {
+                results.append((rec, audioURLs))
+            }
+        }
+        return results
     }
 }
 

@@ -169,7 +169,8 @@ final class LibraryStore: ObservableObject {
             recording: recording,
             directory: directory,
             segments: isSelected ? selectedSegments : store.loadSegments(in: directory),
-            insight: isSelected ? selectedInsight : store.loadInsight(in: directory)
+            insight: isSelected ? selectedInsight : store.loadInsight(in: directory),
+            minutesMarkdown: isSelected ? selectedMinutesMarkdown : store.loadMinutesMarkdown(in: directory)
         )
     }
 
@@ -672,6 +673,7 @@ struct RecordingSnapshot {
     let directory: URL
     let segments: [Segment]
     let insight: Insight?
+    let minutesMarkdown: String
 
     func audioURL(for track: Track) -> URL? {
         RecordingStore.audioFileURL(for: track, in: directory)
@@ -714,12 +716,14 @@ struct ExportTarget: Identifiable {
 }
 
 enum ExportRegistry {
-    /// Registration order is menu order: Markdown, audio submenu
-    /// (mixed / system / mic), copy transcript. This matches the old
-    /// sidebar context menu; the detail-header menu previously listed
-    /// copy before Markdown and now follows the same unified order.
+    /// Registration order is menu order: Markdown, DOCX, SRT, VTT, TXT,
+    /// audio submenu (mixed / system / mic), copy transcript.
     static let all: [ExportTarget] = [
         markdown,
+        docx,
+        srt,
+        vtt,
+        plainText,
         audioMixed,
         audioSystem,
         audioMic,
@@ -745,6 +749,69 @@ enum ExportRegistry {
         }),
         systemImage: "square.and.arrow.up",
         suggestedFilename: { "\($0.recording.title).md" },
+        allowedContentTypes: { _ in [.plainText] }
+    )
+
+    static let docx = ExportTarget(
+        id: "docx",
+        titleKey: "action.exportDOCX",
+        placement: .topLevel,
+        action: .file(write: { snapshot, url in
+            try TranscriptExporter.writeDOCX(
+                recording: snapshot.recording,
+                segments: snapshot.segments,
+                insight: snapshot.insight,
+                minutesMarkdown: snapshot.minutesMarkdown,
+                to: url
+            )
+        }),
+        systemImage: "doc.richtext",
+        suggestedFilename: { "\($0.recording.title).docx" },
+        allowedContentTypes: { _ in
+            [UTType(filenameExtension: "docx") ?? .data]
+        }
+    )
+
+    static let srt = ExportTarget(
+        id: "srt",
+        titleKey: "action.exportSRT",
+        placement: .topLevel,
+        action: .file(write: { snapshot, url in
+            let text = TranscriptExporter.srt(segments: snapshot.segments)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }),
+        systemImage: "captions.bubble",
+        suggestedFilename: { "\($0.recording.title).srt" },
+        allowedContentTypes: { _ in [.plainText] }
+    )
+
+    static let vtt = ExportTarget(
+        id: "vtt",
+        titleKey: "action.exportVTT",
+        placement: .topLevel,
+        action: .file(write: { snapshot, url in
+            let text = TranscriptExporter.vtt(segments: snapshot.segments)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }),
+        systemImage: "captions.bubble.fill",
+        suggestedFilename: { "\($0.recording.title).vtt" },
+        allowedContentTypes: { _ in [.plainText] }
+    )
+
+    static let plainText = ExportTarget(
+        id: "plainText",
+        titleKey: "action.exportTXT",
+        placement: .topLevel,
+        action: .file(write: { snapshot, url in
+            let text = TranscriptExporter.plainText(
+                recording: snapshot.recording,
+                segments: snapshot.segments,
+                insight: snapshot.insight
+            )
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }),
+        systemImage: "doc.plaintext",
+        suggestedFilename: { "\($0.recording.title).txt" },
         allowedContentTypes: { _ in [.plainText] }
     )
 

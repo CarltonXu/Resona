@@ -321,3 +321,24 @@ enum LibraryMarkdown {
         return lines.joined(separator: "\n")
     }
 }
+
+// MARK: - Audio retention policy
+
+/// Decides when raw audio files may be pruned to reclaim disk space while
+/// preserving all transcripts, minutes, insights, Q&A, and favorited items.
+enum AudioRetentionPolicy {
+    static let presetDays: [Int] = [0, 7, 30, 90]
+
+    static func isEligibleForAudioCleanup(
+        recording: Recording,
+        retentionDays: Int,
+        now: Date = Date()
+    ) -> Bool {
+        guard retentionDays > 0,
+              !recording.isFavorite,
+              recording.kind != .screenWatch
+        else { return false }
+        let reference = recording.endedAt ?? recording.startedAt
+        return now.timeIntervalSince(reference) >= Double(retentionDays) * 86_400
+    }
+}

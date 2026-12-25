@@ -116,6 +116,67 @@ extension MainView {
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
+    func meetingAlertBanner(_ appName: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "video.badge.waveform.fill")
+            Text(l.tf("meeting.alertDetected", appName))
+                .font(.callout)
+            Spacer()
+            Button(l.t("meeting.alertStart")) {
+                appState.snoozeMeetingAlert()
+                session.toggle()
+            }
+            .buttonStyle(PrimaryPillButtonStyle())
+            .controlSize(.small)
+            Button {
+                appState.snoozeMeetingAlert()
+            } label: {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.plain)
+            .help(l.t("meeting.alertDismiss"))
+        }
+        .foregroundStyle(Theme.accent)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.accent.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Theme.accentBorder, lineWidth: 1)
+        )
+    }
+
+    func silenceNoticeBanner(_ notice: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "waveform.slash")
+            Text(notice).font(.callout)
+            Spacer()
+            Button(l.t("session.pause")) {
+                session.pause()
+                session.dismissSilenceNotice()
+            }
+            .buttonStyle(SoftButtonStyle())
+            .controlSize(.small)
+            Button(l.t("session.stop")) {
+                session.stop()
+            }
+            .buttonStyle(SoftButtonStyle(destructive: true))
+            .controlSize(.small)
+            Button {
+                session.dismissSilenceNotice()
+            } label: {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.plain)
+        }
+        .foregroundStyle(.orange)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
     func errorBanner(_ error: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
@@ -175,6 +236,34 @@ extension MainView {
                 Spacer()
 
                 if appState.detailTab == "minutes" {
+                    Menu {
+                        ForEach(MinutesTemplate.allCases) { tpl in
+                            Button {
+                                settings.minutesTemplate = tpl.rawValue
+                            } label: {
+                                if settings.minutesTemplate == tpl.rawValue {
+                                    Label(l.t(tpl.titleKey), systemImage: "checkmark")
+                                } else {
+                                    Text(l.t(tpl.titleKey))
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "text.badge.star")
+                                .font(.caption2)
+                            Text(l.t(MinutesTemplate.from(settings.minutesTemplate).titleKey))
+                                .font(.caption2.weight(.medium))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Theme.subtleFill, in: Capsule())
+                        .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+
                     if !appState.displayedMinutesMarkdown.isEmpty {
                         Button {
                             appState.copyMinutes()
@@ -310,6 +399,9 @@ extension MainView {
                                sources.contains(where: { $0.id == activeKey }) {
                                 speakerFilterKey = target.id
                             }
+                        },
+                        onRecluster: session.isActive ? nil : {
+                            _ = appState.reclusterSelectedRecording()
                         }
                     )
                     Divider().opacity(0.45)
@@ -440,6 +532,7 @@ private struct SpeakerSummaryBar: View {
     let l: L10n
     let onTag: (Segment) -> Void
     let onMerge: ([SpeakerSummary], SpeakerSummary) -> Void
+    let onRecluster: (() -> Void)?
 
     @State private var showDirectory = false
     @State private var hideSingleLineUnknown = false
@@ -665,6 +758,15 @@ private struct SpeakerSummaryBar: View {
                                 .filter { !$0.isEnrolledProfile && $0.segmentCount == 1 }
                                 .map(\.id)
                             selectedForMerge = Set(fragIDs)
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .controlSize(.small)
+                    }
+                    if let onRecluster {
+                        Button {
+                            onRecluster()
+                        } label: {
+                            Label(l.t("speaker.recluster"), systemImage: "wand.and.stars")
                         }
                         .buttonStyle(SoftButtonStyle())
                         .controlSize(.small)

@@ -67,6 +67,8 @@ final class IntelligenceStore: ObservableObject {
     @Published var aiTestMessage: String = ""
     @Published var connectorTestMessage: String = ""
     @Published var connectorTestSuccess: Bool?
+    @Published var qaScopeAll: Bool = false
+    @Published var libraryQAs: [QAEntry] = []
 
     let settings: AppSettings
     let library: LibraryStore

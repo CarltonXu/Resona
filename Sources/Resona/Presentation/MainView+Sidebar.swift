@@ -425,6 +425,12 @@ extension MainView {
         ForEach(ExportRegistry.topLevelAfterAudio) { target in
             Button(l.t(target.titleKey)) { library.export(target, recording: recording) }
         }
+        if recording.kind != .screenWatch {
+            Button(l.t("action.retranscribe")) {
+                appState.requestRetranscribe(recording)
+            }
+            .disabled(session.isActive || session.isImportingMedia)
+        }
         Divider()
         Button(l.t("action.delete"), role: .destructive) {
             library.deletingRecording = recording

@@ -337,14 +337,47 @@ struct QACard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                Button {
+                    intelligence.qaScopeAll = false
+                } label: {
+                    Text(l.t("qa.scopeCurrent"))
+                        .font(.caption2.weight(!intelligence.qaScopeAll ? .semibold : .medium))
+                        .foregroundStyle(!intelligence.qaScopeAll ? Theme.memoAccent : .secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(!intelligence.qaScopeAll ? Theme.memoAccent.opacity(0.14) : Theme.subtleFill,
+                                    in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    intelligence.qaScopeAll = true
+                    if intelligence.libraryQAs.isEmpty {
+                        intelligence.loadLibraryQAs()
+                    }
+                } label: {
+                    Text(l.t("qa.scopeLibrary"))
+                        .font(.caption2.weight(intelligence.qaScopeAll ? .semibold : .medium))
+                        .foregroundStyle(intelligence.qaScopeAll ? Theme.memoAccent : .secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(intelligence.qaScopeAll ? Theme.memoAccent.opacity(0.14) : Theme.subtleFill,
+                                    in: Capsule())
+                }
+                .buttonStyle(.plain)
+                Spacer()
+            }
+
             HStack(spacing: 8) {
                 HStack(spacing: 8) {
                     Image(systemName: "sparkles")
                         .font(.caption)
                         .foregroundStyle(Theme.memoAccent)
-                    TextField(l.t("qa.placeholder"), text: $intelligence.qaQuestion)
+                    TextField(l.t(intelligence.qaScopeAll ? "qa.libraryPlaceholder" : "qa.placeholder"),
+                              text: $intelligence.qaQuestion)
                         .textFieldStyle(.plain)
-                        .onSubmit { intelligence.askQuestion() }
+                        .onSubmit { intelligence.askActiveQAScope() }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
@@ -359,7 +392,7 @@ struct QACard: View {
                     ProgressView().controlSize(.small)
                 } else {
                     Button {
-                        intelligence.askQuestion()
+                        intelligence.askActiveQAScope()
                     } label: {
                         Image(systemName: "paperplane.fill")
                             .font(.callout.weight(.semibold))
@@ -380,7 +413,8 @@ struct QACard: View {
                     .foregroundStyle(Theme.recordRed)
             }
 
-            if !library.selectedQAs.isEmpty || intelligence.streamingQAAnswer != nil {
+            let activeQAs = intelligence.qaScopeAll ? intelligence.libraryQAs : library.selectedQAs
+            if !activeQAs.isEmpty || intelligence.streamingQAAnswer != nil {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         if let streamingAnswer = intelligence.streamingQAAnswer,
@@ -422,7 +456,7 @@ struct QACard: View {
                             )
                         }
 
-                        ForEach(library.selectedQAs) { entry in
+                        ForEach(activeQAs) { entry in
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 6) {
                                     Image(systemName: "person.fill")

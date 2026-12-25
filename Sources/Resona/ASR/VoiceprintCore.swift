@@ -333,6 +333,103 @@ enum VoiceprintTagPlanner {
         return changedCount
     }
 
+    /// Offline single-recording pass: re-matches segments against enrolled
+    /// voiceprint profiles and merges similar same-track temporary clusters.
+    @discardableResult
+    static func reclusterRecording(
+        segments: inout [Segment],
+        embeddingsBySegmentID: [UUID: [Float]],
+        profiles: [SpeakerProfile],
+        isChinese: Bool,
+        profileThreshold: Float = VoiceprintPolicy.similarClusterPropagationThreshold,
+        clusterThreshold: Float = VoiceprintPolicy.similarClusterPropagationThreshold
+    ) -> Int {
+        guard !embeddingsBySegmentID.isEmpty else { return 0 }
+        var changedCount = 0
+        let usableProfiles = profiles.filter { !$0.centroid.isEmpty }
+        let enrolledIDs = Set(usableProfiles.map(\.id))
+
+        // Step 1: Attach any matching enrolled profile to un-enrolled utterances.
+        if !usableProfiles.isEmpty {
+            for idx in segments.indices {
+                let seg = segments[idx]
+                if let sid = seg.speakerID, enrolledIDs.contains(sid) { continue }
+                guard let emb = embeddingsBySegmentID[seg.id],
+                      let match = VoiceprintPolicy.matchProfile(
+                        embedding: emb, profiles: usableProfiles, threshold: profileThreshold)
+                else { continue }
+                let roleVal = match.profile.role.isEmpty ? nil : match.profile.role
+                segments[idx].speakerID = match.profile.id
+                segments[idx].speakerName = match.profile.name
+                segments[idx].speakerRole = roleVal
+                changedCount += 1
+            }
+        }
+
+        // Step 2: Merge similar same-track temporary clusters by centroid similarity.
+        for track in Track.allCases {
+            var groups: [String: [Int]] = [:]
+            for idx in segments.indices {
+                let seg = segments[idx]
+                guard !seg.isPartial, seg.track == track,
+                      let sid = seg.speakerID,
+                      !enrolledIDs.contains(sid)
+                else { continue }
+                groups[sid, default: []].append(idx)
+            }
+            let sortedIDs = groups.keys.sorted {
+                (groups[$0]?.count ?? 0) > (groups[$1]?.count ?? 0)
+            }
+            guard sortedIDs.count > 1 else { continue }
+
+            var centroids: [String: [Float]] = [:]
+            for sid in sortedIDs {
+                let embs = (groups[sid] ?? []).compactMap { idx -> [Float]? in
+                    guard let raw = embeddingsBySegmentID[segments[idx].id] else { return nil }
+                    let norm = VoiceprintVector.l2Normalize(raw)
+                    return norm.isEmpty ? nil : norm
+                }
+                if !embs.isEmpty {
+                    centroids[sid] = VoiceprintVector.mergeCentroid(
+                        existing: [], existingCount: 0, newSamples: embs
+                    )
+                }
+            }
+
+            var mergedInto: [String: String] = [:]
+            for i in 0..<sortedIDs.count {
+                let srcID = sortedIDs[i]
+                guard mergedInto[srcID] == nil, let srcC = centroids[srcID] else { continue }
+                for j in 0..<i {
+                    let dstID = sortedIDs[j]
+                    let rootDst = mergedInto[dstID] ?? dstID
+                    guard let dstC = centroids[rootDst] else { continue }
+                    if VoiceprintVector.cosineSimilarity(srcC, dstC) >= clusterThreshold {
+                        mergedInto[srcID] = rootDst
+                        let repIdx = groups[rootDst]?.first
+                        let repName = repIdx.flatMap { segments[$0].speakerName }
+                        let repRole = repIdx.flatMap { segments[$0].speakerRole }
+                        for idx in groups[srcID] ?? [] {
+                            segments[idx].speakerID = rootDst
+                            segments[idx].speakerName = repName
+                            segments[idx].speakerRole = repRole
+                            changedCount += 1
+                        }
+                        break
+                    }
+                }
+            }
+        }
+
+        // Step 3: Consolidate tiny 1-2 utterance fragments into major clusters.
+        changedCount += consolidateFragmentClusters(
+            in: &segments,
+            embeddingsBySegmentID: embeddingsBySegmentID,
+            enrolledProfileIDs: enrolledIDs
+        )
+        return changedCount
+    }
+
     static func summarizeSpeakers(
         in segments: [Segment],
         embeddingsBySegmentID: [UUID: [Float]],

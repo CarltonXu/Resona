@@ -7,6 +7,7 @@ import Foundation
 /// settings toggle for now, rebinding can come later.
 final class HotKeyManager {
     var onPressed: (() -> Void)?
+    var onReleased: (() -> Void)?
 
     private var hotKeyRef: EventHotKeyRef?
     private var handlerRef: EventHandlerRef?
@@ -14,22 +15,33 @@ final class HotKeyManager {
     func register(keyCode: UInt32 = UInt32(kVK_Space),
                   modifiers: UInt32 = UInt32(optionKey)) {
         unregister()
-        var eventType = EventTypeSpec(
-            eventClass: OSType(kEventClassKeyboard),
-            eventKind: UInt32(kEventHotKeyPressed)
-        )
+        var eventTypes = [
+            EventTypeSpec(
+                eventClass: OSType(kEventClassKeyboard),
+                eventKind: UInt32(kEventHotKeyPressed)
+            ),
+            EventTypeSpec(
+                eventClass: OSType(kEventClassKeyboard),
+                eventKind: UInt32(kEventHotKeyReleased)
+            ),
+        ]
         let context = Unmanaged.passUnretained(self).toOpaque()
         InstallEventHandler(
             GetApplicationEventTarget(),
-            { _, _, context in
-                guard let context else { return noErr }
+            { _, event, context in
+                guard let context, let event else { return noErr }
                 let manager = Unmanaged<HotKeyManager>.fromOpaque(context)
                     .takeUnretainedValue()
-                DispatchQueue.main.async { manager.onPressed?() }
+                let kind = GetEventKind(event)
+                if kind == UInt32(kEventHotKeyPressed) {
+                    DispatchQueue.main.async { manager.onPressed?() }
+                } else if kind == UInt32(kEventHotKeyReleased) {
+                    DispatchQueue.main.async { manager.onReleased?() }
+                }
                 return noErr
             },
-            1,
-            &eventType,
+            eventTypes.count,
+            &eventTypes,
             context,
             &handlerRef
         )

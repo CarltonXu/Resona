@@ -4438,6 +4438,90 @@ do {
           "voice: extended turn expires cleanly at 30s")
     checkEqual(CommandRouter.route("结束对话", petName: "小鸣").command, .endContinuousVoice,
                "voice: routes end-continuous-chat command")
+
+    // MARK: - Wave A–D core improvements (fuzzy glossary, exports, silence, retention, deep-link, cross-QA, recluster)
+    let fuzzyPairs = [("HyperBDR", "HyperBDR"), ("张山", "张三"), ("容灾", "容灾"), ("百炼", "百炼")]
+    checkEqual(FuzzyGlossaryMatcher.apply(fuzzyPairs, to: "今天张山和李四一起讨论融灾与白练的接入"),
+               "今天张三和李四一起讨论容灾与百炼的接入",
+               "glossary: fuzzy normalized pinyin fixes unseen homophone terms")
+
+    let exSegs = [
+        Segment(track: .system, start: 1.2, end: 3.8, language: "en",
+                rawText: "Hello", text: "Hello team", translation: "大家好", speakerName: "Alice")
+    ]
+    let srtOut = TranscriptExporter.srt(segments: exSegs)
+    check(srtOut.contains("00:00:01,200 --> 00:00:03,800") && srtOut.contains("[Alice] Hello team") && srtOut.contains("大家好"),
+          "export: SRT formats timing, speaker, and bilingual text")
+    let vttOut = TranscriptExporter.vtt(segments: exSegs)
+    check(vttOut.hasPrefix("WEBVTT\n") && vttOut.contains("00:00:01.200 --> 00:00:03.800") && vttOut.contains("<v Alice>Hello team"),
+          "export: VTT formats header, dot decimals, and voice tags")
+    let sampleRec = Recording(id: "r-exp", kind: .meeting, title: "周会记录",
+                              startedAt: Date(timeIntervalSince1970: 1_760_000_000),
+                              endedAt: Date(timeIntervalSince1970: 1_760_000_600),
+                              directoryName: "r-exp")
+    let docxParts = TranscriptExporter.docxXMLParts(
+        recording: sampleRec, segments: exSegs, insight: nil, minutesMarkdown: "## 决策\n- 通过方案"
+    )
+    check(docxParts.contains(where: { $0.path == "word/document.xml" && $0.xml.contains("周会记录") && $0.xml.contains("Hello team") }),
+          "export: DOCX builds OOXML parts with minutes and transcript")
+
+    var silMon = SilenceMonitor(thresholdSeconds: 300, cooldownSeconds: 600)
+    let st0 = Date(timeIntervalSince1970: 1_760_000_000)
+    silMon.reset(at: st0)
+    check(!silMon.checkSilence(isRecording: true, maxLevel: 0.001, now: st0.addingTimeInterval(299)),
+          "silence: does not fire before threshold")
+    check(silMon.checkSilence(isRecording: true, maxLevel: 0.001, now: st0.addingTimeInterval(301)),
+          "silence: fires after threshold of dead air")
+    check(!silMon.checkSilence(isRecording: true, maxLevel: 0.001, now: st0.addingTimeInterval(400)),
+          "silence: respects cooldown after alerting")
+
+    checkEqual(MeetingAlertPolicy.matchApp(bundleIDs: ["com.apple.Safari", "com.tencent.meeting"], isChinese: true),
+               "腾讯会议", "meetingAlert: matches known desktop meeting bundle IDs")
+    checkEqual(TimestampCitationPolicy.linkifyTimestamps(in: "核心决策 [04:15] 达成一致"),
+               "核心决策 [⏱ 04:15](resona://seek/255) 达成一致",
+               "minutes: linkifies bracketed timestamps to internal seek URLs")
+    checkEqual(TimestampCitationPolicy.parseDeepLink(URL(string: "resona://recording/rec-1?t=128")!),
+               .recording(id: "rec-1", seconds: 128),
+               "deeplink: parses cross-recording jump URL with seek offset")
+
+    let retNow = Date(timeIntervalSince1970: 1_800_000_000)
+    let oldRec = Recording(id: "old", kind: .meeting, title: "Old",
+                           startedAt: retNow.addingTimeInterval(-40 * 86_400),
+                           endedAt: retNow.addingTimeInterval(-40 * 86_400),
+                           directoryName: "old")
+    var favOld = Recording(id: "fav", kind: .meeting, title: "Fav",
+                           startedAt: retNow.addingTimeInterval(-40 * 86_400),
+                           endedAt: retNow.addingTimeInterval(-40 * 86_400),
+                           directoryName: "fav")
+    favOld.isFavorite = true
+    check(AudioRetentionPolicy.isEligibleForAudioCleanup(recording: oldRec, retentionDays: 30, now: retNow),
+          "retention: prunes non-favorite recordings older than window")
+    check(!AudioRetentionPolicy.isEligibleForAudioCleanup(recording: favOld, retentionDays: 30, now: retNow),
+          "retention: protects starred recordings from audio cleanup")
+
+    let qaChunks = LibrarySearchScorer.selectEvidence(
+        question: "HyperBDR 报价谁跟进？",
+        candidates: [
+            (recording: oldRec, segments: [
+                Segment(track: .mic, start: 42, end: 46, language: "zh", rawText: "HyperBDR 报价由李四周五发出", text: "HyperBDR 报价由李四周五发出", speakerName: "我")
+            ], insight: nil, minutes: "")
+        ]
+    )
+    checkEqual(qaChunks.first?.recordingID, "old",
+               "libraryQA: scores and returns matching recording evidence chunk")
+
+    let rcSeg1 = Segment(track: .system, start: 1, end: 3, language: "zh", rawText: "你好", text: "你好", speakerID: "sys-1", speakerName: "说话人 A")
+    let rcSeg2 = Segment(track: .system, start: 4, end: 6, language: "zh", rawText: "好的", text: "好的", speakerID: "sys-2", speakerName: "说话人 B")
+    var rcSegs = [rcSeg1, rcSeg2]
+    let rcEmbs: [UUID: [Float]] = [
+        rcSeg1.id: [1, 0, 0, 0],
+        rcSeg2.id: [0.98, 0.19, 0, 0]
+    ]
+    let rcMerged = VoiceprintTagPlanner.reclusterRecording(
+        segments: &rcSegs, embeddingsBySegmentID: rcEmbs, profiles: [], isChinese: true
+    )
+    check(rcMerged > 0 && rcSegs[0].speakerID == rcSegs[1].speakerID,
+          "voiceprint: offline recluster merges similar temporary clusters cleanly")
 }
 
 // MARK: - Result

@@ -273,3 +273,95 @@ enum PlaybackFilterWindow {
         return .finishAt(last.end)
     }
 }
+
+/// Detects prolonged dead air during an active unpaused recording (e.g., user
+/// forgot to stop recording after a meeting ended) without false alarms.
+struct SilenceMonitor: Equatable {
+    static let defaultThresholdSeconds: TimeInterval = 300
+    static let defaultCooldownSeconds: TimeInterval = 600
+    static let voiceActivityRMS: Double = 0.008
+
+    let thresholdSeconds: TimeInterval
+    let cooldownSeconds: TimeInterval
+
+    private(set) var lastActivityAt: Date?
+    private(set) var lastAlertAt: Date?
+
+    init(
+        thresholdSeconds: TimeInterval = Self.defaultThresholdSeconds,
+        cooldownSeconds: TimeInterval = Self.defaultCooldownSeconds
+    ) {
+        self.thresholdSeconds = thresholdSeconds
+        self.cooldownSeconds = cooldownSeconds
+    }
+
+    mutating func reset(at now: Date = Date()) {
+        lastActivityAt = now
+        lastAlertAt = nil
+    }
+
+    mutating func noteActivity(at now: Date = Date()) {
+        lastActivityAt = now
+    }
+
+    /// Check whether continuous silence has exceeded `thresholdSeconds` outside
+    /// any prior cooldown. Returns `true` when an alert should be surfaced.
+    mutating func checkSilence(
+        isRecording: Bool,
+        maxLevel: Double,
+        now: Date = Date()
+    ) -> Bool {
+        guard isRecording else {
+            lastActivityAt = now
+            return false
+        }
+        if maxLevel >= Self.voiceActivityRMS {
+            lastActivityAt = now
+            return false
+        }
+        guard let last = lastActivityAt else {
+            lastActivityAt = now
+            return false
+        }
+        guard now.timeIntervalSince(last) >= thresholdSeconds else {
+            return false
+        }
+        if let alerted = lastAlertAt,
+           now.timeIntervalSince(alerted) < cooldownSeconds {
+            return false
+        }
+        lastAlertAt = now
+        return true
+    }
+}
+
+/// Identifies known desktop meeting apps and gates non-intrusive "start recording?" prompts.
+enum MeetingAlertPolicy {
+    static let holdSeconds: TimeInterval = 8
+    static let snoozeSeconds: TimeInterval = 1200
+
+    struct KnownApp: Equatable {
+        let bundleID: String
+        let displayNameZH: String
+        let displayNameEN: String
+    }
+
+    static let knownApps: [KnownApp] = [
+        .init(bundleID: "com.tencent.meeting", displayNameZH: "腾讯会议", displayNameEN: "Tencent Meeting"),
+        .init(bundleID: "us.zoom.xos", displayNameZH: "Zoom", displayNameEN: "Zoom"),
+        .init(bundleID: "com.bytedance.feishu", displayNameZH: "飞书", displayNameEN: "Feishu"),
+        .init(bundleID: "com.electron.lark", displayNameZH: "Lark / 飞书", displayNameEN: "Lark"),
+        .init(bundleID: "com.microsoft.teams2", displayNameZH: "Microsoft Teams", displayNameEN: "Microsoft Teams"),
+        .init(bundleID: "com.microsoft.teams", displayNameZH: "Microsoft Teams", displayNameEN: "Microsoft Teams"),
+        .init(bundleID: "com.alibaba.DingTalkMac", displayNameZH: "钉钉", displayNameEN: "DingTalk"),
+        .init(bundleID: "com.cisco.webexmeetingsapp", displayNameZH: "Webex", displayNameEN: "Webex"),
+    ]
+
+    static func matchApp(bundleIDs: [String], isChinese: Bool) -> String? {
+        let set = Set(bundleIDs)
+        for app in knownApps where set.contains(app.bundleID) {
+            return isChinese ? app.displayNameZH : app.displayNameEN
+        }
+        return nil
+    }
+}

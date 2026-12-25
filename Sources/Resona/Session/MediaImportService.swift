@@ -365,7 +365,7 @@ extension SessionStore {
         }
     }
 
-    nonisolated private static func pcmBuffer(from sampleBuffer: CMSampleBuffer) -> AVAudioPCMBuffer? {
+    nonisolated static func pcmBuffer(from sampleBuffer: CMSampleBuffer) -> AVAudioPCMBuffer? {
         guard let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc)
         else { return nil }
@@ -388,7 +388,7 @@ extension SessionStore {
         return status == noErr ? pcmBuffer : nil
     }
 
-    nonisolated private static func formatMediaTime(_ seconds: Double) -> String {
+    nonisolated static func formatMediaTime(_ seconds: Double) -> String {
         let total = max(0, Int(seconds.rounded()))
         let h = total / 3600
         let m = (total % 3600) / 60

@@ -53,6 +53,8 @@ final class SessionStore: ObservableObject {
     /// Speaker-echo dedup notice ("检测到外放，已自动去重"),
     /// throttled and auto-expiring; see CrossTrackEchoFilter.
     @Published var echoNotice: String?
+    /// Prolonged silence notice ("已连续 5 分钟未检测到声音，是否忘记停止录制？")
+    @Published var silenceNotice: String?
     /// Mic track is down (device lost, recovery pending/failed)
     /// while the session itself continues.
     @Published var micTrackInterrupted: Bool = false
@@ -96,6 +98,7 @@ final class SessionStore: ObservableObject {
     var onImportSegments: ((String, [Segment]) -> Void)?
     var onImportFinished: ((Recording, [Segment], URL) -> Void)?
     var onImportAborted: ((String?) -> Void)?
+    var onReTranscribeFinished: ((Recording, [Segment], URL) -> Void)?
 
     // MARK: - Dependencies (injected by the composition root)
     let settings: AppSettings
@@ -107,6 +110,7 @@ final class SessionStore: ObservableObject {
     private(set) var currentRecording: Recording?
     private(set) var currentDirectory: URL?
     var importTask: Task<Void, Never>?
+    private var silenceMonitor = SilenceMonitor()
 
     private var whisperBuffer: [String] = []
     private var whisperLatestPartial: String = ""
@@ -160,6 +164,11 @@ final class SessionStore: ObservableObject {
     func returnToLiveSession() {
         guard isActive else { return }
         viewingLiveSession = true
+    }
+
+    func dismissSilenceNotice() {
+        silenceNotice = nil
+        silenceMonitor.noteActivity()
     }
 
     /// Attach (or retitle) during a live session: the recording
@@ -293,6 +302,8 @@ final class SessionStore: ObservableObject {
         echoNoticeTask?.cancel()
         echoNoticeTask = nil
         echoNotice = nil
+        silenceNotice = nil
+        silenceMonitor.reset()
         lastEchoNoticeAt = nil
 
         let tracks = captureTracks(for: kind)
@@ -442,11 +453,22 @@ final class SessionStore: ObservableObject {
             timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
                 Task { @MainActor in
                     guard let self else { return }
+                    let now = Date()
                     if let startedAt = self.startedAt {
                         self.meter.elapsed = self.accumulatedElapsed
-                            + Date().timeIntervalSince(startedAt)
+                            + now.timeIntervalSince(startedAt)
                     } else {
                         self.meter.elapsed = self.accumulatedElapsed
+                    }
+                    if self.settings.silenceAlertEnabled {
+                        let maxLvl = max(self.meter.systemLevel, self.meter.micLevel)
+                        if self.silenceMonitor.checkSilence(
+                            isRecording: self.isRecording,
+                            maxLevel: maxLvl,
+                            now: now
+                        ) {
+                            self.silenceNotice = self.settings.l10n.t("session.silenceAlert")
+                        }
                     }
                 }
             }
@@ -580,6 +602,7 @@ final class SessionStore: ObservableObject {
         echoNoticeTask?.cancel()
         echoNoticeTask = nil
         echoNotice = nil
+        silenceNotice = nil
         partialSegments = [:]
         partialTracker.reset()
         viewingLiveSession = false
@@ -693,6 +716,8 @@ final class SessionStore: ObservableObject {
             // Fall through: whisper speech is also transcript speech.
         }
         partialSegments[segment.track] = nil
+        silenceMonitor.noteActivity()
+        if silenceNotice != nil { silenceNotice = nil }
         let finalSentences = partialTracker.processFinal(segment)
         guard !finalSentences.isEmpty else { return }
         commitFinalSegments(finalSentences)

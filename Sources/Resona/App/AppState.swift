@@ -71,6 +71,7 @@ final class AppState: ObservableObject {
     @Published var isRecordingHotKey: Bool = false
     @Published var isScanningVoiceprintLibrary: Bool = false
     @Published var voiceprintScanResult: VoiceprintLibraryScanResult?
+    @Published var detectedMeetingApp: String?
 
     struct VoiceprintLibraryScanResult: Equatable {
         let matchedRecordingCount: Int
@@ -80,6 +81,7 @@ final class AppState: ObservableObject {
 
     private var hotKeyMonitor: Any?
     private let hotKey = HotKeyManager()
+    let meetingMonitor = MeetingAlertMonitor()
     private var updateCheckTask: Task<Void, Never>?
     private var lastUpdateCheckAt: Date = .distantPast
     private var cancellables: Set<AnyCancellable> = []
@@ -130,7 +132,10 @@ final class AppState: ObservableObject {
         setup.refreshEngineReady()
         library.refresh()
         hotKey.onPressed = { [weak self] in
-            Task { @MainActor in self?.session.toggleMemo() }
+            Task { @MainActor in self?.handleMemoHotKeyPressed() }
+        }
+        hotKey.onReleased = { [weak self] in
+            Task { @MainActor in self?.handleMemoHotKeyReleased() }
         }
         applyHotKeySetting()
         settings.$memoHotKeyEnabled
@@ -169,6 +174,21 @@ final class AppState: ObservableObject {
                 }
             }
         }
+        scheduleStartupRetentionCleanup()
+        meetingMonitor.onDetected = { [weak self] appName in
+            self?.detectedMeetingApp = appName
+        }
+        meetingMonitor.onCleared = { [weak self] in
+            self?.detectedMeetingApp = nil
+        }
+        meetingMonitor.start(
+            isEnabled: { [weak self] in self?.settings.meetingAlertEnabled ?? false },
+            isIdle: { [weak self] in
+                guard let self else { return false }
+                return self.session.state == .idle && !self.session.isImportingMedia
+            },
+            isChinese: { [weak self] in self?.settings.l10n.isChinese ?? true }
+        )
     }
 
     /// All cross-domain wiring in one place (blueprint §2.8):
@@ -321,6 +341,8 @@ final class AppState: ObservableObject {
                 recording: recording, segments: segments, directory: directory))
             self.intelligence.autoTitleAndSummarizeIfNeeded(
                 recording: recording, segments: segments, directory: directory)
+            self.handleMemoAutoPasteIfNeeded(
+                recording: recording, segments: segments, directory: directory)
             if let whisperQuestion {
                 self.askCopilot(whisperQuestion, contextSegments: segments,
                                 recordingID: recording.id)
@@ -350,6 +372,11 @@ final class AppState: ObservableObject {
             if let recordingID {
                 self.library.removeRecord(id: recordingID)
             }
+        }
+        session.onReTranscribeFinished = { [weak self] recording, segments, _ in
+            guard let self else { return }
+            self.library.upsertRecord(recording, segments: segments)
+            self.library.updateSelectedSegments(for: recording.id) { $0 = segments }
         }
     }
 

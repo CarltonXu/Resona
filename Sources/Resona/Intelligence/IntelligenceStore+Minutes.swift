@@ -172,11 +172,15 @@ extension IntelligenceStore {
         }
 
         do {
+            let template = MinutesTemplate.from(settings.minutesTemplate)
+            let scratchpad = store.loadScratchpad(in: directory)
             let rawMD = try await insightService.generateMinutesMarkdown(
                 recording: recording,
                 segments: delta,
                 existingMarkdown: existingArg,
                 isFinal: isFinal,
+                template: template,
+                scratchpad: scratchpad,
                 source: source,
                 screenTexts: allowedScreenTexts,
                 onPartial: onPartialHandler)

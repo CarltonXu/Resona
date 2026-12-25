@@ -111,6 +111,24 @@ struct SettingsRecordingPage: View {
                 }
                 .settingsAnchor("recording.captureMic", highlightID: highlightID)
 
+                SettingsRowDivider()
+
+                SettingsControlRow(title: l.t("settings.silenceAlert")) {
+                    Toggle("", isOn: $settings.silenceAlertEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
+                .settingsAnchor("recording.silenceAlert", highlightID: highlightID)
+
+                SettingsRowDivider()
+
+                SettingsControlRow(title: l.t("settings.meetingAlert")) {
+                    Toggle("", isOn: $settings.meetingAlertEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
+                .settingsAnchor("recording.meetingAlert", highlightID: highlightID)
+
                 Text(l.t("settings.captureHint"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -160,6 +178,38 @@ struct SettingsRecordingPage: View {
                     .controlSize(.small)
                 }
                 .settingsAnchor("recording.memoHotKeyRecord", highlightID: highlightID)
+
+                SettingsRowDivider()
+
+                SettingsControlRow(title: l.t("hotkey.mode")) {
+                    Picker("", selection: $settings.memoHotKeyMode) {
+                        Text(l.t("hotkey.modeToggle")).tag("toggle")
+                        Text(l.t("hotkey.modeHold")).tag("hold")
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 210)
+                }
+                .settingsAnchor("recording.memoHotKeyMode", highlightID: highlightID)
+
+                SettingsRowDivider()
+
+                SettingsControlRow(title: l.t("memo.autoPaste")) {
+                    Toggle("", isOn: $settings.memoAutoPasteEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
+                .settingsAnchor("recording.memoAutoPaste", highlightID: highlightID)
+
+                SettingsRowDivider()
+
+                SettingsControlRow(title: l.t("memo.autoPolish")) {
+                    Toggle("", isOn: $settings.memoAutoPolishEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
+                .disabled(!settings.memoAutoPasteEnabled)
+                .settingsAnchor("recording.memoAutoPolish", highlightID: highlightID)
 
                 Text(l.t("settings.memoHotKeyHint"))
                     .font(.caption)

@@ -20,13 +20,17 @@ swiftc -Onone \
   "$ROOT/Sources/Resona/Foundation/Models.swift" \
   "$ROOT/Sources/Resona/Presentation/L10n.swift" \
   "$ROOT/Sources/Resona/ASR/TranscriptHelper.swift" \
+  "$ROOT/Sources/Resona/ASR/FuzzyGlossaryCore.swift" \
   "$ROOT/Sources/Resona/ASR/VoiceprintCore.swift" \
   "$ROOT/Sources/Resona/Session/SessionLifecycle.swift" \
   "$ROOT/Sources/Resona/Session/SessionCore.swift" \
   "$ROOT/Sources/Resona/Foundation/UpdateCore.swift" \
   "$ROOT/Sources/Resona/Foundation/SetupCore.swift" \
   "$ROOT/Sources/Resona/Foundation/LibraryCore.swift" \
+  "$ROOT/Sources/Resona/Foundation/ExportFormatsCore.swift" \
   "$ROOT/Sources/Resona/Intelligence/IntelligenceCore.swift" \
+  "$ROOT/Sources/Resona/Intelligence/MinutesEnhancementCore.swift" \
+  "$ROOT/Sources/Resona/Intelligence/LibraryQACore.swift" \
   "$ROOT/Sources/Resona/Presentation/PresentationCore.swift" \
   "$ROOT/Sources/Resona/Pet/PetPhysicsCore.swift" \
   "$ROOT/Sources/Resona/Pet/PetGooCore.swift" \

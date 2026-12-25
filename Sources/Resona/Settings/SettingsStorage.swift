@@ -134,6 +134,53 @@ struct SettingsStoragePage: View {
                 }
 
                 SettingsCard {
+                    SettingsControlRow(title: l.t("storage.audioRetention")) {
+                        Picker("", selection: $settings.audioRetentionDays) {
+                            Text(l.t("storage.retentionForever")).tag(0)
+                            Text(l.t("storage.retention7d")).tag(7)
+                            Text(l.t("storage.retention30d")).tag(30)
+                            Text(l.t("storage.retention90d")).tag(90)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 170)
+                    }
+                    .settingsAnchor("storage.audioRetention", highlightID: highlightID)
+
+                    if settings.audioRetentionDays > 0 {
+                        let stats = appState.audioRetentionStats()
+                        SettingsRowDivider()
+                        HStack(spacing: 10) {
+                            Text(stats.recordingCount > 0
+                                 ? l.tf("storage.reclaimableSummary",
+                                        stats.recordingCount,
+                                        RecordingStore.formatBytes(stats.reclaimableBytes))
+                                 : l.t("storage.nothingToClean"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if stats.recordingCount > 0 {
+                                Button(l.t("storage.cleanAudioNow")) {
+                                    _ = appState.cleanExpiredAudioNow()
+                                }
+                                .buttonStyle(SoftButtonStyle())
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+
+                    Text(l.t("storage.retentionHint"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    SettingsSectionHeader(
+                        title: l.t("storage.retentionSection"),
+                        badge: .local,
+                        l: l
+                    )
+                }
+
+                SettingsCard {
                     HStack {
                         Text(l.t("storage.recordingsCountLabel"))
                             .foregroundStyle(.secondary)

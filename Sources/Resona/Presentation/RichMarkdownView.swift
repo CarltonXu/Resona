@@ -340,10 +340,11 @@ struct RichMarkdownView: View {
         if let cached = inlineCache.object(forKey: text as NSString) {
             return Text(AttributedString(cached))
         }
+        let processed = TimestampCitationPolicy.linkifyTimestamps(in: text)
         let opts = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace
         )
-        if let attr = try? AttributedString(markdown: text, options: opts) {
+        if let attr = try? AttributedString(markdown: processed, options: opts) {
             inlineCache.setObject(
                 NSAttributedString(attr), forKey: text as NSString)
             return Text(attr)

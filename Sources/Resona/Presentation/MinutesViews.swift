@@ -4,24 +4,29 @@ import SwiftUI
 /// tables, callouts, checklists, and visual Mermaid flowchart cards.
 struct SmartMinutesView: View {
     let markdown: String
+    @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
 
     private var l: L10n { settings.l10n }
 
-    /// Parsed 所见 timeline for the displayed document, resolved
-    /// in init (cache hit on every revisit; one linear parse on
-    /// first sight) so the first frame already shows the
-    /// timeline — no initialization state, no plain-text
-    /// prefix, no swap a beat later (Carlton, 2026-12-25).
-    /// Resolved once per document change, never per body
-    /// evaluation: comparing a hundreds-of-KB string on every
-    /// @Published tick is its own freeze, so body only checks
-    /// the O(1) character count and onChange does the exact
-    /// refresh in the same update cycle.
     @State private var timeline: SeenTimeline?
     @State private var timelineCount: Int
+    @State private var scratchpadOpen = false
+    @State private var scratchpadText = ""
+    @State private var scratchpadLoadedKey = ""
+
+    private var activeDirectory: URL? {
+        if session.isActive && session.viewingLiveSession {
+            return session.currentDirectory
+        }
+        if let rec = library.selectedRecording {
+            return appState.store.directory(for: rec)
+        }
+        return nil
+    }
 
     init(markdown: String) {
         self.markdown = markdown
@@ -30,10 +35,26 @@ struct SmartMinutesView: View {
         _timelineCount = State(initialValue: markdown.utf8.count)
     }
 
+    private func loadScratchpadIfNeeded() {
+        let key = activeDirectory?.path ?? ""
+        guard key != scratchpadLoadedKey else { return }
+        scratchpadLoadedKey = key
+        if let dir = activeDirectory {
+            scratchpadText = appState.store.loadScratchpad(in: dir)
+            scratchpadOpen = !scratchpadText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        } else {
+            scratchpadText = ""
+            scratchpadOpen = false
+        }
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 let md = markdown
+                if timeline == nil, activeDirectory != nil {
+                    scratchpadCard
+                }
                 // No trimmingCharacters here: it copies the whole
                 // (possibly hundreds-of-KB) document per body eval.
                 if let timeline, timelineCount == md.utf8.count {
@@ -83,11 +104,70 @@ struct SmartMinutesView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxHeight: .infinity)
+        .onAppear { loadScratchpadIfNeeded() }
+        .onChange(of: activeDirectory?.path) { loadScratchpadIfNeeded() }
         .onChange(of: markdown) {
             timeline = MinutesTimelineCache.shared
                 .timeline(for: markdown)
             timelineCount = markdown.utf8.count
         }
+    }
+
+    private var scratchpadCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    scratchpadOpen.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "note.text")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                    Text(l.t("minutes.scratchpadTitle"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    if !scratchpadText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !scratchpadOpen {
+                        Text(scratchpadText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Image(systemName: scratchpadOpen ? "chevron.up" : "chevron.down")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if scratchpadOpen {
+                TextEditor(text: $scratchpadText)
+                    .font(.callout)
+                    .frame(minHeight: 56, maxHeight: 110)
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
+                    .background(Theme.subtleFill,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .onChange(of: scratchpadText) {
+                        if let dir = activeDirectory {
+                            appState.store.saveScratchpad(scratchpadText, in: dir)
+                        }
+                    }
+                Text(l.t("minutes.scratchpadHint"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Theme.surface,
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Theme.hairline, lineWidth: 1)
+        )
     }
 }
 

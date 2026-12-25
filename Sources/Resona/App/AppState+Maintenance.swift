@@ -1,0 +1,174 @@
+import AppKit
+import Foundation
+
+/// Cross-domain maintenance, re-transcription, offline speaker cleanup,
+/// and audio retention operations separated from `AppState.swift`.
+extension AppState {
+    func requestRetranscribe(_ recording: Recording) {
+        guard !session.isActive, !session.isImportingMedia else {
+            lastError = settings.l10n.t("retranscribe.busy")
+            return
+        }
+        let dir = store.directory(for: recording)
+        let hasAudio = Track.allCases.contains {
+            RecordingStore.audioFileURL(for: $0, in: dir) != nil
+        }
+        guard hasAudio else {
+            lastError = settings.l10n.t("playback.noAudio")
+            return
+        }
+        session.retranscribeRecording(recording)
+    }
+
+    /// Re-run voiceprint matching & same-track cluster merging on the selected recording.
+    @discardableResult
+    func reclusterSelectedRecording() -> Int {
+        guard let rec = library.selectedRecording else { return 0 }
+        let dir = store.directory(for: rec)
+        let embeddings = voiceprints.loadRecordingEmbeddings(in: dir)
+        guard !embeddings.isEmpty else { return 0 }
+
+        var updatedSegments = library.selectedSegments
+        let changed = VoiceprintTagPlanner.reclusterRecording(
+            segments: &updatedSegments,
+            embeddingsBySegmentID: embeddings,
+            profiles: voiceprints.profiles,
+            isChinese: settings.l10n.isChinese
+        )
+        guard changed > 0 else { return 0 }
+        library.updateSelectedSegments(for: rec.id) { $0 = updatedSegments }
+        try? store.saveSegmentsOnly(updatedSegments, in: dir)
+        library.upsertRecord(rec, segments: updatedSegments)
+        return changed
+    }
+
+    // MARK: - Memo Hotkey (Toggle vs Push-to-Talk) & Auto-Paste
+
+    private static var holdHotKeyActive = false
+
+    func handleMemoHotKeyPressed() {
+        if settings.memoHotKeyMode == "hold" {
+            guard session.state == .idle, !session.isImportingMedia else { return }
+            Self.holdHotKeyActive = true
+            session.toggleMemo()
+        } else {
+            Self.holdHotKeyActive = false
+            session.toggleMemo()
+        }
+    }
+
+    func handleMemoHotKeyReleased() {
+        guard settings.memoHotKeyMode == "hold", Self.holdHotKeyActive else { return }
+        Self.holdHotKeyActive = false
+        if session.currentKind == .memo && (session.isRecording || session.isPaused) {
+            session.stop()
+        }
+    }
+
+    func handleMemoAutoPasteIfNeeded(
+        recording: Recording,
+        segments: [Segment],
+        directory: URL
+    ) {
+        guard recording.kind == .memo, settings.memoAutoPasteEnabled else { return }
+        let rawText = segments
+            .sorted { $0.start < $1.start }
+            .map(\.text)
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawText.isEmpty else { return }
+
+        let shouldPolish = settings.memoAutoPolishEnabled && intelligence.isConfigured
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            var output = rawText
+            if shouldPolish,
+               let polished = try? await self.intelligence.polishMemoText(rawText),
+               !polished.isEmpty {
+                output = polished
+            }
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setString(output, forType: .string)
+
+            let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+            let isOwnApp = frontBundle == Bundle.main.bundleIdentifier
+            if !isOwnApp && AXIsProcessTrusted() {
+                try? await Task.sleep(for: .milliseconds(80))
+                Self.postPasteKeystroke()
+            }
+        }
+    }
+
+    private static func postPasteKeystroke() {
+        guard let src = CGEventSource(stateID: .hidSystemState),
+              let keyDown = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: true),
+              let keyUp = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: false)
+        else { return }
+        keyDown.flags = .maskCommand
+        keyUp.flags = .maskCommand
+        keyDown.post(tap: .cghidEventTap)
+        keyUp.post(tap: .cghidEventTap)
+    }
+
+    // MARK: - Timestamp & Cross-Recording Deep Links
+
+    func handleResonaDeepLink(_ link: ResonaDeepLink) {
+        switch link {
+        case .seek(let seconds):
+            detailTab = "transcript"
+            if !session.isActive && library.playback.hasAudio {
+                library.playback.seek(to: seconds)
+            }
+        case .recording(let id, let seconds):
+            guard library.recordings.contains(where: { $0.id == id }) else { return }
+            if session.isActive && session.viewingLiveSession {
+                session.viewingLiveSession = false
+            }
+            library.select(id: id)
+            detailTab = "transcript"
+            if let seconds {
+                Task { @MainActor [weak self] in
+                    for _ in 0..<25 {
+                        guard let self, self.library.selectedRecordingID == id else { return }
+                        if !self.library.isLoadingSelection && self.library.playback.hasAudio {
+                            self.library.playback.seek(to: seconds)
+                            return
+                        }
+                        try? await Task.sleep(for: .milliseconds(80))
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Audio Retention Cleanup
+
+    func audioRetentionStats() -> (recordingCount: Int, reclaimableBytes: Int64) {
+        store.audioCleanupStats(retentionDays: settings.audioRetentionDays)
+    }
+
+    @discardableResult
+    func cleanExpiredAudioNow() -> (cleanedRecordings: Int, freedBytes: Int64) {
+        let result = store.cleanExpiredAudio(retentionDays: settings.audioRetentionDays)
+        if result.cleanedRecordings > 0 {
+            library.refresh()
+        }
+        return result
+    }
+
+    func scheduleStartupRetentionCleanup() {
+        guard settings.audioRetentionDays > 0 else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard let self, self.settings.audioRetentionDays > 0,
+                  !self.session.isActive, !self.session.isImportingMedia else { return }
+            _ = self.cleanExpiredAudioNow()
+        }
+    }
+
+    func snoozeMeetingAlert() {
+        detectedMeetingApp = nil
+        meetingMonitor.snooze()
+    }
+}

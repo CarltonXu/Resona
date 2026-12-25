@@ -19,6 +19,7 @@ struct PlaybackBar: View {
     @State private var summaryDraft = ""
     @FocusState private var summaryFocused: Bool
     @State private var isHoveringSummary = false
+    @State private var confirmRetranscribe = false
 
     private var l: L10n { settings.l10n }
     private var kindColor: Color {
@@ -290,6 +291,19 @@ struct PlaybackBar: View {
                                       systemImage: target.systemImage ?? "doc.on.doc")
                             }
                         }
+                        if player.hasAudio {
+                            Divider()
+                            Button {
+                                if library.selectedSegments.isEmpty {
+                                    appState.requestRetranscribe(recording)
+                                } else {
+                                    confirmRetranscribe = true
+                                }
+                            } label: {
+                                Label(l.t("action.retranscribe"), systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            .disabled(session.isActive || session.isImportingMedia)
+                        }
                         Divider()
                         Button(role: .destructive) {
                             library.deletingRecording = recording
@@ -306,6 +320,18 @@ struct PlaybackBar: View {
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
+                    .confirmationDialog(
+                        l.t("retranscribe.confirmTitle"),
+                        isPresented: $confirmRetranscribe,
+                        titleVisibility: .visible
+                    ) {
+                        Button(l.t("retranscribe.confirmAction")) {
+                            appState.requestRetranscribe(recording)
+                        }
+                        Button(l.t("action.cancel"), role: .cancel) {}
+                    } message: {
+                        Text(l.t("retranscribe.confirmBody"))
+                    }
                 }
             }
 

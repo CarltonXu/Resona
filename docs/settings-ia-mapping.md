@@ -25,8 +25,13 @@
 | 12 | `general.license` | about | general | `about.openSource` | `about.license` | `只读 MIT License` | 本地 |
 | 13 | `recording.captureSystem` | capture | recording | `settings.captureSources` | `settings.captureSystem` | `$settings.captureSystem` | 本地 |
 | 14 | `recording.captureMic` | capture | recording | `settings.captureSources` | `settings.captureMic` | `$settings.captureMic` | 本地 |
+| 101 | `recording.silenceAlert` | 新增 | recording | `settings.captureSources` | `settings.silenceAlert` | `$settings.silenceAlertEnabled` | 本地 |
+| 102 | `recording.meetingAlert` | 新增 | recording | `settings.captureSources` | `settings.meetingAlert` | `$settings.meetingAlertEnabled` | 本地 |
 | 15 | `recording.memoHotKeyEnabled` | general | recording | `settings.memoSection` | `settings.memoHotKey` | `$settings.memoHotKeyEnabled` | 本地 |
 | 16 | `recording.memoHotKeyRecord` | general | recording | `settings.memoSection` | `hotkey.label` | `appState.toggleHotKeyRecording() / settings.resetMemoHotKey()` | 本地 |
+| 103 | `recording.memoHotKeyMode` | 新增 | recording | `settings.memoSection` | `hotkey.mode` | `$settings.memoHotKeyMode` | 本地 |
+| 104 | `recording.memoAutoPaste` | 新增 | recording | `settings.memoSection` | `memo.autoPaste` | `$settings.memoAutoPasteEnabled` | 本地 |
+| 105 | `recording.memoAutoPolish` | 新增 | recording | `settings.memoSection` | `memo.autoPolish` | `$settings.memoAutoPolishEnabled` | 联网(可选润色) |
 | 17 | `recording.engineStatus` | engine | recording | `settings.engineStatus` | `settings.engineStatus` | `setup.engineReady 状态行` | 本地 |
 | 18 | `recording.engineInstall` | engine | recording | `settings.engineStatus` | `settings.engineInstall` | `setup.runEngineSetup() (安装/修复)` | 联网(下载模型) |
 | 19 | `recording.asrModelFamily` | engine | recording | `settings.engine` | `settings.asrModelFamily` | `$settings.asrModelFamily` | 本地 |
@@ -107,6 +112,7 @@
 | 94 | `storage.dataPath` | 新增 | storage | `settings.data` | `storage.currentLocation` | `appState.currentDataDirectoryURL` | 本地 |
 | 95 | `storage.changePath` | 新增 | storage | `settings.data` | `storage.changeLocation` | `appState.applyDataDirectoryChange(...)` | 本地 |
 | 96 | `storage.openDataFolder` | 新增 | storage | `settings.data` | `settings.openDataFolder` | `appState.openDataFolder()` | 本地 |
+| 106 | `storage.audioRetention` | 新增 | storage | `storage.retentionSection` | `storage.audioRetention` | `$settings.audioRetentionDays` | 本地 |
 | 97 | `storage.storageUsed` | 新增 | storage | `storage.summarySection` | `settings.storageUsedLabel` | `library.storageBytes 只读` | 本地 |
 | 98 | `privacy.storageUsed` | general | privacy | `settings.data` | `settings.storageUsed` | `library.storageBytes 只读` | 本地 |
 | 99 | `privacy.dataPath` | general | privacy | `settings.data` | `settings.dataPath` | `只读路径说明` | 本地 |
