@@ -215,6 +215,34 @@ final class AppSettings: ObservableObject {
     @Published var wakeModelDir: String {
         didSet { UserDefaults.standard.set(wakeModelDir, forKey: "wakeModelDir") }
     }
+    /// Spoken-reply provider: "system" | "openai" | "sherpa"
+    /// (TTSProvider). Failures fall back to system voice.
+    @Published var ttsProvider: String {
+        didSet { UserDefaults.standard.set(ttsProvider, forKey: "ttsProvider") }
+    }
+    /// Reuse the LLM base URL + key for the OpenAI-compatible
+    /// TTS endpoint instead of the dedicated fields below.
+    @Published var ttsReuseLLMConfig: Bool {
+        didSet { UserDefaults.standard.set(ttsReuseLLMConfig, forKey: "ttsReuseLLMConfig") }
+    }
+    @Published var ttsBaseURL: String {
+        didSet { UserDefaults.standard.set(ttsBaseURL, forKey: "ttsBaseURL") }
+    }
+    @Published var ttsModel: String {
+        didSet { UserDefaults.standard.set(ttsModel, forKey: "ttsModel") }
+    }
+    @Published var ttsVoice: String {
+        didSet { UserDefaults.standard.set(ttsVoice, forKey: "ttsVoice") }
+    }
+    /// Local sherpa-onnx VITS model folder (model .onnx +
+    /// tokens.txt [+ lexicon.txt]); empty = not configured.
+    @Published var ttsSherpaModelDir: String {
+        didSet { UserDefaults.standard.set(ttsSherpaModelDir, forKey: "ttsSherpaModelDir") }
+    }
+    /// Dedicated TTS API key; Keychain only, never defaults.
+    @Published var ttsAPIKeyInput: String = "" {
+        didSet { saveSecret(ttsAPIKeyInput, account: "tts-api-key") }
+    }
     @Published var proactiveScoutEnabled: Bool {
         didSet { UserDefaults.standard.set(proactiveScoutEnabled, forKey: "proactiveScoutEnabled") }
     }
@@ -334,6 +362,12 @@ final class AppSettings: ObservableObject {
         petWakeEnabled = defaults.object(forKey: "petWakeEnabled") as? Bool ?? true
         petSpeechEnabled = defaults.object(forKey: "petSpeechEnabled") as? Bool ?? true
         wakeModelDir = defaults.string(forKey: "wakeModelDir") ?? ""
+        ttsProvider = defaults.string(forKey: "ttsProvider") ?? "system"
+        ttsReuseLLMConfig = defaults.object(forKey: "ttsReuseLLMConfig") as? Bool ?? true
+        ttsBaseURL = defaults.string(forKey: "ttsBaseURL") ?? ""
+        ttsModel = defaults.string(forKey: "ttsModel") ?? ""
+        ttsVoice = defaults.string(forKey: "ttsVoice") ?? ""
+        ttsSherpaModelDir = defaults.string(forKey: "ttsSherpaModelDir") ?? ""
         proactiveScoutEnabled = defaults.object(forKey: "proactiveScoutEnabled") as? Bool ?? true
         historySourceEnabled = defaults.object(forKey: "historySourceEnabled") as? Bool ?? true
         notionEnabled = defaults.object(forKey: "notionEnabled") as? Bool ?? false
@@ -351,6 +385,7 @@ final class AppSettings: ObservableObject {
         feishuAppSecret = loadSecret(account: "feishu-app-secret")
         customConnectorToken = loadSecret(account: "custom-connector-token")
         apiKeyInput = loadSecret(account: "translation-api-key")
+        ttsAPIKeyInput = loadSecret(account: "tts-api-key")
     }
 
     /// Apply appearance directly to NSApp so switching back to "system"

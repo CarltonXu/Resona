@@ -26,8 +26,10 @@ enum WakeWordError: Error, Equatable {
 
 final class WakeWordService {
     /// Fired on the service queue when the wake phrase is
-    /// spotted; the store hops to the main actor.
-    var onWake: (() -> Void)?
+    /// spotted, with the decoded tokens + phrase duration
+    /// for diagnosis (upstream exposes no trigger score);
+    /// the store hops to the main actor.
+    var onWake: ((_ tokens: String, _ duration: Double) -> Void)?
 
     private var handle: OpaquePointer?
     private let queue = DispatchQueue(label: "resona.voice.kws")
@@ -79,15 +81,22 @@ final class WakeWordService {
     func feed(pcm16: Data) {
         queue.async { [weak self] in
             guard let self, let handle = self.handle else { return }
+            var tokensBuf = [CChar](repeating: 0, count: 256)
+            var duration: Float = 0
             let triggered = pcm16.withUnsafeBytes { raw -> Bool in
                 let samples = raw.bindMemory(to: Int16.self)
                 guard let base = samples.baseAddress else {
                     return false
                 }
                 return resona_kws_feed(
-                    handle, base, Int32(samples.count)) == 1
+                    handle, base, Int32(samples.count),
+                    &tokensBuf, Int32(tokensBuf.count),
+                    &duration) == 1
             }
-            if triggered { self.onWake?() }
+            if triggered {
+                self.onWake?(String(cString: tokensBuf),
+                             Double(duration))
+            }
         }
     }
 

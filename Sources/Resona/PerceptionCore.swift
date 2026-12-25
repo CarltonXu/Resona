@@ -1565,6 +1565,120 @@ enum ContinuousWatchPolicy {
     }
 }
 
+/// Static-page OCR economy (Carlton 2026-12-25: a static
+/// page was re-OCR'd and re-stored every 10 s). Three pure
+/// gates, in order, before Vision ever runs:
+///
+/// 1. Frame differencing: a tiny grayscale thumbnail of the
+///    captured frame is compared with the last OCR'd frame;
+///    an unchanged frame skips OCR entirely.
+/// 2. Static heartbeat: while frames stay unchanged, the
+///    confirming re-OCR interval backs off 10→20→40→60 s
+///    (cap), so a static page costs ~1 OCR/min steady-state
+///    instead of 6/min; any change resets to the base rate.
+/// 3. Text similarity: a heartbeat OCR whose text is ≥92%
+///    line-identical to the last is the same content — only
+///    its timestamp refreshes, no new entry is stored.
+enum FrameDiffPolicy {
+    /// Thumbnail geometry for the signature (48×27 gray).
+    static let thumbWidth = 48
+    static let thumbHeight = 27
+    /// Mean absolute gray difference (0–255) below which two
+    /// frames are "the same page". Cursor blink / clock
+    /// seconds move a handful of thumbnail cells by a lot;
+    /// a new chat line moves a whole row. The changed-cell
+    /// fraction below separates those.
+    static let meanDiffThreshold: Double = 2.0
+    static let changedCellThreshold: Int = 24
+    static let changedFractionThreshold: Double = 0.02
+
+    /// Whether `next` differs materially from `previous`.
+    /// Mismatched/empty signatures always count as changed
+    /// (never suppress OCR on missing evidence).
+    static func isChanged(previous: [UInt8], next: [UInt8]) -> Bool {
+        guard !previous.isEmpty, previous.count == next.count
+        else { return true }
+        var totalDiff = 0
+        var changedCells = 0
+        for i in previous.indices {
+            let d = abs(Int(previous[i]) - Int(next[i]))
+            totalDiff += d
+            if d >= changedCellThreshold { changedCells += 1 }
+        }
+        let mean = Double(totalDiff) / Double(previous.count)
+        let fraction = Double(changedCells)
+            / Double(previous.count)
+        return mean >= meanDiffThreshold
+            || fraction >= changedFractionThreshold
+    }
+}
+
+/// Backoff state for confirming OCRs of an unchanged frame.
+struct StaticHeartbeat: Equatable {
+    /// Confirming-OCR intervals while static, seconds.
+    static let ladder: [Double] = [10, 20, 40, 60]
+    private(set) var rung = 0
+    private(set) var lastOCRAt: Date?
+
+    var currentInterval: Double {
+        Self.ladder[min(rung, Self.ladder.count - 1)]
+    }
+
+    /// A frame was OCR'd (first frame, change, or heartbeat).
+    mutating func noteOCR(at now: Date) {
+        lastOCRAt = now
+    }
+
+    /// Frame unchanged since the last OCR: true when the
+    /// heartbeat confirming OCR is due. Each due heartbeat
+    /// climbs one rung (capped); call noteOCR when it runs.
+    mutating func heartbeatDue(now: Date) -> Bool {
+        guard let lastOCRAt else { return true }
+        guard now.timeIntervalSince(lastOCRAt)
+            >= currentInterval else { return false }
+        rung = min(rung + 1, Self.ladder.count - 1)
+        return true
+    }
+
+    /// Real change: back to the base cadence.
+    mutating func noteChange() {
+        rung = 0
+    }
+
+    mutating func reset() {
+        rung = 0
+        lastOCRAt = nil
+    }
+}
+
+enum OCRSimilarity {
+    static let nearDuplicateThreshold: Double = 0.92
+
+    /// Line-key Jaccard similarity of two cleaned OCR texts.
+    static func similarity(previous: String, next: String)
+        -> Double {
+        let a = lineKeys(previous)
+        let b = lineKeys(next)
+        if a.isEmpty && b.isEmpty { return 1 }
+        guard !a.isEmpty, !b.isEmpty else { return 0 }
+        return Double(a.intersection(b).count)
+            / Double(a.union(b).count)
+    }
+
+    static func isNearDuplicate(previous: String, next: String)
+        -> Bool {
+        !previous.isEmpty
+            && similarity(previous: previous, next: next)
+                >= nearDuplicateThreshold
+    }
+
+    private static func lineKeys(_ text: String) -> Set<String> {
+        Set(text.split(separator: "\n").map {
+            OCRTextCleaner.comparisonKey(String($0))
+        }.filter { !$0.isEmpty })
+    }
+}
+
 /// Generation gate for the continuous-watching loop: every
 /// start mints a generation, every stop invalidates it. A loop
 /// that ends (cancelled, detached, failed) may clear the

@@ -34,6 +34,7 @@ struct PetVoiceSettingsSection: View {
             Toggle(l.tf("voice.wakeToggle", name, name),
                    isOn: $settings.petWakeEnabled)
             statusRow
+            wakeTestRow
             Text(l.t("voice.privacy"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -68,6 +69,7 @@ struct PetVoiceSettingsSection: View {
             Text(l.t("voice.speechHint"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            ttsProviderRows
             HStack {
                 Button(l.tf("voice.talk", name)) {
                     voice.beginVoiceInput()
@@ -78,6 +80,109 @@ struct PetVoiceSettingsSection: View {
                 }
             }
             Text(l.tf("voice.gestureHint", name, name))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    /// Wake test: live mic level while listening, spotted
+    /// hits, and a recheck button — say the name twice and
+    /// watch the meter move and the hit count climb. This is
+    /// the diagnosis surface for "it never wakes": no meter
+    /// movement = mic path dead; meter moves, no hit =
+    /// threshold/model; hit climbs = wake works.
+    private var wakeTestRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(l.tf("voice.wakeTest", name, name))
+                    .font(.caption.weight(.medium))
+                levelMeter
+                Button(l.t("voice.wakeRecheck")) {
+                    voice.recheckWake()
+                }
+                .controlSize(.small)
+            }
+            Text(wakeDiagText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var levelMeter: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.secondary.opacity(0.2))
+                Capsule().fill(Color.green)
+                    .frame(width: geo.size.width
+                           * min(1, voice.wakeLevel))
+            }
+        }
+        .frame(width: 110, height: 6)
+    }
+
+    private var wakeDiagText: String {
+        var parts = [
+            l.tf("voice.wakeDiagFrames", voice.micFramesReceived),
+            l.tf("voice.wakeDiagHits", voice.wakeHitCount),
+        ]
+        if let hit = voice.lastWakeHit {
+            let fmt = DateFormatter()
+            fmt.dateFormat = "HH:mm:ss"
+            parts.append(l.tf("voice.wakeDiagLast",
+                              fmt.string(from: hit.at)))
+            // No upstream trigger score exists; tokens +
+            // duration + peak level are the tuning proxies.
+            if !hit.tokens.isEmpty {
+                parts.append(hit.tokens)
+            }
+            parts.append(l.tf(
+                "voice.wakeDiagDetail",
+                String(format: "%.2f", hit.durationSeconds),
+                Int((hit.peakLevel * 100).rounded())))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// TTS provider choice: system / OpenAI-compatible /
+    /// local sherpa VITS. Keys go to the Keychain via
+    /// AppSettings; failure falls back to system voice.
+    @ViewBuilder
+    private var ttsProviderRows: some View {
+        Picker(l.t("voice.ttsProvider"),
+               selection: $settings.ttsProvider) {
+            Text(l.t("voice.ttsSystem")).tag("system")
+            Text(l.t("voice.ttsOpenAI")).tag("openai")
+            Text(l.t("voice.ttsSherpa")).tag("sherpa")
+        }
+        .pickerStyle(.segmented)
+        if settings.ttsProvider == "openai" {
+            Toggle(l.t("voice.ttsReuseLLM"),
+                   isOn: $settings.ttsReuseLLMConfig)
+            if !settings.ttsReuseLLMConfig {
+                TextField("https://api.openai.com/v1",
+                          text: $settings.ttsBaseURL)
+                    .textFieldStyle(.roundedBorder)
+                SecureField(l.t("voice.ttsAPIKey"),
+                            text: $settings.ttsAPIKeyInput)
+                    .textFieldStyle(.roundedBorder)
+            }
+            HStack {
+                TextField(l.t("voice.ttsModel"),
+                          text: $settings.ttsModel)
+                    .textFieldStyle(.roundedBorder)
+                TextField(l.t("voice.ttsVoice"),
+                          text: $settings.ttsVoice)
+                    .textFieldStyle(.roundedBorder)
+            }
+            Text(l.t("voice.ttsOpenAIHint"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        if settings.ttsProvider == "sherpa" {
+            TextField(l.t("voice.ttsSherpaDir"),
+                      text: $settings.ttsSherpaModelDir)
+                .textFieldStyle(.roundedBorder)
+            Text(l.t("voice.ttsSherpaHint"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -99,7 +204,8 @@ struct PetVoiceSettingsSection: View {
         case .off, .waitingOnboarding: return "ear.badge.xmark"
         case .downloadingModel: return "arrow.down.circle"
         case .modelMissing, .libraryMissing,
-             .unsupportedName, .nameTooShort, .micDenied:
+             .unsupportedName, .nameTooShort, .micDenied,
+             .micUnavailable:
             return "exclamationmark.triangle.fill"
         }
     }
@@ -110,7 +216,8 @@ struct PetVoiceSettingsSection: View {
         case .off, .waitingOnboarding: return .secondary
         case .downloadingModel: return .accentColor
         case .modelMissing, .libraryMissing,
-             .unsupportedName, .nameTooShort, .micDenied:
+             .unsupportedName, .nameTooShort, .micDenied,
+             .micUnavailable:
             return .orange
         }
     }
@@ -135,6 +242,8 @@ struct PetVoiceSettingsSection: View {
             return l.t("voice.statusNameTooShort")
         case .micDenied:
             return l.t("voice.statusMicDenied")
+        case .micUnavailable:
+            return l.t("voice.statusMicUnavailable")
         }
     }
 }

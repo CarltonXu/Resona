@@ -359,6 +359,19 @@ final class WindowAttachService {
     /// fidelity; look-once keeps the sharper frame.
     func captureScreenTextLines(windowID: UInt32,
                                 maxWidth: Double = 2560) async throws -> [String] {
+        let image = try await captureWindowFrame(
+            windowID: windowID, maxWidth: maxWidth)
+        return try await Self.recognizeText(in: image)
+    }
+
+    /// Capture exactly the attached window as an image, no
+    /// OCR. Continuous watching diffs a thumbnail of this
+    /// frame first and only pays for Vision when the page
+    /// actually changed (FrameDiffPolicy) — the image is
+    /// still never persisted or uploaded.
+    func captureWindowFrame(windowID: UInt32,
+                            maxWidth: Double = 2560)
+        async throws -> CGImage {
         guard screenCaptureAuthorized else {
             throw PerceptionServiceError.screenCaptureDenied
         }
@@ -393,14 +406,38 @@ final class WindowAttachService {
         configuration.height = max(1, Int(window.frame.height * scale))
         configuration.showsCursor = false
         configuration.captureResolution = .best
-        let image: CGImage
         do {
-            image = try await SCScreenshotManager.captureImage(
+            return try await SCScreenshotManager.captureImage(
                 contentFilter: filter, configuration: configuration)
         } catch {
             throw PerceptionServiceError.captureFailed("\(error)")
         }
-        return try await Self.recognizeText(in: image)
+    }
+
+    /// OCR one already-captured frame (see captureWindowFrame).
+    func recognizeScreenText(in image: CGImage) async throws
+        -> [String] {
+        try await Self.recognizeText(in: image)
+    }
+
+    /// Grayscale thumbnail signature of a frame for
+    /// FrameDiffPolicy: 48×27 cells, one byte each. Drawn
+    /// into a tiny context — microseconds, vs a full Vision
+    /// pass over the 1600px frame it gates.
+    static func frameSignature(of image: CGImage) -> [UInt8] {
+        let width = FrameDiffPolicy.thumbWidth
+        let height = FrameDiffPolicy.thumbHeight
+        var pixels = [UInt8](repeating: 0, count: width * height)
+        guard let context = CGContext(
+            data: &pixels, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue)
+        else { return [] }
+        context.interpolationQuality = .low
+        context.draw(image, in: CGRect(
+            x: 0, y: 0, width: width, height: height))
+        return pixels
     }
 
     /// One transient frame for the attach jelly ceremony

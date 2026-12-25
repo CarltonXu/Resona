@@ -674,7 +674,9 @@ ResonaKWS *resona_kws_create(const char *lib_dir, const char *encoder,
 }
 
 int32_t resona_kws_feed(ResonaKWS *kws, const int16_t *pcm,
-                        int32_t num_samples) {
+                        int32_t num_samples, char *tokens_buf,
+                        int32_t tokens_buf_len,
+                        float *duration_seconds) {
   if (!kws || !kws->spotter || !kws->stream || !pcm ||
       num_samples <= 0) {
     return 0;
@@ -697,6 +699,19 @@ int32_t resona_kws_feed(ResonaKWS *kws, const int16_t *pcm,
           kws->get_result(kws->spotter, kws->stream);
       int32_t triggered =
           result && result->keyword && result->keyword[0] != '\0';
+      if (triggered && result) {
+        if (tokens_buf && tokens_buf_len > 0) {
+          snprintf(tokens_buf, (size_t)tokens_buf_len, "%s",
+                   result->tokens ? result->tokens : "");
+        }
+        if (duration_seconds) {
+          *duration_seconds =
+              (result->timestamps && result->count > 1)
+                  ? result->timestamps[result->count - 1] -
+                        result->timestamps[0]
+                  : 0;
+        }
+      }
       if (result) kws->destroy_result(result);
       if (triggered) {
         // Reset immediately (upstream pattern) so the tail of
@@ -719,4 +734,120 @@ void resona_kws_destroy(ResonaKWS *kws) {
   }
   if (kws->handle) dlclose(kws->handle);
   free(kws);
+}
+
+// MARK: - Local TTS (sherpa-onnx VITS, optional provider)
+//
+// One offline TTS instance over the same dlopen'ed library.
+// VITS only: the common sherpa-onnx Chinese/English packages
+// (vits-*) are a model .onnx + tokens.txt (+ lexicon.txt).
+// Generation is synchronous and CPU-bound; the Swift caller
+// runs it off the main actor and falls back to the system
+// voice on any failure.
+
+typedef const SherpaOnnxOfflineTts *(*CreateTtsFn)(
+    const SherpaOnnxOfflineTtsConfig *);
+typedef void (*DestroyTtsFn)(const SherpaOnnxOfflineTts *);
+typedef const SherpaOnnxGeneratedAudio *(*TtsGenerateFn)(
+    const SherpaOnnxOfflineTts *, const char *, int32_t, float);
+typedef void (*DestroyGeneratedAudioFn)(
+    const SherpaOnnxGeneratedAudio *);
+
+struct ResonaTTS {
+  void *handle;
+  const SherpaOnnxOfflineTts *tts;
+  DestroyTtsFn destroy_tts;
+  TtsGenerateFn generate;
+  DestroyGeneratedAudioFn destroy_audio;
+};
+
+ResonaTTS *resona_tts_create(const char *lib_dir, const char *model,
+                             const char *tokens, const char *lexicon,
+                             char *err, int32_t err_len) {
+  char path[4096];
+  snprintf(path, sizeof(path), "%s/libsherpa-onnx-c-api.dylib", lib_dir);
+  void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+  if (!handle) {
+    set_err(err, err_len, dlerror());
+    return NULL;
+  }
+  ResonaTTS *tts = (ResonaTTS *)calloc(1, sizeof(ResonaTTS));
+  if (!tts) {
+    dlclose(handle);
+    set_err(err, err_len, "out of memory");
+    return NULL;
+  }
+  tts->handle = handle;
+
+  CreateTtsFn create_tts = (CreateTtsFn)sym(
+      handle, "SherpaOnnxCreateOfflineTts", err, err_len);
+  tts->destroy_tts = (DestroyTtsFn)sym(
+      handle, "SherpaOnnxDestroyOfflineTts", err, err_len);
+  tts->generate = (TtsGenerateFn)sym(
+      handle, "SherpaOnnxOfflineTtsGenerate", err, err_len);
+  tts->destroy_audio = (DestroyGeneratedAudioFn)sym(
+      handle, "SherpaOnnxDestroyOfflineTtsGeneratedAudio",
+      err, err_len);
+  if (!create_tts || !tts->destroy_tts || !tts->generate ||
+      !tts->destroy_audio) {
+    resona_tts_destroy(tts);
+    return NULL;
+  }
+
+  SherpaOnnxOfflineTtsConfig config;
+  memset(&config, 0, sizeof(config));
+  config.model.vits.model = model;
+  config.model.vits.tokens = tokens;
+  config.model.vits.lexicon = lexicon;
+  config.model.vits.noise_scale = 0.667f;
+  config.model.vits.noise_scale_w = 0.8f;
+  config.model.vits.length_scale = 1.0f;
+  config.model.num_threads = 2;
+  config.model.provider = "cpu";
+  config.max_num_sentences = 2;
+
+  tts->tts = create_tts(&config);
+  if (!tts->tts) {
+    set_err(err, err_len, "failed to create offline TTS");
+    resona_tts_destroy(tts);
+    return NULL;
+  }
+  return tts;
+}
+
+int32_t resona_tts_generate(ResonaTTS *tts, const char *text,
+                            float **out_samples, int32_t *out_count,
+                            int32_t *out_sample_rate) {
+  if (!tts || !tts->tts || !text || !out_samples || !out_count ||
+      !out_sample_rate) {
+    return 0;
+  }
+  *out_samples = NULL;
+  *out_count = 0;
+  *out_sample_rate = 0;
+  const SherpaOnnxGeneratedAudio *audio =
+      tts->generate(tts->tts, text, 0, 1.0f);
+  if (!audio || !audio->samples || audio->n <= 0 ||
+      audio->sample_rate <= 0) {
+    if (audio) tts->destroy_audio(audio);
+    return 0;
+  }
+  float *copy = (float *)malloc(sizeof(float) * (size_t)audio->n);
+  if (!copy) {
+    tts->destroy_audio(audio);
+    return 0;
+  }
+  memcpy(copy, audio->samples, sizeof(float) * (size_t)audio->n);
+  *out_samples = copy;
+  *out_count = audio->n;
+  *out_sample_rate = audio->sample_rate;
+  tts->destroy_audio(audio);
+  return 1;
+}
+
+void resona_tts_destroy(ResonaTTS *tts) {
+  if (!tts) return;
+  if (tts->tts && tts->destroy_tts) tts->destroy_tts(tts->tts);
+  if (tts->handle) dlclose(tts->handle);
+  free(tts);
 }

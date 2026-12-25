@@ -21,13 +21,106 @@ import Foundation
 /// a cooldown after every interaction swallows echoes of the
 /// pet's own spoken reply.
 enum WakeTuning {
-    static let keywordsScore: Float = 2.0
-    static let keywordsThreshold: Float = 0.25
+    /// Carlton real-device 2026-12-25: normal speaking volume
+    /// never woke the pet at score 2.0 / threshold 0.25 — the
+    /// four-syllable doubled phrase must clear the threshold
+    /// on every syllable, so the shipped pair was far more
+    /// conservative than sherpa's single-keyword examples.
+    /// Score up (stronger keyword boosting) + threshold down;
+    /// the doubled name + cooldown remain the false-trigger
+    /// guard, and WakeGainPolicy lifts quiet mics first.
+    /// Carlton follow-up same day: it does wake, accuracy is
+    /// the issue — so threshold settles at 0.15 (not the
+    /// loosest 0.12) and recall is bought with preprocessing
+    /// instead (smoothed gain, DC removal, VAD gate with
+    /// pre-roll so the first syllable is never clipped),
+    /// which lifts true hits without loosening the gate
+    /// against everyday speech.
+    static let keywordsScore: Float = 3.0
+    static let keywordsThreshold: Float = 0.15
     /// Seconds wake triggers are ignored after an interaction.
     static let cooldownSeconds: TimeInterval = 3
     /// Seconds the pet listens for a command after waking /
     /// after a click-voice gesture before giving up quietly.
     static let commandTimeoutSeconds: TimeInterval = 7
+}
+
+/// Adaptive gain for the wake path only. Built-in mics at
+/// arm's length deliver RMS ~0.01–0.03 for normal speech;
+/// the KWS model was trained on close-mic levels, so quiet
+/// frames are lifted toward a target RMS before spotting.
+/// Silence is not boosted (gain 1 below the noise floor, so
+/// room noise is not amplified into false triggers) and the
+/// gain is capped so a loud shout cannot clip into mush.
+enum WakeGainPolicy {
+    static let targetRMS: Double = 0.08
+    static let noiseFloorRMS: Double = 0.004
+    static let maxGain: Double = 8
+
+    static func gain(rms: Double) -> Double {
+        guard rms >= noiseFloorRMS else { return 1 }
+        return min(maxGain, max(1, targetRMS / rms))
+    }
+
+    /// Scale PCM16 samples by `gain`, hard-clamped to Int16.
+    static func scaled(_ samples: [Int16], gain: Double)
+        -> [Int16] {
+        guard gain != 1 else { return samples }
+        return samples.map {
+            Int16(clamping: Int((Double($0) * gain).rounded()))
+        }
+    }
+}
+
+/// Voice-activity gate for the wake path: silence frames are
+/// not fed to the spotter (less stream drift, fewer chances
+/// for room noise to assemble a false keyword), but a
+/// pre-roll of recent frames is flushed on onset so the
+/// first syllable's attack is never clipped, and a hangover
+/// keeps the tail of the phrase flowing after level drops.
+struct WakeVADGate: Equatable {
+    static let onsetRMS: Double = 0.006
+    static let hangoverSeconds: TimeInterval = 0.6
+    static let preRollSeconds: TimeInterval = 0.35
+    private(set) var lastVoiceAt: TimeInterval = -.infinity
+
+    /// True when this frame should reach the spotter.
+    mutating func shouldFeed(rms: Double, now: TimeInterval)
+        -> Bool {
+        if rms >= Self.onsetRMS {
+            lastVoiceAt = now
+            return true
+        }
+        return now - lastVoiceAt <= Self.hangoverSeconds
+    }
+
+    var isOpen: Bool { lastVoiceAt > -.infinity }
+}
+
+/// Smoothed AGC: per-frame gain jumps pump and distort the
+/// very syllables the spotter must match. Attack fast
+/// (quiet onset lifted at once), release slow.
+struct WakeGainSmoother: Equatable {
+    private(set) var current: Double = 1
+    mutating func next(rms: Double) -> Double {
+        let target = WakeGainPolicy.gain(rms: rms)
+        let alpha = target > current ? 0.7 : 0.15
+        current += (target - current) * alpha
+        return current
+    }
+}
+
+/// One spotted wake hit, for the settings diagnosis row.
+/// The sherpa C API exposes no trigger score, so tokens +
+/// phrase duration + peak mic level are the honest proxies:
+/// a hit whose tokens are exactly the doubled name over
+/// ~0.8–1.5 s at a healthy level is a clean hit; stretched
+/// durations or odd tokens point at threshold/preprocessing.
+struct WakeHit: Equatable {
+    var tokens: String
+    var durationSeconds: Double
+    var peakLevel: Double
+    var at: Date
 }
 
 // MARK: - Name
@@ -466,6 +559,72 @@ enum SpeechPolicy {
             return String(head[...cut])
         }
         return head + "…"
+    }
+}
+
+// MARK: - TTS provider policy
+
+/// Spoken-reply provider choice (Carlton 2026-12-25: system
+/// voice quality is poor; let the user plug in their own).
+/// "system" = AVSpeechSynthesizer, "openai" = any
+/// OpenAI-compatible /audio/speech endpoint, "sherpa" =
+/// local sherpa-onnx VITS model folder. Any provider failure
+/// falls back to system — the pet never goes mute because a
+/// network TTS hiccuped.
+enum TTSProvider: String, Equatable, CaseIterable {
+    case system
+    case openai
+    case sherpa
+
+    static func from(_ raw: String) -> TTSProvider {
+        TTSProvider(rawValue: raw) ?? .system
+    }
+}
+
+enum TTSPolicy {
+    static let defaultModel = "tts-1"
+    static let defaultVoice = "alloy"
+
+    /// Effective remote config: the dedicated TTS fields, or
+    /// the LLM (translation) base URL + key when the user
+    /// chose to reuse that configuration. Model/voice always
+    /// come from the TTS fields (an LLM model name is not a
+    /// TTS model). Nil = not configured; caller falls back
+    /// to system voice.
+    static func remoteConfig(
+        reuseLLM: Bool, ttsBaseURL: String, ttsAPIKey: String,
+        llmBaseURL: String, llmAPIKey: String,
+        model: String, voice: String
+    ) -> (baseURL: String, apiKey: String, model: String,
+          voice: String)? {
+        let base = (reuseLLM ? llmBaseURL : ttsBaseURL)
+            .trimmingCharacters(in: CharacterSet(
+                charactersIn: "/ "))
+        guard !base.isEmpty,
+              URL(string: base)?.scheme != nil else { return nil }
+        let key = reuseLLM ? llmAPIKey : ttsAPIKey
+        let m = model.trimmingCharacters(in: .whitespaces)
+        let v = voice.trimmingCharacters(in: .whitespaces)
+        return (base, key,
+                m.isEmpty ? defaultModel : m,
+                v.isEmpty ? defaultVoice : v)
+    }
+
+    /// OpenAI-compatible speech endpoint for a base URL that
+    /// may already end in /v1 (the common shape) or in the
+    /// full /audio/speech path (pasted whole).
+    static func speechEndpoint(baseURL: String) -> String {
+        let base = baseURL.trimmingCharacters(
+            in: CharacterSet(charactersIn: "/ "))
+        if base.hasSuffix("/audio/speech") { return base }
+        return base + "/audio/speech"
+    }
+
+    /// JSON body for POST /audio/speech.
+    static func speechBody(text: String, model: String,
+                           voice: String) -> [String: String] {
+        ["model": model, "input": text, "voice": voice,
+         "response_format": "mp3"]
     }
 }
 
