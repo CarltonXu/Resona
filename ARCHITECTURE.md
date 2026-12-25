@@ -275,8 +275,9 @@ token）只进 macOS 钥匙串，不落 UserDefaults 明文、不进日志与
   `RecordingStore` 内部实现，公开接口不变。
 - **术语表分开维护**：`asr/glossary-asr.tsv` 只作用于原文，
   `asr/glossary-translation.tsv` 只作用于译文。
-- **不强拆、不全协议化、不大重写**：行数不是目标（`Views.swift`
-  仍大，但呈现面已按 Store 观察解耦）；协议只在已有两个实现或
+- **不强拆、不全协议化、不大重写**：行数不是目标（呈现面已按
+  Store 观察解耦，`Views.swift`/`OctopusPet.swift` 已按职责分文件）；
+  协议只在已有两个实现或
   需测试替身的接缝（`ASREngine`、`KnowledgeSource`、
   `LLMChatClient`）。多 target 最后做，前置条件见蓝图 §5.5。
 - **数据兼容红线**：双读不迁移、新字段可选带默认值、新产物
@@ -298,7 +299,8 @@ Universal Binary 覆盖（`./scripts/build_app.sh --universal`，
   进度不一致；以本文与代码为准，蓝图修订另行排期。
 - 会话 `preparing`/`finalizing` 独立状态、事件带 SessionID、
   翻译/声纹回填归属校验未落地（见上）。
-- `Views.swift` 仍是单文件多呈现面；按面分文件是副产品，
-  不单独排期。
+- `GooPetView.swift`（约 4700 行，桌宠形态/装扮绘制）与
+  `PresentationCore.swift`（约 3000 行）仍是单文件多职责；
+  拆分按职责另行排期，不为行数强拆。
 - CI 核心测试步骤待维护者手动补入（见上）。
 - 聊天（微信等）吸附、周期感知、Windows 版均未实现。

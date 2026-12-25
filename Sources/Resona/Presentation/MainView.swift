@@ -1,0 +1,489 @@
+import SwiftUI
+
+extension RecordingKind {
+    /// Row/badge accent per kind (imported media gets its own tone
+    /// instead of borrowing the memo color).
+    var accentColor: Color {
+        switch self {
+        case .meeting: return Theme.accent
+        case .memo: return Theme.memoAccent
+        case .imported: return Theme.accent.opacity(0.65)
+        case .screenWatch: return Theme.accentSecondary
+        }
+    }
+}
+
+struct MainView: View {
+    @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
+    @EnvironmentObject var settings: AppSettings
+    @EnvironmentObject var intelligence: IntelligenceStore
+    @EnvironmentObject var library: LibraryStore
+    @ObservedObject var setup: SetupStore
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var wasNarrowWindow: Bool?
+
+    var l: L10n { settings.l10n }
+
+    var body: some View {
+        Group {
+            if setup.showOnboarding {
+                OnboardingView(settings: settings, setup: setup)
+                    .environmentObject(appState)
+                    .environmentObject(session)
+                    .preferredColorScheme(colorScheme)
+            } else {
+                mainWorkspace
+            }
+        }
+        .frame(minWidth: MainWindowLayoutPolicy.minWindowWidth,
+               minHeight: MainWindowLayoutPolicy.minWindowHeight)
+        .background(MainWindowConfigurator())
+    }
+
+    private var mainWorkspace: some View {
+        GeometryReader { geo in
+            NavigationSplitView(columnVisibility: $columnVisibility) {
+                sidebar
+            } detail: {
+                GeometryReader { detailGeo in
+                    detailContent(width: detailGeo.size.width)
+                }
+            }
+            .onAppear { applySidebarBand(windowWidth: geo.size.width) }
+            .onChange(of: geo.size.width) { _, width in
+                applySidebarBand(windowWidth: width)
+            }
+        }
+        .navigationSplitViewStyle(.balanced)
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            session.handleDroppedMediaProviders(providers)
+        }
+        .sheet(isPresented: $appState.showUpdateSheet) {
+            UpdateSheetView(updater: appState.updater)
+                .environmentObject(appState)
+                .environmentObject(session)
+        }
+        .sheet(item: $appState.taggingSegment) { seg in
+            SpeakerTagSheet(segment: seg)
+                .environmentObject(appState)
+                .environmentObject(session)
+        }
+        .alert(l.t("action.rename"), isPresented: renamePresented) {
+            TextField(l.t("action.rename"), text: $library.renameDraft)
+            Button(l.t("action.cancel"), role: .cancel) {
+                library.renamingRecordingID = nil
+            }
+            Button(l.t("action.save")) { library.commitRename() }
+        }
+        .confirmationDialog(
+            l.t("action.confirmDeleteTitle"),
+            isPresented: deletePresented,
+            titleVisibility: .visible
+        ) {
+            Button(l.t("action.delete"), role: .destructive) {
+                if let recording = library.deletingRecording {
+                    library.delete(recording)
+                }
+            }
+            Button(l.t("action.cancel"), role: .cancel) {
+                library.deletingRecording = nil
+            }
+        } message: {
+            Text(l.t("action.confirmDeleteBody"))
+        }
+    }
+
+    /// Auto-collapse/restore the sidebar only when the window
+    /// crosses the narrow band, so a manual toggle inside a
+    /// band is never fought by the resize handler.
+    private func applySidebarBand(windowWidth: Double) {
+        let narrow = MainWindowLayoutPolicy.sidebarCollapsed(
+            windowWidth: windowWidth)
+        guard wasNarrowWindow != narrow else { return }
+        wasNarrowWindow = narrow
+        columnVisibility = narrow ? .detailOnly : .all
+    }
+
+    private func detailContent(width: Double) -> some View {
+        let pad = MainWindowLayoutPolicy.detailPadding(
+            detailWidth: width)
+        return Group {
+            if session.isActive && session.viewingLiveSession {
+                let showSprouts = !intelligence.liveSprouts.isEmpty
+                    || intelligence.state(for: .copilot).isRunning
+                    || intelligence.scoutFailureNotice != nil
+                let placement = MainWindowLayoutPolicy.panelPlacement(
+                    detailWidth: width, panelWidth: 330)
+                ZStack(alignment: .trailing) {
+                HStack(spacing: 14) {
+                    VStack(spacing: 14) {
+                        StatusCard(settings: settings, setup: setup)
+                        transcriptCard
+                        if let notice = session.deviceNotice {
+                            deviceNoticeBanner(notice)
+                        }
+                        if let notice = session.echoNotice {
+                            echoNoticeBanner(notice)
+                        }
+                        if let error = appState.lastError {
+                            errorBanner(error)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+                    if showSprouts && placement == .side {
+                        LiveSproutPanel()
+                            .frame(width: 330)
+                            .frame(maxHeight: .infinity)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                if showSprouts && placement == .overlay {
+                    LiveSproutPanel()
+                        .frame(width: MainWindowLayoutPolicy
+                            .overlayPanelWidth(detailWidth: width,
+                                               panelWidth: 330))
+                        .frame(maxHeight: .infinity)
+                        .shadow(color: .black.opacity(0.18),
+                                radius: 18, x: -6, y: 0)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+                }
+                .padding(.horizontal, pad)
+                .padding(.top, 10)
+                .padding(.bottom, 20)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .background(Theme.window)
+            } else if let recording = library.selectedRecording {
+                let showInspector = appState.insightExpanded
+                    || appState.qaExpanded
+                let placement = MainWindowLayoutPolicy.panelPlacement(
+                    detailWidth: width, panelWidth: 356)
+                ZStack(alignment: .trailing) {
+                HStack(spacing: 14) {
+                    VStack(spacing: 14) {
+                        topActionHeader
+                        if session.isImportingMedia {
+                            importProgressBanner
+                        } else {
+                            PlaybackBar(recording: recording, player: library.playback)
+                        }
+                        transcriptCard
+                        if let error = appState.lastError {
+                            errorBanner(error)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+                    if showInspector && placement == .side {
+                        AIInspectorPanel()
+                            .frame(width: 356)
+                            .frame(maxHeight: .infinity)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                if showInspector && placement == .overlay {
+                    AIInspectorPanel()
+                        .frame(width: MainWindowLayoutPolicy
+                            .overlayPanelWidth(detailWidth: width,
+                                               panelWidth: 356))
+                        .frame(maxHeight: .infinity)
+                        .shadow(color: .black.opacity(0.18),
+                                radius: 18, x: -6, y: 0)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+                }
+                .padding(.horizontal, pad)
+                .padding(.top, 10)
+                .padding(.bottom, 20)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .background(Theme.window)
+            } else {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        if session.isImportingMedia {
+                            importProgressBanner
+                        }
+                        StatusCard(settings: settings, setup: setup)
+                        HomeOverviewCard(setup: setup)
+                        if let error = appState.lastError {
+                            errorBanner(error)
+                        }
+                    }
+                    .padding(.horizontal, pad)
+                    .padding(.top, 10)
+                    .padding(.bottom, 20)
+                }
+                .background(Theme.window)
+            }
+        }
+        .navigationTitle(detailTitle)
+        .toolbar {
+            if session.isActive && !session.viewingLiveSession {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        session.returnToLiveSession()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(session.isRecording ? Theme.recordRed : Color.orange)
+                                .frame(width: 7, height: 7)
+                            LiveElapsedText(meter: session.meter)
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                            Text(l.t("recording.returnToLive"))
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(Theme.recordRed)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Theme.recordRed.opacity(0.11), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Theme.recordRed.opacity(0.32), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                UpdateToolbarBadge(updater: appState.updater, l: l) {
+                    appState.showUpdateSheet = true
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    session.chooseAndImportMedia()
+                } label: {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 26, height: 26, alignment: .center)
+                        .background(Theme.accentTint, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .disabled(session.isActive || session.isFinalizing || session.isImportingMedia || !setup.engineReady)
+                .help(l.t("import.help"))
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Image(systemName: setup.hasMicrophoneDevice
+                      ? "mic.fill" : "mic.slash.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(setup.hasMicrophoneDevice
+                                     ? Theme.memoAccent : Color.orange)
+                    .frame(width: 26, height: 26, alignment: .center)
+                    .background(
+                        (setup.hasMicrophoneDevice
+                         ? Theme.memoAccent : Color.orange).opacity(0.14),
+                        in: Circle()
+                    )
+                    .help(setup.hasMicrophoneDevice
+                          ? (setup.micDeviceName.isEmpty
+                             ? l.t("session.mic") : setup.micDeviceName)
+                          : l.t("status.noMicBanner"))
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(intelligence.isConfigured
+                                     ? Theme.accent : Theme.accent.opacity(0.45))
+                    .frame(width: 26, height: 26, alignment: .center)
+                    .background(Theme.accentTint, in: Circle())
+                    .help(appState.translationStatus)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                SettingsLink {
+                    Image(systemName: "gearshape.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 26, height: 26, alignment: .center)
+                        .background(Theme.accentTint, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .help(l.t("menu.settings"))
+            }
+        }
+    }
+
+    private var topActionHeader: some View {
+        HStack(spacing: 12) {
+            if session.isActive && session.viewingLiveSession {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(session.isRecording ? Theme.recordRed : Color.orange)
+                        .frame(width: 9, height: 9)
+                    Text(session.currentKind.displayName(l))
+                        .font(.subheadline.weight(.semibold))
+                    LiveElapsedText(meter: session.meter)
+                        .font(.callout.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+            } else if let rec = library.selectedRecording {
+                Button {
+                    library.select(id: nil)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left")
+                            .font(.caption.weight(.semibold))
+                        Text(l.t("nav.workspace"))
+                            .font(.callout.weight(.medium))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Theme.subtleFill, in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .help(rec.title)
+            } else {
+                Text(l.t("app.tagline"))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            if session.isActive && session.viewingLiveSession {
+                HStack(spacing: 8) {
+                    Button {
+                        session.togglePause()
+                    } label: {
+                        Label(session.isPaused ? l.t("session.resume") : l.t("session.pause"),
+                              systemImage: session.isPaused ? "play.fill" : "pause.fill")
+                    }
+                    .buttonStyle(SoftButtonStyle())
+
+                    Button {
+                        session.stop()
+                    } label: {
+                        Label(l.t("session.stop"), systemImage: "stop.fill")
+                    }
+                    .buttonStyle(SoftButtonStyle(destructive: true))
+                }
+            } else {
+                HStack(spacing: 10) {
+                    HoverExpandToolbarButton(
+                        title: l.t("import.button"),
+                        systemImage: "square.and.arrow.down",
+                        isPrimary: false,
+                        accentColor: Theme.accent,
+                        isDisabled: session.isImportingMedia || session.isFinalizing || !setup.engineReady
+                    ) {
+                        session.chooseAndImportMedia()
+                    }
+                    .help(l.t("import.help"))
+
+                    HoverExpandToolbarButton(
+                        title: l.t("session.memo"),
+                        systemImage: "waveform.badge.mic",
+                        isPrimary: false,
+                        accentColor: Theme.memoAccent,
+                        isDisabled: !setup.hasMicrophoneDevice || session.isFinalizing
+                    ) {
+                        session.toggleMemo()
+                    }
+                    .help(setup.hasMicrophoneDevice
+                          ? l.t("session.startMemo")
+                          : l.t("error.noMicDevice"))
+
+                    HoverExpandToolbarButton(
+                        title: l.t("session.startMeeting"),
+                        systemImage: "mic.fill",
+                        isPrimary: true,
+                        isDisabled: session.isFinalizing
+                    ) {
+                        session.toggle()
+                    }
+                }
+            }
+        }
+    }
+
+    private var detailTitle: String {
+        if session.isActive {
+            return session.currentKind.displayName(l)
+        }
+        return library.selectedRecording == nil ? "Resona" : ""
+    }
+
+    private var colorScheme: ColorScheme? {
+        switch AppearanceMode(rawValue: settings.appearanceMode) ?? .system {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    private var renamePresented: Binding<Bool> {
+        Binding(
+            get: { library.renamingRecordingID != nil },
+            set: { if !$0 { library.renamingRecordingID = nil } }
+        )
+    }
+
+    private var deletePresented: Binding<Bool> {
+        Binding(
+            get: { library.deletingRecording != nil },
+            set: { if !$0 { library.deletingRecording = nil } }
+        )
+    }
+
+    static let rowDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter
+    }()
+}
+
+/// Clears initial keyboard focus ring on launch so the built-in sidebar
+/// toggle button does not display an unsolicited circular focus outline.
+private struct MainWindowConfigurator: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { FocusClearView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class FocusClearView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            // Stable identity so openMainWindow never mistakes
+            // the Settings window (also non-panel, canBecomeMain)
+            // for the main window.
+            window.identifier =
+                NSUserInterfaceItemIdentifier("resona-main")
+            // Real floor so a restored/tiny frame can never
+            // squeeze the workspace into clipping/deforming;
+            // grow a too-small restored frame once, anchored
+            // at its top-left.
+            window.contentMinSize = NSSize(
+                width: MainWindowLayoutPolicy.minWindowWidth,
+                height: MainWindowLayoutPolicy.minWindowHeight)
+            let minSize = window.contentMinSize
+            if window.frame.width < minSize.width
+                || window.frame.height < minSize.height {
+                var frame = window.frame
+                frame.origin.y += frame.height
+                    - max(frame.height, minSize.height)
+                frame.size.width = max(frame.width, minSize.width)
+                frame.size.height = max(frame.height, minSize.height)
+                window.setFrame(frame, display: true)
+            }
+            DispatchQueue.main.async {
+                window.makeFirstResponder(nil)
+            }
+        }
+    }
+}
+
+
+extension AppState {
+    var translationStatus: String {
+        let l = settings.l10n
+        return settings.translationConfigured
+            ? l.tf("session.translation", settings.translationModel)
+            : l.t("session.translationOff")
+    }
+}

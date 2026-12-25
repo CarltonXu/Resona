@@ -1,0 +1,193 @@
+import SwiftUI
+
+/// Live & archived Markdown Smart Minutes view with rich formatting,
+/// tables, callouts, checklists, and visual Mermaid flowchart cards.
+struct SmartMinutesView: View {
+    let markdown: String
+    @EnvironmentObject var settings: AppSettings
+    @EnvironmentObject var intelligence: IntelligenceStore
+    @EnvironmentObject var library: LibraryStore
+
+    private var l: L10n { settings.l10n }
+
+    /// Parsed 所见 timeline for the displayed document, resolved
+    /// in init (cache hit on every revisit; one linear parse on
+    /// first sight) so the first frame already shows the
+    /// timeline — no initialization state, no plain-text
+    /// prefix, no swap a beat later (Carlton, 2026-12-25).
+    /// Resolved once per document change, never per body
+    /// evaluation: comparing a hundreds-of-KB string on every
+    /// @Published tick is its own freeze, so body only checks
+    /// the O(1) character count and onChange does the exact
+    /// refresh in the same update cycle.
+    @State private var timeline: SeenTimeline?
+    @State private var timelineCount: Int
+
+    init(markdown: String) {
+        self.markdown = markdown
+        _timeline = State(initialValue:
+            MinutesTimelineCache.shared.timeline(for: markdown))
+        _timelineCount = State(initialValue: markdown.utf8.count)
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                let md = markdown
+                // No trimmingCharacters here: it copies the whole
+                // (possibly hundreds-of-KB) document per body eval.
+                if let timeline, timelineCount == md.utf8.count {
+                    SeenTimelineView(timeline: timeline, l: l)
+                } else if md.contains(where: { !$0.isWhitespace }) {
+                    RichMarkdownView(markdown: md)
+                } else if library.isLoadingSelection {
+                    // First load of a large record (所见 loads
+                    // off-main): an honest spinner, not the
+                    // "generate minutes" empty state flashing
+                    // before the content lands.
+                    HStack {
+                        Spacer()
+                        ProgressView().controlSize(.small)
+                        Spacer()
+                    }
+                    .padding(.vertical, 48)
+                } else {
+                    VStack(spacing: 14) {
+                        ZStack {
+                            Circle()
+                                .fill(Theme.accentTint)
+                                .frame(width: 54, height: 54)
+                            Image(systemName: "doc.text.magnifyingglass")
+                                .font(.title2)
+                                .foregroundStyle(Theme.accent)
+                        }
+                        Text(intelligence.isConfigured
+                             ? l.t("minutes.prompt")
+                             : l.t("insight.notConfigured"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 360)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 48)
+                }
+
+                if let err = intelligence.state(for: .minutes).errorMessage {
+                    Text(err)
+                        .font(.callout)
+                        .foregroundStyle(Theme.recordRed)
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: .infinity)
+        .onChange(of: markdown) {
+            timeline = MinutesTimelineCache.shared
+                .timeline(for: markdown)
+            timelineCount = markdown.utf8.count
+        }
+    }
+}
+
+/// 所见 as a structured timeline instead of one giant Markdown
+/// document: the LLM summary (when the user generated one) on
+/// top, then one card per OCR entry, newest first, rendered
+/// lazily so a 300-entry day costs only the visible cards in
+/// the first frame. Card faces show a collapsed preview; the
+/// full OCR text expands in place. Storage is untouched —
+/// this parses the existing 画面文字 section of minutes.md.
+private struct SeenTimelineView: View {
+    let timeline: SeenTimeline
+    let l: L10n
+    @State private var expanded: Set<Int> = []
+
+    var body: some View {
+        if !timeline.summaryMarkdown.isEmpty {
+            RichMarkdownView(markdown: timeline.summaryMarkdown)
+            Divider().opacity(0.6).padding(.vertical, 2)
+        }
+        HStack(spacing: 6) {
+            Image(systemName: "eye.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.accentSecondary)
+            Text(headerText)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Spacer()
+        }
+        ForEach(timeline.entries.reversed()) { entry in
+            entryCard(entry)
+        }
+    }
+
+    private var headerText: String {
+        let latest = timeline.entries.last?.timestamp ?? ""
+        if timeline.distinctSources > 1 {
+            return l.tf("seen.timelineHeaderSources",
+                        timeline.entries.count,
+                        timeline.distinctSources, latest)
+        }
+        return l.tf("seen.timelineHeader",
+                    timeline.entries.count, latest)
+    }
+
+    private func entryCard(_ entry: SeenTimelineEntry) -> some View {
+        let isExpanded = expanded.contains(entry.id)
+        return HStack(alignment: .top, spacing: 12) {
+            VStack(spacing: 4) {
+                Text(entry.timeLabel)
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(Theme.accentSecondary)
+                Circle()
+                    .fill(Theme.accentSecondary.opacity(0.55))
+                    .frame(width: 6, height: 6)
+                Rectangle()
+                    .fill(Theme.hairline)
+                    .frame(width: 1)
+                    .frame(maxHeight: .infinity)
+            }
+            .frame(width: 44)
+            VStack(alignment: .leading, spacing: 6) {
+                if !entry.source.isEmpty {
+                    Text(entry.source)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+                Text(isExpanded ? entry.text : entry.preview)
+                    .font(.callout)
+                    .lineSpacing(3)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if entry.hasMore {
+                    Button {
+                        if isExpanded {
+                            expanded.remove(entry.id)
+                        } else {
+                            expanded.insert(entry.id)
+                        }
+                    } label: {
+                        Text(l.t(isExpanded
+                                 ? "seen.collapse" : "seen.expand"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.surface,
+                        in: RoundedRectangle(cornerRadius: 10,
+                                             style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10,
+                                 style: .continuous)
+                    .stroke(Theme.hairline, lineWidth: 1))
+        }
+    }
+}

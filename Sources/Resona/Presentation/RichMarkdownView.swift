@@ -1,0 +1,494 @@
+import SwiftUI
+
+/// Lightweight block-level Markdown renderer tailored for Resona Smart Minutes:
+/// renders headings, quote callouts, task lists, bullets, tables, code blocks,
+/// and Mermaid flowcharts as styled visual cards.
+struct RichMarkdownView: View {
+    let markdown: String
+
+    /// Parsed blocks, cached across body evaluations. Parsing used
+    /// to run inline in `body` (and every block built an
+    /// AttributedString) inside a non-lazy VStack: a daily 所见
+    /// record is ~300 OCR entries / hundreds of KB, so any
+    /// @Published change anywhere re-parsed and re-laid-out the
+    /// whole document on the main thread — the page-switch freeze.
+    /// Now: parse once per markdown change, off-main when large,
+    /// render lazy — and the parse survives view recreation in a
+    /// small shared cache, resolved in init, so switching back
+    /// to a viewed document renders blocks in the first frame
+    /// instead of flashing the plain-text prefix while an async
+    /// re-parse runs (Carlton, 2026-12-25). 所见 documents take
+    /// the SeenTimelineView path and never reach here whole.
+    @State private var blocks: [Block]
+    @State private var parsedMarkdown: String
+
+    init(markdown: String) {
+        self.markdown = markdown
+        if let cached = Self.cachedBlocks(for: markdown) {
+            _blocks = State(initialValue: cached)
+            _parsedMarkdown = State(initialValue: markdown)
+        } else if markdown.count < 20_000 {
+            let parsed = Self.parseBlocks(markdown)
+            Self.storeBlocks(parsed, for: markdown)
+            _blocks = State(initialValue: parsed)
+            _parsedMarkdown = State(initialValue: markdown)
+        } else {
+            _blocks = State(initialValue: [])
+            _parsedMarkdown = State(initialValue: "")
+        }
+    }
+
+    /// Last-few parsed documents. Exact-string keyed with a
+    /// count pre-check, like MinutesTimelineCache; lock-guarded
+    /// because view init is not main-actor annotated.
+    private static let blockCacheLock = NSLock()
+    private nonisolated(unsafe) static var blockCache:
+        [(markdown: String, blocks: [Block])] = []
+
+    private static func cachedBlocks(
+        for markdown: String) -> [Block]? {
+        blockCacheLock.lock()
+        defer { blockCacheLock.unlock() }
+        guard let hit = blockCache.firstIndex(where: {
+            $0.markdown.utf8.count == markdown.utf8.count
+                && $0.markdown.utf8.elementsEqual(markdown.utf8)
+        }) else { return nil }
+        let found = blockCache.remove(at: hit)
+        blockCache.append(found)
+        return found.blocks
+    }
+
+    private static func storeBlocks(
+        _ blocks: [Block], for markdown: String) {
+        blockCacheLock.lock()
+        defer { blockCacheLock.unlock() }
+        blockCache.removeAll {
+            $0.markdown.utf8.count == markdown.utf8.count
+                && $0.markdown.utf8.elementsEqual(markdown.utf8)
+        }
+        blockCache.append((markdown, blocks))
+        while blockCache.count > 6 { blockCache.removeFirst() }
+    }
+
+    private enum Block: Identifiable, Sendable {
+        case heading(id: Int, level: Int, text: String)
+        case quote(id: Int, text: String)
+        case todo(id: Int, checked: Bool, text: String)
+        case bullet(id: Int, text: String)
+        case paragraph(id: Int, text: String)
+        case table(id: Int, headers: [String], rows: [[String]])
+        case mermaid(id: Int, code: String)
+        case code(id: Int, lang: String, code: String)
+        case divider(id: Int)
+
+        var id: Int {
+            switch self {
+            case .heading(let id, _, _),
+                 .quote(let id, _),
+                 .todo(let id, _, _),
+                 .bullet(let id, _),
+                 .paragraph(let id, _),
+                 .table(let id, _, _),
+                 .mermaid(let id, _),
+                 .code(let id, _, _),
+                 .divider(let id):
+                return id
+            }
+        }
+    }
+
+    /// Parse once per markdown change. Deliberately not
+    /// `.task(id:)`: SwiftUI cancels that task whenever the
+    /// view identity churns (frequent @Published updates from
+    /// the pet/session), which could leave blocks empty and
+    /// the minutes page blank forever. Small documents parse
+    /// synchronously; large ones off-main, landing only if
+    /// still current.
+    private func parseIfNeeded() {
+        guard parsedMarkdown != markdown else { return }
+        let source = markdown
+        // Viewed before: swap in the same beat, no placeholder.
+        if let cached = Self.cachedBlocks(for: source) {
+            blocks = cached
+            parsedMarkdown = source
+            return
+        }
+        if source.count < 20_000 {
+            blocks = Self.parseBlocks(source)
+            parsedMarkdown = source
+            Self.storeBlocks(blocks, for: source)
+            return
+        }
+        // First sight of a large document: keep the previous
+        // blocks on screen (or the plain-text prefix when there
+        // are none) until the off-main parse lands in one beat.
+        Task { @MainActor in
+            let parsed = await Task.detached(
+                priority: .userInitiated) {
+                Self.parseBlocks(source)
+            }.value
+            Self.storeBlocks(parsed, for: source)
+            guard markdown == source else { return }
+            blocks = parsed
+            parsedMarkdown = source
+        }
+    }
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: 10) {
+            // Never blank: while a large document parses (or if
+            // parsing ever yields nothing), show plain text.
+            if blocks.isEmpty,
+               markdown.contains(where: { !$0.isWhitespace }) {
+                Text(String(markdown.prefix(4_000)))
+                    .font(.callout)
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+            }
+            ForEach(blocks) { block in
+                switch block {
+                case .heading(_, let level, let text):
+                    VStack(alignment: .leading, spacing: 4) {
+                        inlineMarkdown(text)
+                            .font(level == 1 ? .title3.bold()
+                                  : (level == 2 ? .headline : .subheadline.weight(.semibold)))
+                            .foregroundStyle(.primary)
+                            .textSelection(.enabled)
+                    }
+                    .padding(.top, level <= 2 ? 6 : 2)
+
+                case .quote(_, let text):
+                    HStack(spacing: 10) {
+                        RoundedRectangle(cornerRadius: 1.5)
+                            .fill(Theme.accent)
+                            .frame(width: 3)
+                        inlineMarkdown(text)
+                            .font(.callout)
+                            .lineSpacing(3)
+                            .textSelection(.enabled)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.accentTint,
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                case .todo(_, let checked, let text):
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: checked ? "checkmark.square.fill" : "square")
+                            .font(.callout)
+                            .foregroundStyle(checked ? Theme.memoAccent : Theme.accent)
+                            .padding(.top, 2)
+                        inlineMarkdown(text)
+                            .font(.callout)
+                            .strikethrough(checked, color: .secondary)
+                            .foregroundStyle(checked ? .secondary : .primary)
+                            .lineSpacing(2)
+                            .textSelection(.enabled)
+                    }
+
+                case .bullet(_, let text):
+                    HStack(alignment: .top, spacing: 8) {
+                        Circle()
+                            .fill(Theme.accent)
+                            .frame(width: 5, height: 5)
+                            .padding(.top, 6)
+                        inlineMarkdown(text)
+                            .font(.callout)
+                            .lineSpacing(2)
+                            .textSelection(.enabled)
+                    }
+
+                case .paragraph(_, let text):
+                    inlineMarkdown(text)
+                        .font(.callout)
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+
+                case .table(_, let headers, let rows):
+                    tableView(headers: headers, rows: rows)
+
+                case .mermaid(_, let code):
+                    mermaidFlowCard(code: code)
+
+                case .code(_, let lang, let code):
+                    VStack(alignment: .leading, spacing: 4) {
+                        if !lang.isEmpty {
+                            Text(lang.uppercased())
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(code)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.subtleFill,
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                case .divider:
+                    Divider().opacity(0.6).padding(.vertical, 4)
+                }
+            }
+        }
+        .onAppear { parseIfNeeded() }
+        .onChange(of: markdown) { parseIfNeeded() }
+    }
+
+    /// Inline-markdown results cached by text: the same lines
+    /// re-render on every scroll/state change, and
+    /// AttributedString(markdown:) is a full parse per line.
+    private static let inlineCache: NSCache<NSString, NSAttributedString> = {
+        let cache = NSCache<NSString, NSAttributedString>()
+        cache.countLimit = 2000
+        return cache
+    }()
+
+    private func inlineMarkdown(_ text: String) -> Text {
+        if let cached = Self.inlineCache.object(forKey: text as NSString) {
+            return Text(AttributedString(cached))
+        }
+        if let attr = try? AttributedString(markdown: text) {
+            Self.inlineCache.setObject(
+                NSAttributedString(attr), forKey: text as NSString)
+            return Text(attr)
+        }
+        return Text(text)
+    }
+
+    private func tableView(headers: [String], rows: [[String]]) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
+                    inlineMarkdown(header)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .background(Theme.accentTint)
+
+            ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
+                Divider().opacity(0.45)
+                HStack(spacing: 0) {
+                    ForEach(0..<headers.count, id: \.self) { cIdx in
+                        let cell = cIdx < row.count ? row[cIdx] : ""
+                        inlineMarkdown(cell)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .background(rIdx % 2 == 1 ? Theme.subtleFill : Color.clear)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Theme.hairline, lineWidth: 1)
+        )
+    }
+
+    private func mermaidFlowCard(code: String) -> some View {
+        let steps = parseMermaidSteps(code)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+                Text("Flowchart")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+            }
+
+            if !steps.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(steps.enumerated()), id: \.offset) { idx, label in
+                            Text(label)
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 7)
+                                .background(Theme.surface,
+                                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .stroke(Theme.accentBorder, lineWidth: 1)
+                                )
+                            if idx < steps.count - 1 {
+                                Image(systemName: "arrow.right")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(Theme.accent)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            } else {
+                Text(code)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.subtleAccentGradient,
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Theme.accentBorder, lineWidth: 1)
+        )
+    }
+
+    private func parseMermaidSteps(_ code: String) -> [String] {
+        var nodes: [String] = []
+        var labels: [String: String] = [:]
+        for rawLine in code.split(separator: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("flowchart") || line.hasPrefix("graph") || line.hasPrefix("%%") {
+                continue
+            }
+            let parts = line.components(separatedBy: "-->")
+            if parts.count > 1 {
+                for rawPart in parts {
+                    let clean = cleanMermaidNode(rawPart, labels: &labels)
+                    if !clean.isEmpty, !nodes.contains(clean) {
+                        nodes.append(clean)
+                    }
+                }
+            }
+        }
+        return nodes
+    }
+
+    private func cleanMermaidNode(_ raw: String, labels: inout [String: String]) -> String {
+        var s = raw.trimmingCharacters(in: .whitespaces)
+        if let pipe = s.range(of: "|") {
+            let afterPipe = String(s[pipe.upperBound...]).trimmingCharacters(in: .whitespaces)
+            if let secondPipe = afterPipe.range(of: "|") {
+                s = String(afterPipe[secondPipe.upperBound...]).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        for (open, close) in [("[", "]"), ("(", ")"), ("{", "}")] {
+            if let o = s.firstIndex(of: Character(open)),
+               let c = s.lastIndex(of: Character(close)), o < c {
+                let id = String(s[..<o]).trimmingCharacters(in: .whitespaces)
+                let label = String(s[s.index(after: o)..<c])
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\"' [](){}"))
+                if !id.isEmpty && !label.isEmpty { labels[id] = label }
+                return label.isEmpty ? id : label
+            }
+        }
+        return labels[s] ?? s
+    }
+
+    // Pure text parsing, run in a detached task: nonisolated
+    // so the Swift 6 language mode accepts the call.
+    private nonisolated static func parseBlocks(
+        _ md: String) -> [Block] {
+        let lines = md.components(separatedBy: "\n")
+        var blocks: [Block] = []
+        var i = 0
+        var nextID = 0
+        func allocID() -> Int { defer { nextID += 1 }; return nextID }
+
+        while i < lines.count {
+            let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { i += 1; continue }
+
+            // Fenced code / mermaid block
+            if trimmed.hasPrefix("```") {
+                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces).lowercased()
+                i += 1
+                var codeLines: [String] = []
+                while i < lines.count && !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                    codeLines.append(lines[i])
+                    i += 1
+                }
+                i += 1
+                let code = codeLines.joined(separator: "\n")
+                if lang == "mermaid" {
+                    blocks.append(.mermaid(id: allocID(), code: code))
+                } else {
+                    blocks.append(.code(id: allocID(), lang: lang, code: code))
+                }
+                continue
+            }
+
+            // Divider
+            if trimmed == "---" || trimmed == "***" {
+                blocks.append(.divider(id: allocID()))
+                i += 1
+                continue
+            }
+
+            // Headings
+            if trimmed.hasPrefix("### ") {
+                blocks.append(.heading(id: allocID(), level: 3, text: String(trimmed.dropFirst(4))))
+                i += 1; continue
+            }
+            if trimmed.hasPrefix("## ") {
+                blocks.append(.heading(id: allocID(), level: 2, text: String(trimmed.dropFirst(3))))
+                i += 1; continue
+            }
+            if trimmed.hasPrefix("# ") {
+                blocks.append(.heading(id: allocID(), level: 1, text: String(trimmed.dropFirst(2))))
+                i += 1; continue
+            }
+
+            // Blockquote
+            if trimmed.hasPrefix("> ") {
+                var quoteLines: [String] = []
+                while i < lines.count && lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("> ") {
+                    quoteLines.append(String(lines[i].trimmingCharacters(in: .whitespaces).dropFirst(2)))
+                    i += 1
+                }
+                blocks.append(.quote(id: allocID(), text: quoteLines.joined(separator: "\n")))
+                continue
+            }
+
+            // Markdown table
+            if trimmed.hasPrefix("|") && i + 1 < lines.count && lines[i + 1].contains("---") {
+                let headers = splitTableRow(trimmed)
+                i += 2
+                var rows: [[String]] = []
+                while i < lines.count && lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("|") {
+                    rows.append(splitTableRow(lines[i]))
+                    i += 1
+                }
+                blocks.append(.table(id: allocID(), headers: headers, rows: rows))
+                continue
+            }
+
+            // Checklist
+            if trimmed.hasPrefix("- [ ] ") || trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ") {
+                let checked = !trimmed.hasPrefix("- [ ] ")
+                blocks.append(.todo(id: allocID(), checked: checked, text: String(trimmed.dropFirst(6))))
+                i += 1; continue
+            }
+
+            // Bullet
+            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+                blocks.append(.bullet(id: allocID(), text: String(trimmed.dropFirst(2))))
+                i += 1; continue
+            }
+
+            blocks.append(.paragraph(id: allocID(), text: trimmed))
+            i += 1
+        }
+        return blocks
+    }
+
+    private nonisolated static func splitTableRow(_ line: String) -> [String] {
+        var s = line.trimmingCharacters(in: .whitespaces)
+        if s.hasPrefix("|") { s.removeFirst() }
+        if s.hasSuffix("|") { s.removeLast() }
+        return s.split(separator: "|", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+}
