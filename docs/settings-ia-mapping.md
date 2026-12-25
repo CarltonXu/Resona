@@ -3,11 +3,11 @@
 基线：main v0.14.11（6acd92b）`Views.swift` SettingsView（2597–3414）+ `PetVoiceViews.swift` PetVoiceSettingsSection。
 原则：偏好 key / 钥匙串零改动、行为不变，只挪 UI + 改名 + 路标。`AppSettings.swift` 未改动。
 盘点项数：**93 项**（含绑定、按钮动作、状态/只读行；旧版「重新运行初始化」在通用+关于重复出现，新版只保留维护分组一处，计 1 项）。
-核对脚本：`python3 scripts/check_settings_ia.py --base 6acd92b`（绑定集合 diff / 搜索索引↔对照表↔锚点 / 旧 tab 映射 / AppSettings 零改动）。
+核对脚本：`python3 scripts/check_settings_ia.py --base 6acd92b`（绑定集合 diff / 搜索索引↔对照表↔页面锚点（索引文件本身不计入锚点来源，按 `.settingsAnchor`/`anchorID:` 匹配）/ 旧 tab 映射逐 case 解析校验 / AppSettings 零改动）。
 
 新七页：通用 general / 录音与转写 recording / 字幕浮窗 overlay / AI ai / 连接器 connectors / 桌宠 pet / 隐私与数据 privacy。
 旧 tab 深链兜底：capture→recording、engine→recording、about→general、connectors/overlay/ai/general 原样，新增 pet/privacy，未知值→general。
-搜索索引与本表一一对应（同源生成，条目 id 即页面锚点 id；条件显示项另有 scroll 兜底锚点指向所属分组标题）。
+搜索索引与本表一一对应（同源生成，条目 id 即页面锚点 id；条件显示项另有 scroll 兜底锚点指向所属分组标题）。搜索除项名外还命中分组名与页名（搜「高级」「隐私」命中整组）；占位符只对桌宠名 key 填桌宠名，版本/占用/档案数显示占位说明，匹配不被占位符污染。跳转滚动请求滚动后即消费，回访页面不重复跳旧目标（高亮仍短暂保留）。
 
 | # | 条目 id | 旧页 | 新页 | 分组(L10n key) | 项(L10n key) | 绑定属性/key 或动作 | 本地/联网 |
 |---|---|---|---|---|---|---|---|
@@ -71,7 +71,7 @@
 | 58 | `connectors.feishuAppID` | connectors | connectors | `connectors.feishuSection` | `connectors.feishuAppID` | `$settings.feishuAppID` | 联网 |
 | 59 | `connectors.feishuAppSecret` | connectors | connectors | `connectors.feishuSection` | `connectors.feishuAppSecret` | `$settings.feishuAppSecret (钥匙串)` | 联网 |
 | 60 | `connectors.feishuTest` | connectors | connectors | `connectors.feishuSection` | `connectors.test` | `intelligence.testConnector(feishu)` | 联网 |
-| 61 | `connectors.customEnabled` | connectors | connectors | `connectors.customSection` | `connectors.customEnable` | `$settings.customConnectorEnabled` | 联网(检索关键词) |
+| 61 | `connectors.customEnabled` | connectors | connectors | `connectors.customSection` | `connectors.customEnable` | `$settings.customConnectorEnabled` | 视配置(检索关键词；本机地址为本地) |
 | 62 | `connectors.customName` | connectors | connectors | `connectors.customSection` | `connectors.customName` | `$settings.customConnectorName` | 本地 |
 | 63 | `connectors.customURL` | connectors | connectors | `connectors.customSection` | `connectors.customURL` | `$settings.customConnectorURL` | 联网 |
 | 64 | `connectors.customToken` | connectors | connectors | `connectors.customSection` | `connectors.customToken` | `$settings.customConnectorToken (钥匙串)` | 联网 |
@@ -109,12 +109,14 @@
 
 - 侧栏设置搜索（标题子串匹配，中英标题均可命中；点击跳页+滚动+短暂高亮）。
 - 路标状态行：AI Scout 分组↔连接器互跳；桌宠感知拟回复状态→AI；桌宠 TTS→AI 大模型配置；隐私页外发总览各项→开关处。均为只读状态+跳转，不新增开关、不改状态。
-- 隐私页外发总览（画面文字/逐字稿发 LLM/连接器关键词/声纹/唤醒音频，只读镜像）+ 本地数据（由通用页数据分组迁入，见上表 91–93）。
-- 分组隐私徽标（本地/联网/视配置）与录音页、桌宠页页内锚点条。
+- 隐私页外发总览（画面文字/逐字稿发 LLM/连接器关键词/语音回复文本 TTS/声纹/唤醒音频，只读镜像）+ 本地数据（由通用页数据分组迁入，见上表 91–93）。总览状态按实际开关与端点判定（大模型未配置=不发送、本机地址=本地、Scout/自动化全关=仅手动、连接器关键词随 Scout 开关、声纹禁用仍显示已建档份数、云端 TTS 联网/系统与本地 sherpa 本地）；范围为自动/后台外发，手动触发、测试连接、查更新与模型下载不在总览内（页内注明）。TTS 行为新增路标行，不计入 93 项盘点。
+- 分组隐私徽标（本地/联网/视配置）与录音页、桌宠页页内锚点条。徽标按实际端点/动作判定：大模型徽标看配置地址是否本机（不看服务商名），自定义连接器本机地址标本地，含模型下载的分组（引擎状态/识别引擎/声纹/桌宠名字与语音）标视配置。
 - 改名：AI 服务→大模型服务（设置/初始化向导/错误提示/洞察问答提示同步，L10n key 不变）；数据源→连接器（页名与同类措辞，key 不变）。
 
 ## 备注
 
 - 旧 SettingsView 内未被引用的 topActionHeader/detailTitle 副本（主窗口同名实现仍在 Views.swift）随抽出删除，非设置项。
-- 桌宠外观/感知项旧版仅在桌宠开启时显示；新版常显但桌宠关闭时禁用（纯 UI 可见性，绑定与行为不变），保证搜索可定位。生日「日」同理常显、未设月时禁用。
+- 桌宠外观项旧版仅在桌宠开启时显示；新版常显但桌宠关闭时禁用（纯 UI 可见性，绑定与行为不变），保证搜索可定位。生日「日」同理常显、未设月时禁用。感知/隐私开关（持续感知、画面文字可发给大模型）例外：桌宠关闭时仍可改（关隐私闸不应先开桌宠），页内注明开启桌宠并吸附后生效。
+- 连接器计数口径全站统一：外部连接器按「已启用且凭据齐全」（与实际检索的启用条件一致）计数，本地历史源单列，不再混算。AI 页路标与隐私页总览同口径。
+- 高级路径折叠标题与分组标题去重（分组「高级（手动指定路径）」/ 折叠行「路径设置」）。
 - 高级路径旧版为常显分组；新版折叠（DisclosureGroup），搜索跳入时自动展开。

@@ -117,47 +117,86 @@ enum SettingsSearchIndex {
         .init(id: "privacy.openDataFolder", page: "privacy", sectionKey: "settings.data", titleKey: "settings.openDataFolder", scrollID: nil),
     ]
 
-    /// Title with format placeholders resolved for display
-    /// and matching (pet name for %@, blank for %d).
+    /// Keys whose %@ really is the pet name. Every other
+    /// %@ (version, library size) must not be filled with
+    /// the pet name, and %d (profile count) must not be
+    /// blanked out.
+    private static let petNameKeys: Set<String> = [
+        "voice.section", "voice.wakeToggle",
+        "voice.wakeTest", "voice.talk",
+    ]
+
+    /// Display text: pet name only where it belongs, an
+    /// explicit placeholder explanation elsewhere.
     static func displayTitle(_ entry: SettingsSearchEntry,
                              l: L10n, petName: String) -> String {
-        resolved(L10n.zh[entry.titleKey] ?? entry.titleKey,
-                 l: l, petName: petName,
-                 preferChinese: l.isChinese, entry: entry)
+        displayText(key: entry.titleKey, l: l,
+                    petName: petName)
     }
 
     static func displaySection(_ entry: SettingsSearchEntry,
                                l: L10n, petName: String) -> String {
-        let raw = l.t(entry.sectionKey)
-        return raw.replacingOccurrences(of: "%@", with: petName)
+        displayText(key: entry.sectionKey, l: l,
+                    petName: petName)
     }
 
-    private static func resolved(_ zhTitle: String, l: L10n,
-                                 petName: String,
-                                 preferChinese: Bool,
-                                 entry: SettingsSearchEntry) -> String {
-        let raw = preferChinese ? zhTitle
-            : (L10n.en[entry.titleKey] ?? zhTitle)
-        return raw
-            .replacingOccurrences(of: "%@", with: petName)
-            .replacingOccurrences(of: "%d", with: "")
-            .trimmingCharacters(in: .whitespaces)
+    private static func displayText(key: String, l: L10n,
+                                    petName: String) -> String {
+        let raw = (l.isChinese ? L10n.zh[key] : L10n.en[key])
+            ?? L10n.zh[key] ?? key
+        return resolved(raw, key: key, l: l, petName: petName,
+                        forDisplay: true)
     }
 
+    private static func resolved(_ raw: String, key: String,
+                                 l: L10n, petName: String,
+                                 forDisplay: Bool) -> String {
+        var text = raw
+        if petNameKeys.contains(key) {
+            text = text.replacingOccurrences(of: "%@",
+                                             with: petName)
+        } else {
+            // Display explains the placeholder; matching
+            // drops it so placeholder words (or the pet
+            // name) never produce false hits.
+            text = text.replacingOccurrences(
+                of: "%@",
+                with: forDisplay
+                    ? l.t("settings.searchValuePlaceholder") : "")
+        }
+        text = text.replacingOccurrences(
+            of: "%d",
+            with: forDisplay
+                ? l.t("settings.searchCountPlaceholder") : "")
+        return text.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Match text for one key in both languages.
+    private static func matchTexts(key: String, l: L10n,
+                                   petName: String) -> [String] {
+        [L10n.zh[key], L10n.en[key]].compactMap { raw in
+            raw.map {
+                resolved($0, key: key, l: l, petName: petName,
+                         forDisplay: false).lowercased()
+            }
+        }
+    }
+
+    /// A hit on the item title, its section (group) name or
+    /// its page name, in either language — searching 高级 or
+    /// 隐私 lands on the whole group, not nothing.
     static func matches(query: String, l: L10n,
                         petName: String) -> [SettingsSearchEntry] {
         let q = query.trimmingCharacters(in: .whitespaces)
             .lowercased()
         guard !q.isEmpty else { return [] }
         return entries.filter { entry in
-            let zh = resolved(L10n.zh[entry.titleKey] ?? "",
-                              l: l, petName: petName,
-                              preferChinese: true, entry: entry)
-            let en = resolved(L10n.en[entry.titleKey] ?? "",
-                              l: l, petName: petName,
-                              preferChinese: false, entry: entry)
-            return zh.lowercased().contains(q)
-                || en.lowercased().contains(q)
+            let keys = [entry.titleKey, entry.sectionKey,
+                        SettingsTab.titleKey(entry.page)]
+            return keys.contains { key in
+                matchTexts(key: key, l: l, petName: petName)
+                    .contains { $0.contains(q) }
+            }
         }
     }
 }

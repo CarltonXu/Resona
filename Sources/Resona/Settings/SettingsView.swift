@@ -93,6 +93,60 @@ enum SettingsPrivacyKind {
     }
 }
 
+/// Where an endpoint actually sends data, judged by the
+/// configured URL rather than the provider name: a "custom"
+/// (or hand-edited "none") endpoint on localhost stays
+/// on-device, and an unconfigured service sends nothing.
+enum SettingsEndpoint {
+    static func isLocal(_ urlString: String) -> Bool {
+        let trimmed = urlString
+            .trimmingCharacters(in: .whitespaces)
+        guard let host = URL(string: trimmed)?.host?
+            .lowercased() else { return false }
+        return host == "localhost" || host == "::1"
+            || host == "0.0.0.0" || host.hasPrefix("127.")
+    }
+
+    static func kind(urlString: String,
+                     configured: Bool) -> SettingsPrivacyKind {
+        guard configured else { return .local }
+        return isLocal(urlString) ? .local : .network
+    }
+}
+
+extension AppSettings {
+    /// Privacy kind of the configured LLM endpoint.
+    var llmPrivacyKind: SettingsPrivacyKind {
+        SettingsEndpoint.kind(urlString: translationBaseURL,
+                              configured: translationConfigured)
+    }
+
+    /// External connectors that would actually answer a Scout
+    /// search: enabled AND credentialed, mirroring the
+    /// ConnectorDescriptors guards. The local history source
+    /// is not external and is counted separately everywhere.
+    var activeExternalConnectorCount: Int {
+        var count = 0
+        if notionEnabled, !notionToken.isEmpty { count += 1 }
+        if feishuEnabled, !feishuAppID.isEmpty,
+           !feishuAppSecret.isEmpty { count += 1 }
+        if customConnectorEnabled,
+           !customConnectorURL.isEmpty { count += 1 }
+        return count
+    }
+
+    /// Whether any active external connector sends keywords
+    /// off this Mac (a custom endpoint on localhost does not).
+    var externalConnectorsSendOffDevice: Bool {
+        if notionEnabled, !notionToken.isEmpty { return true }
+        if feishuEnabled, !feishuAppID.isEmpty,
+           !feishuAppSecret.isEmpty { return true }
+        return customConnectorEnabled
+            && !customConnectorURL.isEmpty
+            && !SettingsEndpoint.isLocal(customConnectorURL)
+    }
+}
+
 struct SettingsPrivacyBadge: View {
     let kind: SettingsPrivacyKind
     let l: L10n
@@ -240,6 +294,10 @@ struct SettingsScrollModifier: ViewModifier {
     let proxy: ScrollViewProxy
     let request: SettingsScrollRequest?
     let page: String
+    /// Called with the request nonce once the scroll has been
+    /// dispatched, so the shell clears the request: revisiting
+    /// the page later must not jump to the stale target again.
+    let onConsumed: (Int) -> Void
 
     func body(content: Content) -> some View {
         content
@@ -252,6 +310,7 @@ struct SettingsScrollModifier: ViewModifier {
         // Let the freshly switched page lay out first.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             proxy.scrollTo(request.targetID, anchor: .center)
+            onConsumed(request.nonce)
         }
     }
 }
@@ -299,6 +358,12 @@ struct SettingsView: View {
         case .light: return .light
         case .dark: return .dark
         }
+    }
+
+    /// Clear a scroll request once its page has scrolled to
+    /// it (nonce-checked so a newer jump is never eaten).
+    private func consumeScroll(_ nonce: Int) {
+        if scrollRequest?.nonce == nonce { scrollRequest = nil }
     }
 
     private func navigate(_ targetPage: String, _ itemID: String?) {
@@ -446,39 +511,53 @@ struct SettingsView: View {
     private var detail: some View {
         switch page {
         case "recording":
-            SettingsRecordingPage(settings: settings, setup: setup,
-                                  highlightID: highlightID,
-                                  scrollRequest: scrollRequest,
-                                  navigate: navigate)
+            SettingsRecordingPage(
+                settings: settings, setup: setup,
+                highlightID: highlightID,
+                scrollRequest: scrollRequest,
+                onScrollConsumed: consumeScroll,
+                navigate: navigate)
         case "overlay":
-            SettingsSubtitlePage(settings: settings,
-                                 highlightID: highlightID,
-                                 scrollRequest: scrollRequest)
+            SettingsSubtitlePage(
+                settings: settings,
+                highlightID: highlightID,
+                scrollRequest: scrollRequest,
+                onScrollConsumed: consumeScroll)
         case "ai":
-            SettingsAIPage(settings: settings,
-                           highlightID: highlightID,
-                           scrollRequest: scrollRequest,
-                           navigate: navigate)
+            SettingsAIPage(
+                settings: settings,
+                highlightID: highlightID,
+                scrollRequest: scrollRequest,
+                onScrollConsumed: consumeScroll,
+                navigate: navigate)
         case "connectors":
-            SettingsConnectorsPage(settings: settings,
-                                   highlightID: highlightID,
-                                   scrollRequest: scrollRequest,
-                                   navigate: navigate)
+            SettingsConnectorsPage(
+                settings: settings,
+                highlightID: highlightID,
+                scrollRequest: scrollRequest,
+                onScrollConsumed: consumeScroll,
+                navigate: navigate)
         case "pet":
-            SettingsPetPage(settings: settings, setup: setup,
-                            highlightID: highlightID,
-                            scrollRequest: scrollRequest,
-                            navigate: navigate)
+            SettingsPetPage(
+                settings: settings, setup: setup,
+                highlightID: highlightID,
+                scrollRequest: scrollRequest,
+                onScrollConsumed: consumeScroll,
+                navigate: navigate)
         case "privacy":
-            SettingsPrivacyPage(settings: settings,
-                                highlightID: highlightID,
-                                scrollRequest: scrollRequest,
-                                navigate: navigate)
+            SettingsPrivacyPage(
+                settings: settings,
+                highlightID: highlightID,
+                scrollRequest: scrollRequest,
+                onScrollConsumed: consumeScroll,
+                navigate: navigate)
         default:
-            SettingsGeneralPage(settings: settings,
-                                updater: updater, setup: setup,
-                                highlightID: highlightID,
-                                scrollRequest: scrollRequest)
+            SettingsGeneralPage(
+                settings: settings,
+                updater: updater, setup: setup,
+                highlightID: highlightID,
+                scrollRequest: scrollRequest,
+                onScrollConsumed: consumeScroll)
         }
     }
 }

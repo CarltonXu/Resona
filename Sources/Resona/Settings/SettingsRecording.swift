@@ -12,6 +12,7 @@ struct SettingsRecordingPage: View {
     @ObservedObject var setup: SetupStore
     let highlightID: String?
     let scrollRequest: SettingsScrollRequest?
+    let onScrollConsumed: (Int) -> Void
     let navigate: SettingsNavigate
 
     @State private var advancedExpanded = false
@@ -42,7 +43,8 @@ struct SettingsRecordingPage: View {
                 form
                     .modifier(SettingsScrollModifier(
                         proxy: proxy, request: scrollRequest,
-                        page: "recording"))
+                        page: "recording",
+                        onConsumed: onScrollConsumed))
             }
         }
         .onAppear { expandAdvancedIfTargeted() }
@@ -149,7 +151,7 @@ struct SettingsRecordingPage: View {
             } header: {
                 SettingsSectionHeader(
                     title: l.t("settings.engineStatus"),
-                    badge: .local, l: l)
+                    badge: .conditional, l: l)
             }
             Section {
                 Picker(l.t("settings.asrModelFamily"),
@@ -209,7 +211,7 @@ struct SettingsRecordingPage: View {
             } header: {
                 SettingsSectionHeader(
                     title: l.t("settings.engine"),
-                    badge: .local, l: l,
+                    badge: .conditional, l: l,
                     anchorID: "section.recording.engine",
                     highlightID: highlightID,
                     fallbackHighlightIDs: [
@@ -275,7 +277,7 @@ struct SettingsRecordingPage: View {
             } header: {
                 SettingsSectionHeader(
                     title: l.t("voiceprint.section"),
-                    badge: .local, l: l,
+                    badge: .conditional, l: l,
                     anchorID: "section.recording.voiceprint",
                     highlightID: highlightID,
                     fallbackHighlightIDs: ["recording.voiceprintProfiles"])
@@ -299,7 +301,7 @@ struct SettingsRecordingPage: View {
                         .settingsAnchor("recording.workerPath",
                                         highlightID: highlightID)
                 } label: {
-                    Text(l.t("settings.advanced"))
+                    Text(l.t("settings.advancedPaths"))
                 }
             } header: {
                 SettingsSectionHeader(

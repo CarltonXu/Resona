@@ -7,9 +7,13 @@ Checks (any failure exits 1):
    present exactly once in the new Settings pages +
    PetVoiceSettingsSection, and no new binding appeared.
 2. Search index <-> mapping doc: identical item ids.
-3. Anchors: every search item id appears as an on-page anchor
-   literal, and every scroll-fallback section anchor exists.
-4. Legacy tab mapping strings are present in SettingsView.
+3. Anchors: every search item id is a real on-page anchor
+   (.settingsAnchor("id") or anchorID: "id") in the page
+   sources — SettingsSearch.swift itself is excluded, so the
+   index cannot vouch for its own anchors — and every
+   scroll-fallback section anchor exists the same way.
+4. Legacy tab mapping: the canonical() switch in
+   SettingsView is parsed and compared case by case.
 5. AppSettings.swift (preference keys / Keychain) is unchanged
    vs the base ref.
 
@@ -82,25 +86,63 @@ def main():
     else:
         print(f"search index <-> mapping: {len(index_ids)} items, identical")
 
-    # 3. Anchors present in page sources.
-    missing = [i for i in index_ids if f'"{i}"' not in new_src]
-    missing_scroll = [s for s in set(scroll_ids) if f'"{s}"' not in new_src]
+    # 3. Anchors present in page sources (index excluded).
+    page_src = ""
+    for f in sorted((ROOT / "Sources/Resona/Settings").glob("*.swift")):
+        if f.name != "SettingsSearch.swift":
+            page_src += f.read_text()
+    page_src += pet_voice_section(
+        (ROOT / "Sources/Resona/PetVoiceViews.swift").read_text())
+    anchored = set(re.findall(r'\.settingsAnchor\("([\w.]+)"', page_src))
+    anchored |= set(re.findall(r'anchorID: "([\w.]+)"', page_src))
+    missing = [i for i in index_ids if i not in anchored]
+    missing_scroll = [x for x in set(scroll_ids) if x not in anchored]
     if missing or missing_scroll:
         failures.append(f"missing anchors={missing} "
                         f"missing scroll anchors={missing_scroll}")
     else:
         print(f"anchors: all {len(index_ids)} item anchors + "
-              f"{len(set(scroll_ids))} section fallbacks present")
+              f"{len(set(scroll_ids))} section fallbacks present "
+              f"as .settingsAnchor/anchorID (index excluded)")
 
-    # 4. Legacy tab mapping.
+    # 4. Legacy tab mapping, parsed from the canonical switch.
     shell = (ROOT / "Sources/Resona/Settings/SettingsView.swift").read_text()
-    for needle in ['case "capture", "engine": return "recording"',
-                   'case "about": return "general"',
-                   '"connectors", "pet", "privacy"']:
-        if needle not in shell:
-            failures.append(f"legacy tab mapping missing: {needle}")
-    print("legacy tab mapping: capture/engine->recording, "
-          "about->general, connectors kept, pet/privacy new")
+    canonical = shell[shell.index("static func canonical"):]
+    canonical = canonical[:canonical.index("static func titleKey")]
+    mapping = {}
+    for labels, target in re.findall(
+            r'case ((?:"[\w]+"(?:,\s*)?)+):\s*return (\w+|"\w+")',
+            canonical):
+        for label in re.findall(r'"(\w+)"', labels):
+            mapping[label] = label if target == "raw" \
+                else target.strip('"')
+    default = re.search(r'default:\s*return "(\w+)"', canonical)
+    expected = {"capture": "recording", "engine": "recording",
+                "about": "general", "general": "general",
+                "recording": "recording", "overlay": "overlay",
+                "ai": "ai", "connectors": "connectors",
+                "pet": "pet", "privacy": "privacy"}
+    pages = re.search(r'static let pages = \[([^\]]+)\]', shell)
+    page_list = re.findall(r'"(\w+)"', pages.group(1)) if pages else []
+    title_keys = dict(re.findall(
+        r'case "(\w+)": return "(settings\.\w+)"',
+        shell[shell.index("static func titleKey"):
+              shell.index("static func icon")])
+        ) if "static func icon" in shell else {}
+    if mapping != expected or not default \
+            or default.group(1) != "general" \
+            or page_list != ["general", "recording", "overlay",
+                             "ai", "connectors", "pet", "privacy"] \
+            or set(title_keys) != {"recording", "overlay", "ai",
+                                   "connectors", "pet", "privacy"}:
+        failures.append(
+            f"legacy tab mapping mismatch: parsed={mapping} "
+            f"default={default.group(1) if default else None} "
+            f"pages={page_list}")
+    else:
+        print("legacy tab mapping: capture/engine->recording, "
+              "about->general, connectors kept, pet/privacy new, "
+              "unknown->general (parsed, case by case)")
 
     # 5. AppSettings unchanged (keys/Keychain zero-change).
     diff = subprocess.run(

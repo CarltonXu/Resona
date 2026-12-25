@@ -12,22 +12,26 @@ struct SettingsAIPage: View {
     @ObservedObject var settings: AppSettings
     let highlightID: String?
     let scrollRequest: SettingsScrollRequest?
+    let onScrollConsumed: (Int) -> Void
     let navigate: SettingsNavigate
 
     private var l: L10n { settings.l10n }
 
-    /// Ollama runs on-device; every other provider sends text
-    /// to the configured endpoint; "none" sends nothing.
+    /// Judged by the configured endpoint, not the provider
+    /// name: unconfigured or localhost stays on-device.
     private var llmBadge: SettingsPrivacyKind {
-        settings.translationProvider == "ollama"
-            || settings.translationProvider == "none"
-            ? .local : .network
+        settings.llmPrivacyKind
     }
 
-    private var enabledConnectorCount: Int {
-        [settings.historySourceEnabled, settings.notionEnabled,
-         settings.feishuEnabled, settings.customConnectorEnabled]
-            .filter { $0 }.count
+    /// Same counting basis as the Privacy page: active
+    /// external connectors, local history listed separately.
+    private var connectorStatus: String {
+        l.tf("settings.externalConnectorSummary",
+             settings.activeExternalConnectorCount)
+            + " · " + l.t("settings.localSourceSection")
+            + (settings.historySourceEnabled
+                ? l.t("settings.statusOn")
+                : l.t("settings.statusOff"))
     }
 
     var body: some View {
@@ -184,9 +188,10 @@ struct SettingsAIPage: View {
                     // Signpost: credentials live on Connectors.
                     SettingsStatusJumpRow(
                         title: l.t("settings.connectors"),
-                        status: l.tf("settings.connectorSummary",
-                                     enabledConnectorCount),
-                        badge: .network, l: l) {
+                        status: connectorStatus,
+                        badge: settings
+                            .externalConnectorsSendOffDevice
+                            ? .network : .local, l: l) {
                         navigate("connectors", nil)
                     }
                 } header: {
@@ -197,7 +202,8 @@ struct SettingsAIPage: View {
             }
             .formStyle(.grouped)
             .modifier(SettingsScrollModifier(
-                proxy: proxy, request: scrollRequest, page: "ai"))
+                proxy: proxy, request: scrollRequest, page: "ai",
+                onConsumed: onScrollConsumed))
         }
     }
 }

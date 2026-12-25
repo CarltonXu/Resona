@@ -7,6 +7,7 @@ struct SettingsSubtitlePage: View {
     @ObservedObject var settings: AppSettings
     let highlightID: String?
     let scrollRequest: SettingsScrollRequest?
+    let onScrollConsumed: (Int) -> Void
 
     private var l: L10n { settings.l10n }
 
@@ -94,7 +95,8 @@ struct SettingsSubtitlePage: View {
             }
             .formStyle(.grouped)
             .modifier(SettingsScrollModifier(
-                proxy: proxy, request: scrollRequest, page: "overlay"))
+                proxy: proxy, request: scrollRequest, page: "overlay",
+                onConsumed: onScrollConsumed))
         }
     }
 }

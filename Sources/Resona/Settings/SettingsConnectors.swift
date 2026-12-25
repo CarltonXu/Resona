@@ -11,9 +11,19 @@ struct SettingsConnectorsPage: View {
     @ObservedObject var settings: AppSettings
     let highlightID: String?
     let scrollRequest: SettingsScrollRequest?
+    let onScrollConsumed: (Int) -> Void
     let navigate: SettingsNavigate
 
     private var l: L10n { settings.l10n }
+
+    /// A custom endpoint on localhost never leaves this Mac;
+    /// an empty URL sends nothing yet.
+    private var customBadge: SettingsPrivacyKind {
+        let url = settings.customConnectorURL
+            .trimmingCharacters(in: .whitespaces)
+        if url.isEmpty { return .conditional }
+        return SettingsEndpoint.isLocal(url) ? .local : .network
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -152,13 +162,14 @@ struct SettingsConnectorsPage: View {
                 } header: {
                     SettingsSectionHeader(
                         title: l.t("connectors.customSection"),
-                        badge: .network, l: l)
+                        badge: customBadge, l: l)
                 }
             }
             .formStyle(.grouped)
             .modifier(SettingsScrollModifier(
                 proxy: proxy, request: scrollRequest,
-                page: "connectors"))
+                page: "connectors",
+                onConsumed: onScrollConsumed))
         }
     }
 }

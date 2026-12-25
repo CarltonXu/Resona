@@ -84,7 +84,7 @@ struct PetVoiceSettingsSection: View {
         } header: {
             SettingsSectionHeader(
                 title: l.tf("voice.section", name),
-                badge: .local, l: l,
+                badge: .conditional, l: l,
                 anchorID: "section.pet.voice",
                 highlightID: highlightID,
                 fallbackHighlightIDs: [

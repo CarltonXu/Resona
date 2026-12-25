@@ -13,6 +13,7 @@ struct SettingsPetPage: View {
     @ObservedObject var setup: SetupStore
     let highlightID: String?
     let scrollRequest: SettingsScrollRequest?
+    let onScrollConsumed: (Int) -> Void
     let navigate: SettingsNavigate
 
     private var l: L10n { settings.l10n }
@@ -35,7 +36,8 @@ struct SettingsPetPage: View {
                 form
                     .modifier(SettingsScrollModifier(
                         proxy: proxy, request: scrollRequest,
-                        page: "pet"))
+                        page: "pet",
+                        onConsumed: onScrollConsumed))
             }
         }
     }
@@ -113,6 +115,10 @@ struct SettingsPetPage: View {
                                     highlightID: highlightID,
                                     navigate: navigate)
             Section {
+                // Perception/privacy switches stay editable
+                // while the pet is off (unlike appearance):
+                // turning screen-text sharing OFF must never
+                // require turning the pet ON first.
                 Group {
                     Toggle(l.t("settings.continuousWatching"),
                            isOn: $settings.continuousWatchingEnabled)
@@ -139,8 +145,12 @@ struct SettingsPetPage: View {
                     Text(l.t("settings.screenTextPrivacy"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if !settings.showOctopusPet {
+                        Text(l.t("settings.petPerceptionOffHint"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                .disabled(!settings.showOctopusPet)
                 // Signpost: the reply-draft switch lives with
                 // Scout on the AI page.
                 SettingsStatusJumpRow(

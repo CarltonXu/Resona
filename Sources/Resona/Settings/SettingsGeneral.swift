@@ -13,6 +13,7 @@ struct SettingsGeneralPage: View {
     @ObservedObject var setup: SetupStore
     let highlightID: String?
     let scrollRequest: SettingsScrollRequest?
+    let onScrollConsumed: (Int) -> Void
 
     private var l: L10n { settings.l10n }
 
@@ -173,7 +174,8 @@ struct SettingsGeneralPage: View {
             }
             .formStyle(.grouped)
             .modifier(SettingsScrollModifier(
-                proxy: proxy, request: scrollRequest, page: "general"))
+                proxy: proxy, request: scrollRequest, page: "general",
+                onConsumed: onScrollConsumed))
         }
     }
 
