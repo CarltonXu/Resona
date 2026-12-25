@@ -4178,6 +4178,20 @@ do {
     )
     checkEqual(endDate, Date(timeIntervalSince1970: 1055),
                "recovery: prefers max of audio duration and segment end")
+
+    // Aux panel avoids an open chat panel rect when placing beside the pet.
+    let screen = PetRect(origin: .zero, size: PetSize(width: 1440, height: 900))
+    let sprite = PetRect(origin: PetPoint(x: 640, y: 400), size: PetSize(width: 160, height: 140))
+    let defaultPlace = PetAuxGeometry.place(contentSize: PetAuxContentSize.chip, sprite: sprite, screens: [screen])
+    checkEqual(defaultPlace.side, .above, "aux: prefers above when unobstructed")
+    let avoidedPlace = PetAuxGeometry.place(
+        contentSize: PetAuxContentSize.chip,
+        sprite: sprite,
+        screens: [screen],
+        avoiding: defaultPlace.frame
+    )
+    check(avoidedPlace.side != .above && avoidedPlace.frame.intersectionArea(with: defaultPlace.frame) == 0,
+          "aux: moves off occupied side to avoid overlapping chat panel")
 }
 
 // MARK: - Result

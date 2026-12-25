@@ -38,6 +38,7 @@ final class IntelligenceStore: ObservableObject {
     /// is the attached window's label — a different window
     /// starts a fresh conversation.
     @Published private(set) var petChatMessages: [PetChatMessage] = []
+    @Published var streamingPetChatAnswer: String?
     private var petChatContextKey: String?
     /// Chat panel open: suppresses the duplicate sprout bubble
     /// (the answer is already in the chat stream).
@@ -573,6 +574,7 @@ final class IntelligenceStore: ObservableObject {
             petChatMessages = []
             petChatContextKey = contextKey
         }
+        streamingPetChatAnswer = ""
         let history = PetChatPolicy.history(
             messages: petChatMessages,
             screenContextAllowed: attachedScreenEntry != nil
@@ -580,14 +582,29 @@ final class IntelligenceStore: ObservableObject {
         petChatMessages = PetChatPolicy.capped(
             petChatMessages + [PetChatMessage(role: .user,
                                               text: trimmed)])
+        final class ChatThrottle: @unchecked Sendable {
+            var lastPaintAt = Date.distantPast
+        }
+        let throttle = ChatThrottle()
+        let onPartialHandler: @Sendable (String) -> Void = { [weak self] partial in
+            let now = Date()
+            guard now.timeIntervalSince(throttle.lastPaintAt) >= 0.08 else { return }
+            throttle.lastPaintAt = now
+            Task { @MainActor [weak self] in
+                guard let self, self.petChatContextKey == contextKey else { return }
+                self.streamingPetChatAnswer = partial
+            }
+        }
         runCopilot(question: trimmed,
                    contextSegments: contextSegments,
                    recordingID: recordingID,
                    attachedScreenEntry: attachedScreenEntry,
                    explicitScreenContext: true,
                    history: history,
+                   onPartial: onPartialHandler,
                    onAnswer: { [weak self] item in
                        guard let self else { return }
+                       self.streamingPetChatAnswer = nil
                        self.petChatMessages = PetChatPolicy.capped(
                            self.petChatMessages + [PetChatMessage(
                                role: .assistant, text: item.answer)])
@@ -595,6 +612,7 @@ final class IntelligenceStore: ObservableObject {
                    },
                    onFailure: { [weak self] message in
                        guard let self else { return }
+                       self.streamingPetChatAnswer = nil
                        self.petChatMessages = PetChatPolicy.capped(
                            self.petChatMessages + [PetChatMessage(
                                role: .error, text: message)])
@@ -603,6 +621,7 @@ final class IntelligenceStore: ObservableObject {
     }
 
     func clearPetChat() {
+        streamingPetChatAnswer = nil
         petChatMessages = []
     }
 
@@ -612,6 +631,7 @@ final class IntelligenceStore: ObservableObject {
         attachedScreenEntry: ScreenTextEntry?,
         explicitScreenContext: Bool,
         history: [(question: String, answer: String)],
+        onPartial: (@Sendable (String) -> Void)? = nil,
         onAnswer: ((LiveSproutItem) -> Void)?,
         onFailure: ((String) -> Void)?
     ) {
@@ -657,7 +677,8 @@ final class IntelligenceStore: ObservableObject {
                     question: trimmed, recentSegments: contextSegments,
                     recordingID: recordingID,
                     screenContextOverride: override,
-                    history: history)
+                    history: history,
+                    onPartial: onPartial)
                 self.receiveSprout(item, recordingID: recordingID)
                 onAnswer?(item)
                 self.transition(.copilot, .succeed)

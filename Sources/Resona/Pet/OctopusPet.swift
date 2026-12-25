@@ -27,9 +27,65 @@ import SwiftUI
 /// Switching Space suspends the attachment in place (panels stay on
 /// the target's desktop, OCR pauses, switch-back resumes); only
 /// close/minimize/hide detaches.
+/// High-frequency physics & animation state isolated from
+/// `OctopusPetController` so 20-60 Hz motion ticks only redraw
+/// `OctopusSpriteView` instead of re-evaluating container views.
+@MainActor
+final class PetMotionState: ObservableObject {
+    @Published var gazeOffset: CGSize = .zero
+    @Published var behaviour: PetBehaviour = .idle
+    @Published var squash: Double = 1
+    @Published var tentacleLagX: Double = 0
+    @Published var faceSlosh: CGSize = .zero
+    @Published var tentacleOffsets: [Double] =
+        Array(repeating: 0, count: PetTentacleField.count)
+    @Published var crawlPhase: Double = 0
+    @Published var isPatting = false
+    @Published var petVelocity: CGSize = .zero
+    @Published var cursorOffset: CGSize = .zero
+    @Published var strandLengths: [Double] = []
+    @Published var strandDirection: CGSize = .zero
+    @Published var pokeCount = 0
+    @Published var patCount = 0
+    @Published var impactCount = 0
+    @Published var impactNormal: CGSize = .zero
+    @Published var impactSpeed: Double = 0
+    @Published var impactIsFloor = true
+    @Published var dropCount = 0
+}
+
 @MainActor
 final class OctopusPetController: NSObject, ObservableObject,
     NSWindowDelegate, NSMenuDelegate {
+    let motion = PetMotionState()
+    private var cachedOutfitKey: (String, Int, Int, Int, Int, Int)?
+    private var cachedOutfitValue: PetOutfit?
+
+    func resolvedOutfit(for settings: AppSettings) -> PetOutfit? {
+        let parts = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+        let key = (
+            settings.petOutfitChoice,
+            settings.petBirthdayMonth,
+            settings.petBirthdayDay,
+            parts.year ?? 2026,
+            parts.month ?? 1,
+            parts.day ?? 1
+        )
+        if let cachedOutfitKey, cachedOutfitKey == key {
+            return cachedOutfitValue
+        }
+        let picked = PetWardrobe.pick(
+            choice: PetOutfitChoice.from(rawValue: key.0),
+            year: key.3,
+            month: key.4,
+            day: key.5,
+            birthdayMonth: key.1,
+            birthdayDay: key.2
+        )
+        cachedOutfitKey = key
+        cachedOutfitValue = picked
+        return picked
+    }
     var panel: NSPanel?
     /// Menu/confirm/bubble/chip panel, placed by PetAuxGeometry
     /// so it is fully on-screen and never covers the pet.
@@ -43,6 +99,9 @@ final class OctopusPetController: NSObject, ObservableObject,
     /// Bumped to (re)focus the chat input without activating
     /// the app (nonactivating panel takes key status only).
     @Published var chatFocusSeq = 0
+    /// User-dragged offset of the chat panel relative to its auto placement.
+    @Published var chatUserOffset: CGSize?
+    var isProgrammaticChatMove = false
     var borderView: AttachBorderView?
     weak var appState: AppState?
     var cancellables: Set<AnyCancellable> = []
@@ -67,10 +126,10 @@ final class OctopusPetController: NSObject, ObservableObject,
 
     @Published var isHovered = false
     @Published var isDragging = false
+    @Published var isLongPressArming = false
     /// Native menu (right-click / confirm-stop) is tracking.
     @Published var isMenuOpen = false
     @Published var isDropTargeted = false
-    @Published var gazeOffset: CGSize = .zero
     @Published var dismissedSproutID: UUID?
     /// Double-click during recording opens this confirmation menu.
     /// Set only via requestConfirmStop(); auto-clears when the session
@@ -78,36 +137,15 @@ final class OctopusPetController: NSObject, ObservableObject,
     /// menu must not stop the next recording).
     @Published var confirmStop = false
     var confirmStopTask: Task<Void, Never>?
-    @Published var behaviour: PetBehaviour = .idle
-    @Published var squash: Double = 1
-    @Published var tentacleLagX: Double = 0
-    @Published var faceSlosh: CGSize = .zero
-    @Published var tentacleOffsets: [Double] =
-        Array(repeating: 0, count: PetTentacleField.count)
-    @Published var crawlPhase: Double = 0
-    @Published var isPatting = false
     @Published var peekActive = false
-    /// Panel velocity / cursor offset / strand stretch for the goo
-    /// view (leg streaming, arm reaching, strand thinning).
-    @Published var petVelocity: CGSize = .zero
-    @Published var cursorOffset: CGSize = .zero
-    @Published var strandLengths: [Double] = []
-    @Published var strandDirection: CGSize = .zero
-    /// Event counters the goo view edge-detects (poke / pat /
-    /// impact / drop reactions).
-    @Published var pokeCount = 0
-    @Published var patCount = 0
-    @Published var impactCount = 0
-    @Published var impactNormal: CGSize = .zero
-    @Published var impactSpeed: Double = 0
-    @Published var impactIsFloor = true
-    @Published var dropCount = 0
     /// What the auxiliary panel currently shows (tick-driven).
     @Published var auxKind: PetAuxKind = .none
     @Published var auxSize: CGSize = CGSize(
         width: PetAuxContentSize.chip.width,
         height: PetAuxContentSize.chip.height)
     @Published var auxScrollable = false
+    @Published var replyBubbleExpanded = false
+    var lastReplyBubbleID: UUID?
 
     var machine = PetBehaviourMachine()
     var physics = PetPhysicsState(position: .zero, velocity: .zero)

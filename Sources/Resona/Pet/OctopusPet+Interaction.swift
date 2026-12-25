@@ -22,19 +22,26 @@ extension OctopusPetController {
                 return
             }
         }
-        pokeCount += 1
+        motion.pokeCount += 1
     }
 
     /// Long-press (0.45 s hold, no drag): click-voice. Single
     /// click poke, double-click record and drag are unchanged;
     /// the catcher suppresses the release click after a hold.
     func longPressPet() {
+        isLongPressArming = false
         appState?.voice.beginVoiceInput()
+    }
+
+    func setLongPressArming(_ arming: Bool) {
+        if isLongPressArming != arming {
+            isLongPressArming = arming
+        }
     }
 
     /// Wake phrase spotted: visible reaction (poke squash).
     func reactToWake() {
-        pokeCount += 1
+        motion.pokeCount += 1
     }
 
     /// Open the 问问它 chat from voice (question route /
@@ -50,7 +57,7 @@ extension OctopusPetController {
         splatUntil = nil
         standingPlatform = nil
         strandDetached = false
-        strandLengths = []
+        motion.strandLengths = []
         if let panel {
             dragSpring = PetDragSpring(
                 position: PetPoint(x: panel.frame.origin.x,
@@ -81,7 +88,7 @@ extension OctopusPetController {
             }
         }
         machine.beginDrag()
-        behaviour = machine.state
+        motion.behaviour = machine.state
         isDragging = true
         isMenuOpen = false
         clearConfirmStop()
@@ -97,7 +104,7 @@ extension OctopusPetController {
 
     func dragMoved(velocity: PetPoint) {
         dragVelocity = velocity
-        petVelocity = CGSize(width: velocity.x, height: velocity.y)
+        motion.petVelocity = CGSize(width: velocity.x, height: velocity.y)
         // Attach preview (blueprint §2.9): while carrying the pet,
         // show which window edge it would snap to on release. Judged
         // at the cursor's target origin, not the spring-lagged panel:
@@ -135,16 +142,33 @@ extension OctopusPetController {
         let body = PetPoint(x: sprite.midX, y: sprite.origin.y + 64)
         let toAnchor = PetPoint(x: anchor.x - body.x, y: anchor.y - body.y)
         let direction = toAnchor.unit
-        strandDirection = CGSize(width: direction.x, height: direction.y)
+        motion.strandDirection = CGSize(width: direction.x, height: direction.y)
         let along = direction.normal
-        strandLengths = [-0.42, 0, 0.42].map { offset in
+        motion.strandLengths = [-0.42, 0, 0.42].map { offset in
             let point = PetPoint(x: anchor.x + along.x * offset * 30,
                                  y: anchor.y + along.y * offset * 30)
             return hypot(point.x - body.x, point.y - body.y)
         }
         if !strandDetached,
-           zip(strandLengths, GooStrands.snapLimits)
+           zip(motion.strandLengths, GooStrands.snapLimits)
                .allSatisfy({ $0 > $1 + 36 }) {
+            // Sliding along the current edge keeps the pet glued to that edge
+            // instead of snapping strands and triggering detach/reattach flicker.
+            if let appState,
+               let edge = appState.perception.attachedEdge,
+               let winFrame = appState.perception.attachedWindowFrame,
+               AttachGeometry.distanceFromCentre(
+                   of: sprite, to: edge, of: winFrame) <= AttachGeometry.snapThreshold {
+                let anchorOff = AttachGeometry.anchorOffset(
+                    edge: edge, side: appState.perception.attachedSide, spriteSize: sprite.size)
+                switch edge {
+                case .left, .right:
+                    strandAnchor = NSPoint(x: sprite.origin.x + anchorOff, y: sprite.midY)
+                case .top, .bottom:
+                    strandAnchor = NSPoint(x: sprite.midX, y: sprite.origin.y + anchorOff)
+                }
+                return
+            }
             strandDetached = true
             strandAnchor = nil
             appState?.perception.detach(reason: .draggedAway)
@@ -195,6 +219,22 @@ extension OctopusPetController {
                 y: min(max(dragVelocity.y, -1200), 1500))
             physics.throwWith(velocity: capped)
             machine.beginThrow()
+        } else if let appState,
+                  !strandDetached,
+                  let slidePlacement = appState.perception.repositionAlongCurrentEdge(
+                      spriteFrame: spriteScreenFrame(panel: panel, origin: intendedOrigin),
+                      screens: petScreens()) {
+            // Smoothly slid along the same attached edge: update ratio in place.
+            peekActive = false
+            let origin = panelOrigin(forSpriteOrigin: slidePlacement.spriteOrigin)
+            latchFrom = panel.frame.origin
+            latchTo = origin
+            latchStart = Date()
+            physics.position = PetPoint(x: origin.x, y: origin.y)
+            physics.velocity = .zero
+            physics.isResting = true
+            machine.landed()
+            saveCurrentOrigin()
         } else if let appState,
                   let snap = appState.perception.previewSnap(
                       spriteFrame: spriteScreenFrame(panel: panel,
@@ -257,8 +297,8 @@ extension OctopusPetController {
         dragTargetOrigin = nil
         dragSpringTarget = nil
         strandAnchor = nil
-        strandLengths = []
-        behaviour = machine.state
+        motion.strandLengths = []
+        motion.behaviour = machine.state
         ensureTickRate()
     }
 
@@ -279,9 +319,9 @@ extension OctopusPetController {
     }
 
     func reactToDrop() {
-        dropCount += 1
+        motion.dropCount += 1
         machine.react()
-        behaviour = machine.state
+        motion.behaviour = machine.state
         ensureTickRate()
     }
 }

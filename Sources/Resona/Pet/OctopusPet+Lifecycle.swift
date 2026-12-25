@@ -129,7 +129,7 @@ extension OctopusPetController {
         splatUntil = nil
         clearConfirmStop()
         machine.cancelAutonomy()
-        behaviour = machine.state
+        motion.behaviour = machine.state
         if let panel {
             saveOrigin(panel.frame.origin)
         }
@@ -193,7 +193,7 @@ extension OctopusPetController {
                 if PetActivityLevel.from(rawValue: raw) == .quiet {
                     self.machine.cancelAutonomy()
                     self.crawlTargetX = nil
-                    self.behaviour = self.machine.state
+                    self.motion.behaviour = self.machine.state
                 }
             }
             .store(in: &cancellables)

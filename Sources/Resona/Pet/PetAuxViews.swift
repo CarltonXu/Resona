@@ -68,9 +68,9 @@ private struct PetMouseCatcher: NSViewRepresentable {
         private var dragStartMouse: NSPoint = .zero
         private var dragStartOrigin: NSPoint = .zero
         private var didDrag = false
-        /// Long-press (click-voice): fires after a 0.45 s hold
-        /// with no drag; the release click is then suppressed
-        /// so poke/double-click semantics stay untouched.
+        /// Long-press (click-voice): arms visually at 0.12 s and fires
+        /// at 0.45 s with no drag; the release click is suppressed.
+        private var armWork: DispatchWorkItem?
         private var longPressWork: DispatchWorkItem?
         private var didLongPress = false
         private var samples: [(time: TimeInterval, point: NSPoint)] = []
@@ -90,7 +90,17 @@ private struct PetMouseCatcher: NSViewRepresentable {
             didDrag = false
             didLongPress = false
             samples = [(event.timestamp, dragStartMouse)]
+            armWork?.cancel()
             longPressWork?.cancel()
+            let arm = DispatchWorkItem { [weak self] in
+                guard let self, !self.didDrag else { return }
+                Task { @MainActor [weak controller] in
+                    controller?.setLongPressArming(true)
+                }
+            }
+            armWork = arm
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: arm)
+
             let work = DispatchWorkItem { [weak self] in
                 guard let self, !self.didDrag else { return }
                 self.didLongPress = true
@@ -110,8 +120,12 @@ private struct PetMouseCatcher: NSViewRepresentable {
             let dy = current.y - dragStartMouse.y
             if !didDrag && hypot(dx, dy) > 3.5 {
                 didDrag = true
+                armWork?.cancel()
                 longPressWork?.cancel()
-                Task { @MainActor [weak controller] in controller?.beginDrag() }
+                Task { @MainActor [weak controller] in
+                    controller?.setLongPressArming(false)
+                    controller?.beginDrag()
+                }
             }
             if didDrag {
                 let target = NSPoint(x: dragStartOrigin.x + dx,
@@ -129,7 +143,11 @@ private struct PetMouseCatcher: NSViewRepresentable {
         }
 
         override func mouseUp(with event: NSEvent) {
+            armWork?.cancel()
             longPressWork?.cancel()
+            Task { @MainActor [weak controller] in
+                controller?.setLongPressArming(false)
+            }
             if didLongPress {
                 didLongPress = false
                 return
@@ -181,38 +199,20 @@ struct OctopusPetContainerView: View {
         ZStack {
             OctopusSpriteView(
                 meter: session.meter,
-                behaviour: controller.behaviour,
+                motion: controller.motion,
                 isRecording: session.isRecording,
                 isPaused: session.isPaused,
                 isThinking: session.isImportingMedia || intelligence.state(for: .minutes).isRunning || intelligence.state(for: .copilot).isRunning,
                 isWhispering: session.isWhisperListening,
-                hasSprout: !intelligence.liveSprouts.isEmpty,
+                hasSprout: !intelligence.liveSprouts.isEmpty || intelligence.replySuggestion != nil,
                 isHovered: controller.isHovered,
                 isDropTargeted: controller.isDropTargeted,
-                isPatting: controller.isPatting,
                 hasUpdate: updater.availableRelease != nil,
                 isWatching: perception.isAttached,
                 attachedEdge: perception.attachedEdge,
-                gazeOffset: controller.gazeOffset,
-                squash: controller.squash,
-                tentacleLagX: controller.tentacleLagX,
-                faceSlosh: controller.faceSlosh,
-                tentacleOffsets: controller.tentacleOffsets,
-                crawlPhase: controller.crawlPhase,
                 controller: controller,
                 perception: perception,
-                outfit: {
-                    let parts = Calendar.current.dateComponents(
-                        [.year, .month, .day], from: Date())
-                    return PetWardrobe.pick(
-                        choice: PetOutfitChoice.from(
-                            rawValue: settings.petOutfitChoice),
-                        year: parts.year ?? 2026,
-                        month: parts.month ?? 1,
-                        day: parts.day ?? 1,
-                        birthdayMonth: settings.petBirthdayMonth,
-                        birthdayDay: settings.petBirthdayDay)
-                }(),
+                outfit: controller.resolvedOutfit(for: settings),
                 charGrabSeq: perception.charGrabSeq,
                 charGrabSample: perception.charGrabSample,
                 activityLively: PetActivityLevel.from(
@@ -253,6 +253,9 @@ struct OctopusPetContainerView: View {
             // clickable body and the drawn body diverge.
             .offset(x: shouldPeek
                     ? CGFloat(PetPanelGeometry.peekOffset) : 0)
+
+            PetStatusMicroPill(controller: controller, session: session, settings: settings)
+                .offset(x: shouldPeek ? CGFloat(PetPanelGeometry.peekOffset) : 0)
         }
         .frame(width: OctopusPetController.panelWidth,
                height: OctopusPetController.panelHeight)
@@ -378,7 +381,8 @@ struct PetAuxContainerView: View {
     /// snoozes (ReplySproutPolicy); alternatives copy on tap.
     private func replyBubble(
         _ suggestion: ReplySuggestion) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let expanded = controller.replyBubbleExpanded
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "text.bubble.fill")
                     .font(.caption2.weight(.bold))
@@ -388,6 +392,15 @@ struct PetAuxContainerView: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer(minLength: 0)
+                Button {
+                    controller.replyBubbleExpanded.toggle()
+                } label: {
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(l.t(expanded ? "seen.collapse" : "seen.expand"))
                 Button {
                     controller.dismissedSproutID = suggestion.id
                     intelligence.dismissReplySuggestion()
@@ -399,27 +412,59 @@ struct PetAuxContainerView: View {
                 .buttonStyle(.plain)
                 .help(l.t("reply.dismissHint"))
             }
-            Text(suggestion.reply)
-                .font(.callout)
-                .foregroundStyle(.primary)
-                .lineLimit(3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            ForEach(suggestion.alternatives, id: \.self) { alt in
-                Button {
-                    intelligence.copyReplySuggestion(alt)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName:
-                            intelligence.replyCopiedText == alt
-                                ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 9, weight: .bold))
-                        Text(alt).lineLimit(2)
-                        Spacer(minLength: 0)
+            if expanded {
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(suggestion.reply)
+                            .font(.callout)
+                            .foregroundStyle(.primary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        ForEach(suggestion.alternatives, id: \.self) { alt in
+                            Button {
+                                intelligence.copyReplySuggestion(alt)
+                            } label: {
+                                HStack(alignment: .top, spacing: 4) {
+                                    Image(systemName:
+                                        intelligence.replyCopiedText == alt
+                                            ? "checkmark" : "doc.on.doc")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .padding(.top, 2)
+                                    Text(alt)
+                                        .multilineTextAlignment(.leading)
+                                    Spacer(minLength: 0)
+                                }
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
+                .frame(maxHeight: .infinity)
+            } else {
+                Text(suggestion.reply)
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                ForEach(suggestion.alternatives, id: \.self) { alt in
+                    Button {
+                        intelligence.copyReplySuggestion(alt)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName:
+                                intelligence.replyCopiedText == alt
+                                    ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 9, weight: .bold))
+                            Text(alt).lineLimit(2)
+                            Spacer(minLength: 0)
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
             HStack(spacing: 8) {
                 Button {
@@ -446,7 +491,7 @@ struct PetAuxContainerView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .frame(width: cardWidth, height: 196, alignment: .topLeading)
+        .frame(width: cardWidth, height: expanded ? 290 : 196, alignment: .topLeading)
         .background(.regularMaterial,
                     in: RoundedRectangle(cornerRadius: 14,
                                          style: .continuous))
@@ -497,5 +542,61 @@ struct PetAuxContainerView: View {
             controller.openMainWindow()
             session.returnToLiveSession()
         }
+    }
+}
+
+/// Compact non-interactive status pill at the pet's feet showing
+/// long-press voice arming or live elapsed recording time / mic error.
+private struct PetStatusMicroPill: View {
+    @ObservedObject var controller: OctopusPetController
+    @ObservedObject var session: SessionStore
+    @ObservedObject var settings: AppSettings
+
+    var body: some View {
+        VStack {
+            Spacer()
+            if controller.isLongPressArming {
+                HStack(spacing: 4) {
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 8, weight: .bold))
+                    Text(settings.l10n.t("pet.holdVoiceArming"))
+                        .font(.system(size: 9, weight: .semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Theme.accent.opacity(0.92), in: Capsule())
+                .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
+                .padding(.bottom, 4)
+            } else if session.isActive {
+                HStack(spacing: 4) {
+                    if session.micTrackInterrupted {
+                        Image(systemName: "mic.slash.fill")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(.orange)
+                    } else {
+                        Circle()
+                            .fill(session.isRecording ? Theme.recordRed : Color.orange)
+                            .frame(width: 5, height: 5)
+                    }
+                    LiveElapsedText(meter: session.meter)
+                        .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.primary)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(
+                    Capsule().stroke(
+                        session.micTrackInterrupted ? Color.orange.opacity(0.55) : Theme.hairline,
+                        lineWidth: 0.8
+                    )
+                )
+                .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+                .padding(.bottom, 4)
+            }
+        }
+        .frame(width: OctopusPetController.panelWidth, height: OctopusPetController.panelHeight)
+        .allowsHitTesting(false)
     }
 }

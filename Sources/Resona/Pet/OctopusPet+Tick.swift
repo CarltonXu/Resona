@@ -113,22 +113,14 @@ extension OctopusPetController {
         case .fallAsleep, .wakeUp, .none:
             break
         }
-        if behaviour != machine.state { behaviour = machine.state }
+        if motion.behaviour != machine.state { motion.behaviour = machine.state }
 
         applyPanelLevels(appState: appState)
         updateDragSpring(dt: dt, panel: panel)
         updateLatch(panel: panel)
         updatePeek(appState: appState)
         updateAttachFollow(appState: appState, panel: panel, now: now)
-        // Border in the same beat as the pet's follow move,
-        // before gaze/aux/chat work: pet and runner frame are
-        // one glued unit and must never be a tick apart.
         updateBorderPanel(appState: appState)
-        // Suspended on another Space: freeze everything else.
-        // No gaze/hover/click-through from the cursor on this
-        // desktop, no aux/border/chat placement, no ordering —
-        // the panels wait on the target's Space exactly as they
-        // were, and switch-back resumes from this same state.
         if appState.perception.attachedOffSpace, !isDragging {
             ensureTickRate()
             return
@@ -141,7 +133,7 @@ extension OctopusPetController {
         updateAuxPanel(appState: appState, panel: panel)
         updateChatPanel(panel: panel)
         updateAttachStack(appState: appState, now: now)
-        if isPatting && now >= patUntil { isPatting = false }
+        if motion.isPatting && now >= patUntil { motion.isPatting = false }
         ensureTickRate()
     }
 
@@ -208,7 +200,7 @@ extension OctopusPetController {
                         y: panel.frame.origin.y)
                     physics.throwWith(velocity: fling)
                     machine.beginThrow()
-                    behaviour = machine.state
+                    motion.behaviour = machine.state
                     dragStrain.reset()
                     ensureTickRate()
                     return
@@ -223,15 +215,15 @@ extension OctopusPetController {
             // Strands stretch toward the edge while lagging.
             if hypot(lag.x, lag.y) > 1 {
                 let dir = PetPoint(x: -lag.x, y: -lag.y).unit
-                strandDirection = CGSize(width: dir.x,
-                                         height: dir.y)
+                motion.strandDirection = CGSize(width: dir.x,
+                                                height: dir.y)
                 let base = 34.0
                 let stretch = hypot(lag.x, lag.y)
-                strandLengths = [base + stretch * 0.8,
-                                 base + stretch,
-                                 base + stretch * 0.8]
+                motion.strandLengths = [base + stretch * 0.8,
+                                        base + stretch,
+                                        base + stretch * 0.8]
             } else if strandAnchor == nil {
-                strandLengths = []
+                motion.strandLengths = []
             }
         }
         if case .follow(let spriteOrigin) = action,
@@ -347,7 +339,7 @@ extension OctopusPetController {
                                         y: panel.frame.origin.y)
             physics.throwWith(velocity: .zero)
             machine.beginThrow()
-            behaviour = machine.state
+            motion.behaviour = machine.state
             ensureTickRate()
             return
         }
@@ -369,7 +361,7 @@ extension OctopusPetController {
                                         y: panel.frame.origin.y)
             physics.throwWith(velocity: .zero)
             machine.beginThrow()
-            behaviour = machine.state
+            motion.behaviour = machine.state
             ensureTickRate()
             return
         }
@@ -403,7 +395,7 @@ extension OctopusPetController {
             && !SessionPolicy.isSessionBusy(
                 state: appState.session.state,
                 isImportingMedia: appState.session.isImportingMedia)
-            && behaviour == .idle
+            && motion.behaviour == .idle
         if peek != peekActive { peekActive = peek }
     }
 
@@ -450,17 +442,17 @@ extension OctopusPetController {
             stepX = delta
             panel.setFrameOrigin(NSPoint(x: target, y: nextY))
             crawlTargetX = nil
-            petVelocity = .zero
+            motion.petVelocity = .zero
             machine.finishCrawl()
-            behaviour = machine.state
+            motion.behaviour = machine.state
             saveCurrentOrigin()
         } else {
             stepX = (delta > 0 ? speed : -speed) * dt
             panel.setFrameOrigin(NSPoint(x: currentX + stepX, y: nextY))
         }
         // Gait follows the ground it covers.
-        crawlPhase += abs(stepX) / (30 * 0.4) * .pi
-        petVelocity = CGSize(width: dt > 0 ? stepX / dt : 0, height: 0)
+        motion.crawlPhase += abs(stepX) / (30 * 0.4) * .pi
+        motion.petVelocity = CGSize(width: dt > 0 ? stepX / dt : 0, height: 0)
         physics.position = PetPoint(x: panel.frame.origin.x,
                                     y: panel.frame.origin.y)
     }
@@ -470,8 +462,8 @@ extension OctopusPetController {
         let lagTarget = isDragging
             ? min(max(-dragVelocity.x * 0.016, -18), 18) : 0
         lagSpring.step(dt: dt, target: lagTarget)
-        if abs(lagSpring.value - tentacleLagX) > 0.05 {
-            tentacleLagX = lagSpring.value
+        if abs(lagSpring.value - motion.tentacleLagX) > 0.05 {
+            motion.tentacleLagX = lagSpring.value
         }
         // Per-tentacle ripple: tips chase phase-shifted lag targets.
         let targets = (0..<PetTentacleField.count).map { i in
@@ -479,8 +471,8 @@ extension OctopusPetController {
         }
         tentacleField.step(dt: dt, targets: targets)
         let offsets = (0..<PetTentacleField.count).map { tentacleField.offset($0) }
-        if zip(offsets, tentacleOffsets).contains(where: { abs($0 - $1) > 0.05 }) {
-            tentacleOffsets = offsets
+        if zip(offsets, motion.tentacleOffsets).contains(where: { abs($0 - $1) > 0.05 }) {
+            motion.tentacleOffsets = offsets
         }
         // Face slosh from panel acceleration.
         if let last = lastPanelOrigin, dt > 0 {
@@ -495,9 +487,9 @@ extension OctopusPetController {
         }
         lastPanelOrigin = panel.frame.origin
         let sloshSize = CGSize(width: slosh.offset.x, height: -slosh.offset.y)
-        if abs(sloshSize.width - faceSlosh.width) > 0.05
-            || abs(sloshSize.height - faceSlosh.height) > 0.05 {
-            faceSlosh = sloshSize
+        if abs(sloshSize.width - motion.faceSlosh.width) > 0.05
+            || abs(sloshSize.height - motion.faceSlosh.height) > 0.05 {
+            motion.faceSlosh = sloshSize
         }
 
         guard let bounds = originBounds() else { return }
@@ -513,7 +505,7 @@ extension OctopusPetController {
                         physics.position = PetPoint(
                             x: panel.frame.origin.x, y: y)
                     }
-                    petVelocity = .zero
+                    motion.petVelocity = .zero
                     return
                 }
                 splatUntil = nil
@@ -553,14 +545,14 @@ extension OctopusPetController {
             let impact = physics.step(dt: dt, bounds: bounds, floorY: floorY)
             panel.setFrameOrigin(NSPoint(x: physics.position.x,
                                          y: physics.position.y))
-            petVelocity = CGSize(width: physics.velocity.x,
-                                 height: physics.velocity.y)
+            motion.petVelocity = CGSize(width: physics.velocity.x,
+                                        height: physics.velocity.y)
             if let impact, impact.speed > 120 {
-                impactNormal = CGSize(width: impact.normal.x,
-                                      height: impact.normal.y)
-                impactSpeed = impact.speed
-                impactIsFloor = impact.kind == .floor
-                impactCount += 1
+                motion.impactNormal = CGSize(width: impact.normal.x,
+                                             height: impact.normal.y)
+                motion.impactSpeed = impact.speed
+                motion.impactIsFloor = impact.kind == .floor
+                motion.impactCount += 1
                 if impact.isSplat {
                     splatNormal = impact.normal
                     splatUntil = Date().addingTimeInterval(
@@ -570,17 +562,17 @@ extension OctopusPetController {
                 }
             }
             if physics.isResting {
-                petVelocity = .zero
+                motion.petVelocity = .zero
                 if floorY == nil { standingPlatform = nil }
                 machine.landed()
-                behaviour = machine.state
+                motion.behaviour = machine.state
                 saveCurrentOrigin()
             }
         } else if !physics.squashSettled {
             physics.step(dt: dt, bounds: bounds) // squash spring only
         }
-        if abs(physics.squash - squash) > 0.002 {
-            squash = physics.squash
+        if abs(physics.squash - motion.squash) > 0.002 {
+            motion.squash = physics.squash
         }
     }
 
@@ -595,22 +587,22 @@ extension OctopusPetController {
         let distance = hypot(dx, dy)
         // Eyes follow the cursor within a generous radius, then relax.
         let gaze: CGSize
-        if distance < 560, behaviour != .sleeping {
+        if distance < 560, motion.behaviour != .sleeping {
             gaze = CGSize(width: min(max(dx / 90, -3.4), 3.4),
                           height: min(max(-dy / 110, -2.6), 2.6))
         } else {
             gaze = .zero
         }
-        if abs(gaze.width - gazeOffset.width) > 0.08
-            || abs(gaze.height - gazeOffset.height) > 0.08 {
-            gazeOffset = gaze
+        if abs(gaze.width - motion.gazeOffset.width) > 0.08
+            || abs(gaze.height - motion.gazeOffset.height) > 0.08 {
+            motion.gazeOffset = gaze
         }
         // Cursor offset from the body centre for lean / arm reach.
-        let offset = distance < 320 && behaviour != .sleeping
+        let offset = distance < 320 && motion.behaviour != .sleeping
             ? CGSize(width: dx, height: dy) : .zero
-        if abs(offset.width - cursorOffset.width) > 1
-            || abs(offset.height - cursorOffset.height) > 1 {
-            cursorOffset = offset
+        if abs(offset.width - motion.cursorOffset.width) > 1
+            || abs(offset.height - motion.cursorOffset.height) > 1 {
+            motion.cursorOffset = offset
         }
 
         // Head pat: scrubbing over the dome (not while dragging/menu).
@@ -622,9 +614,9 @@ extension OctopusPetController {
                                 time: now.timeIntervalSinceReferenceDate,
                                 inHeadZone: inHead) {
                 machine.react()
-                behaviour = machine.state
-                isPatting = true
-                patCount += 1
+                motion.behaviour = machine.state
+                motion.isPatting = true
+                motion.patCount += 1
                 patUntil = now.addingTimeInterval(PetBehaviourMachine.reactDuration)
                 ensureTickRate()
             }

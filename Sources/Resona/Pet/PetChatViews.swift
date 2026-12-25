@@ -225,6 +225,21 @@ struct PetChatContainerView: View {
             .buttonStyle(.plain)
             .help(l.t(settings.petSpeechEnabled
                       ? "askPet.speechOn" : "askPet.speechOff"))
+            if controller.chatUserOffset != nil {
+                Button {
+                    controller.resetChatOffset()
+                } label: {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(pal.accentText)
+                        .frame(width: 26, height: 26)
+                        .background(pal.chipFill, in: Circle())
+                        .overlay(Circle().stroke(pal.divider,
+                                                 lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help(l.t("askPet.snapBack"))
+            }
             if !intelligence.petChatMessages.isEmpty {
                 Button {
                     intelligence.clearPetChat()
@@ -269,7 +284,11 @@ struct PetChatContainerView: View {
                     ForEach(intelligence.petChatMessages) { message in
                         bubble(message).id(message.id)
                     }
-                    if running {
+                    if let streaming = intelligence.streamingPetChatAnswer,
+                       !streaming.isEmpty {
+                        bubble(PetChatMessage(role: .assistant, text: streaming))
+                            .id("pet-chat-streaming")
+                    } else if running {
                         HStack(spacing: 6) {
                             ProgressView()
                                 .controlSize(.small)
@@ -287,6 +306,9 @@ struct PetChatContainerView: View {
             .onChange(of: intelligence.petChatMessages.count) {
                 scrollToBottom(proxy)
             }
+            .onChange(of: intelligence.streamingPetChatAnswer) {
+                scrollToBottom(proxy)
+            }
             .onChange(of: running) {
                 scrollToBottom(proxy)
             }
@@ -298,7 +320,10 @@ struct PetChatContainerView: View {
     private func scrollToBottom(_ proxy: ScrollViewProxy) {
         DispatchQueue.main.async {
             withAnimation(.easeOut(duration: 0.2)) {
-                if running {
+                if let streaming = intelligence.streamingPetChatAnswer,
+                   !streaming.isEmpty {
+                    proxy.scrollTo("pet-chat-streaming", anchor: .bottom)
+                } else if running {
                     proxy.scrollTo("pet-chat-thinking",
                                    anchor: .bottom)
                 } else if let last =

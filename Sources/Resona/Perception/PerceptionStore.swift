@@ -422,6 +422,45 @@ final class PerceptionStore: ObservableObject {
         startContinuousWatchingIfNeeded()
     }
 
+    /// Slide along the currently attached edge without detaching or
+    /// restarting OCR/continuous watching. Returns nil when moved off-edge.
+    func repositionAlongCurrentEdge(
+        spriteFrame: PetRect,
+        screens: [PetRect]
+    ) -> AttachPlacement? {
+        guard isAttached,
+              let windowID = attachedWindowID,
+              let edge = attachedEdge else { return nil }
+        let (candidate, signals) = service.snapshot(windowID: windowID)
+        guard AttachedWindowPresence.classify(signals: signals) == .present,
+              let windowFrame = candidate?.frame else { return nil }
+        let distance = AttachGeometry.distanceFromCentre(
+            of: spriteFrame, to: edge, of: windowFrame)
+        guard distance <= AttachGeometry.snapThreshold else { return nil }
+        let ratio = AttachGeometry.alongRatio(
+            spriteFrame: spriteFrame, edge: edge, window: windowFrame)
+        let side = AttachGeometry.placementSide(
+            edge: edge, ratio: ratio,
+            spriteSize: spriteFrame.size,
+            window: windowFrame, screens: screens,
+            previous: attachedSide)
+        let origin = AttachGeometry.origin(
+            edge: edge, side: side, ratio: ratio,
+            spriteSize: spriteFrame.size, window: windowFrame)
+        alongRatio = ratio
+        attachedSide = side
+        attachedWindowFrame = windowFrame
+        clearPreview()
+        return AttachPlacement(
+            windowID: windowID,
+            edge: edge,
+            side: side,
+            spriteOrigin: origin,
+            alongRatio: ratio,
+            distance: distance
+        )
+    }
+
     func detach(reason: DetachReason) {
         guard attached != nil else { return }
         stopContinuousWatching()

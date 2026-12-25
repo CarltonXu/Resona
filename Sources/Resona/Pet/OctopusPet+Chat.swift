@@ -6,15 +6,6 @@ import SwiftUI
 @MainActor
 extension OctopusPetController {
     // MARK: - Pet chat panel ("问问它")
-    //
-    // A chat window beside the pet, not a modal alert: message
-    // stream, follow-ups, copy-only answers. Fixed size from
-    // PetAuxContentSize.chat (same no-negotiation contract as
-    // the pet/aux panels — the v0.14.2 constraint crash must
-    // not come back), placed by PetAuxGeometry so it stays
-    // on-screen and off the pet, following it on the tick.
-    // Nonactivating: it takes key status for typing without
-    // activating Resona over the attached window.
 
     func toggleChat(appState: AppState) {
         if chatOpen {
@@ -27,19 +18,12 @@ extension OctopusPetController {
     func openChat(appState: AppState) {
         if chatPanel == nil { makeChatPanel(appState: appState) }
         guard let chatPanel, let panel else { return }
-        // Attached: order in with single-Space behavior so the
-        // chat is pinned to the target's desktop from the start
-        // (applyPanelLevels also maintains this every tick).
         applyPanelLevels(appState: appState)
         chatOpen = true
         appState.intelligence.petChatOpen = true
         positionChatPanel(panel: panel)
         chatPanel.makeKeyAndOrderFront(nil)
         focusChatInput()
-        // Re-assert key + first responder after the panel is
-        // on screen: a nonactivating panel ordered front in
-        // the same beat as the menu dismissal can lose key
-        // status, leaving the input deaf to typing.
         DispatchQueue.main.async { [weak self] in
             guard let self, self.chatOpen else { return }
             self.chatPanel?.makeKeyAndOrderFront(nil)
@@ -49,8 +33,16 @@ extension OctopusPetController {
 
     func closeChat() {
         chatOpen = false
+        chatUserOffset = nil
         appState?.intelligence.petChatOpen = false
         chatPanel?.orderOut(nil)
+    }
+
+    func resetChatOffset() {
+        chatUserOffset = nil
+        if let panel {
+            positionChatPanel(panel: panel)
+        }
     }
 
     func focusChatInput() {
@@ -68,18 +60,17 @@ extension OctopusPetController {
         panel.isFloatingPanel = true
         panel.hidesOnDeactivate = false
         panel.canHide = false
-        // Above the attached window while the user is chatting
-        // with it; ordered out on close/hide, never stacked
-        // into the attach z-order.
         panel.level = .floating
         panel.collectionBehavior = Self.collectionBehavior(
             joinsAllSpaces: true)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
-        panel.isMovable = false
+        panel.isMovable = true
+        panel.isMovableByWindowBackground = true
         panel.minSize = size
         panel.maxSize = size
+        panel.delegate = self
         let hosting = PetAuxHostingView(
             rootView: PetChatContainerView(
                 controller: self, settings: appState.settings,
@@ -97,24 +88,36 @@ extension OctopusPetController {
         chatPanel = panel
     }
 
-    private func positionChatPanel(panel: NSPanel) {
-        guard let chatPanel else { return }
-        let placement = PetAuxGeometry.place(
+    private func autoChatPlacement(panel: NSPanel) -> PetAuxPlacement {
+        PetAuxGeometry.place(
             contentSize: PetAuxContentSize.chat,
             sprite: spriteScreenFrame(panel: panel),
             screens: NSScreen.screens.map {
                 $0.visibleFrame.petRect
             })
-        let origin = NSPoint(x: placement.frame.origin.x,
-                             y: placement.frame.origin.y)
+    }
+
+    private func positionChatPanel(panel: NSPanel) {
+        guard let chatPanel else { return }
+        let base = autoChatPlacement(panel: panel)
+        var targetRect = base.frame
+        if let offset = chatUserOffset {
+            targetRect.origin.x += offset.width
+            targetRect.origin.y += offset.height
+            let screens = NSScreen.screens.map { $0.visibleFrame.petRect }
+            targetRect = PresentationGeometry.clamp(
+                frame: targetRect, into: screens, margin: PetAuxGeometry.screenMargin)
+        }
+        let origin = NSPoint(x: targetRect.origin.x,
+                             y: targetRect.origin.y)
         if abs(chatPanel.frame.origin.x - origin.x) > 0.5
             || abs(chatPanel.frame.origin.y - origin.y) > 0.5 {
+            isProgrammaticChatMove = true
             chatPanel.setFrameOrigin(origin)
+            isProgrammaticChatMove = false
         }
     }
 
-    /// Keep the chat beside the pet as it follows the attached
-    /// window (or is carried); size never changes.
     func updateChatPanel(panel: NSPanel) {
         guard chatOpen, chatPanel?.isVisible == true,
               appState?.perception.attachedOffSpace != true,
@@ -122,5 +125,18 @@ extension OctopusPetController {
             return
         }
         positionChatPanel(panel: panel)
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        guard !isProgrammaticChatMove,
+              let moved = notification.object as? NSPanel,
+              moved === chatPanel,
+              let panel = self.panel,
+              chatOpen else { return }
+        let base = autoChatPlacement(panel: panel).frame.origin
+        chatUserOffset = CGSize(
+            width: moved.frame.origin.x - base.x,
+            height: moved.frame.origin.y - base.y
+        )
     }
 }

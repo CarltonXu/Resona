@@ -164,7 +164,8 @@ final class ProactiveScoutTentacle: ResonaTentacle {
     func answerCopilot(
         question: String, recentSegments: [Segment], recordingID: String?,
         screenContextOverride: String? = nil,
-        history: [(question: String, answer: String)] = []
+        history: [(question: String, answer: String)] = [],
+        onPartial: (@Sendable (String) -> Void)? = nil
     ) async throws -> LiveSproutItem {
         let report = await context.search(question, recordingID, 4)
         let hits = report.hits
@@ -195,7 +196,19 @@ final class ProactiveScoutTentacle: ResonaTentacle {
         若用户问该怎么回复某条消息，站在用户立场给出可直接复制的回复文本（可附一两条备选），只建议、绝不声称已填入或发送。
         """
         let user = "用户问题/指令：\(question)\n\n会议上下文：\n\(contextText)\n\n多个连接器检索：\n\(hitsText)"
-        let answer = try await client.chat(system: system, user: user, temperature: 0.2)
+        let answer: String
+        if let onPartial {
+            final class StreamBox: @unchecked Sendable {
+                var text = ""
+            }
+            let box = StreamBox()
+            answer = try await client.chatStream(system: system, user: user, temperature: 0.2) { delta in
+                box.text += delta
+                onPartial(box.text)
+            }
+        } else {
+            answer = try await client.chat(system: system, user: user, temperature: 0.2)
+        }
         return LiveSproutItem(
             title: question, answer: answer, sources: hits,
             failureNote: context.failureNote(report),

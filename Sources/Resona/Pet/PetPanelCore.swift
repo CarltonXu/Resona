@@ -253,7 +253,8 @@ enum PetAuxGeometry {
     static let screenMargin: Double = 8
 
     static func place(contentSize: PetSize, sprite: PetRect,
-                      screens: [PetRect]) -> PetAuxPlacement {
+                      screens: [PetRect],
+                      avoiding: PetRect? = nil) -> PetAuxPlacement {
         guard let screen = PresentationGeometry.bestScreen(
             for: sprite, in: screens) else {
             return PetAuxPlacement(
@@ -292,7 +293,8 @@ enum PetAuxGeometry {
             // Covering the pet is the failure being fixed: it
             // outweighs any amount of sliding along the edge.
             let overlap = clamped.intersectionArea(with: sprite)
-            let score = overlap * 10 + displacement
+            let avoidOverlap = avoiding.map { clamped.intersectionArea(with: $0) } ?? 0
+            let score = overlap * 10 + avoidOverlap * 12 + displacement
                 + candidate.preference
             if let current = best, score >= current.score { continue }
             best = (PetAuxPlacement(frame: clamped, side: candidate.side,
@@ -542,6 +544,8 @@ enum PetAuxContentSize {
     /// copy/dismiss. Fixed size like every aux variant.
     static let replyBubble = PetSize(
         width: PetAuxGeometry.width, height: 196 + 16)
+    static let replyBubbleExpanded = PetSize(
+        width: PetAuxGeometry.width, height: 290 + 16)
     /// Card width inside the aux panel (panel width minus the
     /// shadow margins on both sides).
     static var cardWidth: Double {

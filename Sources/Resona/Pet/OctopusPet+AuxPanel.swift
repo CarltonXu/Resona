@@ -94,16 +94,22 @@ extension OctopusPetController {
             // sprouts: it answers something the user just said.
             kind = .voiceBubble
             contentSize = PetAuxContentSize.bubble
-        } else if perception.notice != nil {
-            kind = .chipNotice
-            contentSize = PetAuxContentSize.chip
         } else if let suggestion
                     = appState.intelligence.replySuggestion,
                   Date().timeIntervalSince(suggestion.createdAt)
                     < ReplySproutPolicy.bubbleLifetime,
                   !replyBubbleSuppressed(appState: appState) {
+            if lastReplyBubbleID != suggestion.id {
+                lastReplyBubbleID = suggestion.id
+                if replyBubbleExpanded { replyBubbleExpanded = false }
+            }
             kind = .replyBubble
-            contentSize = PetAuxContentSize.replyBubble
+            contentSize = replyBubbleExpanded
+                ? PetAuxContentSize.replyBubbleExpanded
+                : PetAuxContentSize.replyBubble
+        } else if perception.notice != nil {
+            kind = .chipNotice
+            contentSize = PetAuxContentSize.chip
         } else if let latest = appState.intelligence.liveSprouts.first,
                   dismissedSproutID != latest.id,
                   !latest.isReplySprout,
@@ -126,8 +132,11 @@ extension OctopusPetController {
         }
         let sprite = spriteScreenFrame(panel: panel)
         let screens = NSScreen.screens.map { $0.visibleFrame.petRect }
+        let avoiding = (chatOpen && chatPanel?.isVisible == true)
+            ? chatPanel?.frame.petRect : nil
         let placement = PetAuxGeometry.place(
-            contentSize: contentSize, sprite: sprite, screens: screens)
+            contentSize: contentSize, sprite: sprite,
+            screens: screens, avoiding: avoiding)
         let size = CGSize(width: placement.frame.size.width,
                           height: placement.frame.size.height)
         if auxSize != size { auxSize = size }
