@@ -20,7 +20,7 @@ Please read [ARCHITECTURE.md](ARCHITECTURE.md) before making structural changes.
 
 1. **Single Pipeline**: Meetings and memos share one `Recording` capture/ASR/storage pipeline; parameterize behavior via `RecordingKind` rather than duplicating pipelines.
 2. **Unified LLM Transport**: All AI features must go through `LLMClient` (supporting OpenAI-compatible and Anthropic Messages endpoints).
-3. **Localization Alignment**: Whenever you add or modify user-facing strings in `Sources/Resona/L10n.swift`, update **both** `zh` and `en` tables and run:
+3. **Localization Alignment**: Whenever you add or modify user-facing strings in `Sources/Resona/Presentation/L10n.swift`, update **both** `zh` and `en` tables and run:
    ```bash
    python3 scripts/check_l10n.py
    ```

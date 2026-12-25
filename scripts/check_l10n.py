@@ -2,7 +2,7 @@
 """Verify zh/en string tables in L10n.swift carry identical keys."""
 import pathlib, re, sys
 src = pathlib.Path(__file__).parent.parent.joinpath(
-    "Sources/Resona/L10n.swift").read_text()
+    "Sources/Resona/Presentation/L10n.swift").read_text()
 tables = {}
 for name in ("zh", "en"):
     block = src.split(f"static let {name}")[1]

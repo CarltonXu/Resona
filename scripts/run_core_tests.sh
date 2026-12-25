@@ -17,19 +17,19 @@ OUT="$(mktemp -d)/resona-core-tests"
 trap 'rm -rf "$(dirname "$OUT")"' EXIT
 
 swiftc -Onone \
-  "$ROOT/Sources/Resona/Models.swift" \
-  "$ROOT/Sources/Resona/L10n.swift" \
-  "$ROOT/Sources/Resona/TranscriptHelper.swift" \
-  "$ROOT/Sources/Resona/SessionLifecycle.swift" \
-  "$ROOT/Sources/Resona/SessionCore.swift" \
-  "$ROOT/Sources/Resona/UpdateCore.swift" \
-  "$ROOT/Sources/Resona/SetupCore.swift" \
-  "$ROOT/Sources/Resona/LibraryCore.swift" \
-  "$ROOT/Sources/Resona/IntelligenceCore.swift" \
-  "$ROOT/Sources/Resona/PresentationCore.swift" \
-  "$ROOT/Sources/Resona/PerceptionCore.swift" \
-  "$ROOT/Sources/Resona/VoiceCore.swift" \
-  "$ROOT/Sources/Resona/RecordingStore.swift" \
+  "$ROOT/Sources/Resona/Foundation/Models.swift" \
+  "$ROOT/Sources/Resona/Presentation/L10n.swift" \
+  "$ROOT/Sources/Resona/ASR/TranscriptHelper.swift" \
+  "$ROOT/Sources/Resona/Session/SessionLifecycle.swift" \
+  "$ROOT/Sources/Resona/Session/SessionCore.swift" \
+  "$ROOT/Sources/Resona/Foundation/UpdateCore.swift" \
+  "$ROOT/Sources/Resona/Foundation/SetupCore.swift" \
+  "$ROOT/Sources/Resona/Foundation/LibraryCore.swift" \
+  "$ROOT/Sources/Resona/Intelligence/IntelligenceCore.swift" \
+  "$ROOT/Sources/Resona/Presentation/PresentationCore.swift" \
+  "$ROOT/Sources/Resona/Perception/PerceptionCore.swift" \
+  "$ROOT/Sources/Resona/Pet/VoiceCore.swift" \
+  "$ROOT/Sources/Resona/Session/RecordingStore.swift" \
   "$ROOT/Tests/CoreTests/main.swift" \
   -o "$OUT"
 

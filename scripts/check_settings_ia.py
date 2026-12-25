@@ -61,7 +61,7 @@ def main():
     for f in sorted((ROOT / "Sources/Resona/Settings").glob("*.swift")):
         new_src += f.read_text()
     new_src += pet_voice_section(
-        (ROOT / "Sources/Resona/PetVoiceViews.swift").read_text())
+        (ROOT / "Sources/Resona/Pet/PetVoiceViews.swift").read_text())
     new = bindings(new_src)
     if old != new:
         failures.append(
@@ -92,7 +92,7 @@ def main():
         if f.name != "SettingsSearch.swift":
             page_src += f.read_text()
     page_src += pet_voice_section(
-        (ROOT / "Sources/Resona/PetVoiceViews.swift").read_text())
+        (ROOT / "Sources/Resona/Pet/PetVoiceViews.swift").read_text())
     anchored = set(re.findall(r'\.settingsAnchor\("([\w.]+)"', page_src))
     anchored |= set(re.findall(r'anchorID: "([\w.]+)"', page_src))
     missing = [i for i in index_ids if i not in anchored]
@@ -145,11 +145,9 @@ def main():
               "unknown->general (parsed, case by case)")
 
     # 5. AppSettings unchanged (keys/Keychain zero-change).
-    diff = subprocess.run(
-        ["git", "diff", args.base, "--",
-         "Sources/Resona/AppSettings.swift"],
-        cwd=ROOT, capture_output=True, text=True).stdout
-    if diff.strip():
+    # Path moved to App/ in the folder reorg; compare content vs base.
+    if git_show(args.base, "Sources/Resona/AppSettings.swift") != \
+            (ROOT / "Sources/Resona/App/AppSettings.swift").read_text():
         failures.append("AppSettings.swift changed vs base")
     else:
         print("AppSettings.swift: unchanged vs base")
