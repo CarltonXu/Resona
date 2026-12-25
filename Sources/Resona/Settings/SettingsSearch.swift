@@ -116,6 +116,7 @@ enum SettingsSearchIndex {
         .init(id: "pet.ttsStyle", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.ttsStyleInstruction", scrollID: "section.pet.speech"),
         .init(id: "pet.ttsSpeed", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.ttsSpeed", scrollID: "section.pet.speech"),
         .init(id: "pet.ttsSherpaDir", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.ttsSherpaDir", scrollID: "section.pet.speech"),
+        .init(id: "pet.ttsSherpaSpeakerID", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.ttsSherpaSpeakerID", scrollID: "section.pet.speech"),
         .init(id: "pet.talk", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.talk", scrollID: nil),
         .init(id: "pet.testSpeech", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.testSpeech", scrollID: nil),
         .init(id: "pet.continuousWatching", page: "pet", sectionKey: "settings.petPerception", titleKey: "settings.continuousWatching", scrollID: nil),

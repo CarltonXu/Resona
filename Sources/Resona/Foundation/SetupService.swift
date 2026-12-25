@@ -360,6 +360,31 @@ final class SetupStore: ObservableObject {
         }
     }
 
+    func sherpaTTSDirectory(for preset: SherpaTTSPreset) -> URL {
+        engineRoot
+            .appendingPathComponent("models", isDirectory: true)
+            .appendingPathComponent(preset.folderName, isDirectory: true)
+    }
+
+    func isSherpaTTSInstalled(_ preset: SherpaTTSPreset) -> Bool {
+        let dir = sherpaTTSDirectory(for: preset)
+        guard SherpaTTSEngine.modelFiles(in: dir.path) != nil else { return false }
+        return hasValidMarker(in: dir, asset: preset.asset)
+    }
+
+    func selectSherpaTTSPreset(_ preset: SherpaTTSPreset) {
+        let dir = sherpaTTSDirectory(for: preset)
+        guard SherpaTTSEngine.modelFiles(in: dir.path) != nil else { return }
+        settings.ttsSherpaModelDir = dir.path
+        settings.ttsSherpaSpeakerID = 0
+    }
+
+    func runSherpaTTSSetup(preset: SherpaTTSPreset) {
+        run(.sherpaTTS(preset.rawValue), readyKey: "setup.sherpaTTSReady") {
+            try await self.performSherpaTTSSetup(preset: preset)
+        }
+    }
+
     /// Local import for the wake model, same explicit-trust
     /// rule as the SenseVoice folder picker: no pinned hash,
     /// but the KWS file set must be complete.
@@ -542,6 +567,72 @@ final class SetupStore: ObservableObject {
         }
         try Task.checkCancellation()
         settings.wakeModelDir = wakeDir.path
+    }
+
+    private func performSherpaTTSSetup(preset: SherpaTTSPreset) async throws {
+        let fm = FileManager.default
+        let root = engineRoot
+        let modelsDir = root.appendingPathComponent("models", isDirectory: true)
+        try fm.createDirectory(at: modelsDir, withIntermediateDirectories: true)
+
+        // Ensure native sherpa-onnx dylibs exist if user never downloaded Native ASR.
+        let nativeLibDir = root.appendingPathComponent("native/lib", isDirectory: true)
+        let managedLibUnverified = NativeASRLibrary.directory == nativeLibDir.path
+            && !hasValidMarker(in: root.appendingPathComponent("native"),
+                               asset: SetupAssets.nativeLibrary)
+        if !NativeASRLibrary.isAvailable || managedLibUnverified {
+            setupStatus = settings.l10n.t("setup.downloadingLib")
+            setupProgress = 0.04
+            try fm.createDirectory(at: nativeLibDir, withIntermediateDirectories: true)
+            let libArchive = root.appendingPathComponent("sherpa-onnx-native.tar.bz2")
+            try await download(
+                asset: SetupAssets.nativeLibrary,
+                to: libArchive,
+                progressRange: 0.04...0.22
+            )
+            setupStatus = settings.l10n.t("setup.extracting")
+            try await runCommand("/usr/bin/tar", [
+                "-xjf", libArchive.path, "-C", root.appendingPathComponent("native").path,
+                "--strip-components", "1",
+            ])
+            try? fm.removeItem(at: libArchive)
+            guard NativeASRLibrary.isAvailable else {
+                throw CaptureError.message(settings.l10n.t("setup.libUnavailable"))
+            }
+            writeMarker(in: root.appendingPathComponent("native"),
+                        asset: SetupAssets.nativeLibrary)
+        }
+
+        try Task.checkCancellation()
+
+        let targetDir = sherpaTTSDirectory(for: preset)
+        if SherpaTTSEngine.modelFiles(in: targetDir.path) == nil
+            || !hasValidMarker(in: targetDir, asset: preset.asset) {
+            setupStatus = settings.l10n.tf("setup.downloadingSherpaTTS", preset.folderName)
+            let archive = modelsDir.appendingPathComponent("\(preset.folderName).tar.bz2")
+            try await download(
+                asset: preset.asset,
+                to: archive,
+                progressRange: 0.24...0.88
+            )
+            setupStatus = settings.l10n.t("setup.extracting")
+            setupDetail = ""
+            setupProgress = 0.90
+            try await runCommand(
+                "/usr/bin/tar",
+                ["-xjf", archive.path, "-C", modelsDir.path]
+            )
+            try? fm.removeItem(at: archive)
+            guard SherpaTTSEngine.modelFiles(in: targetDir.path) != nil else {
+                throw CaptureError.message("Sherpa TTS files incomplete after extraction")
+            }
+            writeMarker(in: targetDir, asset: preset.asset)
+        }
+
+        try Task.checkCancellation()
+        settings.ttsSherpaModelDir = targetDir.path
+        settings.ttsSherpaSpeakerID = 0
+        appendSetupLog("Sherpa TTS ready: \(targetDir.path)")
     }
 
     private func performWhisperSetup() async throws {

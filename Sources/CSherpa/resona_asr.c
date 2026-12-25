@@ -752,6 +752,7 @@ typedef const SherpaOnnxGeneratedAudio *(*TtsGenerateFn)(
     const SherpaOnnxOfflineTts *, const char *, int32_t, float);
 typedef void (*DestroyGeneratedAudioFn)(
     const SherpaOnnxGeneratedAudio *);
+typedef int32_t (*TtsNumSpeakersFn)(const SherpaOnnxOfflineTts *);
 
 struct ResonaTTS {
   void *handle;
@@ -759,6 +760,7 @@ struct ResonaTTS {
   DestroyTtsFn destroy_tts;
   TtsGenerateFn generate;
   DestroyGeneratedAudioFn destroy_audio;
+  TtsNumSpeakersFn num_speakers;
 };
 
 ResonaTTS *resona_tts_create(const char *lib_dir, const char *model,
@@ -790,6 +792,8 @@ ResonaTTS *resona_tts_create(const char *lib_dir, const char *model,
   tts->destroy_audio = (DestroyGeneratedAudioFn)sym(
       handle, "SherpaOnnxDestroyOfflineTtsGeneratedAudio",
       err, err_len);
+  tts->num_speakers = (TtsNumSpeakersFn)dlsym(
+      handle, "SherpaOnnxOfflineTtsNumSpeakers");
   if (!create_tts || !tts->destroy_tts || !tts->generate ||
       !tts->destroy_audio) {
     resona_tts_destroy(tts);
@@ -820,8 +824,14 @@ ResonaTTS *resona_tts_create(const char *lib_dir, const char *model,
   return tts;
 }
 
+int32_t resona_tts_num_speakers(ResonaTTS *tts) {
+  if (!tts || !tts->tts || !tts->num_speakers) return 1;
+  int32_t n = tts->num_speakers(tts->tts);
+  return n > 0 ? n : 1;
+}
+
 int32_t resona_tts_generate(ResonaTTS *tts, const char *text,
-                            float speed,
+                            int32_t sid, float speed,
                             float **out_samples, int32_t *out_count,
                             int32_t *out_sample_rate) {
   if (!tts || !tts->tts || !text || !out_samples || !out_count ||
@@ -831,9 +841,10 @@ int32_t resona_tts_generate(ResonaTTS *tts, const char *text,
   *out_samples = NULL;
   *out_count = 0;
   *out_sample_rate = 0;
+  int32_t safe_sid = sid >= 0 ? sid : 0;
   float safe_speed = (speed > 0.25f && speed < 3.0f) ? speed : 1.0f;
   const SherpaOnnxGeneratedAudio *audio =
-      tts->generate(tts->tts, text, 0, safe_speed);
+      tts->generate(tts->tts, text, safe_sid, safe_speed);
   if (!audio || !audio->samples || audio->n <= 0 ||
       audio->sample_rate <= 0) {
     if (audio) tts->destroy_audio(audio);

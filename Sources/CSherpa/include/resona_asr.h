@@ -110,11 +110,14 @@ ResonaTTS *resona_tts_create(const char *lib_dir, const char *model,
 // Generate mono float samples in [-1, 1]. On success returns 1
 // and hands ownership of *out_samples (malloc'ed copy) to the
 // caller; free with free(). *out_sample_rate receives the
-// model rate (e.g. 22050). `speed` > 0 scales speech rate (1.0 = normal).
+// model rate (e.g. 22050). `sid` selects speaker (0 = default),
+// `speed` > 0 scales speech rate (1.0 = normal).
 int32_t resona_tts_generate(ResonaTTS *tts, const char *text,
-                            float speed,
+                            int32_t sid, float speed,
                             float **out_samples, int32_t *out_count,
                             int32_t *out_sample_rate);
+
+int32_t resona_tts_num_speakers(ResonaTTS *tts);
 
 void resona_tts_destroy(ResonaTTS *tts);
 

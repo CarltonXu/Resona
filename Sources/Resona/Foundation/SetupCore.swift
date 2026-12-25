@@ -27,6 +27,7 @@ enum SetupJob: Equatable {
     case whisper
     case voiceprint
     case wakeWord
+    case sherpaTTS(String)
 }
 
 /// Install lifecycle. The store mirrors this into its published
@@ -145,10 +146,88 @@ enum SetupAssets {
         sizeBytes: 15_292_881
     )
 
+    /// Curated offline TTS VITS models verified against `sherpa-onnx v2.0.4`
+    /// (`libsherpa-onnx-c-api.dylib`, lexicon-based without GPL espeak-ng).
+    static let ttsMeloZhEn = SetupAsset(
+        id: "ttsMeloZhEn",
+        urlString: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-melo-tts-zh_en.tar.bz2",
+        sha256: "826530766943389dad1512371db97997f51676922039268178105d79b5db8217",
+        sizeBytes: 167_218_472
+    )
+    static let ttsFanchenC = SetupAsset(
+        id: "ttsFanchenC",
+        urlString: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-zh-hf-fanchen-C.tar.bz2",
+        sha256: "523aae3e6cf1bef3c05e2b0105d1ee15d53987a3bb559f78ba84fb7c4f990bd6",
+        sizeBytes: 119_326_431
+    )
+    static let ttsAishell3 = SetupAsset(
+        id: "ttsAishell3",
+        urlString: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-icefall-zh-aishell3.tar.bz2",
+        sha256: "ab468db3a3308cdd861495e0db2f25d79418a0c00639f74944c7cdf5dd8c6ec1",
+        sizeBytes: 31_559_701
+    )
+
     static let all: [SetupAsset] = [
         nativeLibrary, senseVoice, sileroVAD, whisperSmall, voiceprint,
-        wakeWord,
+        wakeWord, ttsMeloZhEn, ttsFanchenC, ttsAishell3,
     ]
+}
+
+/// Curated one-click offline Sherpa VITS packages compatible with v2.0.4.
+enum SherpaTTSPreset: String, CaseIterable, Identifiable, Equatable {
+    case meloZhEn
+    case fanchenC
+    case aishell3
+
+    var id: String { rawValue }
+
+    var asset: SetupAsset {
+        switch self {
+        case .meloZhEn: return SetupAssets.ttsMeloZhEn
+        case .fanchenC: return SetupAssets.ttsFanchenC
+        case .aishell3: return SetupAssets.ttsAishell3
+        }
+    }
+
+    var folderName: String {
+        switch self {
+        case .meloZhEn: return "vits-melo-tts-zh_en"
+        case .fanchenC: return "vits-zh-hf-fanchen-C"
+        case .aishell3: return "vits-icefall-zh-aishell3"
+        }
+    }
+
+    var speakerCount: Int {
+        switch self {
+        case .meloZhEn: return 1
+        case .fanchenC: return 187
+        case .aishell3: return 174
+        }
+    }
+
+    var titleKey: String {
+        switch self {
+        case .meloZhEn: return "voice.ttsSherpaPreset.melo"
+        case .fanchenC: return "voice.ttsSherpaPreset.fanchen"
+        case .aishell3: return "voice.ttsSherpaPreset.aishell3"
+        }
+    }
+
+    var descKey: String {
+        switch self {
+        case .meloZhEn: return "voice.ttsSherpaPreset.meloDesc"
+        case .fanchenC: return "voice.ttsSherpaPreset.fanchenDesc"
+        case .aishell3: return "voice.ttsSherpaPreset.aishell3Desc"
+        }
+    }
+
+    var sizeLabel: String {
+        switch self {
+        case .meloZhEn: return "159 MB"
+        case .fanchenC: return "114 MB"
+        case .aishell3: return "30 MB"
+        }
+    }
 }
 
 /// Integrity verdict for a downloaded asset file. Anything but `.ok`

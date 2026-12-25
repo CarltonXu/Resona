@@ -4522,6 +4522,15 @@ do {
     )
     check(rcMerged > 0 && rcSegs[0].speakerID == rcSegs[1].speakerID,
           "voiceprint: offline recluster merges similar temporary clusters cleanly")
+
+    // MARK: - Curated Sherpa TTS presets (v2.0.4 verified assets)
+    checkEqual(SherpaTTSPreset.allCases.count, 3, "tts: three curated Sherpa presets defined")
+    checkEqual(SherpaTTSPreset.meloZhEn.asset.sha256.count, 64, "tts: MeloTTS asset has valid SHA-256")
+    checkEqual(SherpaTTSPreset.fanchenC.speakerCount, 187, "tts: FanChen preset exposes 187 speakers")
+    checkEqual(SherpaTTSPreset.aishell3.asset.sizeBytes, 31_559_701, "tts: AISHELL3 size pin matches archive")
+    var ttsJobPhase = SetupPhase.idle
+    check(ttsJobPhase.begin(.sherpaTTS("meloZhEn")), "setup: Sherpa TTS download job starts cleanly")
+    check(ttsJobPhase.succeed(.sherpaTTS("meloZhEn")), "setup: Sherpa TTS download job completes cleanly")
 }
 
 // MARK: - Result

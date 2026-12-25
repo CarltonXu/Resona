@@ -22,7 +22,7 @@ struct ResonaApp: App {
                 .environmentObject(appState.intelligence)
                 .preferredColorScheme(colorScheme)
                 .onAppear {
-                    appDelegate.appState = appState
+                    appDelegate.attach(appState: appState)
                     appState.overlay.bind(appState: appState)
                     appState.pet.updateVisibility(appState: appState)
                 }
@@ -34,12 +34,6 @@ struct ResonaApp: App {
                 }
         }
         .windowToolbarStyle(.unifiedCompact)
-
-        MenuBarExtra {
-            MenuBarContentView(appState: appState, session: appState.session)
-        } label: {
-            MenuBarLabelView(session: appState.session)
-        }
 
         Window(appState.settings.l10n.t("menu.settings"), id: "settings") {
             SettingsView(settings: appState.settings, updater: appState.updater, setup: appState.setup)
@@ -72,59 +66,6 @@ struct ResonaApp: App {
 
 }
 
-/// Menu-bar menu: observes the session store directly so start/stop
-/// labels and disabled states track the state machine without
-/// AppState forwarding (blueprint §2.6/§5.3 slice 6).
-private struct MenuBarContentView: View {
-    @Environment(\.openWindow) private var openWindow
-    @ObservedObject var appState: AppState
-    @ObservedObject var session: SessionStore
-
-    private var l: L10n { appState.settings.l10n }
-
-    var body: some View {
-        Button(session.isActive && session.currentKind == .meeting
-               ? l.t("session.stopMeeting") : l.t("session.startMeeting")) {
-            session.toggle()
-        }
-        .disabled(session.isFinalizing || (session.isActive && session.currentKind == .memo))
-        Button(session.isActive && session.currentKind == .memo
-               ? l.t("session.stopMemo") : l.t("session.startMemo")) {
-            session.toggleMemo()
-        }
-        .disabled(session.isFinalizing || (session.isActive && session.currentKind == .meeting))
-        if session.isActive {
-            Button(session.isPaused ? l.t("menu.resume") : l.t("menu.pause")) {
-                session.togglePause()
-            }
-        }
-        Text(session.state.label(l))
-        Divider()
-        Button(l.t("menu.settings")) {
-            NSApp.activate(ignoringOtherApps: true)
-            openWindow(id: "settings")
-        }
-        Button(l.t("menu.quit")) {
-            NSApplication.shared.terminate(nil)
-        }
-    }
-}
-
-/// Menu-bar icon indicates active recording state without
-/// high-frequency redraws (meter state is not observed here).
-private struct MenuBarLabelView: View {
-    @ObservedObject var session: SessionStore
-
-    var body: some View {
-        Image(nsImage: BrandLogoRenderer.menuBarImage(
-            isRecording: session.isRecording,
-            isPaused: session.isPaused
-        ))
-        .accessibilityLabel("Resona")
-    }
-}
-
-
 /// Captures SwiftUI's openWindow so non-view code (pet menu,
 /// Dock reopen) can recreate the main window after close.
 private struct OpenMainWindowCapturer: View {
@@ -148,6 +89,15 @@ private struct OpenMainWindowCapturer: View {
 /// forward at all).
 final class ResonaAppDelegate: NSObject, NSApplicationDelegate {
     weak var appState: AppState?
+    private var statusBarController: MenuBarStatusController?
+
+    @MainActor
+    func attach(appState: AppState) {
+        self.appState = appState
+        let controller = statusBarController ?? MenuBarStatusController()
+        statusBarController = controller
+        controller.installIfNeeded(appState: appState)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.applicationIconImage = BrandLogoRenderer.dockIconImage(pixelSize: 512)

@@ -90,9 +90,10 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
                 return
             }
             let speed = settings.ttsSpeed
+            let sid = settings.ttsSherpaSpeakerID
             Task { @MainActor [weak self] in
                 let data = await self?.sherpa.synthesize(
-                    text: trimmed, modelDir: dir, speed: speed)
+                    text: trimmed, modelDir: dir, sid: sid, speed: speed)
                 guard let self, gen == self.generation
                 else { return }
                 if let data, self.player.play(data) {
@@ -165,7 +166,8 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
                 )
             }
             let result = await sherpa.synthesizeDetailed(
-                text: trimmed, modelDir: dir, speed: settings.ttsSpeed)
+                text: trimmed, modelDir: dir,
+                sid: settings.ttsSherpaSpeakerID, speed: settings.ttsSpeed)
             guard gen == generation else { return result }
             if let data = result.data, player.play(data) {
                 return result

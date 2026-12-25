@@ -178,7 +178,7 @@ struct PetVoiceSettingsSection: View {
                     "pet.ttsAPIKey", "pet.ttsGroupID",
                     "pet.ttsModel", "pet.ttsVoice",
                     "pet.ttsStyle", "pet.ttsSpeed",
-                    "pet.ttsSherpaDir"])
+                    "pet.ttsSherpaDir", "pet.ttsSherpaSpeakerID"])
         }
     }
 
@@ -373,6 +373,32 @@ struct PetVoiceSettingsSection: View {
         }
         if activeProvider == .sherpa {
             SettingsRowDivider()
+            sherpaPresetSection
+
+            SettingsRowDivider()
+            let maxSpeakers = SherpaTTSEngine.speakerCountHint(in: settings.ttsSherpaModelDir)
+            SettingsControlRow(
+                title: l.t("voice.ttsSherpaSpeakerID"),
+                subtitle: maxSpeakers > 1
+                    ? l.tf("voice.ttsSherpaSpeakerRange", maxSpeakers)
+                    : l.t("voice.ttsSherpaSingleSpeaker")
+            ) {
+                HStack(spacing: 8) {
+                    Text("#\(settings.ttsSherpaSpeakerID)")
+                        .font(.callout.monospacedDigit().weight(.medium))
+                        .frame(minWidth: 36, alignment: .trailing)
+                    Stepper(
+                        "",
+                        value: $settings.ttsSherpaSpeakerID,
+                        in: 0...max(0, maxSpeakers - 1)
+                    )
+                    .labelsHidden()
+                    .disabled(maxSpeakers <= 1)
+                }
+            }
+            .settingsAnchor("pet.ttsSherpaSpeakerID", highlightID: highlightID)
+
+            SettingsRowDivider()
             SettingsPathField(
                 title: l.t("voice.ttsSherpaDir"),
                 path: $settings.ttsSherpaModelDir,
@@ -387,6 +413,97 @@ struct PetVoiceSettingsSection: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var sherpaPresetSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Text(l.t("voice.ttsSherpaPresetsTitle"))
+                    .font(.callout.weight(.medium))
+                Spacer()
+                Toggle(l.t("setup.mirror"), isOn: $setup.setupUseMirror)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+            }
+
+            ForEach(SherpaTTSPreset.allCases) { preset in
+                let installed = setup.isSherpaTTSInstalled(preset)
+                let selected = URL(fileURLWithPath: settings.ttsSherpaModelDir).standardizedFileURL
+                    == setup.sherpaTTSDirectory(for: preset).standardizedFileURL
+                let isThisDownloading: Bool = {
+                    if case .running(.sherpaTTS(let id)) = setup.phase {
+                        return id == preset.rawValue
+                    }
+                    return false
+                }()
+
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(l.t(preset.titleKey))
+                                .font(.callout.weight(.semibold))
+                            Text(preset.sizeLabel)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Theme.subtleFill, in: Capsule())
+                        }
+                        Text(l.t(preset.descKey))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 8)
+                    if isThisDownloading {
+                        ProgressView(value: setup.setupProgress)
+                            .frame(width: 72)
+                        Button(l.t("update.cancel")) {
+                            setup.cancelEngineSetup()
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .controlSize(.small)
+                    } else if selected && installed {
+                        Label(l.t("voice.ttsSherpaInUse"), systemImage: "checkmark.circle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.green)
+                    } else if installed {
+                        Button(l.t("voice.ttsSherpaUse")) {
+                            setup.selectSherpaTTSPreset(preset)
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .controlSize(.small)
+                    } else {
+                        Button(l.t("voice.ttsSherpaDownload")) {
+                            setup.runSherpaTTSSetup(preset: preset)
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .controlSize(.small)
+                        .disabled(setup.setupRunning)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(
+                    (selected && installed) ? Theme.accentTint : Theme.subtleFill,
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke((selected && installed) ? Theme.accentBorder : Theme.hairline, lineWidth: 1)
+                )
+            }
+
+            if case .running(.sherpaTTS) = setup.phase {
+                Text(setup.setupStatus + (setup.setupDetail.isEmpty ? "" : " · \(setup.setupDetail)"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if case .failed = setup.phase, !setup.setupStatus.isEmpty {
+                Text(setup.setupStatus)
+                    .font(.caption)
+                    .foregroundStyle(Theme.recordRed)
+            }
         }
     }
 

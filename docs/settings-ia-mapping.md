@@ -105,6 +105,7 @@
 | 87 | `pet.ttsStyle` | 新增 | pet | `settings.petSpeech` | `voice.ttsStyleInstruction` | `$settings.ttsStyleInstruction (MiMo/OpenAI)` | 联网 |
 | 88 | `pet.ttsSpeed` | 新增 | pet | `settings.petSpeech` | `voice.ttsSpeed` | `$settings.ttsSpeed` | 本地参数 |
 | 89 | `pet.ttsSherpaDir` | general(PetVoice) | pet | `settings.petSpeech` | `voice.ttsSherpaDir` | `$settings.ttsSherpaModelDir (本地sherpa时)` | 本地 |
+| 107 | `pet.ttsSherpaSpeakerID` | 新增 | pet | `settings.petSpeech` | `voice.ttsSherpaSpeakerID` | `$settings.ttsSherpaSpeakerID (多音色包)` | 本地 |
 | 90 | `pet.talk` | general(PetVoice) | pet | `settings.petSpeech` | `voice.talk` | `voice.beginVoiceInput()` | 本地识别/视问答配置 |
 | 91 | `pet.testSpeech` | general(PetVoice) | pet | `settings.petSpeech` | `voice.testSpeech` | `voice.testSpeechConfiguration(...)` | 视TTS配置 |
 | 92 | `pet.continuousWatching` | general(桌宠区) | pet | `settings.petPerception` | `settings.continuousWatching` | `$settings.continuousWatchingEnabled` | 本地OCR |

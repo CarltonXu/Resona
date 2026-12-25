@@ -284,6 +284,10 @@ final class AppSettings: ObservableObject {
     @Published var ttsSherpaModelDir: String {
         didSet { UserDefaults.standard.set(ttsSherpaModelDir, forKey: "ttsSherpaModelDir") }
     }
+    /// Selected speaker ID (`sid`) inside multi-speaker local Sherpa VITS packages.
+    @Published var ttsSherpaSpeakerID: Int {
+        didSet { UserDefaults.standard.set(ttsSherpaSpeakerID, forKey: "ttsSherpaSpeakerID") }
+    }
     /// Dedicated TTS API key; Keychain only, never defaults.
     @Published var ttsAPIKeyInput: String = "" {
         didSet { saveSecret(ttsAPIKeyInput, account: "tts-api-key") }
@@ -426,6 +430,9 @@ final class AppSettings: ObservableObject {
         ttsSpeed = defaults.object(forKey: "ttsSpeed") as? Double ?? 1.0
         ttsGroupID = defaults.string(forKey: "ttsGroupID") ?? ""
         ttsSherpaModelDir = defaults.string(forKey: "ttsSherpaModelDir") ?? ""
+        ttsSherpaSpeakerID = defaults.object(forKey: "ttsSherpaSpeakerID") != nil
+            ? defaults.integer(forKey: "ttsSherpaSpeakerID")
+            : 0
         proactiveScoutEnabled = defaults.object(forKey: "proactiveScoutEnabled") as? Bool ?? true
         historySourceEnabled = defaults.object(forKey: "historySourceEnabled") as? Bool ?? true
         notionEnabled = defaults.object(forKey: "notionEnabled") as? Bool ?? false

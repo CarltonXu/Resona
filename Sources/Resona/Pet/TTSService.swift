@@ -153,6 +153,7 @@ final class SherpaTTSEngine: @unchecked Sendable {
     private let queue = DispatchQueue(label: "resona.voice.tts")
     private var handle: OpaquePointer?
     private var loadedDir: String?
+    private var loadedSpeakerCount: Int = 1
 
     deinit {
         if let handle { resona_tts_destroy(handle) }
@@ -160,13 +161,14 @@ final class SherpaTTSEngine: @unchecked Sendable {
 
     /// WAV data for `text`, or nil when the library/model is
     /// missing or generation fails (caller falls back).
-    func synthesize(text: String, modelDir: String, speed: Double = 1.0) async -> Data? {
-        await synthesizeDetailed(text: text, modelDir: modelDir, speed: speed).data
+    func synthesize(text: String, modelDir: String, sid: Int = 0, speed: Double = 1.0) async -> Data? {
+        await synthesizeDetailed(text: text, modelDir: modelDir, sid: sid, speed: speed).data
     }
 
     func synthesizeDetailed(
         text: String,
         modelDir: String,
+        sid: Int = 0,
         speed: Double = 1.0
     ) async -> TTSProbeResult {
         await withCheckedContinuation { continuation in
@@ -178,12 +180,12 @@ final class SherpaTTSEngine: @unchecked Sendable {
                 }
                 continuation.resume(
                     returning: self.generate(
-                        text: text, modelDir: modelDir, speed: speed))
+                        text: text, modelDir: modelDir, sid: sid, speed: speed))
             }
         }
     }
 
-    private func generate(text: String, modelDir: String, speed: Double) -> TTSProbeResult {
+    private func generate(text: String, modelDir: String, sid: Int, speed: Double) -> TTSProbeResult {
         let trimmedDir = modelDir.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let files = Self.modelFiles(in: trimmedDir) else {
             return TTSProbeResult(
@@ -196,6 +198,7 @@ final class SherpaTTSEngine: @unchecked Sendable {
             if let handle { resona_tts_destroy(handle) }
             handle = nil
             loadedDir = nil
+            loadedSpeakerCount = 1
             guard let libDir = NativeASRLibrary.directory else {
                 return TTSProbeResult(
                     data: nil,
@@ -233,17 +236,19 @@ final class SherpaTTSEngine: @unchecked Sendable {
             }
             handle = created
             loadedDir = files.resolvedDir
+            loadedSpeakerCount = max(1, Int(resona_tts_num_speakers(created)))
         }
         guard let handle else {
             return TTSProbeResult(data: nil, ok: false, message: "Sherpa TTS handle unavailable")
         }
 
+        let clampedSID = max(0, min(sid, loadedSpeakerCount - 1))
         let startedAt = Date()
         var samples: UnsafeMutablePointer<Float>?
         var count: Int32 = 0
         var sampleRate: Int32 = 0
         let ok = text.withCString { cText in
-            resona_tts_generate(handle, cText, Float(speed), &samples, &count, &sampleRate)
+            resona_tts_generate(handle, cText, Int32(clampedSID), Float(speed), &samples, &count, &sampleRate)
         }
         guard ok == 1, let samples, count > 0, sampleRate > 0 else {
             return TTSProbeResult(
@@ -350,6 +355,21 @@ final class SherpaTTSEngine: @unchecked Sendable {
             return "Missing \(missing.joined(separator: " & ")) in folder"
         }
         return "Invalid VITS model folder layout"
+    }
+
+    static func speakerCountHint(in dir: String) -> Int {
+        guard let files = modelFiles(in: dir) else { return 1 }
+        if let matched = SherpaTTSPreset.allCases.first(where: {
+            files.resolvedDir.hasSuffix($0.folderName)
+        }) {
+            return matched.speakerCount
+        }
+        let speakersFile = (files.resolvedDir as NSString).appendingPathComponent("speakers.txt")
+        if let content = try? String(contentsOfFile: speakersFile, encoding: .utf8) {
+            let lines = content.split(whereSeparator: \.isNewline).count
+            if lines > 1 { return lines }
+        }
+        return 1
     }
 
     /// 16-bit mono WAV wrapping for AVAudioPlayer.
