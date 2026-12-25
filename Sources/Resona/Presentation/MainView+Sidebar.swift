@@ -4,23 +4,27 @@ extension MainView {
     // MARK: - Sidebar
 
     var sidebar: some View {
-        // Grouping/filtering once per body evaluation (it used to
-        // run twice: ForEach + isEmpty, each re-filtering the list).
-        let grouped = groupedRecordings
+        let filtered = library.filteredRecordings
+        let grouped = LibraryGrouping.grouped(filtered, now: Date(), calendar: .current)
+        let hasActiveFilter = !library.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || library.favoritesOnly
+            || library.filter != .all
+
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(Theme.accentGradient)
-                        .frame(width: 34, height: 34)
+                        .frame(width: 32, height: 32)
                         .shadow(color: Theme.accent.opacity(0.28), radius: 6, y: 2)
                     ResonanceWave(level: 0.55, active: session.isRecording, color: .white)
-                        .frame(width: 22, height: 14)
+                        .frame(width: 20, height: 13)
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Resona").font(.headline.weight(.bold))
                     Text(l.t("app.tagline"))
                         .font(.caption2).foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 Spacer()
             }
@@ -28,83 +32,196 @@ extension MainView {
             .padding(.top, 4)
             .padding(.bottom, 8)
 
-            HStack(spacing: 4) {
-                ForEach(LibraryFilter.allCases) { filter in
-                    let selected = library.filter == filter
-                    Button {
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
-                            library.filter = filter
-                        }
-                    } label: {
-                        Text(filter.displayName(l))
-                            .font(.caption.weight(selected ? .semibold : .medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                            .foregroundStyle(selected ? .primary : .secondary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
+            // Fixed Workspace navigation entry (always returns home).
+            Button {
+                library.select(id: nil)
+            } label: {
+                let isHome = library.selectedRecordingID == nil
+                HStack(spacing: 8) {
+                    Image(systemName: isHome ? "house.fill" : "house")
+                        .font(.caption.weight(.semibold))
+                    Text(l.t("nav.workspace"))
+                        .font(.callout.weight(isHome ? .semibold : .medium))
+                    Spacer()
+                    if !library.recordings.isEmpty {
+                        Text("\(library.recordings.count)")
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
                             .background(
-                                selected ? Theme.surface : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                isHome ? Theme.accent.opacity(0.16) : Theme.subtleFill,
+                                in: Capsule()
                             )
-                            .shadow(color: selected ? .black.opacity(0.06) : .clear,
-                                    radius: 2, y: 1)
-                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .focusEffectDisabled()
                 }
+                .foregroundStyle(isHome ? Theme.accent : .primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(
+                    isHome ? Theme.accentTint : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(isHome ? Theme.accentBorder : Color.clear, lineWidth: 1)
+                )
+                .contentShape(Rectangle())
             }
-            .padding(3)
-            .background(Theme.subtleFill,
-                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(Theme.hairline, lineWidth: 1)
-            )
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
             .padding(.horizontal, 12)
+            .padding(.bottom, 8)
 
+            // Search + Star Favorites toggle
             HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary).font(.caption)
-                TextField(l.t("library.search"), text: $library.searchQuery)
-                    .textFieldStyle(.plain)
-                    .font(.callout)
-                if !library.searchQuery.isEmpty {
-                    Button {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary).font(.caption)
+                    TextField(l.t("library.search"), text: $library.searchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.callout)
+                    if !library.searchQuery.isEmpty {
+                        Button {
+                            library.searchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(Theme.hairline, lineWidth: 1)
+                )
+
+                Button {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                        library.favoritesOnly.toggle()
+                    }
+                } label: {
+                    Image(systemName: library.favoritesOnly ? "star.fill" : "star")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(library.favoritesOnly ? Color.orange : .secondary)
+                        .frame(width: 28, height: 28)
+                        .background(
+                            library.favoritesOnly ? Color.orange.opacity(0.14) : Theme.subtleFill,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(
+                                    library.favoritesOnly ? Color.orange.opacity(0.35) : Theme.hairline,
+                                    lineWidth: 1
+                                )
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .help(l.t("library.favoritesOnly"))
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+
+            // Style 1: Natural-width scrollable filter pill strip with item counts.
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(LibraryFilter.allCases) { filter in
+                        let selected = library.filter == filter
+                        let count = library.count(for: filter)
+                        Button {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                                library.filter = filter
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(filter.displayName(l))
+                                    .font(.caption.weight(selected ? .semibold : .medium))
+                                if count > 0 {
+                                    Text("\(count)")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(selected ? Theme.accent : .secondary)
+                                }
+                            }
+                            .foregroundStyle(selected ? Theme.accent : .secondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4.5)
+                            .background(
+                                selected ? Theme.accentTint : Theme.subtleFill,
+                                in: Capsule()
+                            )
+                            .overlay(
+                                Capsule().stroke(
+                                    selected ? Theme.accentBorder : Theme.hairline,
+                                    lineWidth: 1
+                                )
+                            )
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                        .fixedSize()
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 2)
+            }
+            .padding(.bottom, 6)
+
+            if !library.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || library.favoritesOnly {
+                HStack {
+                    Text(l.tf("library.matchCount", filtered.count))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(l.t("library.clearFilters")) {
                         library.searchQuery = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
+                        library.favoritesOnly = false
+                        library.filter = .all
                     }
                     .buttonStyle(.plain)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Theme.accent)
                 }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 4)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(Theme.hairline, lineWidth: 1)
-            )
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
 
             List(selection: selectionBinding) {
                 ForEach(grouped, id: \.group) { group in
                     Section(l.t(group.group.titleKey)) {
                         ForEach(group.items) { recording in
-                            recordingRow(recording)
+                            recordingRow(recording, in: group.group)
                                 .tag(recording.id)
                                 .contextMenu { contextMenu(recording) }
                         }
                     }
                 }
                 if grouped.isEmpty {
-                    Text(l.t("library.empty"))
-                        .font(.callout).foregroundStyle(.secondary)
-                        .padding(.vertical, 16)
+                    VStack(spacing: 8) {
+                        Text(hasActiveFilter
+                             ? l.t("library.noMatches")
+                             : l.t("library.empty"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        if hasActiveFilter {
+                            Button(l.t("library.clearFilters")) {
+                                library.searchQuery = ""
+                                library.favoritesOnly = false
+                                library.filter = .all
+                            }
+                            .buttonStyle(SoftButtonStyle())
+                            .controlSize(.small)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 20)
                 }
             }
             .listStyle(.sidebar)
@@ -141,32 +258,87 @@ extension MainView {
                     }
                 }
                 if let status = intelligence.digestStatus {
-                    Text(status)
-                        .font(.caption2).foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    let isSuccess = intelligence.digestSavedURL != nil
+                    HStack(spacing: 6) {
+                        Button {
+                            if isSuccess {
+                                intelligence.revealSavedDigest()
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: isSuccess
+                                      ? "checkmark.circle.fill"
+                                      : "exclamationmark.triangle.fill")
+                                    .font(.caption2)
+                                Text(status)
+                                    .font(.caption2.weight(.medium))
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!isSuccess)
+
+                        Spacer(minLength: 0)
+
+                        Button {
+                            intelligence.dismissDigestStatus()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .bold))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .foregroundStyle(isSuccess ? Color.green : Theme.recordRed)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(
+                        (isSuccess ? Color.green : Theme.recordRed).opacity(0.09),
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
 
             Divider()
-            HStack {
-                Image(systemName: "internaldrive").font(.caption2)
-                Text(library.storageLabel).font(.caption2)
-                Spacer()
+            HStack(spacing: 6) {
                 Button {
                     appState.openDataFolder()
                 } label: {
-                    Image(systemName: "folder")
-                        .font(.caption)
+                    HStack(spacing: 6) {
+                        Image(systemName: "internaldrive")
+                            .font(.caption2)
+                        Text("\(appState.currentDataDirectoryURL.lastPathComponent) · \(RecordingStore.formatBytes(library.storageBytes))")
+                            .font(.caption2)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 0)
+                        Image(systemName: "folder")
+                            .font(.caption)
+                    }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled()
                 .help(l.t("settings.openDataFolder"))
+
+                Button {
+                    appState.settingsTab = "storage"
+                    openSettings()
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.caption)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .help(l.t("settings.storage"))
             }
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .navigationTitle(l.t("library.title"))
@@ -176,12 +348,9 @@ extension MainView {
                 max: MainWindowLayoutPolicy.sidebarMaxWidth)
     }
 
-    private var groupedRecordings: [(group: LibraryGroup, items: [Recording])] {
-        LibraryGrouping.grouped(library.filteredRecordings, now: Date(), calendar: .current)
-    }
-
-    private func recordingRow(_ recording: Recording) -> some View {
+    private func recordingRow(_ recording: Recording, in group: LibraryGroup) -> some View {
         let iconColor = recording.kind.accentColor
+        let timeLabel = Self.rowTimeLabel(recording, in: group)
         return HStack(spacing: 10) {
             ZStack {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -195,9 +364,10 @@ extension MainView {
                 Text(recording.title)
                     .font(.subheadline.weight(.medium))
                     .lineLimit(1)
-                Text(Self.rowDate(recording.startedAt))
+                Text(timeLabel)
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             Spacer(minLength: 0)
             if recording.isFavorite {
@@ -209,8 +379,28 @@ extension MainView {
         .padding(.vertical, 3)
     }
 
-    private static func rowDate(_ date: Date) -> String {
-        rowDateFormatter.string(from: date)
+    private static let timeOnlyFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
+    private static func rowTimeLabel(_ recording: Recording, in group: LibraryGroup) -> String {
+        let calendar = Calendar.current
+        let useTimeOnly = group == .today
+            || group == .yesterday
+            || calendar.isDateInToday(recording.startedAt)
+            || calendar.isDateInYesterday(recording.startedAt)
+        let stamp = useTimeOnly
+            ? timeOnlyFormatter.string(from: recording.startedAt)
+            : rowDateFormatter.string(from: recording.startedAt)
+        if let endedAt = recording.endedAt, endedAt > recording.startedAt {
+            let secs = endedAt.timeIntervalSince(recording.startedAt)
+            let mins = max(1, Int((secs / 60).rounded()))
+            let dur = mins >= 60 ? "\(mins / 60)h \(mins % 60)m" : "\(mins)m"
+            return "\(stamp) · \(dur)"
+        }
+        return stamp
     }
 
     @ViewBuilder

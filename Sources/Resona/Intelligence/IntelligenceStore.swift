@@ -31,6 +31,7 @@ final class IntelligenceStore: ObservableObject {
     @Published var streamingQAAnswer: String?
     @Published var liveMinutesMarkdown: String = ""
     @Published var digestStatus: String?
+    @Published var digestSavedURL: URL?
     @Published var liveSprouts: [LiveSproutItem] = []
     @Published var copilotInput: String = ""
     /// "问问它" chat stream beside the pet (transient; answers
@@ -453,6 +454,7 @@ final class IntelligenceStore: ObservableObject {
         }
         transition(.digest, .start)
         digestStatus = nil
+        digestSavedURL = nil
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd"
         let label = weekly
@@ -469,14 +471,28 @@ final class IntelligenceStore: ObservableObject {
                 let url = dir.appendingPathComponent(name)
                 try "# Resona \(label)\n\n\(body)".write(
                     to: url, atomically: true, encoding: .utf8)
-                self.digestStatus = self.settings.l10n.tf("digest.saved", url.path)
+                self.digestSavedURL = url
+                self.digestStatus = self.settings.l10n.t(
+                    weekly ? "digest.weeklyReady" : "digest.dailyReady"
+                )
                 NSWorkspace.shared.activateFileViewerSelecting([url])
                 self.transition(.digest, .succeed)
             } catch {
+                self.digestSavedURL = nil
                 self.digestStatus = "\(error)"
                 self.transition(.digest, .fail("\(error)"))
             }
         }
+    }
+
+    func dismissDigestStatus() {
+        digestStatus = nil
+        digestSavedURL = nil
+    }
+
+    func revealSavedDigest() {
+        guard let url = digestSavedURL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     // MARK: - Post-session automation (composition root triggers)

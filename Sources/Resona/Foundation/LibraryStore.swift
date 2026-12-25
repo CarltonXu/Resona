@@ -19,6 +19,7 @@ import UniformTypeIdentifiers
 final class LibraryStore: ObservableObject {
     @Published var recordings: [Recording] = []
     @Published var filter: LibraryFilter = .all
+    @Published var favoritesOnly: Bool = false
     @Published var searchQuery: String = ""
     @Published var selectedRecordingID: String?
     @Published var selectedSegments: [Segment] = []
@@ -120,6 +121,7 @@ final class LibraryStore: ObservableObject {
         let rawQuery = searchQuery
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return recordings.filter { recording in
+            if favoritesOnly && !recording.isFavorite { return false }
             guard filter.matches(recording.kind) else { return false }
             guard !rawQuery.isEmpty else { return true }
             let index = searchIndex[recording.id]
@@ -127,6 +129,12 @@ final class LibraryStore: ObservableObject {
             if terms.isEmpty { return index.text.contains(rawQuery) }
             return LibrarySearch.matches(index: index, terms: terms)
         }
+    }
+
+    func count(for filter: LibraryFilter) -> Int {
+        recordings.filter {
+            (!favoritesOnly || $0.isFavorite) && filter.matches($0.kind)
+        }.count
     }
 
     var selectedRecording: Recording? {

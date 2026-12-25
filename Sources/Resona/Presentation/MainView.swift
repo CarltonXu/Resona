@@ -20,6 +20,7 @@ struct MainView: View {
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
     @ObservedObject var setup: SetupStore
+    @Environment(\.openSettings) var openSettings
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var wasNarrowWindow: Bool?
     @State var speakerFilterKey: String?
@@ -272,30 +273,46 @@ struct MainView: View {
                 }
             }
             ToolbarItem(placement: .primaryAction) {
-                Image(systemName: setup.hasMicrophoneDevice
-                      ? "mic.fill" : "mic.slash.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(setup.hasMicrophoneDevice
-                                     ? Theme.memoAccent : Color.orange)
-                    .frame(width: 26, height: 26, alignment: .center)
-                    .background(
-                        (setup.hasMicrophoneDevice
-                         ? Theme.memoAccent : Color.orange).opacity(0.14),
-                        in: Circle()
-                    )
-                    .help(setup.hasMicrophoneDevice
-                          ? (setup.micDeviceName.isEmpty
-                             ? l.t("session.mic") : setup.micDeviceName)
-                          : l.t("status.noMicBanner"))
+                Button {
+                    appState.settingsTab = "recording"
+                    openSettings()
+                } label: {
+                    Image(systemName: setup.hasMicrophoneDevice
+                          ? "mic.fill" : "mic.slash.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(setup.hasMicrophoneDevice
+                                         ? Theme.memoAccent : Color.orange)
+                        .frame(width: 26, height: 26, alignment: .center)
+                        .background(
+                            (setup.hasMicrophoneDevice
+                             ? Theme.memoAccent : Color.orange).opacity(0.14),
+                            in: Circle()
+                        )
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .help(setup.hasMicrophoneDevice
+                      ? (setup.micDeviceName.isEmpty
+                         ? l.t("session.mic") : setup.micDeviceName)
+                      : l.t("status.noMicBanner"))
             }
             ToolbarItem(placement: .primaryAction) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(intelligence.isConfigured
-                                     ? Theme.accent : Theme.accent.opacity(0.45))
-                    .frame(width: 26, height: 26, alignment: .center)
-                    .background(Theme.accentTint, in: Circle())
-                    .help(appState.translationStatus)
+                Button {
+                    appState.settingsTab = "ai"
+                    openSettings()
+                } label: {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(intelligence.isConfigured
+                                         ? Theme.accent : Theme.accent.opacity(0.45))
+                        .frame(width: 26, height: 26, alignment: .center)
+                        .background(Theme.accentTint, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .help(appState.translationStatus)
             }
             ToolbarItem(placement: .primaryAction) {
                 SettingsLink {
