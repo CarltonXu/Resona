@@ -133,6 +133,16 @@ enum RemoteTTSEngine {
     }
 }
 
+struct SherpaTTSFiles: Equatable {
+    let resolvedDir: String
+    let model: String
+    let tokens: String
+    let lexicon: String?
+    let dataDir: String?
+    let dictDir: String?
+    let ruleFsts: String?
+}
+
 /// Local sherpa-onnx VITS. The engine instance is cached per
 /// model folder (loading a VITS model takes ~1 s; replies
 /// must not pay it every time) and generation runs on a
@@ -144,67 +154,150 @@ final class SherpaTTSEngine: @unchecked Sendable {
     private var handle: OpaquePointer?
     private var loadedDir: String?
 
+    deinit {
+        if let handle { resona_tts_destroy(handle) }
+    }
+
     /// WAV data for `text`, or nil when the library/model is
     /// missing or generation fails (caller falls back).
-    func synthesize(text: String, modelDir: String) async -> Data? {
+    func synthesize(text: String, modelDir: String, speed: Double = 1.0) async -> Data? {
+        await synthesizeDetailed(text: text, modelDir: modelDir, speed: speed).data
+    }
+
+    func synthesizeDetailed(
+        text: String,
+        modelDir: String,
+        speed: Double = 1.0
+    ) async -> TTSProbeResult {
         await withCheckedContinuation { continuation in
             queue.async { [weak self] in
+                guard let self else {
+                    continuation.resume(returning: TTSProbeResult(
+                        data: nil, ok: false, message: "Engine released"))
+                    return
+                }
                 continuation.resume(
-                    returning: self?.generate(
-                        text: text, modelDir: modelDir))
+                    returning: self.generate(
+                        text: text, modelDir: modelDir, speed: speed))
             }
         }
     }
 
-    private func generate(text: String, modelDir: String) -> Data? {
-        if loadedDir != modelDir {
+    private func generate(text: String, modelDir: String, speed: Double) -> TTSProbeResult {
+        let trimmedDir = modelDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let files = Self.modelFiles(in: trimmedDir) else {
+            return TTSProbeResult(
+                data: nil,
+                ok: false,
+                message: Self.diagnoseMissingFiles(in: trimmedDir)
+            )
+        }
+        if loadedDir != files.resolvedDir {
             if let handle { resona_tts_destroy(handle) }
             handle = nil
             loadedDir = nil
-            guard let libDir = NativeASRLibrary.directory,
-                  let files = Self.modelFiles(in: modelDir)
-            else { return nil }
+            guard let libDir = NativeASRLibrary.directory else {
+                return TTSProbeResult(
+                    data: nil,
+                    ok: false,
+                    message: "Missing sherpa-onnx runtime library (enable & install Native ASR first)"
+                )
+            }
             var err = [CChar](repeating: 0, count: 512)
             let created = libDir.withCString { lib in
                 files.model.withCString { model in
                     files.tokens.withCString { tokens in
                         (files.lexicon ?? "").withCString { lex in
-                            resona_tts_create(
-                                lib, model, tokens,
-                                files.lexicon == nil ? nil : lex,
-                                &err, Int32(err.count))
+                            (files.dataDir ?? "").withCString { dataDir in
+                                (files.dictDir ?? "").withCString { dictDir in
+                                    (files.ruleFsts ?? "").withCString { fsts in
+                                        resona_tts_create(
+                                            lib, model, tokens,
+                                            files.lexicon == nil ? nil : lex,
+                                            files.dataDir == nil ? nil : dataDir,
+                                            files.dictDir == nil ? nil : dictDir,
+                                            files.ruleFsts == nil ? nil : fsts,
+                                            &err, Int32(err.count)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
-            guard let created else { return nil }
+            guard let created else {
+                let rawErr = String(cString: err)
+                let msg = rawErr.isEmpty ? "Failed to initialize Sherpa VITS model" : rawErr
+                return TTSProbeResult(data: nil, ok: false, message: msg)
+            }
             handle = created
-            loadedDir = modelDir
+            loadedDir = files.resolvedDir
         }
-        guard let handle else { return nil }
+        guard let handle else {
+            return TTSProbeResult(data: nil, ok: false, message: "Sherpa TTS handle unavailable")
+        }
+
+        let startedAt = Date()
         var samples: UnsafeMutablePointer<Float>?
         var count: Int32 = 0
         var sampleRate: Int32 = 0
         let ok = text.withCString { cText in
-            resona_tts_generate(handle, cText, &samples, &count,
-                                &sampleRate)
+            resona_tts_generate(handle, cText, Float(speed), &samples, &count, &sampleRate)
         }
-        guard ok == 1, let samples, count > 0, sampleRate > 0
-        else { return nil }
+        guard ok == 1, let samples, count > 0, sampleRate > 0 else {
+            return TTSProbeResult(
+                data: nil,
+                ok: false,
+                message: "Sherpa synthesis returned no audio (check tokens/lexicon/espeak-ng-data compatibility)"
+            )
+        }
         defer { free(samples) }
-        let floats = Array(
-            UnsafeBufferPointer(start: samples, count: Int(count)))
-        return Self.wavData(samples: floats,
-                            sampleRate: Int(sampleRate))
+        let floats = Array(UnsafeBufferPointer(start: samples, count: Int(count)))
+        let wav = Self.wavData(samples: floats, sampleRate: Int(sampleRate))
+        let ms = Int((Date().timeIntervalSince(startedAt) * 1000).rounded())
+        let kb = String(format: "%.1f KB", Double(wav.count) / 1024.0)
+        let extras = [
+            files.dataDir != nil ? "espeak-ng-data" : nil,
+            files.dictDir != nil ? "dict" : nil,
+            files.lexicon != nil ? "lexicon" : nil,
+            files.ruleFsts != nil ? "fst" : nil,
+        ].compactMap { $0 }.joined(separator: "+")
+        let suffix = extras.isEmpty ? "" : " · \(extras)"
+        return TTSProbeResult(
+            data: wav,
+            ok: true,
+            message: "Sherpa OK · \(sampleRate) Hz · \(kb) · \(ms) ms\(suffix)"
+        )
     }
 
-    /// VITS package layout: one .onnx (prefer a plain
-    /// model.onnx / *.onnx not marked int8), tokens.txt,
-    /// optional lexicon.txt.
-    static func modelFiles(in dir: String)
-        -> (model: String, tokens: String, lexicon: String?)? {
+    /// VITS package layout: one .onnx (prefer `model.onnx` / non-`int8`),
+    /// `tokens.txt`, optional `lexicon.txt`, `espeak-ng-data/`, `dict/`, and `.fst` rules.
+    /// Also resolves one extracted subfolder if the user selects the archive's wrapper folder.
+    static func modelFiles(in dir: String) -> SherpaTTSFiles? {
+        if let direct = directModelFiles(in: dir) {
+            return direct
+        }
         let fm = FileManager.default
-        guard let names = try? fm.contentsOfDirectory(atPath: dir)
+        guard let entries = try? fm.contentsOfDirectory(atPath: dir) else { return nil }
+        let subdirs = entries.compactMap { name -> String? in
+            guard !name.hasPrefix(".") else { return nil }
+            let full = (dir as NSString).appendingPathComponent(name)
+            var isDir: ObjCBool = false
+            return fm.fileExists(atPath: full, isDirectory: &isDir) && isDir.boolValue ? full : nil
+        }
+        if subdirs.count == 1, let nested = directModelFiles(in: subdirs[0]) {
+            return nested
+        }
+        return nil
+    }
+
+    private static func directModelFiles(in dir: String) -> SherpaTTSFiles? {
+        let fm = FileManager.default
+        var isRootDir: ObjCBool = false
+        guard fm.fileExists(atPath: dir, isDirectory: &isRootDir),
+              isRootDir.boolValue,
+              let names = try? fm.contentsOfDirectory(atPath: dir)
         else { return nil }
         let onnx = names.filter { $0.hasSuffix(".onnx") }.sorted()
         guard let model = onnx.first(where: { $0 == "model.onnx" })
@@ -212,9 +305,51 @@ final class SherpaTTSEngine: @unchecked Sendable {
             ?? onnx.first,
             names.contains("tokens.txt")
         else { return nil }
-        return (dir + "/" + model, dir + "/tokens.txt",
-                names.contains("lexicon.txt")
-                    ? dir + "/lexicon.txt" : nil)
+
+        let pathOf: (String) -> String = { (dir as NSString).appendingPathComponent($0) }
+        var isDir: ObjCBool = false
+        let dataCandidate = pathOf("espeak-ng-data")
+        let dataDir = (fm.fileExists(atPath: dataCandidate, isDirectory: &isDir) && isDir.boolValue)
+            ? dataCandidate : nil
+        isDir = false
+        let dictCandidate = pathOf("dict")
+        let dictDir = (fm.fileExists(atPath: dictCandidate, isDirectory: &isDir) && isDir.boolValue)
+            ? dictCandidate : nil
+
+        let preferredFstOrder = ["phone.fst", "date.fst", "number.fst", "new_heteronym.fst"]
+        let allFsts = names.filter { $0.hasSuffix(".fst") }
+        let orderedFsts = preferredFstOrder.filter { allFsts.contains($0) }
+            + allFsts.filter { !preferredFstOrder.contains($0) }.sorted()
+        let ruleFsts = orderedFsts.isEmpty ? nil : orderedFsts.map(pathOf).joined(separator: ",")
+
+        return SherpaTTSFiles(
+            resolvedDir: dir,
+            model: pathOf(model),
+            tokens: pathOf("tokens.txt"),
+            lexicon: names.contains("lexicon.txt") ? pathOf("lexicon.txt") : nil,
+            dataDir: dataDir,
+            dictDir: dictDir,
+            ruleFsts: ruleFsts
+        )
+    }
+
+    static func diagnoseMissingFiles(in dir: String) -> String {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard !dir.isEmpty, fm.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue,
+              let names = try? fm.contentsOfDirectory(atPath: dir)
+        else {
+            return "Folder does not exist: \(dir)"
+        }
+        let hasOnnx = names.contains { $0.hasSuffix(".onnx") }
+        let hasTokens = names.contains("tokens.txt")
+        var missing: [String] = []
+        if !hasOnnx { missing.append(".onnx model") }
+        if !hasTokens { missing.append("tokens.txt") }
+        if !missing.isEmpty {
+            return "Missing \(missing.joined(separator: " & ")) in folder"
+        }
+        return "Invalid VITS model folder layout"
     }
 
     /// 16-bit mono WAV wrapping for AVAudioPlayer.

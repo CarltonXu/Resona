@@ -96,6 +96,9 @@ extension AppState {
         intelligence.onPetChatAnswer = { [weak self] answer in
             self?.voice.speakAnswer(answer)
         }
+        intelligence.onPetChatFailed = { [weak self] _ in
+            self?.voice.noteContinuousTurnFailed()
+        }
     }
 
     /// Fast-command execution (layer 1). Returns the short
@@ -201,6 +204,9 @@ extension AppState {
             return l.t("voice.fb.askPet")
         case .stopSpeaking:
             voice.interruptSpeech()
+            return nil
+        case .endContinuousVoice:
+            voice.stopContinuousVoice(feedback: l.t("voice.continuousEnded"))
             return nil
         case .disableWake:
             settings.petWakeEnabled = false

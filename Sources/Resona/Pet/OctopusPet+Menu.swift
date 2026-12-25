@@ -103,9 +103,15 @@ extension OctopusPetController {
         case .detailSummary:
             if let summary = perception.latestScreenSummary,
                let at = perception.latestScreenTextAt {
-                return l.tf("attach.summaryAt",
+                let sourceTag: String
+                switch perception.lastCaptureSource {
+                case .ax: sourceTag = "[\(l.t("attach.sourceAX"))] "
+                case .ocr: sourceTag = "[\(l.t("attach.sourceOCR"))] "
+                case .none: sourceTag = ""
+                }
+                return sourceTag + l.tf("attach.summaryAt",
                             Self.timeLabel(at),
-                            Self.truncated(summary, limit: 72))
+                            Self.truncated(summary, limit: 68))
             }
             return l.t("attach.screenSummaryEmpty")
         case .detailPrivacy:
@@ -121,6 +127,9 @@ extension OctopusPetController {
         case .detailReplyHint:
             if !appState.settings.screenTextToLLMEnabled {
                 return l.t("reply.gateOffHint")
+            }
+            if appState.settings.replySproutEnabled && !appState.intelligence.isConfigured {
+                return l.t("reply.aiOffHint")
             }
             return appState.settings.replySproutEnabled
                 ? l.t("reply.onHint") : l.t("reply.offHint")

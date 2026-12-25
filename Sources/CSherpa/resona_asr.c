@@ -763,6 +763,8 @@ struct ResonaTTS {
 
 ResonaTTS *resona_tts_create(const char *lib_dir, const char *model,
                              const char *tokens, const char *lexicon,
+                             const char *data_dir, const char *dict_dir,
+                             const char *rule_fsts,
                              char *err, int32_t err_len) {
   char path[4096];
   snprintf(path, sizeof(path), "%s/libsherpa-onnx-c-api.dylib", lib_dir);
@@ -798,17 +800,20 @@ ResonaTTS *resona_tts_create(const char *lib_dir, const char *model,
   memset(&config, 0, sizeof(config));
   config.model.vits.model = model;
   config.model.vits.tokens = tokens;
-  config.model.vits.lexicon = lexicon;
+  config.model.vits.lexicon = (lexicon && lexicon[0]) ? lexicon : "";
+  config.model.vits.data_dir = (data_dir && data_dir[0]) ? data_dir : "";
+  config.model.vits.dict_dir = (dict_dir && dict_dir[0]) ? dict_dir : "";
   config.model.vits.noise_scale = 0.667f;
   config.model.vits.noise_scale_w = 0.8f;
   config.model.vits.length_scale = 1.0f;
   config.model.num_threads = 2;
   config.model.provider = "cpu";
+  config.rule_fsts = (rule_fsts && rule_fsts[0]) ? rule_fsts : "";
   config.max_num_sentences = 2;
 
   tts->tts = create_tts(&config);
   if (!tts->tts) {
-    set_err(err, err_len, "failed to create offline TTS");
+    set_err(err, err_len, "failed to create offline TTS (check model, tokens, or espeak-ng-data)");
     resona_tts_destroy(tts);
     return NULL;
   }
@@ -816,6 +821,7 @@ ResonaTTS *resona_tts_create(const char *lib_dir, const char *model,
 }
 
 int32_t resona_tts_generate(ResonaTTS *tts, const char *text,
+                            float speed,
                             float **out_samples, int32_t *out_count,
                             int32_t *out_sample_rate) {
   if (!tts || !tts->tts || !text || !out_samples || !out_count ||
@@ -825,8 +831,9 @@ int32_t resona_tts_generate(ResonaTTS *tts, const char *text,
   *out_samples = NULL;
   *out_count = 0;
   *out_sample_rate = 0;
+  float safe_speed = (speed > 0.25f && speed < 3.0f) ? speed : 1.0f;
   const SherpaOnnxGeneratedAudio *audio =
-      tts->generate(tts->tts, text, 0, 1.0f);
+      tts->generate(tts->tts, text, 0, safe_speed);
   if (!audio || !audio->samples || audio->n <= 0 ||
       audio->sample_rate <= 0) {
     if (audio) tts->destroy_audio(audio);

@@ -89,9 +89,10 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
                 speakSystem(trimmed, isChinese: isChinese)
                 return
             }
+            let speed = settings.ttsSpeed
             Task { @MainActor [weak self] in
                 let data = await self?.sherpa.synthesize(
-                    text: trimmed, modelDir: dir)
+                    text: trimmed, modelDir: dir, speed: speed)
                 guard let self, gen == self.generation
                 else { return }
                 if let data, self.player.play(data) {
@@ -163,18 +164,14 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
                     message: settings.l10n.t("voice.ttsMissingSherpaDir")
                 )
             }
-            if let data = await sherpa.synthesize(text: trimmed, modelDir: dir),
-               gen == generation,
-               player.play(data) {
-                let kb = String(format: "%.1f KB", Double(data.count) / 1024.0)
-                return TTSProbeResult(data: data, ok: true, message: "Sherpa OK · \(kb)")
+            let result = await sherpa.synthesizeDetailed(
+                text: trimmed, modelDir: dir, speed: settings.ttsSpeed)
+            guard gen == generation else { return result }
+            if let data = result.data, player.play(data) {
+                return result
             }
-            if gen == generation { finish() }
-            return TTSProbeResult(
-                data: nil,
-                ok: false,
-                message: settings.l10n.t("voice.ttsSherpaFailed")
-            )
+            finish()
+            return result
         }
     }
 
@@ -196,6 +193,7 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func finish() {
+        guard isSpeaking else { return }
         isSpeaking = false
         onFinished?()
     }

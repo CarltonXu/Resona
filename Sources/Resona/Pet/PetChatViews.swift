@@ -157,6 +157,10 @@ struct PetChatContainerView: View {
             header
             Rectangle().fill(pal.divider).frame(height: 1)
             messageStream
+            if voice.continuousVoiceMode {
+                Rectangle().fill(pal.divider).frame(height: 1)
+                continuousVoiceBanner
+            }
             Rectangle().fill(pal.divider).frame(height: 1)
             inputBar
         }
@@ -494,6 +498,52 @@ struct PetChatContainerView: View {
         copiedID = message.id
     }
 
+    private var continuousVoiceBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: voice.isCommandListening
+                  ? "waveform"
+                  : (voice.isSpeaking ? "speaker.wave.2.fill" : "ellipsis.bubble.fill"))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(voice.isCommandListening ? Color.red : pal.accentText)
+            Text(continuousBannerLabel)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if voice.isCommandListening && !voice.partialText.isEmpty {
+                Text(voice.partialText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Button(l.t("voice.continuousStop")) {
+                voice.stopContinuousVoice(feedback: nil)
+            }
+            .buttonStyle(.plain)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(pal.accentText)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(pal.chipFill, in: Capsule())
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(pal.chipFill.opacity(0.65))
+    }
+
+    private var continuousBannerLabel: String {
+        if voice.isCommandListening {
+            return l.t("voice.continuousListening")
+        }
+        if voice.isSpeaking {
+            return l.t("voice.continuousBargeInHint")
+        }
+        if running {
+            return l.t("voice.continuousThinking")
+        }
+        return l.t("voice.continuousWaiting")
+    }
+
     private var inputBar: some View {
         HStack(alignment: .bottom, spacing: 8) {
             ZStack(alignment: .topLeading) {
@@ -540,6 +590,25 @@ struct PetChatContainerView: View {
             }
             .buttonStyle(.plain)
             .help(l.tf("voice.talk", voice.petName))
+            Button {
+                voice.toggleContinuousVoiceMode()
+            } label: {
+                Image(systemName: voice.continuousVoiceMode
+                      ? "waveform.circle.fill" : "waveform.circle")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(voice.continuousVoiceMode
+                                     ? .white : pal.accentText)
+                    .frame(width: 34, height: 34)
+                    .background(
+                        voice.continuousVoiceMode
+                            ? AnyShapeStyle(pal.brandGradient)
+                            : AnyShapeStyle(pal.chipFill),
+                        in: Circle())
+                    .overlay(Circle()
+                        .stroke(pal.inputBorder, lineWidth: voice.continuousVoiceMode ? 0 : 1))
+            }
+            .buttonStyle(.plain)
+            .help(l.t("voice.continuousToggle"))
             Button(action: send) {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 15, weight: .bold))

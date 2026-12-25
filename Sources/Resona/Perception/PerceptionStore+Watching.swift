@@ -32,19 +32,21 @@ extension PerceptionStore {
                       self.attachedWindowID == windowID,
                       !self.watchingPaused,
                       !self.attachedOffSpace else { return }
-                if snapshot.userIsTyping {
+                let isTyping = self.typingTracker.update(
+                    focusedText: snapshot.focusedInputText, now: Date())
+                if isTyping {
                     self.onUserTypingDetected?()
                 }
                 let title = self.attached?.windowTitle ?? context.windowTitle
                 if HybridPerceptionPolicy.isSubstantialAXText(
                     snapshot.lines, windowTitle: title) {
-                    self.lastCaptureUsedAX = true
+                    self.setCaptureSource(.ax)
                     self.applyManualCaptureLines(snapshot.lines, context: context)
                     return
                 }
             }
 
-            self.lastCaptureUsedAX = false
+            self.setCaptureSource(.none)
             if !self.screenCaptureAuthorized {
                 UserDefaults.standard.set(
                     true, forKey: Self.askedScreenCaptureKey)
@@ -65,6 +67,7 @@ extension PerceptionStore {
                       self.attachedWindowID == windowID,
                       !self.watchingPaused,
                       !self.attachedOffSpace else { return }
+                self.setCaptureSource(.ocr)
                 self.applyManualCaptureLines(lines, context: context)
             } catch PerceptionServiceError.screenCaptureDenied {
                 self.updatePermissionState()
@@ -238,7 +241,9 @@ extension PerceptionStore {
                 pid: pid, windowFrame: attachedWindowFrame)
             guard isAttached, attachedWindowID == windowID,
                   !watchingPaused, !attachedOffSpace else { return }
-            if snapshot.userIsTyping {
+            let isTyping = typingTracker.update(
+                focusedText: snapshot.focusedInputText, now: Date())
+            if isTyping {
                 onUserTypingDetected?()
             }
             let title = attached?.windowTitle ?? context.windowTitle
@@ -246,19 +251,21 @@ extension PerceptionStore {
                 snapshot.lines, windowTitle: title) {
                 let text = OCRTextCleaner.clean(lines: snapshot.lines)
                 if !text.isEmpty {
-                    lastCaptureUsedAX = true
+                    setCaptureSource(.ax)
                     continuousFailures = 0
                     recordSuccessfulFrame()
                     processContinuousText(
                         text, context: context,
-                        allowReplySprout: !snapshot.userIsTyping)
+                        allowReplySprout: !isTyping)
                     return
                 }
             }
         }
 
-        lastCaptureUsedAX = false
-        guard screenCaptureAuthorized else { return }
+        guard screenCaptureAuthorized else {
+            setCaptureSource(.none)
+            return
+        }
 
         do {
             let frame = try await service.captureWindowFrame(
@@ -285,6 +292,7 @@ extension PerceptionStore {
                 .recognizeScreenText(in: frame)
             lastFrameSignature = signature
             staticHeartbeat.noteOCR(at: Date())
+            setCaptureSource(.ocr)
             continuousFailures = 0
             recordSuccessfulFrame()
             guard isAttached, attachedWindowID == windowID,
@@ -347,7 +355,18 @@ extension PerceptionStore {
         }
         if OCRSimilarity.isNearDuplicate(
             previous: lastContinuousText, next: text) {
-            lastContinuousText = text
+            if allowReplySprout,
+               Self.hasAddedLines(
+                previous: lastContinuousText, next: text) {
+                lastContinuousText = text
+                onReplyCandidateFrame?(ScreenTextEntry(
+                    capturedAt: Date(),
+                    appName: context.appName,
+                    windowTitle: title,
+                    text: text))
+            } else {
+                lastContinuousText = text
+            }
             return
         }
         lastContinuousText = text

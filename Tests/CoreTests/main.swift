@@ -4392,6 +4392,52 @@ do {
     checkEqual(migrated, 3, "storage: migrates recording folder, voiceprints, and glossary")
     check(FileManager.default.fileExists(atPath: DataStoragePaths.voiceprintsURL(root: dstDir).path),
           "storage: voiceprints.json copied to target directory")
+
+    // MARK: - Typing activity tracker (static drafts vs live typing)
+    var typingTracker = TypingActivityTracker(graceSeconds: 4.0)
+    let tt0 = Date(timeIntervalSince1970: 1_800_000_000)
+    // Static non-empty placeholder / draft observed initially does not lock out Reply Sprout.
+    check(!typingTracker.update(focusedText: "输入消息...", now: tt0),
+          "typing: initial pre-filled draft/placeholder does not suppress")
+    check(!typingTracker.update(focusedText: "输入消息...", now: tt0.addingTimeInterval(2)),
+          "typing: unchanged draft remains non-blocking")
+    // Empty focused box, then user begins typing -> actively typing.
+    check(!typingTracker.update(focusedText: "", now: tt0.addingTimeInterval(3)),
+          "typing: empty focused box is not typing")
+    check(typingTracker.update(focusedText: "好", now: tt0.addingTimeInterval(4)),
+          "typing: typing new characters activates grace window")
+    check(typingTracker.update(focusedText: "好", now: tt0.addingTimeInterval(6)),
+          "typing: stays active within 4s grace window")
+    check(!typingTracker.update(focusedText: "好", now: tt0.addingTimeInterval(9)),
+          "typing: grace expires cleanly when paused")
+    // Clearing input box (message sent) immediately releases suppression.
+    check(typingTracker.update(focusedText: "好的", now: tt0.addingTimeInterval(10)),
+          "typing: editing text resumes active suppression")
+    check(!typingTracker.update(focusedText: "", now: tt0.addingTimeInterval(10.5)),
+          "typing: clearing box on send immediately unlocks")
+
+    // MARK: - Continuous voice barge-in & turn extension
+    var barge = BargeInDetector()
+    barge.noteSpeechStarted(at: 100.0)
+    check(!barge.shouldInterrupt(rms: 0.20, now: 100.2),
+          "bargeIn: ignores initial echo grace window")
+    check(!barge.shouldInterrupt(rms: 0.08, now: 100.5),
+          "bargeIn: first loud frame alone does not trigger")
+    check(!barge.shouldInterrupt(rms: 0.08, now: 100.65),
+          "bargeIn: transient spike below hold threshold does not trigger")
+    check(barge.shouldInterrupt(rms: 0.08, now: 100.75),
+          "bargeIn: sustained user speech interrupts TTS cleanly")
+
+    var contMachine = VoiceInteractionMachine()
+    check(contMachine.beginCommand(now: 10.0, timeout: WakeTuning.continuousTimeoutSeconds),
+          "voice: continuous turn starts with extended timeout")
+    contMachine.extendCommand(now: 25.0, minRemaining: 5.0)
+    check(!contMachine.tick(now: 28.5, wakeEnabled: false),
+          "voice: extended turn does not expire at original 28s deadline")
+    check(contMachine.tick(now: 30.1, wakeEnabled: false),
+          "voice: extended turn expires cleanly at 30s")
+    checkEqual(CommandRouter.route("结束对话", petName: "小鸣").command, .endContinuousVoice,
+               "voice: routes end-continuous-chat command")
 }
 
 // MARK: - Result

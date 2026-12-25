@@ -1853,18 +1853,17 @@ struct ReplySuggestion: Identifiable, Equatable {
 
 enum ReplySproutPolicy {
     /// Content must be unchanged this long before generating.
-    /// Longer than the 10 s OCR interval, so at least one
-    /// confirming frame lands before generating: if the user
-    /// replied meanwhile, that frame supersedes the candidate.
-    static let stabilityDelay: Double = 12
+    /// Snappy 4.5 s pause for live chat: if the user replies meanwhile,
+    /// that frame supersedes the candidate.
+    static let stabilityDelay: Double = 4.5
     /// Debounce cap: fire at most this long after first arm.
     static let maxStabilityWait: Double = 32
     /// Minimum seconds between two bubbles.
-    static let cooldown: Double = 90
+    static let cooldown: Double = 35
     /// After a needed=false verdict or a failed request, do
     /// not ask again this long: a non-chat window that keeps
     /// changing must not re-send its text every OCR cycle.
-    static let negativeCooldown: Double = 240
+    static let negativeCooldown: Double = 55
     /// A suggestion bubbles at most this long; after that it
     /// is stale (recording/quiet suppression must not turn
     /// into a delayed bubble minutes later).
@@ -1967,6 +1966,58 @@ enum ReplySuggestionParser {
 }
 
 // MARK: - Hybrid AX + OCR Perception & Draft-Only Fill Policy
+
+enum CaptureSource: Equatable {
+    case none
+    case ax
+    case ocr
+}
+
+/// Tracks real typing activity in an attached app's focused compose box.
+/// Static pre-existing drafts or placeholder labels never lock out Reply Sprout;
+/// only live edits suppress replies for `graceSeconds`.
+struct TypingActivityTracker: Equatable {
+    private(set) var lastObservedText: String?
+    private(set) var lastChangedAt: Date?
+    let graceSeconds: Double
+
+    init(graceSeconds: Double = 4.0) {
+        self.graceSeconds = graceSeconds
+    }
+
+    mutating func reset() {
+        lastObservedText = nil
+        lastChangedAt = nil
+    }
+
+    mutating func update(focusedText: String?, now: Date) -> Bool {
+        let normalized = focusedText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        defer { lastObservedText = normalized }
+
+        guard let clean = normalized else {
+            return false
+        }
+
+        if let prev = lastObservedText {
+            if clean != prev {
+                if clean.isEmpty {
+                    // Input cleared (e.g. message sent) -> allow Reply Sprout immediately.
+                    lastChangedAt = nil
+                    return false
+                }
+                lastChangedAt = now
+                return true
+            }
+        }
+
+        if let lastChangedAt,
+           !clean.isEmpty,
+           now.timeIntervalSince(lastChangedAt) < graceSeconds {
+            return true
+        }
+        return false
+    }
+}
 
 enum HybridPerceptionPolicy {
     /// Decide whether text extracted from macOS Accessibility tree is rich

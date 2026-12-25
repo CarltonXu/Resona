@@ -103,13 +103,16 @@ typedef struct ResonaTTS ResonaTTS;
 
 ResonaTTS *resona_tts_create(const char *lib_dir, const char *model,
                              const char *tokens, const char *lexicon,
+                             const char *data_dir, const char *dict_dir,
+                             const char *rule_fsts,
                              char *err, int32_t err_len);
 
 // Generate mono float samples in [-1, 1]. On success returns 1
 // and hands ownership of *out_samples (malloc'ed copy) to the
 // caller; free with free(). *out_sample_rate receives the
-// model rate (e.g. 22050).
+// model rate (e.g. 22050). `speed` > 0 scales speech rate (1.0 = normal).
 int32_t resona_tts_generate(ResonaTTS *tts, const char *text,
+                            float speed,
                             float **out_samples, int32_t *out_count,
                             int32_t *out_sample_rate);
 

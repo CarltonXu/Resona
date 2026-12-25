@@ -62,6 +62,7 @@ final class PetVoiceStore: ObservableObject {
     @Published private(set) var level: Double = 0
     @Published private(set) var isSpeaking = false
     @Published private(set) var isCommandListening = false
+    @Published private(set) var continuousVoiceMode = false
     /// Wake diagnostics for the settings test row: live mic
     /// level while wake-listening, frames actually received,
     /// and spotted hits. A status of .listening with zero
@@ -81,6 +82,9 @@ final class PetVoiceStore: ObservableObject {
     private let wakeService = WakeWordService()
     private let speech: SpeechOutput
     private var machine = VoiceInteractionMachine()
+    private var bargeInDetector = BargeInDetector()
+    private var awaitingContinuousAnswer = false
+    private var continuousAutoResumeTask: Task<Void, Never>?
 
     private let micEngine = AVAudioEngine()
     private var micRunning = false
@@ -115,7 +119,7 @@ final class PetVoiceStore: ObservableObject {
             }
         }
         speech.onFinished = { [weak self] in
-            self?.isSpeaking = false
+            self?.handleSpeechFinished()
         }
     }
 
@@ -258,23 +262,66 @@ final class PetVoiceStore: ObservableObject {
     /// the chat panel's mic button. Same command window as
     /// wake, reachable with wake listening off.
     func beginVoiceInput() {
+        continuousAutoResumeTask?.cancel()
+        continuousAutoResumeTask = nil
+        awaitingContinuousAnswer = false
         let now = Date().timeIntervalSince1970
-        guard machine.beginCommand(now: now) else { return }
+        let timeout = continuousVoiceMode
+            ? WakeTuning.continuousTimeoutSeconds
+            : WakeTuning.commandTimeoutSeconds
+        guard machine.beginCommand(now: now, timeout: timeout) else { return }
         beginCommandWindow()
     }
 
+    func toggleContinuousVoiceMode() {
+        if continuousVoiceMode {
+            stopContinuousVoice(feedback: nil)
+        } else {
+            continuousVoiceMode = true
+            beginVoiceInput()
+        }
+    }
+
+    func stopContinuousVoice(feedback: String? = nil) {
+        continuousAutoResumeTask?.cancel()
+        continuousAutoResumeTask = nil
+        awaitingContinuousAnswer = false
+        continuousVoiceMode = false
+        if isSpeaking {
+            interruptSpeech()
+        }
+        if machine.isCommandListening {
+            finishCommandWindow(text: nil, feedback: feedback)
+            return
+        }
+        stopMicIfIdle()
+        if let feedback {
+            showFeedback(feedback, speak: false)
+        }
+    }
+
     func cancelVoiceInput() {
-        guard machine.isCommandListening else { return }
+        continuousAutoResumeTask?.cancel()
+        continuousAutoResumeTask = nil
+        awaitingContinuousAnswer = false
+        continuousVoiceMode = false
+        if isSpeaking { interruptSpeech() }
+        guard machine.isCommandListening else {
+            stopMicIfIdle()
+            return
+        }
         finishCommandWindow(text: nil, feedback: nil)
     }
 
     private func beginCommandWindow() {
         interruptSpeech()
+        bargeInDetector.reset()
         lastInteractionAt = Date()
         isCommandListening = true
         partialText = ""
         commandFinalText = nil
-        bubbleText = settings.l10n.t("voice.listening")
+        bubbleText = settings.l10n.t(
+            continuousVoiceMode ? "voice.continuousListening" : "voice.listening")
         bubbleUntil = .distantFuture
         actions?.reactToWake()
         startMic()
@@ -294,6 +341,10 @@ final class PetVoiceStore: ObservableObject {
                           generation == self.commandGeneration,
                           self.machine.isCommandListening
                     else { return }
+                    let cleaned = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !cleaned.isEmpty, cleaned != self.partialText {
+                        self.machine.extendCommand(now: Date().timeIntervalSince1970)
+                    }
                     self.partialText = segment.text
                 }
             }
@@ -353,8 +404,16 @@ final class PetVoiceStore: ObservableObject {
               !text.trimmingCharacters(
                 in: .whitespacesAndNewlines).isEmpty
         else {
-            showFeedback(settings.l10n.t("voice.notHeard"),
-                         speak: false)
+            if continuousVoiceMode {
+                continuousVoiceMode = false
+                awaitingContinuousAnswer = false
+                stopMicIfIdle()
+                showFeedback(settings.l10n.t("voice.continuousStandby"),
+                             speak: false)
+            } else {
+                showFeedback(settings.l10n.t("voice.notHeard"),
+                             speak: false)
+            }
             return
         }
         recentDropPhrases.append(
@@ -362,28 +421,49 @@ final class PetVoiceStore: ObservableObject {
         let route = CommandRouter.route(text, petName: petName)
         if let command = route.command {
             if command == .stopSpeaking {
+                continuousAutoResumeTask?.cancel()
+                continuousVoiceMode = false
+                awaitingContinuousAnswer = false
                 interruptSpeech()
+                stopMicIfIdle()
                 bubbleText = nil
+                return
+            }
+            if command == .endContinuousVoice {
+                stopContinuousVoice(feedback: settings.l10n.t("voice.continuousEnded"))
                 return
             }
             if let line = actions?.execute(command) {
                 showFeedback(line)
             } else {
                 bubbleText = nil
+                if continuousVoiceMode {
+                    scheduleContinuousResume(after: 0.35)
+                }
             }
             return
         }
         let question = route.question.trimmingCharacters(
             in: .whitespacesAndNewlines)
         guard question.count >= 2 else {
-            showFeedback(settings.l10n.t("voice.notHeard"),
-                         speak: false)
+            if continuousVoiceMode {
+                scheduleContinuousResume(after: 0.3)
+                showFeedback(settings.l10n.t("voice.notHeard"),
+                             speak: false)
+            } else {
+                showFeedback(settings.l10n.t("voice.notHeard"),
+                             speak: false)
+            }
             return
         }
         if actions?.ask(question) == true {
+            awaitingContinuousAnswer = continuousVoiceMode
             showFeedback(settings.l10n.t("voice.questionSent"),
                          speak: false)
         } else {
+            continuousVoiceMode = false
+            awaitingContinuousAnswer = false
+            stopMicIfIdle()
             showFeedback(
                 settings.l10n.t("voice.askUnavailable"))
         }
@@ -398,10 +478,13 @@ final class PetVoiceStore: ObservableObject {
         bubbleText = text
         bubbleUntil = Date().addingTimeInterval(4.5)
         startTicking()
-        guard speak, shouldSpeakNow() else { return }
-        speech.speak(SpeechPolicy.spokenText(text),
-                     isChinese: settings.l10n.isChinese)
-        isSpeaking = speech.isSpeaking
+        guard speak, shouldSpeakNow() else {
+            if speak && continuousVoiceMode && !awaitingContinuousAnswer {
+                scheduleContinuousResume(after: 0.5)
+            }
+            return
+        }
+        startSpeechAndMonitorBargeIn(SpeechPolicy.spokenText(text))
     }
 
     func testSpeechConfiguration(_ text: String) {
@@ -426,21 +509,69 @@ final class PetVoiceStore: ObservableObject {
     /// chat stream, TTS reads it when allowed. Skipped
     /// entirely while recording (chat stream still shows it).
     func speakAnswer(_ text: String) {
-        guard shouldSpeakNow() else { return }
+        awaitingContinuousAnswer = false
+        guard shouldSpeakNow() else {
+            if continuousVoiceMode {
+                scheduleContinuousResume(after: 0.55)
+            }
+            return
+        }
         if actions?.isChatOpen() != true {
             bubbleText = SpeechPolicy.spokenText(
                 text, maxChars: 90)
             bubbleUntil = Date().addingTimeInterval(7)
             startTicking()
         }
-        speech.speak(SpeechPolicy.spokenText(text),
-                     isChinese: settings.l10n.isChinese)
+        startSpeechAndMonitorBargeIn(SpeechPolicy.spokenText(text))
+    }
+
+    func noteContinuousTurnFailed() {
+        guard awaitingContinuousAnswer || continuousVoiceMode else { return }
+        awaitingContinuousAnswer = false
+        if continuousVoiceMode && !isSpeaking && !machine.isCommandListening {
+            scheduleContinuousResume(after: 0.65)
+        }
+    }
+
+    private func startSpeechAndMonitorBargeIn(_ spoken: String) {
+        speech.speak(spoken, isChinese: settings.l10n.isChinese)
         isSpeaking = speech.isSpeaking
+        if isSpeaking {
+            bargeInDetector.noteSpeechStarted(at: Date().timeIntervalSince1970)
+            if continuousVoiceMode || settings.petWakeEnabled {
+                _ = startMic()
+            }
+        } else if continuousVoiceMode && !awaitingContinuousAnswer {
+            scheduleContinuousResume(after: 0.4)
+        }
+    }
+
+    private func handleSpeechFinished() {
+        isSpeaking = false
+        bargeInDetector.reset()
+        if continuousVoiceMode && !machine.isCommandListening && !awaitingContinuousAnswer {
+            scheduleContinuousResume(after: 0.28)
+        }
+    }
+
+    private func scheduleContinuousResume(after seconds: Double) {
+        continuousAutoResumeTask?.cancel()
+        continuousAutoResumeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self,
+                  self.continuousVoiceMode,
+                  !self.machine.isCommandListening,
+                  !self.isSpeaking,
+                  !self.awaitingContinuousAnswer
+            else { return }
+            self.beginVoiceInput()
+        }
     }
 
     func interruptSpeech() {
         speech.interrupt()
         isSpeaking = false
+        bargeInDetector.reset()
     }
 
     /// TTS toggle flipped off in settings/menu.
@@ -573,6 +704,8 @@ final class PetVoiceStore: ObservableObject {
 
     private func stopMicIfIdle() {
         guard micRunning, !machine.isCommandListening,
+              !continuousVoiceMode,
+              !(isSpeaking && settings.petWakeEnabled),
               machine.state == .off || !settings.petWakeEnabled
         else { return }
         micEngine.inputNode.removeTap(onBus: 0)
@@ -590,6 +723,15 @@ final class PetVoiceStore: ObservableObject {
         if framesSincePublish >= 6 {
             micFramesReceived += framesSincePublish
             framesSincePublish = 0
+        }
+        if isSpeaking && !machine.isCommandListening && !externalMicActive
+            && (continuousVoiceMode || settings.petWakeEnabled) {
+            if bargeInDetector.shouldInterrupt(
+                rms: rms, now: Date().timeIntervalSince1970) {
+                interruptSpeech()
+                beginVoiceInput()
+                return
+            }
         }
         switch machine.state {
         case .wakeListening:

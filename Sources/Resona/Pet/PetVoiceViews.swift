@@ -382,9 +382,50 @@ struct PetVoiceSettingsSection: View {
                 chooseButtonTitle: l.t("action.choose")
             )
             .settingsAnchor("pet.ttsSherpaDir", highlightID: highlightID)
-            Text(l.t("voice.ttsSherpaHint"))
+            sherpaModelStatusRow
+            Text(l.t("voice.ttsSherpaSetupSteps"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private var sherpaModelStatusRow: some View {
+        let dir = settings.ttsSherpaModelDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !dir.isEmpty {
+            if let files = SherpaTTSEngine.modelFiles(in: dir) {
+                let modelName = URL(fileURLWithPath: files.model).lastPathComponent
+                let extras = [
+                    files.lexicon != nil ? "lexicon.txt" : nil,
+                    files.dataDir != nil ? "espeak-ng-data/" : nil,
+                    files.dictDir != nil ? "dict/" : nil,
+                    files.ruleFsts != nil ? "fst" : nil,
+                ].compactMap { $0 }.joined(separator: ", ")
+                let summary = extras.isEmpty
+                    ? "\(modelName), tokens.txt"
+                    : "\(modelName), tokens.txt, \(extras)"
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                    Text(l.t("voice.ttsSherpaReadyPrefix") + summary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                let issue = SherpaTTSEngine.diagnoseMissingFiles(in: dir)
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    Text(l.tf("voice.ttsSherpaMissingFiles", issue))
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
     }
 
@@ -477,10 +518,18 @@ struct PetVoiceBubbleView: View {
                 .background(Theme.accent, in: Circle())
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 4) {
-                Text(voice.petName)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(voice.petName)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if voice.continuousVoiceMode {
+                        Text(voice.isSpeaking ? l.t("voice.bargeInTip") : l.t("voice.continuousToggle"))
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Theme.accent)
+                            .lineLimit(1)
+                    }
+                }
                 if voice.isCommandListening {
                     waveform
                     Text(voice.partialText.isEmpty

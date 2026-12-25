@@ -18,7 +18,9 @@ import Vision
 /// Result of a fast Accessibility read of the attached window.
 struct AXWindowSnapshot: Sendable {
     let lines: [String]
-    let userIsTyping: Bool
+    /// `nil` = no editable input focused; `""` = empty focused input;
+    /// non-empty = trimmed text in the currently focused input box.
+    let focusedInputText: String?
 }
 
 enum PerceptionServiceError: Error {
@@ -397,8 +399,8 @@ final class WindowAttachService {
     private nonisolated(unsafe) static var manualAXEnabledPIDs: Set<Int32> = []
 
     /// Bounded Accessibility tree read (non-blocking off-main). Skips secure
-    /// password fields (`AXSecureTextField`) and hidden controls; detects
-    /// whether the user is actively typing in an input box of `pid`.
+    /// password fields (`AXSecureTextField`) and hidden controls; captures focused
+    /// input text so the perception layer can distinguish active edits from drafts.
     func readAccessibilitySnapshot(
         pid: Int32,
         windowFrame: PetRect?,
@@ -406,7 +408,7 @@ final class WindowAttachService {
         primaryScreenHeight: Double
     ) async -> AXWindowSnapshot {
         guard accessibilityTrusted else {
-            return AXWindowSnapshot(lines: [], userIsTyping: false)
+            return AXWindowSnapshot(lines: [], focusedInputText: nil)
         }
         return await Task.detached(priority: .userInitiated) {
             Self.readAccessibilitySync(
@@ -436,10 +438,11 @@ final class WindowAttachService {
         manualAXLock.unlock()
         if shouldEnableManualAX {
             _ = AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            _ = AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
         }
 
-        // Check if the user is actively typing a non-empty draft in the target app.
-        var userIsTyping = false
+        // Read focused compose box value (if target app is frontmost) so caller can track live edits.
+        var focusedInputText: String?
         if isFrontmostTarget {
             var focusedRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(
@@ -451,9 +454,7 @@ final class WindowAttachService {
                 if role == "AXTextArea" || role == "AXTextField" || role == "AXComboBox" {
                     let val = (axStringStatic(focused, kAXValueAttribute) ?? "")
                         .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !val.isEmpty {
-                        userIsTyping = true
-                    }
+                    focusedInputText = val
                 }
             }
         }
@@ -461,14 +462,44 @@ final class WindowAttachService {
         guard let targetWindow = locateAXWindow(
             app: app, windowFrame: windowFrame, primaryHeight: primaryHeight
         ) else {
-            return AXWindowSnapshot(lines: [], userIsTyping: userIsTyping)
+            return AXWindowSnapshot(lines: [], focusedInputText: focusedInputText)
         }
 
         var lines: [String] = []
         var visitedNodes = 0
-        let maxNodes = 360
-        let maxDepth = 14
-        let deadline = Date().addingTimeInterval(0.22)
+        let maxNodes = 1400
+        let maxDepth = 26
+        let maxLines = 220
+        let deadline = Date().addingTimeInterval(0.28)
+
+        func orderedChildren(_ children: [AXUIElement], parentRole: String) -> [AXUIElement] {
+            if children.count > 45,
+               parentRole == "AXTable" || parentRole == "AXOutline" || parentRole == "AXList" {
+                return Array(children.suffix(45))
+            }
+            if (2...6).contains(children.count),
+               parentRole == "AXSplitGroup" || parentRole == "AXGroup" || parentRole == "AXLayoutArea" {
+                let withFrames = children.map { ($0, axCGFrame($0)) }
+                let widePanes = withFrames.compactMap { $0.1 }.filter { $0.width >= 80 && $0.height >= 80 }
+                if widePanes.count >= 2 {
+                    return withFrames.sorted { lhs, rhs in
+                        switch (lhs.1, rhs.1) {
+                        case let (l?, r?):
+                            let widthDiff = r.width - l.width
+                            if abs(widthDiff) > 48 { return l.width > r.width }
+                            return l.origin.x > r.origin.x
+                        case (_?, nil):
+                            return true
+                        case (nil, _?):
+                            return false
+                        case (nil, nil):
+                            return false
+                        }
+                    }.map(\.0)
+                }
+            }
+            return children
+        }
 
         func walk(_ element: AXUIElement, depth: Int) {
             guard visitedNodes < maxNodes, depth <= maxDepth, Date() < deadline else { return }
@@ -486,16 +517,19 @@ final class WindowAttachService {
             // Collect readable text values.
             var candidates: [String] = []
             if let value = axStringStatic(element, kAXValueAttribute),
-               role == "AXStaticText" || role == "AXTextArea" || role == "AXTextField" {
+               role == "AXStaticText" || role == "AXTextArea" || role == "AXTextField"
+                || role == "AXCell" || role == "AXRow" {
                 candidates.append(value)
             }
             if let title = axStringStatic(element, kAXTitleAttribute),
                role == "AXStaticText" || role == "AXHeading" || role == "AXLink"
-                || role == "AXCell" || (role == "AXButton" && title.count >= 2) {
+                || role == "AXCell" || role == "AXCheckBox" || role == "AXRadioButton"
+                || (role == "AXButton" && title.count >= 2) {
                 candidates.append(title)
             }
             if candidates.isEmpty,
-               role == "AXStaticText" || role == "AXGroup" || role == "AXCell",
+               role == "AXStaticText" || role == "AXGroup" || role == "AXCell"
+                || role == "AXRow" || role == "AXWebArea",
                let desc = axStringStatic(element, kAXDescriptionAttribute),
                desc.count >= 2 {
                 candidates.append(desc)
@@ -508,23 +542,24 @@ final class WindowAttachService {
                     if lines.last != clean {
                         lines.append(clean)
                     }
-                    if lines.count >= 180 { return }
+                    if lines.count >= maxLines { return }
                 }
             }
 
             var childrenRef: CFTypeRef?
             guard AXUIElementCopyAttributeValue(
                 element, kAXChildrenAttribute as CFString, &childrenRef) == .success,
-                  let children = childrenRef as? [AXUIElement]
+                  let rawChildren = childrenRef as? [AXUIElement]
             else { return }
+            let children = orderedChildren(rawChildren, parentRole: role)
             for child in children {
-                if visitedNodes >= maxNodes || lines.count >= 180 || Date() >= deadline { break }
+                if visitedNodes >= maxNodes || lines.count >= maxLines || Date() >= deadline { break }
                 walk(child, depth: depth + 1)
             }
         }
 
         walk(targetWindow, depth: 0)
-        return AXWindowSnapshot(lines: lines, userIsTyping: userIsTyping)
+        return AXWindowSnapshot(lines: lines, focusedInputText: focusedInputText)
     }
 
     private static func locateAXWindow(

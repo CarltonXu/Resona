@@ -86,12 +86,14 @@ final class PerceptionStore: ObservableObject {
     @Published private(set) var lastCaptureAttemptAt: Date?
     @Published private(set) var consecutiveCaptureFailures = 0
 
+    @Published private(set) var lastCaptureSource: CaptureSource = .none
+
     /// Explicit watch status (ScreenWatchStatus): the menu
     /// never promises "马上就来" without a since-when.
     var watchStatus: ScreenWatchStatus {
         ScreenWatchStatus.decide(
             attached: isAttached, paused: watchingPaused,
-            authorized: screenCaptureAuthorized,
+            authorized: canWatchScreenContent,
             continuousEnabled: continuousWatchingEnabled,
             attachedAt: attached?.attachedAt,
             summary: latestScreenSummary,
@@ -162,6 +164,7 @@ final class PerceptionStore: ObservableObject {
     var lastFrameSignature: [UInt8] = []
     var staticHeartbeat = StaticHeartbeat()
     var lastCaptureUsedAX = false
+    var typingTracker = TypingActivityTracker()
     var continuousFailures = 0
 
     var canWatchScreenContent: Bool {
@@ -184,6 +187,12 @@ final class PerceptionStore: ObservableObject {
     func incrementEntriesThisAttach() { entriesThisAttach += 1 }
     func incrementCaptureFailures() { consecutiveCaptureFailures += 1 }
     func setConsecutiveCaptureFailures(_ value: Int) { consecutiveCaptureFailures = value }
+    func setCaptureSource(_ source: CaptureSource) {
+        lastCaptureUsedAX = (source == .ax)
+        if lastCaptureSource != source {
+            lastCaptureSource = source
+        }
+    }
     func setLatestScreenEntry(_ entry: ScreenTextEntry?) { latestScreenEntry = entry }
     func setLatestSummary(_ summary: String, at date: Date) {
         latestScreenSummary = summary
@@ -377,7 +386,9 @@ final class PerceptionStore: ObservableObject {
         attachedWindowID = candidate.windowID
         attachedPID = candidate.pid
         attachedOffSpace = false
+        lastCaptureSource = .none
         lastCaptureUsedAX = false
+        typingTracker.reset()
         offSpaceSince = nil
         missingSince = nil
         frameGate.reset()
@@ -500,7 +511,9 @@ final class PerceptionStore: ObservableObject {
         attachedWindowID = nil
         attachedPID = nil
         attachedOffSpace = false
+        lastCaptureSource = .none
         lastCaptureUsedAX = false
+        typingTracker.reset()
         offSpaceSince = nil
         missingSince = nil
         frameGate.reset()

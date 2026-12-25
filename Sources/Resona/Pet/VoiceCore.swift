@@ -43,6 +43,8 @@ enum WakeTuning {
     /// Seconds the pet listens for a command after waking /
     /// after a click-voice gesture before giving up quietly.
     static let commandTimeoutSeconds: TimeInterval = 7
+    /// Generous per-turn listening timeout while in continuous voice mode.
+    static let continuousTimeoutSeconds: TimeInterval = 18
 }
 
 /// Adaptive gain for the wake path only. Built-in mics at
@@ -343,6 +345,7 @@ enum PetCommand: String, Equatable, CaseIterable {
     case viewScreenRecord
     case askPet
     case stopSpeaking
+    case endContinuousVoice
     case disableWake
     case enableWake
 }
@@ -365,6 +368,9 @@ enum CommandRouter {
     private static let table: [(PetCommand, [String])] = [
         (.stopSpeaking, ["别说了", "不要说了", "安静一下",
                          "stop talking", "be quiet"]),
+        (.endContinuousVoice, ["结束对话", "退出对话", "结束聊天",
+                               "不用聊了", "stop chatting",
+                               "end conversation"]),
         (.disableWake, ["关掉唤醒", "关闭唤醒", "别听了",
                         "不要听了", "turn off wake"]),
         (.enableWake, ["打开唤醒", "开启唤醒", "turn on wake"]),
@@ -487,11 +493,26 @@ struct VoiceInteractionMachine: Equatable {
 
     /// Click-voice / menu / chat mic: same command window,
     /// reachable even when wake listening is off.
-    mutating func beginCommand(now: TimeInterval) -> Bool {
+    mutating func beginCommand(
+        now: TimeInterval,
+        timeout: TimeInterval = WakeTuning.commandTimeoutSeconds
+    ) -> Bool {
         guard !isCommandListening else { return false }
-        state = .commandListening(
-            deadline: now + WakeTuning.commandTimeoutSeconds)
+        state = .commandListening(deadline: now + timeout)
         return true
+    }
+
+    /// Push the deadline forward while the user is actively speaking partials,
+    /// so longer multi-clause turns aren't clipped mid-sentence.
+    mutating func extendCommand(
+        now: TimeInterval,
+        minRemaining: TimeInterval = 5.0
+    ) {
+        guard case .commandListening(let deadline) = state else { return }
+        let target = now + minRemaining
+        if deadline < target {
+            state = .commandListening(deadline: target)
+        }
     }
 
     /// Command routed, timed out, or cancelled: cool down
@@ -1020,5 +1041,76 @@ enum WakeModelFiles {
         guard let encoder, let decoder, let joiner, let tokens
         else { return nil }
         return (encoder, decoder, joiner, tokens)
+    }
+}
+
+// MARK: - Barge-in detection
+
+/// Detects deliberate user speech while TTS is playing so continuous or
+/// wake-enabled conversations can interrupt playback immediately without
+/// self-triggering on speaker echo or transient desk clicks.
+struct BargeInDetector: Equatable {
+    static let defaultEchoGraceSeconds: TimeInterval = 0.45
+    static let defaultThresholdRMS: Double = 0.045
+    static let defaultHoldSeconds: TimeInterval = 0.22
+    static let defaultMaxGapSeconds: TimeInterval = 0.12
+
+    let echoGraceSeconds: TimeInterval
+    let thresholdRMS: Double
+    let holdSeconds: TimeInterval
+    let maxGapSeconds: TimeInterval
+
+    private(set) var speechStartedAt: TimeInterval?
+    private(set) var loudSince: TimeInterval?
+    private(set) var lastLoudAt: TimeInterval?
+
+    init(
+        echoGraceSeconds: TimeInterval = Self.defaultEchoGraceSeconds,
+        thresholdRMS: Double = Self.defaultThresholdRMS,
+        holdSeconds: TimeInterval = Self.defaultHoldSeconds,
+        maxGapSeconds: TimeInterval = Self.defaultMaxGapSeconds
+    ) {
+        self.echoGraceSeconds = echoGraceSeconds
+        self.thresholdRMS = thresholdRMS
+        self.holdSeconds = holdSeconds
+        self.maxGapSeconds = maxGapSeconds
+    }
+
+    mutating func noteSpeechStarted(at now: TimeInterval) {
+        speechStartedAt = now
+        loudSince = nil
+        lastLoudAt = nil
+    }
+
+    mutating func reset() {
+        speechStartedAt = nil
+        loudSince = nil
+        lastLoudAt = nil
+    }
+
+    /// Feed one microphone buffer RMS during active TTS playback.
+    /// Returns `true` once sustained user speech exceeds `thresholdRMS` for `holdSeconds`.
+    mutating func shouldInterrupt(rms: Double, now: TimeInterval) -> Bool {
+        if let started = speechStartedAt, now - started < echoGraceSeconds {
+            return false
+        }
+        guard rms >= thresholdRMS else {
+            if let lastLoudAt, now - lastLoudAt > maxGapSeconds {
+                loudSince = nil
+                self.lastLoudAt = nil
+            }
+            return false
+        }
+        if loudSince == nil {
+            loudSince = now
+        }
+        lastLoudAt = now
+        guard let start = loudSince else { return false }
+        if now - start >= holdSeconds {
+            loudSince = nil
+            lastLoudAt = nil
+            return true
+        }
+        return false
     }
 }
