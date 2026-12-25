@@ -208,16 +208,18 @@ struct ResonanceWave: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !active)) { context in
             Canvas { canvas, size in
-                let time = active ? context.date.timeIntervalSinceReferenceDate : 0.0
+                let offset = active
+                    ? context.date.timeIntervalSinceReferenceDate * 4.2
+                    : BrandLogoRenderer.staticWaveOffset
                 let amp = size.height * (0.09 + 0.36 * min(max(level, 0), 1))
-                for (phase, opacity, width) in [(Double.pi, 1.0, 2.4), (0.0, 0.48, 1.8)] {
+                for (phase, opacity, width) in [(Double.pi, 0.48, 1.8), (0.0, 1.0, 2.4)] {
                     var path = Path()
                     let steps = 72
                     for step in 0...steps {
                         let t = Double(step) / Double(steps)
                         let envelope = sin(t * Double.pi)
                         let y = size.height / 2
-                            + sin(t * Double.pi * 3 + phase + time * 4.2) * amp * envelope
+                            + sin(t * Double.pi * 3 + phase + offset) * amp * envelope
                         let point = CGPoint(x: t * size.width, y: y)
                         if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
                     }
@@ -236,6 +238,10 @@ struct ResonanceWave: View {
 /// Programmatic brand artwork so Dock icon, menu-bar status icon,
 /// and Settings General Version & Updates mark stay 100% unified.
 enum BrandLogoRenderer {
+    /// Center-crossing staggered wave angle (~π/2): matches the signature
+    /// Settings General emblem without stacking both peaks on one vertical axis.
+    static let staticWaveOffset: Double = Double.pi * 0.5
+
     /// Monochrome dual intersecting wave lines for macOS menu bar (`isTemplate = true`).
     static func menuBarImage(isRecording: Bool, isPaused: Bool) -> NSImage {
         let size = NSSize(width: 22, height: 18)
@@ -246,8 +252,8 @@ enum BrandLogoRenderer {
             let centerY = rect.height / 2
             let amp: CGFloat = isRecording && !isPaused ? 6.0 : 5.0
             let waves: [(Double, CGFloat, CGFloat)] = [
-                (0.0, isPaused ? 0.32 : 0.45, 1.45),
-                (Double.pi, isPaused ? 0.62 : 1.0, 1.95),
+                (Double.pi, isPaused ? 0.32 : 0.45, 1.45),
+                (0.0, isPaused ? 0.62 : 1.0, 1.95),
             ]
             for (phase, alpha, lineWidth) in waves {
                 let path = CGMutablePath()
@@ -256,7 +262,7 @@ enum BrandLogoRenderer {
                     let t = Double(s) / Double(steps)
                     let env = sin(t * Double.pi)
                     let x = startX + CGFloat(t) * waveWidth
-                    let y = centerY + CGFloat(sin(t * Double.pi * 3 + phase) * env) * amp
+                    let y = centerY - CGFloat(sin(t * Double.pi * 3 + phase + staticWaveOffset) * env) * amp
                     if s == 0 { path.move(to: CGPoint(x: x, y: y)) }
                     else { path.addLine(to: CGPoint(x: x, y: y)) }
                 }
@@ -279,14 +285,14 @@ enum BrandLogoRenderer {
         return image
     }
 
-    /// Canonical Dock icon matching Settings General's Version & Updates emblem.
+    /// Canonical Dock icon matching Settings General's Version & Updates emblem (76×76 / 52×28).
     static func dockIconImage(pixelSize: CGFloat = 512) -> NSImage {
         let size = NSSize(width: pixelSize, height: pixelSize)
         return NSImage(size: size, flipped: false) { rect in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             let inset = rect.width * (100.0 / 1024.0)
             let iconRect = rect.insetBy(dx: inset, dy: inset)
-            let radius = iconRect.width * (20.0 / 72.0)
+            let radius = iconRect.width * (20.0 / 76.0)
             let squircle = CGPath(
                 roundedRect: iconRect,
                 cornerWidth: radius,
@@ -306,7 +312,6 @@ enum BrandLogoRenderer {
                 colors: colors,
                 locations: [0.0, 1.0]
             ) {
-                // AppKit graphics context is y-up: top-left -> bottom-right.
                 ctx.drawLinearGradient(
                     gradient,
                     start: CGPoint(x: iconRect.minX, y: iconRect.maxY),
@@ -316,16 +321,16 @@ enum BrandLogoRenderer {
             }
             ctx.restoreGState()
 
-            // Centered ResonanceWave matching SettingsGeneral (48/72 width, 26/72 height, level 0.6).
-            let waveWidth = iconRect.width * (48.0 / 72.0)
-            let waveHeight = iconRect.height * (26.0 / 72.0)
+            // Centered ResonanceWave matching SettingsGeneral (52/76 width, 28/76 height, level 0.6).
+            let waveWidth = iconRect.width * (52.0 / 76.0)
+            let waveHeight = iconRect.height * (28.0 / 76.0)
             let amp = waveHeight * (0.09 + 0.36 * 0.6)
             let startX = iconRect.midX - waveWidth / 2
             let midY = iconRect.midY
-            let scale = iconRect.width / 72.0
+            let scale = iconRect.width / 76.0
             let waves: [(Double, CGFloat, CGFloat)] = [
-                (0.0, 0.48, 1.8 * scale),
-                (Double.pi, 1.0, 2.4 * scale),
+                (Double.pi, 0.48, 1.8 * scale),
+                (0.0, 1.0, 2.4 * scale),
             ]
             for (phase, alpha, lineWidth) in waves {
                 let path = CGMutablePath()
@@ -334,7 +339,7 @@ enum BrandLogoRenderer {
                     let t = Double(s) / Double(steps)
                     let env = sin(t * Double.pi)
                     let x = startX + CGFloat(t) * waveWidth
-                    let y = midY + CGFloat(sin(t * Double.pi * 3 + phase) * env) * amp
+                    let y = midY - CGFloat(sin(t * Double.pi * 3 + phase + staticWaveOffset) * env) * amp
                     if s == 0 { path.move(to: CGPoint(x: x, y: y)) }
                     else { path.addLine(to: CGPoint(x: x, y: y)) }
                 }

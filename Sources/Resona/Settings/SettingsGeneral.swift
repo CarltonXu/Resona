@@ -103,10 +103,10 @@ struct SettingsGeneralPage: View {
                         ZStack {
                             RoundedRectangle(cornerRadius: 20, style: .continuous)
                                 .fill(Theme.accentGradient)
-                                .frame(width: 72, height: 72)
+                                .frame(width: 76, height: 76)
                                 .shadow(color: Theme.accent.opacity(0.32), radius: 12, y: 4)
                             ResonanceWave(level: 0.6, active: false, color: .white)
-                                .frame(width: 48, height: 26)
+                                .frame(width: 52, height: 28)
                         }
                         Text("Resona").font(.title2.bold())
                         Text(l.tf("settings.version", UpdateService.currentVersion))
