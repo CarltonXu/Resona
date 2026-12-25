@@ -110,6 +110,7 @@ enum SettingsSearchIndex {
         .init(id: "pet.setupMirror", page: "pet", sectionKey: "voice.section", titleKey: "setup.mirror", scrollID: "section.pet.voice"),
         .init(id: "pet.openEngineSetup", page: "pet", sectionKey: "voice.section", titleKey: "voice.openEngineSetup", scrollID: "section.pet.voice"),
         .init(id: "pet.speechEnabled", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.speechToggle", scrollID: nil),
+        .init(id: "pet.bargeInMode", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.bargeInMode", scrollID: nil),
         .init(id: "pet.ttsProvider", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.ttsProvider", scrollID: nil),
         .init(id: "pet.ttsReuseLLM", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.ttsReuseLLM", scrollID: "section.pet.speech"),
         .init(id: "pet.ttsBaseURL", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.ttsBaseURL", scrollID: "section.pet.speech"),

@@ -4416,17 +4416,70 @@ do {
     check(!typingTracker.update(focusedText: "", now: tt0.addingTimeInterval(10.5)),
           "typing: clearing box on send immediately unlocks")
 
-    // MARK: - Continuous voice barge-in & turn extension
-    var barge = BargeInDetector()
-    barge.noteSpeechStarted(at: 100.0)
-    check(!barge.shouldInterrupt(rms: 0.20, now: 100.2),
-          "bargeIn: ignores initial echo grace window")
-    check(!barge.shouldInterrupt(rms: 0.08, now: 100.5),
-          "bargeIn: first loud frame alone does not trigger")
-    check(!barge.shouldInterrupt(rms: 0.08, now: 100.65),
-          "bargeIn: transient spike below hold threshold does not trigger")
-    check(barge.shouldInterrupt(rms: 0.08, now: 100.75),
-          "bargeIn: sustained user speech interrupts TTS cleanly")
+    // MARK: - Continuous voice barge-in, speaker echo guard & turn extension
+    // 1. Headphones environment: fast, responsive instant confirmation
+    var hpBarge = BargeInDetector()
+    hpBarge.noteSpeechStarted(at: 100.0, environment: .headphones)
+    check(!hpBarge.shouldInterrupt(rms: 0.20, now: 100.1),
+          "bargeIn(headphones): ignores initial 200ms grace")
+    check(!hpBarge.shouldInterrupt(rms: 0.06, now: 100.25),
+          "bargeIn(headphones): single frame alone does not trigger")
+    check(hpBarge.shouldInterrupt(rms: 0.06, now: 100.46),
+          "bargeIn(headphones): sustained user speech interrupts cleanly")
+
+    // 2. Speakers without AEC: calibration + adaptive echo floor + Duck-and-Verify
+    var spkBarge = BargeInDetector()
+    spkBarge.noteSpeechStarted(at: 200.0, environment: .speakerNoAEC)
+    checkEqual(spkBarge.evaluate(rms: 0.11, now: 200.2, isOutputPausedDuringProbe: true), .none,
+               "bargeIn(speaker): stays silent during calibration window despite 0.11 bleed")
+    checkEqual(spkBarge.evaluate(rms: 0.10, now: 200.6, isOutputPausedDuringProbe: true), .none,
+               "bargeIn(speaker): settles monitoring with calibrated floor")
+    // Normal TTS continuation around 0.11 never triggers even a duck probe (< 0.11 * 1.55)
+    checkEqual(spkBarge.evaluate(rms: 0.11, now: 200.8, isOutputPausedDuringProbe: true), .none,
+               "bargeIn(speaker): normal TTS echo below adaptive gate does not trigger duck")
+    checkEqual(spkBarge.evaluate(rms: 0.11, now: 201.05, isOutputPausedDuringProbe: true), .none,
+               "bargeIn(speaker): sustained TTS echo stays ignored")
+
+    // Sudden peak crosses adaptive threshold -> enters Duck probe, then collapses -> false alarm cancelled!
+    _ = spkBarge.evaluate(rms: 0.22, now: 201.20, isOutputPausedDuringProbe: true)
+    let duckDecision = spkBarge.evaluate(rms: 0.22, now: 201.38, isOutputPausedDuringProbe: true)
+    checkEqual(duckDecision, .beginDuckProbe,
+               "bargeIn(speaker): loud spike starts duck verification probe")
+    // Room reverb settles (<90ms), then mic goes quiet because TTS paused -> echo false alarm cancelled!
+    _ = spkBarge.evaluate(rms: 0.05, now: 201.42, isOutputPausedDuringProbe: true)
+    _ = spkBarge.evaluate(rms: 0.005, now: 201.52, isOutputPausedDuringProbe: true)
+    let cancelDecision = spkBarge.evaluate(rms: 0.004, now: 201.74, isOutputPausedDuringProbe: true)
+    checkEqual(cancelDecision, .cancelDuckProbe,
+               "bargeIn(speaker): collapsing mic RMS during duck cancels false alarm cleanly")
+
+    // Real human speech keeps RMS elevated even while speaker output is paused/ducked -> confirms!
+    _ = spkBarge.evaluate(rms: 0.30, now: 202.30, isOutputPausedDuringProbe: true)
+    let duckHuman = spkBarge.evaluate(rms: 0.30, now: 202.48, isOutputPausedDuringProbe: true)
+    checkEqual(duckHuman, .beginDuckProbe,
+               "bargeIn(speaker): real user voice initiates second duck probe after cooldown")
+    checkEqual(spkBarge.evaluate(rms: 0.09, now: 202.55, isOutputPausedDuringProbe: true), .none,
+               "bargeIn(speaker): ignores first 90ms settling window after duck")
+    checkEqual(spkBarge.evaluate(rms: 0.08, now: 202.60, isOutputPausedDuringProbe: true), .none,
+               "bargeIn(speaker): partial probe speech below 100ms continues verifying")
+    let confirmDecision = spkBarge.evaluate(rms: 0.08, now: 202.67, isOutputPausedDuringProbe: true)
+    checkEqual(confirmDecision, .confirmBargeIn,
+               "bargeIn(speaker): sustained mic voice while output is paused confirms real interruption")
+
+    // Post-TTS self-echo text filter
+    check(
+        TTSOutputEchoMatcher.isSelfEcho(
+            heard: "请问有什么我可以帮您的吗",
+            spokenUtterances: ["你好，请问有什么我可以帮您的吗？请直接告诉我。"]
+        ),
+        "echoGuard: filters ASR transcript echoed from Resona TTS output"
+    )
+    check(
+        !TTSOutputEchoMatcher.isSelfEcho(
+            heard: "帮我查飞书日程",
+            spokenUtterances: ["你好，请问有什么我可以帮您的吗？"]
+        ),
+        "echoGuard: preserves real unrelated user query"
+    )
 
     var contMachine = VoiceInteractionMachine()
     check(contMachine.beginCommand(now: 10.0, timeout: WakeTuning.continuousTimeoutSeconds),

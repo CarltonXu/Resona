@@ -288,6 +288,10 @@ final class AppSettings: ObservableObject {
     @Published var ttsSherpaSpeakerID: Int {
         didSet { UserDefaults.standard.set(ttsSherpaSpeakerID, forKey: "ttsSherpaSpeakerID") }
     }
+    /// Real-time continuous voice interruption policy: "auto" | "wakeOnly".
+    @Published var voiceBargeInMode: String {
+        didSet { UserDefaults.standard.set(voiceBargeInMode, forKey: "voiceBargeInMode") }
+    }
     /// Dedicated TTS API key; Keychain only, never defaults.
     @Published var ttsAPIKeyInput: String = "" {
         didSet { saveSecret(ttsAPIKeyInput, account: "tts-api-key") }
@@ -437,6 +441,7 @@ final class AppSettings: ObservableObject {
         ttsSherpaSpeakerID = defaults.object(forKey: "ttsSherpaSpeakerID") != nil
             ? defaults.integer(forKey: "ttsSherpaSpeakerID")
             : 0
+        voiceBargeInMode = defaults.string(forKey: "voiceBargeInMode") ?? VoiceBargeInMode.auto.rawValue
         proactiveScoutEnabled = defaults.object(forKey: "proactiveScoutEnabled") as? Bool ?? true
         historySourceEnabled = defaults.object(forKey: "historySourceEnabled") as? Bool ?? true
         notionEnabled = defaults.object(forKey: "notionEnabled") as? Bool ?? false

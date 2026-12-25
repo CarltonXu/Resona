@@ -1044,60 +1044,219 @@ enum WakeModelFiles {
     }
 }
 
-// MARK: - Barge-in detection
+// MARK: - Barge-in & Self-Echo Guard
 
-/// Detects deliberate user speech while TTS is playing so continuous or
-/// wake-enabled conversations can interrupt playback immediately without
-/// self-triggering on speaker echo or transient desk clicks.
+/// User-facing interruption preference during continuous or wake-enabled TTS replies.
+enum VoiceBargeInMode: String, Codable, CaseIterable, Equatable {
+    /// Automatically adapts to output device: headphones cut immediately,
+    /// speakers calibrate echo baseline and run a quick Duck-and-Verify probe.
+    case auto
+    /// Only explicit wake words or UI buttons interrupt playback; ignores mic RMS while speaking.
+    case wakeOnly
+
+    static func from(_ raw: String) -> VoiceBargeInMode {
+        VoiceBargeInMode(rawValue: raw) ?? .auto
+    }
+}
+
+enum BargeInEnvironment: Equatable {
+    /// Wired/Bluetooth headphones: negligible speaker bleed into mic, cut fast.
+    case headphones
+    /// Speakers with verified same-engine hardware AEC active.
+    case speakerAEC
+    /// Speakers without hardware AEC reference (Mac mini, system AVSpeechSynthesizer, etc.).
+    case speakerNoAEC
+}
+
+enum BargeInPhase: Equatable {
+    /// Waiting for playback to begin or not speaking.
+    case idle
+    /// Calibrating live speaker bleed right after TTS actually begins outputting audio.
+    case calibrating
+    /// Normal monitoring above adaptive speaker bleed gate.
+    case monitoring
+    /// TTS output paused/ducked to confirm whether mic energy drops (echo) or persists (human).
+    case verifyingDuck
+}
+
+enum BargeInDecision: Equatable {
+    case none
+    case beginDuckProbe
+    case cancelDuckProbe
+    case confirmBargeIn
+}
+
+/// Industry-standard adaptive barge-in detector with:
+/// 1) Pre-playback silence handling (remote/local TTS synthesis wait never eats echo grace),
+/// 2) Post-playback-start echo-floor calibration (adapts automatically to OS speaker volume),
+/// 3) Two-stage Duck-and-Verify acoustic echo probe on uncancelled speakers.
 struct BargeInDetector: Equatable {
-    static let defaultEchoGraceSeconds: TimeInterval = 0.45
+    static let defaultEchoGraceSeconds: TimeInterval = 0.55
     static let defaultThresholdRMS: Double = 0.045
     static let defaultHoldSeconds: TimeInterval = 0.22
     static let defaultMaxGapSeconds: TimeInterval = 0.12
 
-    let echoGraceSeconds: TimeInterval
-    let thresholdRMS: Double
-    let holdSeconds: TimeInterval
+    let calibrationSeconds: TimeInterval
     let maxGapSeconds: TimeInterval
 
-    private(set) var speechStartedAt: TimeInterval?
-    private(set) var loudSince: TimeInterval?
-    private(set) var lastLoudAt: TimeInterval?
+    private(set) var phase: BargeInPhase = .idle
+    private(set) var environment: BargeInEnvironment = .speakerNoAEC
+    private(set) var playbackStartedAt: TimeInterval?
+    private(set) var echoFloorRMS: Double = 0
+    private(set) var duckStartedAt: TimeInterval?
+    private(set) var duckActiveSeconds: TimeInterval = 0
+    private(set) var duckPeakRMS: Double = 0
+
+    private var loudSince: TimeInterval?
+    private var lastLoudAt: TimeInterval?
+    private var lastSampleAt: TimeInterval?
+    private var reDuckCooldownUntil: TimeInterval = -.infinity
 
     init(
-        echoGraceSeconds: TimeInterval = Self.defaultEchoGraceSeconds,
-        thresholdRMS: Double = Self.defaultThresholdRMS,
-        holdSeconds: TimeInterval = Self.defaultHoldSeconds,
+        calibrationSeconds: TimeInterval = Self.defaultEchoGraceSeconds,
         maxGapSeconds: TimeInterval = Self.defaultMaxGapSeconds
     ) {
-        self.echoGraceSeconds = echoGraceSeconds
-        self.thresholdRMS = thresholdRMS
-        self.holdSeconds = holdSeconds
+        self.calibrationSeconds = calibrationSeconds
         self.maxGapSeconds = maxGapSeconds
     }
 
-    mutating func noteSpeechStarted(at now: TimeInterval) {
-        speechStartedAt = now
-        loudSince = nil
-        lastLoudAt = nil
-    }
-
     mutating func reset() {
-        speechStartedAt = nil
+        phase = .idle
+        playbackStartedAt = nil
+        echoFloorRMS = 0
+        duckStartedAt = nil
+        duckActiveSeconds = 0
+        duckPeakRMS = 0
         loudSince = nil
         lastLoudAt = nil
+        lastSampleAt = nil
+        reDuckCooldownUntil = -.infinity
     }
 
-    /// Feed one microphone buffer RMS during active TTS playback.
-    /// Returns `true` once sustained user speech exceeds `thresholdRMS` for `holdSeconds`.
+    /// Call only once audio actually begins playing through the output device.
+    mutating func noteSpeechStarted(
+        at now: TimeInterval,
+        environment: BargeInEnvironment = .speakerNoAEC
+    ) {
+        reset()
+        self.environment = environment
+        self.playbackStartedAt = now
+        self.phase = (environment == .speakerNoAEC) ? .calibrating : .monitoring
+    }
+
+    /// Backward-compatible single-decision wrapper for tests and headphone/AEC fast paths.
     mutating func shouldInterrupt(rms: Double, now: TimeInterval) -> Bool {
-        if let started = speechStartedAt, now - started < echoGraceSeconds {
-            return false
-        }
-        guard rms >= thresholdRMS else {
-            if let lastLoudAt, now - lastLoudAt > maxGapSeconds {
+        evaluate(rms: rms, now: now, isOutputPausedDuringProbe: true) == .confirmBargeIn
+    }
+
+    /// Evaluate one microphone RMS sample while TTS is active (either synthesizing or playing).
+    mutating func evaluate(
+        rms: Double,
+        now: TimeInterval,
+        isOutputPausedDuringProbe: Bool
+    ) -> BargeInDecision {
+        let dt = lastSampleAt.map { min(0.15, max(0, now - $0)) } ?? 0.04
+        lastSampleAt = now
+
+        switch phase {
+        case .idle:
+            // Synthesizing silently before any audio hits speakers: allow crisp user cut.
+            return trackSustained(rms: rms, threshold: 0.035, hold: 0.24, now: now)
+                ? .confirmBargeIn : .none
+
+        case .calibrating:
+            echoFloorRMS = max(echoFloorRMS * 0.96, rms)
+            guard let started = playbackStartedAt,
+                  now - started >= calibrationSeconds else {
+                return .none
+            }
+            phase = .monitoring
+            loudSince = nil
+            lastLoudAt = nil
+            return .none
+
+        case .monitoring:
+            if environment == .headphones {
+                let grace = 0.20
+                if let started = playbackStartedAt, now - started < grace { return .none }
+                return trackSustained(rms: rms, threshold: 0.028, hold: 0.20, now: now)
+                    ? .confirmBargeIn : .none
+            }
+
+            if environment == .speakerAEC {
+                let grace = 0.35
+                if let started = playbackStartedAt, now - started < grace { return .none }
+                return trackSustained(rms: rms, threshold: 0.055, hold: 0.25, now: now)
+                    ? .confirmBargeIn : .none
+            }
+
+            // `.speakerNoAEC`: adapt upward slowly within existing ceiling without swallowing sudden barge-in.
+            if now < reDuckCooldownUntil {
+                echoFloorRMS = max(echoFloorRMS * 0.985, min(rms, max(echoFloorRMS, 0.06) * 1.15))
+                return .none
+            }
+            let triggerGate = min(0.25, max(0.095, echoFloorRMS * 1.55))
+            if rms < triggerGate {
+                echoFloorRMS = max(echoFloorRMS * 0.99, min(rms, triggerGate * 0.92))
+            }
+            if trackSustained(rms: rms, threshold: triggerGate, hold: 0.16, now: now) {
+                phase = .verifyingDuck
+                duckStartedAt = now
+                duckActiveSeconds = 0
+                duckPeakRMS = rms
                 loudSince = nil
-                self.lastLoudAt = nil
+                lastLoudAt = nil
+                return .beginDuckProbe
+            }
+            return .none
+
+        case .verifyingDuck:
+            duckPeakRMS = max(duckPeakRMS, rms)
+            guard let duckStart = duckStartedAt else {
+                phase = .monitoring
+                return .cancelDuckProbe
+            }
+            let elapsed = now - duckStart
+            // Ignore first 90ms after pausing/ducking so room reverb from the speaker decays cleanly.
+            if elapsed < 0.09 {
+                return .none
+            }
+            // During duck: paused system TTS drops speaker bleed to ~0; 6% AVAudioPlayer cuts bleed ~94%.
+            let humanSpeechFloor = isOutputPausedDuringProbe
+                ? 0.016
+                : max(0.022, echoFloorRMS * 0.18)
+            if rms >= humanSpeechFloor {
+                duckActiveSeconds += dt
+                if duckActiveSeconds >= 0.10 {
+                    reset()
+                    return .confirmBargeIn
+                }
+            }
+            if elapsed >= 0.34 {
+                // Mic energy collapsed once TTS ducked/paused -> confirmed speaker echo false positive!
+                // Bump floor moderately (capped) so brief loud bursts cannot lock out real human speech.
+                echoFloorRMS = max(echoFloorRMS, min(0.16, duckPeakRMS * 0.75))
+                reDuckCooldownUntil = now + 0.45
+                phase = .monitoring
+                duckStartedAt = nil
+                duckActiveSeconds = 0
+                duckPeakRMS = 0
+                return .cancelDuckProbe
+            }
+            return .none
+        }
+    }
+
+    private mutating func trackSustained(
+        rms: Double,
+        threshold: Double,
+        hold: TimeInterval,
+        now: TimeInterval
+    ) -> Bool {
+        guard rms >= threshold else {
+            if let last = lastLoudAt, now - last > maxGapSeconds {
+                loudSince = nil
+                lastLoudAt = nil
             }
             return false
         }
@@ -1106,11 +1265,58 @@ struct BargeInDetector: Equatable {
         }
         lastLoudAt = now
         guard let start = loudSince else { return false }
-        if now - start >= holdSeconds {
+        if now - start >= hold {
             loudSince = nil
             lastLoudAt = nil
             return true
         }
         return false
+    }
+}
+
+/// Drops ASR transcripts that match what Resona itself just finished speaking,
+/// guarding against room reverb tails leaking into the post-speech listening window.
+enum TTSOutputEchoMatcher {
+    static func isSelfEcho(heard: String, spokenUtterances: [String]) -> Bool {
+        let hNorm = normalized(heard)
+        guard hNorm.count >= 5 else { return false }
+        for spoken in spokenUtterances {
+            let sNorm = normalized(spoken)
+            guard !sNorm.isEmpty else { continue }
+            if sNorm.contains(hNorm) {
+                return true
+            }
+            if hNorm.count >= 8 && hNorm.contains(sNorm) {
+                return true
+            }
+            if diceSimilarity(hNorm, sNorm) >= 0.58 {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func normalized(_ text: String) -> String {
+        String(text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
+    }
+
+    private static func diceSimilarity(_ a: String, _ b: String) -> Double {
+        let ca = Array(a)
+        let cb = Array(b)
+        guard ca.count >= 2, cb.count >= 2 else { return a == b ? 1 : 0 }
+        var bagA: [String: Int] = [:]
+        for i in 0..<(ca.count - 1) {
+            let bg = String([ca[i], ca[i + 1]])
+            bagA[bg, default: 0] += 1
+        }
+        var overlap = 0
+        for i in 0..<(cb.count - 1) {
+            let bg = String([cb[i], cb[i + 1]])
+            if let rem = bagA[bg], rem > 0 {
+                overlap += 1
+                bagA[bg] = rem - 1
+            }
+        }
+        return Double(2 * overlap) / Double((ca.count - 1) + (cb.count - 1))
     }
 }

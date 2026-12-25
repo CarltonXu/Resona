@@ -537,6 +537,23 @@ struct PetChatContainerView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+            } else {
+                Button {
+                    let isWakeOnly = VoiceBargeInMode.from(settings.voiceBargeInMode) == .wakeOnly
+                    settings.voiceBargeInMode = isWakeOnly
+                        ? VoiceBargeInMode.auto.rawValue
+                        : VoiceBargeInMode.wakeOnly.rawValue
+                } label: {
+                    let isWakeOnly = VoiceBargeInMode.from(settings.voiceBargeInMode) == .wakeOnly
+                    Text(l.t(isWakeOnly ? "voice.bargeInWakeOnly" : "voice.bargeInAuto"))
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(isWakeOnly ? .orange : pal.secondaryText)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(pal.chipFill, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(l.t("voice.bargeInHint"))
             }
             Button(l.t("voice.continuousStop")) {
                 voice.stopContinuousVoice(feedback: nil)
@@ -558,7 +575,8 @@ struct PetChatContainerView: View {
             return l.t("voice.continuousListening")
         }
         if voice.isSpeaking {
-            return l.t("voice.continuousBargeInHint")
+            let isWakeOnly = VoiceBargeInMode.from(settings.voiceBargeInMode) == .wakeOnly
+            return l.t(isWakeOnly ? "voice.continuousWakeOnlyHint" : "voice.continuousBargeInHint")
         }
         if running {
             return l.t("voice.continuousThinking")

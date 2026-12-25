@@ -17,7 +17,7 @@ extension AppState {
                 self?.executeVoiceCommand(command)
             },
             ask: { [weak self] question in
-                guard let self, intelligence.isConfigured
+                guard let self, intelligence.canRunCopilotWithCurrentMode
                 else { return false }
                 pet.openChatFromVoice()
                 return askPetAboutAttachedWindow(question)

@@ -108,6 +108,11 @@ final class PetVoiceStore: ObservableObject {
     /// Recently routed command utterances, kept briefly so
     /// the same words can be stripped from a live transcript.
     private var recentDropPhrases: [(phrase: String, until: Date)] = []
+    /// Rolling pre-roll PCM chunks recorded while TTS is speaking so confirmed
+    /// barge-in never clips the user's opening syllables.
+    private var bargeInPreRoll: [(pcm: Data, at: Date)] = []
+    /// Spoken TTS texts retained briefly to filter out post-playback acoustic self-echo.
+    private var recentSpokenUtterances: [(text: String, until: Date)] = []
 
     init(settings: AppSettings) {
         self.settings = settings
@@ -117,6 +122,9 @@ final class PetVoiceStore: ObservableObject {
                 self?.wakeDetected(tokens: tokens,
                                    duration: duration)
             }
+        }
+        speech.onPlaybackStarted = { [weak self] in
+            self?.handlePlaybackStarted()
         }
         speech.onFinished = { [weak self] in
             self?.handleSpeechFinished()
@@ -261,7 +269,7 @@ final class PetVoiceStore: ObservableObject {
     /// Click-voice entry: long-press the pet, menu item, or
     /// the chat panel's mic button. Same command window as
     /// wake, reachable with wake listening off.
-    func beginVoiceInput() {
+    func beginVoiceInput(preRollChunks: [Data] = []) {
         continuousAutoResumeTask?.cancel()
         continuousAutoResumeTask = nil
         awaitingContinuousAnswer = false
@@ -270,7 +278,7 @@ final class PetVoiceStore: ObservableObject {
             ? WakeTuning.continuousTimeoutSeconds
             : WakeTuning.commandTimeoutSeconds
         guard machine.beginCommand(now: now, timeout: timeout) else { return }
-        beginCommandWindow()
+        beginCommandWindow(preRollChunks: preRollChunks)
     }
 
     func toggleContinuousVoiceMode() {
@@ -313,9 +321,10 @@ final class PetVoiceStore: ObservableObject {
         finishCommandWindow(text: nil, feedback: nil)
     }
 
-    private func beginCommandWindow() {
+    private func beginCommandWindow(preRollChunks: [Data] = []) {
         interruptSpeech()
         bargeInDetector.reset()
+        bargeInPreRoll.removeAll()
         lastInteractionAt = Date()
         isCommandListening = true
         partialText = ""
@@ -326,10 +335,10 @@ final class PetVoiceStore: ObservableObject {
         actions?.reactToWake()
         startMic()
         startTicking()
-        startCommandASR()
+        startCommandASR(preRollChunks: preRollChunks)
     }
 
-    private func startCommandASR() {
+    private func startCommandASR(preRollChunks: [Data] = []) {
         commandGeneration += 1
         let generation = commandGeneration
         do {
@@ -361,6 +370,9 @@ final class PetVoiceStore: ObservableObject {
                 }
             }
             try engine.start(settings: settings)
+            for chunk in preRollChunks {
+                engine.feed(track: .mic, pcm16: chunk)
+            }
             commandEngine = engine
         } catch {
             // No local ASR (engine not set up): say so and
@@ -456,6 +468,13 @@ final class PetVoiceStore: ObservableObject {
             }
             return
         }
+        if isRecentSelfEcho(question) {
+            bubbleText = nil
+            if continuousVoiceMode {
+                scheduleContinuousResume(after: 0.28)
+            }
+            return
+        }
         if actions?.ask(question) == true {
             awaitingContinuousAnswer = continuousVoiceMode
             showFeedback(settings.l10n.t("voice.questionSent"),
@@ -534,10 +553,15 @@ final class PetVoiceStore: ObservableObject {
     }
 
     private func startSpeechAndMonitorBargeIn(_ spoken: String) {
+        bargeInDetector.reset()
+        bargeInPreRoll.removeAll()
+        recordSpokenForEchoGuard(spoken, ttl: 20.0)
         speech.speak(spoken, isChinese: settings.l10n.isChinese)
         isSpeaking = speech.isSpeaking
         if isSpeaking {
-            bargeInDetector.noteSpeechStarted(at: Date().timeIntervalSince1970)
+            if speech.hasStartedPlayback {
+                handlePlaybackStarted()
+            }
             if continuousVoiceMode || settings.petWakeEnabled {
                 _ = startMic()
             }
@@ -546,11 +570,22 @@ final class PetVoiceStore: ObservableObject {
         }
     }
 
+    private func handlePlaybackStarted() {
+        guard isSpeaking else { return }
+        let env: BargeInEnvironment = AudioOutputRouter.isHeadphonesConnected()
+            ? .headphones
+            : .speakerNoAEC
+        bargeInDetector.noteSpeechStarted(at: Date().timeIntervalSince1970, environment: env)
+        bargeInPreRoll.removeAll()
+    }
+
     private func handleSpeechFinished() {
         isSpeaking = false
         bargeInDetector.reset()
+        bargeInPreRoll.removeAll()
+        refreshSpokenEchoTailWindow(seconds: 6.0)
         if continuousVoiceMode && !machine.isCommandListening && !awaitingContinuousAnswer {
-            scheduleContinuousResume(after: 0.28)
+            scheduleContinuousResume(after: 0.42)
         }
     }
 
@@ -572,6 +607,44 @@ final class PetVoiceStore: ObservableObject {
         speech.interrupt()
         isSpeaking = false
         bargeInDetector.reset()
+        refreshSpokenEchoTailWindow(seconds: 6.0)
+    }
+
+    private func recordSpokenForEchoGuard(_ text: String, ttl: TimeInterval) {
+        let now = Date()
+        recentSpokenUtterances.removeAll { $0.until < now }
+        recentSpokenUtterances.append((text: text, until: now.addingTimeInterval(ttl)))
+    }
+
+    private func refreshSpokenEchoTailWindow(seconds: TimeInterval) {
+        let cutoff = Date().addingTimeInterval(seconds)
+        let now = Date()
+        recentSpokenUtterances = recentSpokenUtterances
+            .filter { $0.until >= now }
+            .map { (text: $0.text, until: min($0.until, cutoff)) }
+    }
+
+    private func isRecentSelfEcho(_ heard: String) -> Bool {
+        let now = Date()
+        recentSpokenUtterances.removeAll { $0.until < now }
+        guard !recentSpokenUtterances.isEmpty else { return false }
+        return TTSOutputEchoMatcher.isSelfEcho(
+            heard: heard,
+            spokenUtterances: recentSpokenUtterances.map(\.text)
+        )
+    }
+
+    private func appendBargeInPreRoll(_ pcm: Data, now: Date) {
+        bargeInPreRoll.append((pcm: pcm, at: now))
+        let cutoff = now.addingTimeInterval(-0.55)
+        bargeInPreRoll.removeAll { $0.at < cutoff }
+    }
+
+    private func snapshotAndClearBargeInPreRoll(seconds: TimeInterval) -> [Data] {
+        let cutoff = Date().addingTimeInterval(-seconds)
+        let slices = bargeInPreRoll.filter { $0.at >= cutoff }.map(\.pcm)
+        bargeInPreRoll.removeAll()
+        return slices
     }
 
     /// TTS toggle flipped off in settings/menu.
@@ -652,7 +725,7 @@ final class PetVoiceStore: ObservableObject {
         guard format.sampleRate > 0, format.channelCount > 0
         else { return false }
         converter = PCM16Converter()
-        input.installTap(onBus: 0, bufferSize: 4096,
+        input.installTap(onBus: 0, bufferSize: 2048,
                          format: format) { [weak self] buffer, _ in
             guard let self,
                   let pcm = self.converter.convert(buffer)
@@ -720,17 +793,34 @@ final class PetVoiceStore: ObservableObject {
     private func handlePCM(_ pcm: Data, rms: Double) {
         // Publish diagnostics at ~2 Hz, not per audio buffer.
         framesSincePublish += 1
-        if framesSincePublish >= 6 {
+        if framesSincePublish >= 12 {
             micFramesReceived += framesSincePublish
             framesSincePublish = 0
         }
         if isSpeaking && !machine.isCommandListening && !externalMicActive
             && (continuousVoiceMode || settings.petWakeEnabled) {
-            if bargeInDetector.shouldInterrupt(
-                rms: rms, now: Date().timeIntervalSince1970) {
-                interruptSpeech()
-                beginVoiceInput()
-                return
+            let bargeMode = VoiceBargeInMode.from(settings.voiceBargeInMode)
+            if bargeMode == .auto {
+                let nowDate = Date()
+                appendBargeInPreRoll(pcm, now: nowDate)
+                let decision = bargeInDetector.evaluate(
+                    rms: rms,
+                    now: nowDate.timeIntervalSince1970,
+                    isOutputPausedDuringProbe: speech.isOutputPausedDuringProbe
+                )
+                switch decision {
+                case .none:
+                    break
+                case .beginDuckProbe:
+                    speech.setDucked(true)
+                case .cancelDuckProbe:
+                    speech.setDucked(false)
+                case .confirmBargeIn:
+                    let preRoll = snapshotAndClearBargeInPreRoll(seconds: 0.50)
+                    interruptSpeech()
+                    beginVoiceInput(preRollChunks: preRoll)
+                    return
+                }
             }
         }
         switch machine.state {

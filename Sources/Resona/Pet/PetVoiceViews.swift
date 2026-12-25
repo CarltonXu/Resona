@@ -117,6 +117,22 @@ struct PetVoiceSettingsSection: View {
 
             SettingsRowDivider()
 
+            SettingsControlRow(
+                title: l.t("voice.bargeInMode"),
+                subtitle: l.t("voice.bargeInHint")
+            ) {
+                Picker("", selection: $settings.voiceBargeInMode) {
+                    Text(l.t("voice.bargeInAuto")).tag(VoiceBargeInMode.auto.rawValue)
+                    Text(l.t("voice.bargeInWakeOnly")).tag(VoiceBargeInMode.wakeOnly.rawValue)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 210)
+            }
+            .settingsAnchor("pet.bargeInMode", highlightID: highlightID)
+
+            SettingsRowDivider()
+
             ttsProviderRows
 
             SettingsRowDivider()

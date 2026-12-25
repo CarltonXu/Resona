@@ -934,6 +934,12 @@ struct L10n {
         "agent.tokenPlaceholder": "填入凭证仅存 macOS 钥匙串（留空则保留现有凭证）",
         "agent.close": "完成",
         "agent.save": "保存",
+        "error.aiTLS": "TLS/SSL 安全连接失败：服务端证书不受信任或被代理拦截，请检查大模型 API 地址或本地代理节点。",
+        "voice.bargeInMode": "实时语音打断策略",
+        "voice.bargeInAuto": "智能防回声",
+        "voice.bargeInWakeOnly": "仅口令打断",
+        "voice.bargeInHint": "戴耳机时可立即说话打断；外放时会自动校准扬声器回声基线，并通过短时压低音量核验是否为真人继续说话，避免自己打断自己。",
+        "voice.continuousWakeOnlyHint": "正在回复 · 喊名字打断或播完继续听",
         "agent.cancel": "取消",
     ]
 
@@ -1832,6 +1838,12 @@ struct L10n {
         "agent.tokenPlaceholder": "Stored only in macOS Keychain (leave blank to keep existing)",
         "agent.close": "Done",
         "agent.save": "Save",
+        "error.aiTLS": "TLS/SSL handshake failed: server certificate untrusted or intercepted by proxy. Check your API URL or local proxy node.",
+        "voice.bargeInMode": "Voice Barge-in Policy",
+        "voice.bargeInAuto": "Smart Echo Guard",
+        "voice.bargeInWakeOnly": "Wake Word Only",
+        "voice.bargeInHint": "Headphones allow instant speech interruption; on speakers it calibrates room echo and runs a quick duck-and-verify probe to prevent self-interruption.",
+        "voice.continuousWakeOnlyHint": "Speaking · say wake word or wait",
         "agent.cancel": "Cancel",
     ]
 }

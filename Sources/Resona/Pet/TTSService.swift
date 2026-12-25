@@ -404,6 +404,57 @@ final class SherpaTTSEngine: @unchecked Sendable {
     }
 }
 
+import CoreAudio
+
+/// Detects whether default macOS audio output is headphones/headset (zero room bleed)
+/// vs built-in/external speakers (echo will reach the microphone).
+enum AudioOutputRouter {
+    private static let headphonesDataSource: UInt32 = 0x6864706e // 'hdpn'
+    private static let builtInSpeakerDataSource: UInt32 = 0x6973706b // 'ispk'
+
+    static func isHeadphonesConnected() -> Bool {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var devID = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &devID
+        ) == noErr, devID != kAudioObjectUnknown else {
+            return false
+        }
+
+        var srcAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDataSource,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var dataSource: UInt32 = 0
+        var srcSize = UInt32(MemoryLayout<UInt32>.size)
+        if AudioObjectGetPropertyData(devID, &srcAddr, 0, nil, &srcSize, &dataSource) == noErr {
+            if dataSource == headphonesDataSource { return true }
+            if dataSource == builtInSpeakerDataSource { return false }
+        }
+
+        var tAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var transport: UInt32 = 0
+        var tSize = UInt32(MemoryLayout<UInt32>.size)
+        if AudioObjectGetPropertyData(devID, &tAddr, 0, nil, &tSize, &transport) == noErr {
+            if transport == kAudioDeviceTransportTypeBluetooth
+                || transport == kAudioDeviceTransportTypeBluetoothLE {
+                return true
+            }
+        }
+        return false
+    }
+}
+
 /// Plays synthesized audio data (mp3/wav) for the remote and
 /// local providers; the system provider keeps using
 /// AVSpeechSynthesizer in SpeechOutput.
@@ -419,8 +470,15 @@ final class AudioDataPlayer: NSObject, AVAudioPlayerDelegate {
         guard let player = try? AVAudioPlayer(data: data)
         else { return false }
         player.delegate = self
+        player.volume = 1.0
         self.player = player
         return player.play()
+    }
+
+    /// Lower playback to ~6% (-24dB) during speaker echo confirmation so room
+    /// speaker bleed collapses while human speech stays audible at the mic.
+    func setDucked(_ ducked: Bool) {
+        player?.setVolume(ducked ? 0.06 : 1.0, fadeDuration: 0.04)
     }
 
     func stop() {

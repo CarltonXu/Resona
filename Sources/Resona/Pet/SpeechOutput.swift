@@ -22,6 +22,14 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
     private let sherpa = SherpaTTSEngine()
     private let settings: AppSettings
     private(set) var isSpeaking = false
+    /// True once audio output actually started playing through hardware
+    /// (distinguishing remote/Sherpa synthesis wait from audible playback).
+    private(set) var hasStartedPlayback = false
+    /// True when System AVSpeechSynthesizer was paused during a speaker echo check.
+    private(set) var isOutputPausedDuringProbe = false
+    private var usingSystemSynthesizer = false
+    /// Fired on the main actor the moment audio output physically starts.
+    var onPlaybackStarted: (() -> Void)?
     /// Fired on the main actor when speech ends or is cut.
     var onFinished: (() -> Void)?
     /// Bumped on every speak/interrupt so a slow remote
@@ -45,6 +53,9 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
         generation += 1
         let gen = generation
         isSpeaking = true
+        hasStartedPlayback = false
+        isOutputPausedDuringProbe = false
+        usingSystemSynthesizer = false
         let provider = TTSProvider.from(settings.ttsProvider)
         switch provider {
         case .system:
@@ -78,6 +89,9 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
                 guard let self, gen == self.generation
                 else { return }
                 if let data, self.player.play(data) {
+                    self.usingSystemSynthesizer = false
+                    self.hasStartedPlayback = true
+                    self.onPlaybackStarted?()
                     return
                 }
                 self.speakSystem(trimmed, isChinese: isChinese)
@@ -97,10 +111,33 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
                 guard let self, gen == self.generation
                 else { return }
                 if let data, self.player.play(data) {
+                    self.usingSystemSynthesizer = false
+                    self.hasStartedPlayback = true
+                    self.onPlaybackStarted?()
                     return
                 }
                 self.speakSystem(trimmed, isChinese: isChinese)
             }
+        }
+    }
+
+    /// Briefly suppress or duck speaker output during barge-in verification.
+    func setDucked(_ ducked: Bool) {
+        guard isSpeaking else { return }
+        if usingSystemSynthesizer {
+            if ducked {
+                if !isOutputPausedDuringProbe {
+                    if synthesizer.pauseSpeaking(at: .immediate) {
+                        isOutputPausedDuringProbe = true
+                    }
+                }
+            } else if isOutputPausedDuringProbe {
+                isOutputPausedDuringProbe = false
+                _ = synthesizer.continueSpeaking()
+            }
+        } else {
+            isOutputPausedDuringProbe = false
+            player.setDucked(ducked)
         }
     }
 
@@ -181,14 +218,18 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = Self.voice(isChinese: isChinese)
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+        usingSystemSynthesizer = true
         isSpeaking = true
         synthesizer.speak(utterance)
     }
 
     func interrupt() {
         generation += 1
+        hasStartedPlayback = false
+        isOutputPausedDuringProbe = false
+        usingSystemSynthesizer = false
         player.stop()
-        if synthesizer.isSpeaking {
+        if synthesizer.isSpeaking || synthesizer.isPaused {
             synthesizer.stopSpeaking(at: .immediate)
         }
         isSpeaking = false
@@ -196,6 +237,9 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
 
     private func finish() {
         guard isSpeaking else { return }
+        hasStartedPlayback = false
+        isOutputPausedDuringProbe = false
+        usingSystemSynthesizer = false
         isSpeaking = false
         onFinished?()
     }
@@ -214,6 +258,17 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
             }
         }
         return nil
+    }
+
+    nonisolated func speechSynthesizer(
+        _ synthesizer: AVSpeechSynthesizer,
+        didStart utterance: AVSpeechUtterance
+    ) {
+        Task { @MainActor in
+            guard self.isSpeaking, self.usingSystemSynthesizer else { return }
+            self.hasStartedPlayback = true
+            self.onPlaybackStarted?()
+        }
     }
 
     nonisolated func speechSynthesizer(

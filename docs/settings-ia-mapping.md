@@ -99,6 +99,7 @@
 | 77 | `pet.setupMirror` | general(PetVoice) | pet | `voice.section` | `setup.mirror` | `$setup.setupUseMirror (缺模型时)` | 联网(下载源) |
 | 78 | `pet.openEngineSetup` | general(PetVoice) | pet | `voice.section` | `voice.openEngineSetup` | `setup.openEngineSetup() (缺原生库时)` | 本地 |
 | 79 | `pet.speechEnabled` | general(PetVoice) | pet | `settings.petSpeech` | `voice.speechToggle` | `$settings.petSpeechEnabled` | 视TTS配置 |
+| 112 | `pet.bargeInMode` | 新增 | pet | `settings.petSpeech` | `voice.bargeInMode` | `$settings.voiceBargeInMode` | 本地 |
 | 80 | `pet.ttsProvider` | general(PetVoice) | pet | `settings.petSpeech` | `voice.ttsProvider` | `$settings.ttsProvider` | 视配置(系统/本地/联网) |
 | 81 | `pet.ttsReuseLLM` | general(PetVoice) | pet | `settings.petSpeech` | `voice.ttsReuseLLM` | `$settings.ttsReuseLLMConfig (OpenAI兼容时)` | 联网 |
 | 82 | `pet.ttsBaseURL` | general(PetVoice) | pet | `settings.petSpeech` | `voice.ttsBaseURL` | `$settings.ttsBaseURL (不复用时)` | 联网 |

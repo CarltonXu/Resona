@@ -430,6 +430,10 @@ final class LLMClient: LLMChatClient {
             switch err.code {
             case .timedOut:
                 throw CaptureError.message(settings.l10n.t("error.aiTimeout"))
+            case .secureConnectionFailed, .serverCertificateUntrusted,
+                 .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot,
+                 .serverCertificateNotYetValid:
+                throw CaptureError.message(settings.l10n.t("error.aiTLS"))
             case .notConnectedToInternet, .networkConnectionLost,
                  .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
                 throw CaptureError.message(settings.l10n.t("error.aiOffline"))
