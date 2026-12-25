@@ -19,6 +19,16 @@ import Foundation
 /// Both return ready-to-play audio Data (mp3 / wav) or nil;
 /// nil always means "fall back to the system voice", never
 /// silence and never a fake success.
+struct TTSProbeResult {
+    let data: Data?
+    let ok: Bool
+    let message: String
+}
+
+/// Multi-provider remote TTS engine supporting OpenAI `/audio/speech`,
+/// Xiaomi MiMo (`/chat/completions` audio), ElevenLabs, Alibaba Qwen-TTS,
+/// and MiniMax T2A v2. Any failure returns nil data so `SpeechOutput` falls
+/// back gracefully, while diagnostics surface in Settings testing.
 enum RemoteTTSEngine {
     private static let session: URLSession = {
         let config = URLSessionConfiguration.default
@@ -28,32 +38,97 @@ enum RemoteTTSEngine {
     }()
 
     static func synthesize(
+        provider: TTSProvider = .openai,
         text: String, baseURL: String, apiKey: String,
-        model: String, voice: String
+        model: String, voice: String,
+        styleInstruction: String = "",
+        speed: Double = 1.0,
+        groupID: String = ""
     ) async -> Data? {
-        let endpoint = TTSPolicy.speechEndpoint(baseURL: baseURL)
-        guard let url = URL(string: endpoint) else { return nil }
+        await synthesizeDetailed(
+            provider: provider,
+            text: text, baseURL: baseURL, apiKey: apiKey,
+            model: model, voice: voice,
+            styleInstruction: styleInstruction,
+            speed: speed,
+            groupID: groupID
+        ).data
+    }
+
+    static func synthesizeDetailed(
+        provider: TTSProvider,
+        text: String, baseURL: String, apiKey: String,
+        model: String, voice: String,
+        styleInstruction: String = "",
+        speed: Double = 1.0,
+        groupID: String = ""
+    ) async -> TTSProbeResult {
+        guard let spec = TTSPolicy.buildRequestSpec(
+            provider: provider,
+            baseURL: baseURL,
+            apiKey: apiKey,
+            model: model,
+            voice: voice,
+            text: text,
+            styleInstruction: styleInstruction,
+            speed: speed,
+            groupID: groupID
+        ), let url = URL(string: spec.url) else {
+            return TTSProbeResult(data: nil, ok: false, message: "Invalid TTS endpoint URL")
+        }
+
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.setValue("application/json",
-                         forHTTPHeaderField: "Content-Type")
-        if !apiKey.isEmpty {
-            request.setValue("Bearer \(apiKey)",
-                             forHTTPHeaderField: "Authorization")
+        for (k, v) in spec.headers {
+            request.setValue(v, forHTTPHeaderField: k)
         }
-        request.httpBody = try? JSONSerialization.data(
-            withJSONObject: TTSPolicy.speechBody(
-                text: text, model: model, voice: voice))
-        guard request.httpBody != nil else { return nil }
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: spec.body) else {
+            return TTSProbeResult(data: nil, ok: false, message: "Failed to encode TTS request")
+        }
+        request.httpBody = bodyData
+
+        let startedAt = Date()
         do {
-            let (data, response) = try await session.data(
-                for: request)
-            guard let http = response as? HTTPURLResponse,
-                  http.statusCode == 200, data.count > 512
-            else { return nil }
-            return data
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                return TTSProbeResult(data: nil, ok: false, message: "No HTTP response")
+            }
+            guard (200...299).contains(http.statusCode) else {
+                let serverMsg = TTSPolicy.extractJSONErrorMessage(from: data)
+                    ?? String(data: data.prefix(240), encoding: .utf8)
+                    ?? ""
+                let msg = serverMsg.isEmpty
+                    ? "HTTP \(http.statusCode)"
+                    : "HTTP \(http.statusCode): \(serverMsg)"
+                return TTSProbeResult(data: nil, ok: false, message: msg)
+            }
+
+            let decoded = TTSPolicy.decodeAudioResponse(data: data, mode: spec.responseMode)
+            var audioData = decoded.audio
+            if audioData == nil, let remoteURL = decoded.remoteURL {
+                let (fetched, fetchResp) = try await session.data(from: remoteURL)
+                if let fHttp = fetchResp as? HTTPURLResponse,
+                   (200...299).contains(fHttp.statusCode),
+                   fetched.count > 64 {
+                    audioData = fetched
+                }
+            }
+            guard let finalAudio = audioData else {
+                return TTSProbeResult(
+                    data: nil,
+                    ok: false,
+                    message: decoded.errorMessage ?? "Empty audio response"
+                )
+            }
+            let ms = Int((Date().timeIntervalSince(startedAt) * 1000).rounded())
+            let kb = String(format: "%.1f KB", Double(finalAudio.count) / 1024.0)
+            return TTSProbeResult(
+                data: finalAudio,
+                ok: true,
+                message: "OK · \(voice) · \(kb) · \(ms) ms"
+            )
         } catch {
-            return nil
+            return TTSProbeResult(data: nil, ok: false, message: error.localizedDescription)
         }
     }
 }

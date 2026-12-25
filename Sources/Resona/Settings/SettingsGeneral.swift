@@ -14,12 +14,23 @@ struct SettingsGeneralPage: View {
     let highlightID: String?
     let scrollRequest: SettingsScrollRequest?
     let onScrollConsumed: (Int) -> Void
+    let navigate: SettingsNavigate
 
     private var l: L10n { settings.l10n }
 
     var body: some View {
         ScrollViewReader { proxy in
             Form {
+                Section {
+                    SettingsPageHeader(
+                        icon: "gearshape.fill",
+                        tint: Theme.accent,
+                        title: l.t("settings.general"),
+                        subtitle: l.t("general.pageSubtitle"),
+                        statusText: "v\(UpdateService.currentVersion)",
+                        statusColor: Theme.accent
+                    )
+                }
                 Section {
                     Picker(l.t("settings.language"),
                            selection: $settings.languageMode) {
@@ -54,9 +65,18 @@ struct SettingsGeneralPage: View {
                         badge: .local, l: l)
                 }
                 Section {
+                    SettingsStatusJumpRow(
+                        title: l.t("settings.storage"),
+                        status: appState.currentDataDirectoryURL.lastPathComponent,
+                        badge: .local,
+                        l: l
+                    ) {
+                        navigate("storage", "storage.dataPath")
+                    }
                     Button(l.t("settings.rerunOnboarding")) {
                         setup.rerunOnboarding()
                     }
+                    .buttonStyle(SoftButtonStyle())
                     .settingsAnchor("general.rerunOnboarding",
                                     highlightID: highlightID)
                 } header: {

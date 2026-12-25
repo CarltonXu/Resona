@@ -6,15 +6,24 @@ import Foundation
 final class VoiceprintStore: ObservableObject {
     @Published private(set) var profiles: [SpeakerProfile] = []
 
-    private let fileURL: URL
+    private var fileURL: URL
 
     init() {
-        let support = FileManager.default.urls(
-            for: .applicationSupportDirectory, in: .userDomainMask
-        ).first!
-        let dir = support.appendingPathComponent("Resona", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        self.fileURL = dir.appendingPathComponent("voiceprints.json")
+        let url = DataStoragePaths.voiceprintsURL()
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        self.fileURL = url
+        load()
+    }
+
+    func reload(fromBaseDirectory baseRoot: URL) {
+        let url = DataStoragePaths.voiceprintsURL(root: baseRoot)
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        fileURL = url
+        profiles = []
         load()
     }
 

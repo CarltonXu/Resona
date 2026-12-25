@@ -94,16 +94,23 @@
 | 81 | `pet.ttsReuseLLM` | general(PetVoice) | pet | `settings.petSpeech` | `voice.ttsReuseLLM` | `$settings.ttsReuseLLMConfig (OpenAI兼容时)` | 联网 |
 | 82 | `pet.ttsBaseURL` | general(PetVoice) | pet | `settings.petSpeech` | `voice.ttsBaseURL` | `$settings.ttsBaseURL (不复用时)` | 联网 |
 | 83 | `pet.ttsAPIKey` | general(PetVoice) | pet | `settings.petSpeech` | `voice.ttsAPIKey` | `$settings.ttsAPIKeyInput (钥匙串,不复用时)` | 联网 |
-| 84 | `pet.ttsModel` | general(PetVoice) | pet | `settings.petSpeech` | `voice.ttsModel` | `$settings.ttsModel (OpenAI兼容时)` | 联网 |
-| 85 | `pet.ttsVoice` | general(PetVoice) | pet | `settings.petSpeech` | `voice.ttsVoice` | `$settings.ttsVoice (OpenAI兼容时)` | 联网 |
-| 86 | `pet.ttsSherpaDir` | general(PetVoice) | pet | `settings.petSpeech` | `voice.ttsSherpaDir` | `$settings.ttsSherpaModelDir (本地sherpa时)` | 本地 |
-| 87 | `pet.talk` | general(PetVoice) | pet | `settings.petSpeech` | `voice.talk` | `voice.beginVoiceInput()` | 本地识别/视问答配置 |
-| 88 | `pet.testSpeech` | general(PetVoice) | pet | `settings.petSpeech` | `voice.testSpeech` | `voice.showFeedback(试听)` | 视TTS配置 |
-| 89 | `pet.continuousWatching` | general(桌宠区) | pet | `settings.petPerception` | `settings.continuousWatching` | `$settings.continuousWatchingEnabled` | 本地OCR |
-| 90 | `pet.screenTextToLLM` | general(桌宠区) | pet | `settings.petPerception` | `settings.screenTextToLLM` | `$settings.screenTextToLLMEnabled` | 联网(画面文字发LLM) |
-| 91 | `privacy.storageUsed` | general | privacy | `settings.data` | `settings.storageUsed` | `library.storageBytes 只读` | 本地 |
-| 92 | `privacy.dataPath` | general | privacy | `settings.data` | `settings.dataPath` | `只读路径说明` | 本地 |
-| 93 | `privacy.openDataFolder` | general | privacy | `settings.data` | `settings.openDataFolder` | `appState.openDataFolder()` | 本地 |
+| 84 | `pet.ttsGroupID` | 新增 | pet | `settings.petSpeech` | `voice.ttsGroupID` | `$settings.ttsGroupID (MiniMax 时)` | 联网 |
+| 85 | `pet.ttsModel` | general(PetVoice) | pet | `settings.petSpeech` | `voice.ttsModel` | `$settings.ttsModel (远端TTS时)` | 联网 |
+| 86 | `pet.ttsVoice` | general(PetVoice) | pet | `settings.petSpeech` | `voice.ttsVoice` | `$settings.ttsVoice (远端TTS时)` | 联网 |
+| 87 | `pet.ttsStyle` | 新增 | pet | `settings.petSpeech` | `voice.ttsStyleInstruction` | `$settings.ttsStyleInstruction (MiMo/OpenAI)` | 联网 |
+| 88 | `pet.ttsSpeed` | 新增 | pet | `settings.petSpeech` | `voice.ttsSpeed` | `$settings.ttsSpeed` | 本地参数 |
+| 89 | `pet.ttsSherpaDir` | general(PetVoice) | pet | `settings.petSpeech` | `voice.ttsSherpaDir` | `$settings.ttsSherpaModelDir (本地sherpa时)` | 本地 |
+| 90 | `pet.talk` | general(PetVoice) | pet | `settings.petSpeech` | `voice.talk` | `voice.beginVoiceInput()` | 本地识别/视问答配置 |
+| 91 | `pet.testSpeech` | general(PetVoice) | pet | `settings.petSpeech` | `voice.testSpeech` | `voice.testSpeechConfiguration(...)` | 视TTS配置 |
+| 92 | `pet.continuousWatching` | general(桌宠区) | pet | `settings.petPerception` | `settings.continuousWatching` | `$settings.continuousWatchingEnabled` | 本地OCR |
+| 93 | `pet.screenTextToLLM` | general(桌宠区) | pet | `settings.petPerception` | `settings.screenTextToLLM` | `$settings.screenTextToLLMEnabled` | 联网(画面文字发LLM) |
+| 94 | `storage.dataPath` | 新增 | storage | `settings.data` | `storage.currentLocation` | `appState.currentDataDirectoryURL` | 本地 |
+| 95 | `storage.changePath` | 新增 | storage | `settings.data` | `storage.changeLocation` | `appState.applyDataDirectoryChange(...)` | 本地 |
+| 96 | `storage.openDataFolder` | 新增 | storage | `settings.data` | `settings.openDataFolder` | `appState.openDataFolder()` | 本地 |
+| 97 | `storage.storageUsed` | 新增 | storage | `storage.summarySection` | `settings.storageUsedLabel` | `library.storageBytes 只读` | 本地 |
+| 98 | `privacy.storageUsed` | general | privacy | `settings.data` | `settings.storageUsed` | `library.storageBytes 只读` | 本地 |
+| 99 | `privacy.dataPath` | general | privacy | `settings.data` | `settings.dataPath` | `只读路径说明` | 本地 |
+| 100 | `privacy.openDataFolder` | general | privacy | `settings.data` | `settings.openDataFolder` | `appState.openDataFolder()` | 本地 |
 
 ## 新增（非旧项搬运）
 

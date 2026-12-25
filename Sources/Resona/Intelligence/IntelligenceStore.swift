@@ -463,10 +463,7 @@ final class IntelligenceStore: ObservableObject {
             do {
                 let body = try await self.insightService.digest(
                     periodLabel: label, entries: entries)
-                let support = FileManager.default.urls(
-                    for: .applicationSupportDirectory, in: .userDomainMask
-                ).first!
-                let dir = support.appendingPathComponent("Resona/digests", isDirectory: true)
+                let dir = DataStoragePaths.digestsURL()
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 let name = "\(weekly ? "weekly" : "daily")-\(formatter.string(from: Date())).md"
                 let url = dir.appendingPathComponent(name)

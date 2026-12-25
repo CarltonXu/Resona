@@ -29,9 +29,15 @@ struct SettingsConnectorsPage: View {
         ScrollViewReader { proxy in
             Form {
                 Section {
-                    Text(l.t("settings.connectorsSubtitle"))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                    SettingsPageHeader(
+                        icon: "puzzlepiece.extension.fill",
+                        tint: Theme.accent,
+                        title: l.t("settings.connectors"),
+                        subtitle: l.t("settings.connectorsSubtitle"),
+                        statusText: l.tf("settings.externalConnectorSummary",
+                                         settings.activeExternalConnectorCount),
+                        statusColor: settings.activeExternalConnectorCount > 0 ? .green : .secondary
+                    )
                     SettingsStatusJumpRow(
                         title: l.t("settings.scoutTitle"),
                         status: settings.proactiveScoutEnabled
@@ -40,9 +46,6 @@ struct SettingsConnectorsPage: View {
                         badge: .conditional, l: l) {
                         navigate("ai", "ai.scout")
                     }
-                } header: {
-                    SettingsSectionHeader(
-                        title: l.t("settings.connectors"), l: l)
                 }
                 Section {
                     Toggle(l.t("connectors.historySource"),
@@ -59,14 +62,18 @@ struct SettingsConnectorsPage: View {
                            isOn: $settings.notionEnabled)
                         .settingsAnchor("connectors.notionEnabled",
                                         highlightID: highlightID)
-                    SecureField(l.t("connectors.notionToken"),
-                                text: $settings.notionToken)
-                        .settingsAnchor("connectors.notionToken",
-                                        highlightID: highlightID)
+                    SettingsSecretField(
+                        title: l.t("connectors.notionToken"),
+                        text: $settings.notionToken,
+                        prompt: "secret_..."
+                    )
+                    .settingsAnchor("connectors.notionToken",
+                                    highlightID: highlightID)
                     HStack {
                         Button(l.t("connectors.test")) {
                             intelligence.testConnector(id: "notion")
                         }
+                        .buttonStyle(SoftButtonStyle())
                         .disabled(settings.notionToken.isEmpty)
                         if let ok = intelligence.connectorTestSuccess,
                            intelligence.connectorTestMessage
@@ -91,18 +98,26 @@ struct SettingsConnectorsPage: View {
                            isOn: $settings.feishuEnabled)
                         .settingsAnchor("connectors.feishuEnabled",
                                         highlightID: highlightID)
-                    TextField(l.t("connectors.feishuAppID"),
-                              text: $settings.feishuAppID)
-                        .settingsAnchor("connectors.feishuAppID",
-                                        highlightID: highlightID)
-                    SecureField(l.t("connectors.feishuAppSecret"),
-                                text: $settings.feishuAppSecret)
-                        .settingsAnchor("connectors.feishuAppSecret",
-                                        highlightID: highlightID)
+                    SettingsInputField(
+                        title: l.t("connectors.feishuAppID"),
+                        text: $settings.feishuAppID,
+                        prompt: "cli_...",
+                        monospaced: true
+                    )
+                    .settingsAnchor("connectors.feishuAppID",
+                                    highlightID: highlightID)
+                    SettingsSecretField(
+                        title: l.t("connectors.feishuAppSecret"),
+                        text: $settings.feishuAppSecret,
+                        prompt: "••••••••"
+                    )
+                    .settingsAnchor("connectors.feishuAppSecret",
+                                    highlightID: highlightID)
                     HStack {
                         Button(l.t("connectors.test")) {
                             intelligence.testConnector(id: "feishu")
                         }
+                        .buttonStyle(SoftButtonStyle())
                         .disabled(settings.feishuAppID.isEmpty
                                   || settings.feishuAppSecret.isEmpty)
                         if let ok = intelligence.connectorTestSuccess,
@@ -128,25 +143,35 @@ struct SettingsConnectorsPage: View {
                            isOn: $settings.customConnectorEnabled)
                         .settingsAnchor("connectors.customEnabled",
                                         highlightID: highlightID)
-                    TextField(l.t("connectors.customName"),
-                              text: $settings.customConnectorName)
-                        .settingsAnchor("connectors.customName",
-                                        highlightID: highlightID)
-                    TextField(l.t("connectors.customURL"),
-                              text: $settings.customConnectorURL,
-                              prompt: Text("http://127.0.0.1:8787/search"))
-                        .settingsAnchor("connectors.customURL",
-                                        highlightID: highlightID)
-                    SecureField(l.t("connectors.customToken"),
-                                text: $settings.customConnectorToken)
-                        .settingsAnchor("connectors.customToken",
-                                        highlightID: highlightID)
+                    SettingsInputField(
+                        title: l.t("connectors.customName"),
+                        text: $settings.customConnectorName,
+                        prompt: "Wiki Search"
+                    )
+                    .settingsAnchor("connectors.customName",
+                                    highlightID: highlightID)
+                    SettingsInputField(
+                        title: l.t("connectors.customURL"),
+                        text: $settings.customConnectorURL,
+                        prompt: "http://127.0.0.1:8787/search",
+                        monospaced: true
+                    )
+                    .settingsAnchor("connectors.customURL",
+                                    highlightID: highlightID)
+                    SettingsSecretField(
+                        title: l.t("connectors.customToken"),
+                        text: $settings.customConnectorToken,
+                        prompt: "Bearer token (optional)"
+                    )
+                    .settingsAnchor("connectors.customToken",
+                                    highlightID: highlightID)
                     Text(l.t("connectors.customHint"))
                         .font(.caption).foregroundStyle(.secondary)
                     HStack {
                         Button(l.t("connectors.test")) {
                             intelligence.testConnector(id: "custom-http")
                         }
+                        .buttonStyle(SoftButtonStyle())
                         .disabled(settings.customConnectorURL.isEmpty)
                         if let ok = intelligence.connectorTestSuccess,
                            intelligence.connectorTestMessage

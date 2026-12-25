@@ -19,14 +19,14 @@ import SwiftUI
 /// General instead of a blank page.
 enum SettingsTab {
     static let pages = ["general", "recording", "overlay", "ai",
-                        "connectors", "pet", "privacy"]
+                        "connectors", "pet", "storage", "privacy"]
 
     static func canonical(_ raw: String) -> String {
         switch raw {
         case "capture", "engine": return "recording"
         case "about": return "general"
         case "general", "recording", "overlay", "ai",
-             "connectors", "pet", "privacy":
+             "connectors", "pet", "storage", "privacy":
             return raw
         default: return "general"
         }
@@ -39,6 +39,7 @@ enum SettingsTab {
         case "ai": return "settings.ai"
         case "connectors": return "settings.connectors"
         case "pet": return "settings.pet"
+        case "storage": return "settings.storage"
         case "privacy": return "settings.privacy"
         default: return "settings.general"
         }
@@ -51,6 +52,7 @@ enum SettingsTab {
         case "ai": return "sparkles"
         case "connectors": return "puzzlepiece.extension"
         case "pet": return "pawprint"
+        case "storage": return "externaldrive"
         case "privacy": return "lock.shield"
         default: return "gearshape"
         }
@@ -338,10 +340,9 @@ struct SettingsView: View {
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        // Fixed panel sizing, no constraint negotiation: same
-        // frame contract as before the split.
-        .frame(minWidth: 720, idealWidth: 780, maxWidth: 980,
-               minHeight: 600, idealHeight: 650, maxHeight: 820)
+        // User-resizable settings window with sensible min/default/max bounds.
+        .frame(minWidth: 720, idealWidth: 840, maxWidth: 1160,
+               minHeight: 560, idealHeight: 680, maxHeight: 920)
         .background(SettingsWindowConfigurator())
         .preferredColorScheme(colorScheme)
         .transaction { $0.animation = nil }
@@ -544,6 +545,13 @@ struct SettingsView: View {
                 scrollRequest: scrollRequest,
                 onScrollConsumed: consumeScroll,
                 navigate: navigate)
+        case "storage":
+            SettingsStoragePage(
+                settings: settings,
+                highlightID: highlightID,
+                scrollRequest: scrollRequest,
+                onScrollConsumed: consumeScroll,
+                navigate: navigate)
         case "privacy":
             SettingsPrivacyPage(
                 settings: settings,
@@ -557,14 +565,15 @@ struct SettingsView: View {
                 updater: updater, setup: setup,
                 highlightID: highlightID,
                 scrollRequest: scrollRequest,
-                onScrollConsumed: consumeScroll)
+                onScrollConsumed: consumeScroll,
+                navigate: navigate)
         }
     }
 }
 
 /// Hides the default "Resona Settings" titlebar text so the
-/// custom left sidebar divider reaches the top cleanly.
-/// Moved verbatim from Views.swift with SettingsView.
+/// custom left sidebar divider reaches the top cleanly, and
+/// ensures the window is freely resizable within min/max bounds.
 struct SettingsWindowConfigurator: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         ConfigView()
@@ -578,8 +587,13 @@ struct SettingsWindowConfigurator: NSViewRepresentable {
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
             window.styleMask.insert(.resizable)
-            window.contentMinSize = NSSize(width: 720, height: 600)
-            window.contentMaxSize = NSSize(width: 980, height: 820)
+            window.contentMinSize = NSSize(width: 720, height: 560)
+            window.contentMaxSize = NSSize(width: 1160, height: 920)
+            if window.frame.width < 820 && window.frame.height < 640 {
+                var frame = window.frame
+                frame.size = NSSize(width: 840, height: 680)
+                window.setFrame(frame, display: true)
+            }
         }
     }
 }

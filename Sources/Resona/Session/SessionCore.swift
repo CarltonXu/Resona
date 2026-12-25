@@ -220,3 +220,56 @@ enum InterruptedRecordingRecoveryPolicy {
         return startedAt.addingTimeInterval(1)
     }
 }
+
+/// Contiguous time range used for speaker-filtered playback.
+struct PlaybackTimeRange: Equatable {
+    let start: Double
+    let end: Double
+}
+
+/// Pure rules for playing back only segments belonging to a filtered speaker.
+enum PlaybackFilterWindow {
+    static func mergedRanges(
+        from segments: [Segment],
+        mergeGap: Double = 0.45,
+        tailPadding: Double = 0.15
+    ) -> [PlaybackTimeRange] {
+        let valid = segments
+            .filter { !$0.isPartial && $0.end >= $0.start }
+            .sorted { $0.start < $1.start }
+        guard !valid.isEmpty else { return [] }
+        var ranges: [PlaybackTimeRange] = []
+        for seg in valid {
+            let s = max(0, seg.start)
+            let e = max(s + 0.25, seg.end + tailPadding)
+            if let last = ranges.last, s <= last.end + mergeGap {
+                ranges[ranges.count - 1] = PlaybackTimeRange(
+                    start: last.start,
+                    end: max(last.end, e)
+                )
+            } else {
+                ranges.append(PlaybackTimeRange(start: s, end: e))
+            }
+        }
+        return ranges
+    }
+
+    enum StepAction: Equatable {
+        case stay
+        case jumpTo(Double)
+        case finishAt(Double)
+    }
+
+    static func nextStep(at currentTime: Double, in ranges: [PlaybackTimeRange]) -> StepAction {
+        guard let last = ranges.last else { return .stay }
+        for range in ranges {
+            if currentTime < range.start - 0.15 {
+                return .jumpTo(range.start)
+            }
+            if currentTime <= range.end {
+                return .stay
+            }
+        }
+        return .finishAt(last.end)
+    }
+}

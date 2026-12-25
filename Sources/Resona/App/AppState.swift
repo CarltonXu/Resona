@@ -720,19 +720,32 @@ final class AppState: ObservableObject {
         taggingSegment = nil
     }
 
-    /// Merge two speakers directly from the transcript participants strip.
+    /// Merge one or more speakers into `target` from the transcript participants UI.
     func mergeRecordingSpeaker(from source: SpeakerSummary, to target: SpeakerSummary) {
-        guard source.id != target.id else { return }
-        if source.isEnrolledProfile, target.isEnrolledProfile,
-           let srcID = source.speakerID, let dstID = target.speakerID {
-            mergeVoiceprintProfiles(sourceID: srcID, targetID: dstID)
-            return
+        mergeRecordingSpeakers(from: [source], to: target)
+    }
+
+    func mergeRecordingSpeakers(from sources: [SpeakerSummary], to target: SpeakerSummary) {
+        let validSources = sources.filter { $0.id != target.id }
+        guard !validSources.isEmpty else { return }
+
+        var remainingNonEnrolled: [SpeakerSummary] = []
+        for source in validSources {
+            if source.isEnrolledProfile, target.isEnrolledProfile,
+               let srcID = source.speakerID, let dstID = target.speakerID {
+                mergeVoiceprintProfiles(sourceID: srcID, targetID: dstID)
+            } else {
+                remainingNonEnrolled.append(source)
+            }
         }
+        guard !remainingNonEnrolled.isEmpty else { return }
+
         let inLive = session.isActive && session.viewingLiveSession
         let targetSegments = inLive ? session.segments : library.selectedSegments
+        let sourceIDs = Set(remainingNonEnrolled.map(\.id))
         let matchedIDs = Set(
             targetSegments
-                .filter { ($0.speakerID ?? "__track_\($0.track.rawValue)") == source.id }
+                .filter { sourceIDs.contains($0.speakerID ?? "__track_\($0.track.rawValue)") }
                 .map(\.id)
         )
         guard !matchedIDs.isEmpty else { return }
@@ -1008,8 +1021,53 @@ final class AppState: ObservableObject {
     }
 
 
+    enum DataDirectoryChangeMode {
+        case switchOnly
+        case migrateAndSwitch
+    }
+
+    var currentDataDirectoryURL: URL {
+        DataStoragePaths.resolveRootURL(customPath: settings.dataDirectoryPath)
+    }
+
+    func inspectCurrentDataDirectory() -> (recordingCount: Int, totalBytes: Int64) {
+        DataStoragePaths.inspectUserContent(at: currentDataDirectoryURL)
+    }
+
+    func applyDataDirectoryChange(to rawPath: String, mode: DataDirectoryChangeMode) {
+        guard !session.isActive, !session.isFinalizing, !session.isImportingMedia else {
+            lastError = settings.l10n.t("storage.busyError")
+            return
+        }
+        let sourceRoot = currentDataDirectoryURL
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetRoot = DataStoragePaths.resolveRootURL(customPath: trimmed)
+        guard sourceRoot.standardizedFileURL != targetRoot.standardizedFileURL else {
+            settings.dataDirectoryPath = trimmed
+            return
+        }
+
+        do {
+            if mode == .migrateAndSwitch {
+                _ = try DataStoragePaths.migrateUserData(from: sourceRoot, to: targetRoot)
+            } else {
+                try FileManager.default.createDirectory(at: targetRoot, withIntermediateDirectories: true)
+            }
+            let defaultStd = DataStoragePaths.defaultRootURL.standardizedFileURL
+            settings.dataDirectoryPath = targetRoot.standardizedFileURL == defaultStd
+                ? ""
+                : targetRoot.path
+            store.updateBaseDirectory(targetRoot)
+            voiceprints.reload(fromBaseDirectory: targetRoot)
+            library.resetForDirectorySwitch()
+            lastError = nil
+        } catch {
+            lastError = "\(error)"
+        }
+    }
+
     func openDataFolder() {
-        NSWorkspace.shared.open(store.rootURL.deletingLastPathComponent())
+        NSWorkspace.shared.open(currentDataDirectoryURL)
     }
 
     func copyText(_ text: String) {

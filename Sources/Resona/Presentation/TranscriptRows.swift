@@ -20,13 +20,22 @@ struct SegmentRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
+            let badgeText = SpeakerAvatarFormatter.badgeText(
+                speakerName: segment.speakerName,
+                speakerID: segment.speakerID,
+                track: segment.track,
+                isChinese: l.isChinese
+            )
             ZStack {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(trackColor.opacity(0.14))
                     .frame(width: 28, height: 28)
-                Text(l.t(segment.track == .system
-                         ? "track.systemShort" : "track.micShort"))
-                    .font(.caption.weight(.bold))
+                Text(badgeText)
+                    .font(badgeText.count > 1
+                          ? .system(size: 10, weight: .bold)
+                          : .caption.weight(.bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                     .foregroundStyle(trackColor)
             }
             .padding(.top, 2)
@@ -95,7 +104,7 @@ struct SegmentRow: View {
                                         fillAlpha: 0.14,
                                         headAlpha: 0.26
                                     ) { utf16Offset in
-                                        seekAndPlay(offset: utf16Offset, in: translation)
+                                        seekToTextOffset(utf16Offset, in: translation)
                                     }
                                 }
                             } else {
@@ -132,7 +141,6 @@ struct SegmentRow: View {
             guard !isEditing, !session.isActive, !segment.isPartial,
                   library.playback.hasAudio else { return }
             library.playback.seek(to: segment.start)
-            library.playback.play()
         }
         .contextMenu {
             if !segment.isPartial {
@@ -215,7 +223,7 @@ struct SegmentRow: View {
                     fillAlpha: 0.20,
                     headAlpha: 0.36
                 ) { utf16Offset in
-                    seekAndPlay(offset: utf16Offset, in: segment.text)
+                    seekToTextOffset(utf16Offset, in: segment.text)
                 }
             }
         } else {
@@ -225,11 +233,10 @@ struct SegmentRow: View {
         }
     }
 
-    private func seekAndPlay(offset: Int, in text: String) {
+    private func seekToTextOffset(_ offset: Int, in text: String) {
         let fraction = TranscriptTiming.fraction(atUTF16Offset: offset, in: text)
         let span = max(segment.end - segment.start, 0.2)
         library.playback.seek(to: segment.start + fraction * span)
-        library.playback.play()
     }
 }
 
@@ -309,7 +316,6 @@ private struct KaraokeTextLine: View {
         ) { utf16Offset in
             let fraction = TranscriptTiming.fraction(atUTF16Offset: utf16Offset, in: text)
             playback.seek(to: segment.start + fraction * span)
-            playback.play()
         }
     }
 }

@@ -9,6 +9,10 @@ struct OnboardingView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var setup: SetupStore
 
+    @State private var pendingDataDirURL: URL?
+    @State private var pendingDataStats: (count: Int, bytes: Int64) = (0, 0)
+    @State private var showDataDirSwitchAlert = false
+
     private var l: L10n { settings.l10n }
 
     private var steps: [(title: String, icon: String)] {
@@ -45,6 +49,31 @@ struct OnboardingView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { setup.refreshPermissions() }
+        .confirmationDialog(
+            l.t("storage.switchConfirmTitle"),
+            isPresented: $showDataDirSwitchAlert,
+            titleVisibility: .visible
+        ) {
+            if let target = pendingDataDirURL {
+                Button(l.t("storage.migrateAndSwitch")) {
+                    appState.applyDataDirectoryChange(to: target.path, mode: .migrateAndSwitch)
+                    pendingDataDirURL = nil
+                }
+                Button(l.t("storage.switchOnly")) {
+                    appState.applyDataDirectoryChange(to: target.path, mode: .switchOnly)
+                    pendingDataDirURL = nil
+                }
+            }
+            Button(l.t("action.cancel"), role: .cancel) {
+                pendingDataDirURL = nil
+            }
+        } message: {
+            Text(l.tf(
+                "storage.switchConfirmBody",
+                pendingDataStats.count,
+                RecordingStore.formatBytes(pendingDataStats.bytes)
+            ))
+        }
     }
 
     // MARK: - Left Connected Stepper Rail
@@ -250,6 +279,88 @@ struct OnboardingView: View {
             }
             .padding(22)
             .cardStyle()
+
+            VStack(alignment: .leading, spacing: 10) {
+                let isDefault = appState.currentDataDirectoryURL.standardizedFileURL
+                    == DataStoragePaths.defaultRootURL.standardizedFileURL
+                HStack {
+                    Label(l.t("storage.onboardingTitle"), systemImage: "externaldrive.fill")
+                        .font(.headline)
+                    Spacer()
+                    Text(isDefault ? l.t("storage.defaultTag") : l.t("storage.customTag"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(isDefault ? .secondary : Theme.accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            isDefault ? Theme.subtleFill : Theme.accentTint,
+                            in: Capsule()
+                        )
+                }
+                Text(l.t("storage.onboardingBody"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(2)
+
+                HStack(spacing: 10) {
+                    Text(appState.currentDataDirectoryURL.path)
+                        .font(.caption.monospaced())
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            Color(nsColor: .textBackgroundColor),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+                        )
+
+                    Button(l.t("storage.changeLocation")) {
+                        chooseOnboardingDataDirectory()
+                    }
+                    .buttonStyle(SoftButtonStyle())
+
+                    if !isDefault {
+                        Button(l.t("storage.resetDefault")) {
+                            requestOnboardingDirectorySwitch(to: DataStoragePaths.defaultRootURL)
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                    }
+                }
+            }
+            .padding(20)
+            .cardStyle()
+        }
+    }
+
+    private func chooseOnboardingDataDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = appState.currentDataDirectoryURL
+        panel.prompt = l.t("storage.choosePrompt")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        requestOnboardingDirectorySwitch(to: url)
+    }
+
+    private func requestOnboardingDirectorySwitch(to targetURL: URL) {
+        let currentStd = appState.currentDataDirectoryURL.standardizedFileURL
+        let targetStd = targetURL.standardizedFileURL
+        guard currentStd != targetStd else { return }
+
+        let stats = appState.inspectCurrentDataDirectory()
+        if stats.recordingCount == 0 {
+            appState.applyDataDirectoryChange(to: targetStd.path, mode: .switchOnly)
+        } else {
+            pendingDataStats = (stats.recordingCount, stats.totalBytes)
+            pendingDataDirURL = targetStd
+            showDataDirSwitchAlert = true
         }
     }
 

@@ -405,13 +405,28 @@ struct PetChatContainerView: View {
                             : AnyShapeStyle(pal.brandGradient),
                         in: Circle())
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(message.text)
-                        .font(.callout)
-                        .lineSpacing(2)
-                        .foregroundStyle(pal.primaryText)
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
+                    Group {
+                        if message.role == .error {
+                            Text(message.text)
+                                .font(.callout)
+                                .lineSpacing(2)
+                                .foregroundStyle(pal.primaryText)
+                                .textSelection(.enabled)
+                        } else {
+                            RichMarkdownView(
+                                markdown: message.text,
+                                style: .compact(
+                                    primaryText: pal.primaryText,
+                                    secondaryText: pal.secondaryText,
+                                    accent: pal.accentText,
+                                    surfaceTint: pal.primaryText.opacity(0.06),
+                                    hairline: pal.divider
+                                )
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
                         .background(
                             message.role == .error
                                 ? Color.orange.opacity(0.16)

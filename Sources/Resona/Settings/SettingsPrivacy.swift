@@ -131,31 +131,52 @@ struct SettingsPrivacyPage: View {
         guard settings.petSpeechEnabled else {
             return l.t("settings.statusOff")
         }
-        switch settings.ttsProvider {
-        case "sherpa":
-            return l.t("voice.ttsSherpa")
-                + " · " + l.t("settings.privacyLocal")
-        case "openai":
-            guard !ttsBaseURL.isEmpty,
-                  URL(string: ttsBaseURL)?.scheme != nil else {
-                return l.t("settings.privacyTTSUnconfigured")
-            }
-            return l.t("voice.ttsOpenAI") + " · "
-                + (SettingsEndpoint.isLocal(ttsBaseURL)
-                    ? l.t("settings.privacyLocalEndpoint")
-                    : l.t("settings.privacyNetwork"))
-        default:
+        let provider = TTSProvider.from(settings.ttsProvider)
+        switch provider {
+        case .system:
             return l.t("voice.ttsSystem")
                 + " · " + l.t("settings.privacyLocal")
+        case .sherpa:
+            return l.t("voice.ttsSherpa")
+                + " · " + l.t("settings.privacyLocal")
+        case .mimo, .openai, .elevenlabs, .qwen, .minimax:
+            let base = provider.supportsLLMReuse && settings.ttsReuseLLMConfig
+                ? settings.translationBaseURL.trimmingCharacters(in: .whitespaces)
+                : (settings.ttsBaseURL.trimmingCharacters(in: .whitespaces).isEmpty
+                   ? provider.defaultBaseURL : settings.ttsBaseURL.trimmingCharacters(in: .whitespaces))
+            guard !base.isEmpty, URL(string: base)?.scheme != nil else {
+                return l.t("settings.privacyTTSUnconfigured")
+            }
+            let label = l.t(ttsProviderTitleKey(provider))
+            return label + " · "
+                + (SettingsEndpoint.isLocal(base)
+                    ? l.t("settings.privacyLocalEndpoint")
+                    : l.t("settings.privacyNetwork"))
+        }
+    }
+
+    private func ttsProviderTitleKey(_ provider: TTSProvider) -> String {
+        switch provider {
+        case .mimo: return "voice.ttsMiMo"
+        case .openai: return "voice.ttsOpenAI"
+        case .elevenlabs: return "voice.ttsElevenLabs"
+        case .qwen: return "voice.ttsQwen"
+        case .minimax: return "voice.ttsMiniMax"
+        case .sherpa: return "voice.ttsSherpa"
+        case .system: return "voice.ttsSystem"
         }
     }
 
     private var ttsBadge: SettingsPrivacyKind {
-        guard settings.petSpeechEnabled,
-              settings.ttsProvider == "openai",
-              !ttsBaseURL.isEmpty,
-              URL(string: ttsBaseURL)?.scheme != nil,
-              !SettingsEndpoint.isLocal(ttsBaseURL)
+        let provider = TTSProvider.from(settings.ttsProvider)
+        guard settings.petSpeechEnabled, provider.isRemote else { return .local }
+        let base = provider.supportsLLMReuse && settings.ttsReuseLLMConfig
+            ? settings.translationBaseURL.trimmingCharacters(in: .whitespaces)
+            : (settings.ttsBaseURL.trimmingCharacters(in: .whitespaces).isEmpty
+               ? provider.defaultBaseURL : settings.ttsBaseURL.trimmingCharacters(in: .whitespaces))
+        guard !base.isEmpty,
+              URL(string: base)?.scheme != nil,
+              !SettingsEndpoint.isLocal(base)
         else { return .local }
         return .network
     }
@@ -173,6 +194,14 @@ struct SettingsPrivacyPage: View {
     var body: some View {
         ScrollViewReader { proxy in
             Form {
+                Section {
+                    SettingsPageHeader(
+                        icon: "lock.shield.fill",
+                        tint: Theme.accent,
+                        title: l.t("settings.privacy"),
+                        subtitle: l.t("privacy.pageSubtitle")
+                    )
+                }
                 Section {
                     Text(l.t("settings.privacyNote"))
                         .font(.callout)
@@ -219,19 +248,29 @@ struct SettingsPrivacyPage: View {
                         title: l.t("settings.privacyOutbound"), l: l)
                 }
                 Section {
+                    SettingsStatusJumpRow(
+                        title: l.t("settings.storage"),
+                        status: appState.currentDataDirectoryURL.path,
+                        badge: .local,
+                        l: l
+                    ) {
+                        navigate("storage", "storage.dataPath")
+                    }
                     Text(l.tf("settings.storageUsed",
                               RecordingStore.formatBytes(
                                   library.storageBytes)))
                         .font(.callout)
                         .settingsAnchor("privacy.storageUsed",
                                         highlightID: highlightID)
-                    Text(l.t("settings.dataPath"))
-                        .font(.callout).foregroundStyle(.secondary)
+                    Text(appState.currentDataDirectoryURL.path)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
                         .settingsAnchor("privacy.dataPath",
                                         highlightID: highlightID)
                     Button(l.t("settings.openDataFolder")) {
                         appState.openDataFolder()
                     }
+                    .buttonStyle(SoftButtonStyle())
                     .settingsAnchor("privacy.openDataFolder",
                                     highlightID: highlightID)
                 } header: {

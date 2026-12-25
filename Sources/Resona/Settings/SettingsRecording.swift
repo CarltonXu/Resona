@@ -62,6 +62,18 @@ struct SettingsRecordingPage: View {
     private var form: some View {
         Form {
             Section {
+                SettingsPageHeader(
+                    icon: "waveform",
+                    tint: Theme.accent,
+                    title: l.t("settings.recording"),
+                    subtitle: l.t("recording.pageSubtitle"),
+                    statusText: setup.engineReady
+                        ? l.t("settings.engineReady")
+                        : l.t("settings.engineMissing"),
+                    statusColor: setup.engineReady ? .green : .orange
+                )
+            }
+            Section {
                 Toggle(l.t("settings.captureSystem"),
                        isOn: $settings.captureSystem)
                     .settingsAnchor("recording.captureSystem",
@@ -368,22 +380,46 @@ struct SettingsRecordingPage: View {
             }
             Section {
                 DisclosureGroup(isExpanded: $advancedExpanded) {
-                    TextField(l.t("settings.pythonPath"),
-                              text: $settings.pythonPath)
-                        .settingsAnchor("recording.pythonPath",
-                                        highlightID: highlightID)
-                    TextField(l.t("settings.modelDir"),
-                              text: $settings.modelDir)
-                        .settingsAnchor("recording.modelDir",
-                                        highlightID: highlightID)
-                    TextField(l.t("settings.vadPath"),
-                              text: $settings.vadModelPath)
-                        .settingsAnchor("recording.vadModelPath",
-                                        highlightID: highlightID)
-                    TextField(l.t("settings.workerPath"),
-                              text: $settings.workerPath)
-                        .settingsAnchor("recording.workerPath",
-                                        highlightID: highlightID)
+                    SettingsPathField(
+                        title: l.t("settings.pythonPath"),
+                        path: $settings.pythonPath,
+                        placeholder: "/usr/bin/python3",
+                        chooseFiles: true,
+                        chooseDirectories: false,
+                        chooseButtonTitle: l.t("action.choose")
+                    )
+                    .settingsAnchor("recording.pythonPath",
+                                    highlightID: highlightID)
+                    SettingsPathField(
+                        title: l.t("settings.modelDir"),
+                        path: $settings.modelDir,
+                        placeholder: "~/Library/Application Support/Resona/models",
+                        chooseFiles: false,
+                        chooseDirectories: true,
+                        chooseButtonTitle: l.t("action.choose")
+                    )
+                    .settingsAnchor("recording.modelDir",
+                                    highlightID: highlightID)
+                    SettingsPathField(
+                        title: l.t("settings.vadPath"),
+                        path: $settings.vadModelPath,
+                        placeholder: "silero_vad.onnx",
+                        chooseFiles: true,
+                        chooseDirectories: false,
+                        chooseButtonTitle: l.t("action.choose")
+                    )
+                    .settingsAnchor("recording.vadModelPath",
+                                    highlightID: highlightID)
+                    SettingsPathField(
+                        title: l.t("settings.workerPath"),
+                        path: $settings.workerPath,
+                        placeholder: "asr/worker.py",
+                        chooseFiles: true,
+                        chooseDirectories: false,
+                        chooseButtonTitle: l.t("action.choose")
+                    )
+                    .settingsAnchor("recording.workerPath",
+                                    highlightID: highlightID)
                 } label: {
                     Text(l.t("settings.advancedPaths"))
                 }

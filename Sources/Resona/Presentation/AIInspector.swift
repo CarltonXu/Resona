@@ -227,13 +227,14 @@ struct InsightCard: View {
     private var insightBody: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let insight = library.selectedInsight {
-                Text(insight.summary)
-                    .font(.body)
-                    .lineSpacing(4)
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.subtleFill,
-                                in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                RichMarkdownView(
+                    markdown: insight.summary,
+                    style: .compact()
+                )
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.subtleFill,
+                            in: RoundedRectangle(cornerRadius: 11, style: .continuous))
 
                 if !insight.tags.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -306,9 +307,10 @@ struct InsightCard: View {
                         .font(.caption)
                         .foregroundStyle(iconColor)
                         .padding(.top, 3)
-                    Text(item)
+                    RichMarkdownView.inlineText(item)
                         .font(.callout)
                         .lineSpacing(2)
+                        .textSelection(.enabled)
                 }
             }
         }
@@ -398,10 +400,16 @@ struct QACard: View {
                                         .font(.caption)
                                         .foregroundStyle(Theme.memoAccent)
                                         .padding(.top, 2)
-                                    Text(streamingAnswer.isEmpty ? "…" : streamingAnswer)
-                                        .font(.callout)
-                                        .lineSpacing(3)
-                                        .textSelection(.enabled)
+                                    if streamingAnswer.isEmpty {
+                                        Text("…")
+                                            .font(.callout)
+                                            .foregroundStyle(.secondary)
+                                    } else {
+                                        RichMarkdownView(
+                                            markdown: streamingAnswer,
+                                            style: .compact(accent: Theme.memoAccent)
+                                        )
+                                    }
                                 }
                             }
                             .padding(12)
@@ -438,10 +446,10 @@ struct QACard: View {
                                         .font(.caption)
                                         .foregroundStyle(Theme.memoAccent)
                                         .padding(.top, 2)
-                                    Text(entry.answer)
-                                        .font(.callout)
-                                        .lineSpacing(3)
-                                        .textSelection(.enabled)
+                                    RichMarkdownView(
+                                        markdown: entry.answer,
+                                        style: .compact(accent: Theme.memoAccent)
+                                    )
                                 }
                             }
                             .padding(12)
@@ -511,7 +519,10 @@ struct LiveSproutPanel: View {
                                     .font(.callout.weight(.semibold))
                                     .lineLimit(2)
                             }
-                            RichMarkdownView(markdown: item.answer)
+                            RichMarkdownView(
+                                markdown: item.answer,
+                                style: .compact()
+                            )
 
                             if let failureNote = item.failureNote {
                                 Label(failureNote, systemImage: "exclamationmark.triangle.fill")

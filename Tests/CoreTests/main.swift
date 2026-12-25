@@ -4192,6 +4192,161 @@ do {
     )
     check(avoidedPlace.side != .above && avoidedPlace.frame.intersectionArea(with: defaultPlace.frame) == 0,
           "aux: moves off occupied side to avoid overlapping chat panel")
+
+    // Speaker avatar badge formatting (surname initial, English initials, cluster tag, fallbacks).
+    checkEqual(
+        SpeakerAvatarFormatter.badgeText(speakerName: "张三", speakerID: "p1", track: .system, isChinese: true),
+        "张", "avatar: Chinese name uses surname initial"
+    )
+    checkEqual(
+        SpeakerAvatarFormatter.badgeText(speakerName: "Alice Wang", speakerID: "p2", track: .system, isChinese: false),
+        "AW", "avatar: English full name uses two initials"
+    )
+    checkEqual(
+        SpeakerAvatarFormatter.badgeText(speakerName: "Bob", speakerID: "p3", track: .system, isChinese: false),
+        "B", "avatar: single English name uses uppercase initial"
+    )
+    checkEqual(
+        SpeakerAvatarFormatter.badgeText(speakerName: "说话人 B", speakerID: "sys-2", track: .system, isChinese: true),
+        "B", "avatar: cluster name extracts cluster letter"
+    )
+    checkEqual(
+        SpeakerAvatarFormatter.badgeText(speakerName: "我方 A", speakerID: "mic-1", track: .mic, isChinese: true),
+        "我", "avatar: primary mic cluster keeps 我"
+    )
+    checkEqual(
+        SpeakerAvatarFormatter.badgeText(speakerName: nil, speakerID: nil, track: .system, isChinese: true),
+        "客", "avatar: anonymous system track fallback"
+    )
+
+    // Short utterance protection + post-session fragment consolidation.
+    let fragTracker = SessionSpeakerTracker()
+    var mainA = Segment(track: .system, start: 0, end: 3.0, language: "zh", rawText: "今天讨论下周上线安排", text: "今天讨论下周上线安排",
+                        tempEmbedding: [1, 0, 0, 0])
+    var shortDip = Segment(track: .system, start: 3.2, end: 4.1, language: "zh", rawText: "好的", text: "好的",
+                           tempEmbedding: [0.50, 0.86, 0, 0]) // cosine 0.50 >= shortUtteranceAttachThreshold (0.44), < 0.54
+    fragTracker.resolve(segment: &mainA, profiles: [], isChinese: true)
+    fragTracker.resolve(segment: &shortDip, profiles: [], isChinese: true)
+    checkEqual(shortDip.speakerID, "sys-1",
+               "voiceprint: short utterance attaches to closest cluster instead of fragmenting")
+
+    let c1 = Segment(track: .system, start: 0, end: 2, language: "zh", rawText: "one", text: "one",
+                     speakerID: "sys-1", speakerName: "说话人 A")
+    let c2 = Segment(track: .system, start: 2, end: 4, language: "zh", rawText: "two", text: "two",
+                     speakerID: "sys-1", speakerName: "说话人 A")
+    let c3 = Segment(track: .system, start: 4, end: 6, language: "zh", rawText: "three", text: "three",
+                     speakerID: "sys-1", speakerName: "说话人 A")
+    let tinyFrag = Segment(track: .system, start: 6, end: 7.5, language: "zh", rawText: "嗯嗯", text: "嗯嗯",
+                           speakerID: "sys-9", speakerName: "说话人 9")
+    var segList = [c1, c2, c3, tinyFrag]
+    let fragEmbs: [UUID: [Float]] = [
+        c1.id: [1, 0, 0, 0],
+        c2.id: [0.98, 0.05, 0, 0],
+        c3.id: [0.97, 0.08, 0, 0],
+        tinyFrag.id: [0.52, 0.85, 0, 0], // cosine ~0.49 >= 0.45 -> merges into sys-1
+    ]
+    let mergedFrags = VoiceprintTagPlanner.consolidateFragmentClusters(
+        in: &segList,
+        embeddingsBySegmentID: fragEmbs,
+        enrolledProfileIDs: []
+    )
+    checkEqual(mergedFrags, 1, "voiceprint: consolidates 1-line fragment into established cluster")
+    checkEqual(segList[3].speakerID, "sys-1", "voiceprint: fragment adopts target cluster ID")
+
+    // Filtered speaker playback window merges close ranges and steps across gaps.
+    let f1 = Segment(track: .system, start: 1.0, end: 3.0, language: "zh", rawText: "a", text: "a")
+    let f2 = Segment(track: .system, start: 3.3, end: 5.0, language: "zh", rawText: "b", text: "b") // 0.3s gap -> merges with f1
+    let f3 = Segment(track: .system, start: 12.0, end: 14.0, language: "zh", rawText: "c", text: "c")
+    let windows = PlaybackFilterWindow.mergedRanges(from: [f3, f1, f2])
+    checkEqual(windows.count, 2, "playbackFilter: merges adjacent segments and separates distant ones")
+    checkEqual(PlaybackFilterWindow.nextStep(at: 0.2, in: windows), .jumpTo(1.0),
+               "playbackFilter: jumps forward to first filtered segment")
+    checkEqual(PlaybackFilterWindow.nextStep(at: 3.5, in: windows), .stay,
+               "playbackFilter: stays inside active merged range")
+    checkEqual(PlaybackFilterWindow.nextStep(at: 6.0, in: windows), .jumpTo(12.0),
+               "playbackFilter: skips unfiltered gap to next speaker utterance")
+    checkEqual(PlaybackFilterWindow.nextStep(at: 14.5, in: windows), .finishAt(14.15),
+               "playbackFilter: finishes cleanly after final filtered utterance")
+
+    // Multi-provider TTS request & response codecs (MiMo, ElevenLabs, Qwen, MiniMax, OpenAI).
+    let mimoSpec = TTSPolicy.buildRequestSpec(
+        provider: .mimo,
+        baseURL: "https://api.xiaomimimo.com/v1",
+        apiKey: "mimo-key",
+        model: "mimo-v2.5-tts",
+        voice: "冰糖",
+        text: "你好世界",
+        styleInstruction: "温柔一点"
+    )
+    checkEqual(mimoSpec?.url, "https://api.xiaomimimo.com/v1/chat/completions",
+               "tts: MiMo uses /chat/completions")
+    checkEqual(mimoSpec?.headers["api-key"], "mimo-key",
+               "tts: MiMo sends api-key header")
+    let fakeWav = Data(repeating: 0x42, count: 128)
+    let mimoJSON = try! JSONSerialization.data(withJSONObject: [
+        "choices": [["message": ["audio": ["data": fakeWav.base64EncodedString()]]]]
+    ])
+    let mimoDecoded = TTSPolicy.decodeAudioResponse(data: mimoJSON, mode: .mimoChatAudioJSON)
+    checkEqual(mimoDecoded.audio, fakeWav, "tts: decodes MiMo base64 audio payload")
+
+    let elevenSpec = TTSPolicy.buildRequestSpec(
+        provider: .elevenlabs,
+        baseURL: "https://api.elevenlabs.io/v1",
+        apiKey: "el-key",
+        model: "eleven_multilingual_v2",
+        voice: "voice123",
+        text: "Hello"
+    )
+    checkEqual(elevenSpec?.url, "https://api.elevenlabs.io/v1/text-to-speech/voice123",
+               "tts: ElevenLabs targets /text-to-speech/{voice_id}")
+    checkEqual(elevenSpec?.headers["xi-api-key"], "el-key",
+               "tts: ElevenLabs sends xi-api-key header")
+
+    let qwenJSON = try! JSONSerialization.data(withJSONObject: [
+        "output": ["audio": ["url": "https://example.com/qwen.wav"]]
+    ])
+    let qwenDecoded = TTSPolicy.decodeAudioResponse(data: qwenJSON, mode: .dashscopeAudioJSON)
+    checkEqual(qwenDecoded.remoteURL?.absoluteString, "https://example.com/qwen.wav",
+               "tts: extracts Qwen-TTS audio URL")
+
+    let minimaxSpec = TTSPolicy.buildRequestSpec(
+        provider: .minimax,
+        baseURL: "https://api.minimaxi.com/v1",
+        apiKey: "mm-key",
+        model: "speech-02-hd",
+        voice: "female-tianmei",
+        text: "Hi",
+        groupID: "grp-42"
+    )
+    checkEqual(minimaxSpec?.url, "https://api.minimaxi.com/v1/t2a_v2?GroupId=grp-42",
+               "tts: MiniMax appends GroupId query parameter")
+    let hexSample = Data(repeating: 0xAB, count: 80).map { String(format: "%02x", $0) }.joined()
+    let minimaxJSON = try! JSONSerialization.data(withJSONObject: [
+        "base_resp": ["status_code": 0],
+        "data": ["audio": hexSample],
+    ])
+    let minimaxDecoded = TTSPolicy.decodeAudioResponse(data: minimaxJSON, mode: .minimaxAudioJSON)
+    checkEqual(minimaxDecoded.audio?.count, 80, "tts: decodes MiniMax hex audio data")
+
+    // Configurable data storage path resolution and non-destructive migration.
+    checkEqual(DataStoragePaths.resolveRootURL(customPath: "").standardizedFileURL,
+               DataStoragePaths.defaultRootURL.standardizedFileURL,
+               "storage: empty path resolves to default Application Support root")
+    let tempBase = FileManager.default.temporaryDirectory
+        .appendingPathComponent("resona-storage-test-\(UUID().uuidString)", isDirectory: true)
+    let srcDir = tempBase.appendingPathComponent("src", isDirectory: true)
+    let dstDir = tempBase.appendingPathComponent("dst", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempBase) }
+    try? FileManager.default.createDirectory(
+        at: DataStoragePaths.recordingsURL(root: srcDir).appendingPathComponent("r1", isDirectory: true),
+        withIntermediateDirectories: true
+    )
+    try? Data("{}".utf8).write(to: DataStoragePaths.voiceprintsURL(root: srcDir))
+    try? Data("wrong\tright\n".utf8).write(to: DataStoragePaths.userGlossaryURL(root: srcDir))
+    let migrated = (try? DataStoragePaths.migrateUserData(from: srcDir, to: dstDir)) ?? -1
+    checkEqual(migrated, 3, "storage: migrates recording folder, voiceprints, and glossary")
+    check(FileManager.default.fileExists(atPath: DataStoragePaths.voiceprintsURL(root: dstDir).path),
+          "storage: voiceprints.json copied to target directory")
 }
 
 // MARK: - Result

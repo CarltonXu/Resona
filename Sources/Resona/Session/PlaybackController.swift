@@ -24,10 +24,13 @@ final class PlaybackController: ObservableObject {
     @Published var playbackLevel: Double = 0
     /// Currently playing segment ID; changes only when crossing sentence boundaries.
     @Published var activeSegmentID: UUID?
+    @Published var isFilteredPlaybackActive = false
 
     private var players: [Track: AVAudioPlayer] = [:]
     private var urls: [Track: URL] = [:]
     private var segments: [Segment] = []
+    private var filterRanges: [PlaybackTimeRange] = []
+    private var hasInteracted = false
     private var timer: Timer?
 
     /// Load the track files of a recording directory (system / mic in `.m4a`
@@ -42,6 +45,9 @@ final class PlaybackController: ObservableObject {
         currentTime = 0
         duration = 0
         activeSegmentID = nil
+        hasInteracted = false
+        filterRanges = []
+        isFilteredPlaybackActive = false
         guard let directory else { hasAudio = false; return }
         for track in Track.allCases {
             if let url = RecordingStore.audioFileURL(for: track, in: directory),
@@ -113,14 +119,35 @@ final class PlaybackController: ObservableObject {
         isPlaying ? pause() : play()
     }
 
+    func setFilterSegments(_ filtered: [Segment]?) {
+        if let filtered {
+            filterRanges = PlaybackFilterWindow.mergedRanges(from: filtered)
+            isFilteredPlaybackActive = !filterRanges.isEmpty
+        } else {
+            filterRanges = []
+            isFilteredPlaybackActive = false
+        }
+    }
+
     func play() {
         guard hasAudio, !players.isEmpty else { return }
-        if duration > 0 && currentTime >= duration - 0.05 {
+        hasInteracted = true
+        if !filterRanges.isEmpty {
+            let lastEnd = filterRanges.last?.end ?? 0
+            if currentTime >= lastEnd - 0.05 {
+                currentTime = min(filterRanges[0].start, duration)
+                applyTime()
+            } else if case .jumpTo(let nextStart) = PlaybackFilterWindow.nextStep(at: currentTime, in: filterRanges) {
+                currentTime = min(nextStart, duration)
+                applyTime()
+            }
+        } else if duration > 0 && currentTime >= duration - 0.05 {
             currentTime = 0
             applyTime()
         }
         players.values.forEach { $0.play() }
         isPlaying = true
+        syncActiveSegment()
         startTimer()
     }
 
@@ -133,14 +160,10 @@ final class PlaybackController: ObservableObject {
     }
 
     func seek(to time: Double) {
+        hasInteracted = true
         currentTime = min(max(time, 0), duration)
         applyTime()
-        let nextID = (isPlaying || currentTime > 0)
-            ? segments.last(where: { $0.start <= currentTime })?.id
-            : nil
-        if activeSegmentID != nextID {
-            activeSegmentID = nextID
-        }
+        syncActiveSegment()
     }
 
     func skip(by delta: Double) {
@@ -173,7 +196,29 @@ final class PlaybackController: ObservableObject {
                 other.currentTime = currentTime
             }
         }
-        let nextID = (isPlaying || currentTime > 0)
+        if isPlaying && !filterRanges.isEmpty {
+            switch PlaybackFilterWindow.nextStep(at: currentTime, in: filterRanges) {
+            case .stay:
+                break
+            case .jumpTo(let nextStart):
+                currentTime = min(nextStart, duration)
+                applyTime()
+            case .finishAt(let endTime):
+                currentTime = min(endTime, duration)
+                applyTime()
+                syncActiveSegment()
+                players.values.forEach { $0.pause() }
+                isPlaying = false
+                playbackLevel = 0
+                stopTimer()
+                return
+            }
+        }
+        syncActiveSegment()
+    }
+
+    private func syncActiveSegment() {
+        let nextID = (isPlaying || currentTime > 0 || hasInteracted)
             ? segments.last(where: { $0.start <= currentTime })?.id
             : nil
         if activeSegmentID != nextID {

@@ -25,6 +25,11 @@ final class AppSettings: ObservableObject {
     @Published var workerPath: String {
         didSet { UserDefaults.standard.set(workerPath, forKey: "workerPath") }
     }
+    /// User-configurable root directory for recordings, digests, voiceprints
+    /// and user glossary. Empty string means `~/Library/Application Support/Resona`.
+    @Published var dataDirectoryPath: String {
+        didSet { UserDefaults.standard.set(dataDirectoryPath, forKey: "dataDirectoryPath") }
+    }
     @Published var showOverlay: Bool {
         didSet { UserDefaults.standard.set(showOverlay, forKey: "showOverlay") }
     }
@@ -215,7 +220,7 @@ final class AppSettings: ObservableObject {
     @Published var wakeModelDir: String {
         didSet { UserDefaults.standard.set(wakeModelDir, forKey: "wakeModelDir") }
     }
-    /// Spoken-reply provider: "system" | "openai" | "sherpa"
+    /// Spoken-reply provider: "system" | "mimo" | "openai" | "elevenlabs" | "qwen" | "minimax" | "sherpa"
     /// (TTSProvider). Failures fall back to system voice.
     @Published var ttsProvider: String {
         didSet { UserDefaults.standard.set(ttsProvider, forKey: "ttsProvider") }
@@ -233,6 +238,18 @@ final class AppSettings: ObservableObject {
     }
     @Published var ttsVoice: String {
         didSet { UserDefaults.standard.set(ttsVoice, forKey: "ttsVoice") }
+    }
+    /// Optional style/tone instruction for MiMo TTS (`mimo-v2.5-tts`) or `gpt-4o-mini-tts`.
+    @Published var ttsStyleInstruction: String {
+        didSet { UserDefaults.standard.set(ttsStyleInstruction, forKey: "ttsStyleInstruction") }
+    }
+    /// Speaking speed multiplier for remote TTS providers that support speed (0.5...2.0).
+    @Published var ttsSpeed: Double {
+        didSet { UserDefaults.standard.set(ttsSpeed, forKey: "ttsSpeed") }
+    }
+    /// Optional MiniMax Group ID.
+    @Published var ttsGroupID: String {
+        didSet { UserDefaults.standard.set(ttsGroupID, forKey: "ttsGroupID") }
     }
     /// Local sherpa-onnx VITS model folder (model .onnx +
     /// tokens.txt [+ lexicon.txt]); empty = not configured.
@@ -304,6 +321,7 @@ final class AppSettings: ObservableObject {
             ?? defaults.string(forKey: "vadModelPath") ?? ""
         workerPath = env["RESONA_WORKER"]
             ?? defaults.string(forKey: "workerPath") ?? ""
+        dataDirectoryPath = defaults.string(forKey: "dataDirectoryPath") ?? ""
         showOverlay = defaults.object(forKey: "showOverlay") as? Bool ?? true
         hasCompletedOnboarding = defaults.object(forKey: "hasCompletedOnboarding") as? Bool ?? false
         translationProvider = defaults.string(forKey: "translationProvider") ?? "none"
@@ -367,6 +385,9 @@ final class AppSettings: ObservableObject {
         ttsBaseURL = defaults.string(forKey: "ttsBaseURL") ?? ""
         ttsModel = defaults.string(forKey: "ttsModel") ?? ""
         ttsVoice = defaults.string(forKey: "ttsVoice") ?? ""
+        ttsStyleInstruction = defaults.string(forKey: "ttsStyleInstruction") ?? ""
+        ttsSpeed = defaults.object(forKey: "ttsSpeed") as? Double ?? 1.0
+        ttsGroupID = defaults.string(forKey: "ttsGroupID") ?? ""
         ttsSherpaModelDir = defaults.string(forKey: "ttsSherpaModelDir") ?? ""
         proactiveScoutEnabled = defaults.object(forKey: "proactiveScoutEnabled") as? Bool ?? true
         historySourceEnabled = defaults.object(forKey: "historySourceEnabled") as? Bool ?? true
@@ -440,6 +461,52 @@ final class AppSettings: ObservableObject {
             if translationModel.isEmpty || wasDefault { translationModel = "qwen2.5:7b" }
         case "none":
             translationBaseURL = ""
+        default:
+            break
+        }
+    }
+
+    private static let ttsDefaultModels: Set<String> = [
+        "tts-1", "mimo-v2.5-tts", "eleven_multilingual_v2", "qwen-tts", "speech-02-hd"
+    ]
+    private static let ttsDefaultVoices: Set<String> = [
+        "alloy", "冰糖", "Rachel", "Cherry", "female-tianmei"
+    ]
+
+    /// Apply provider defaults when switching TTS providers without clobbering
+    /// user-customized model/voice values.
+    func applyTTSPreset(_ provider: String) {
+        ttsProvider = provider
+        let shouldResetModel = ttsModel.isEmpty || Self.ttsDefaultModels.contains(ttsModel)
+        let shouldResetVoice = ttsVoice.isEmpty || Self.ttsDefaultVoices.contains(ttsVoice)
+        switch provider {
+        case "mimo":
+            ttsReuseLLMConfig = false
+            ttsBaseURL = "https://api.xiaomimimo.com/v1"
+            if shouldResetModel { ttsModel = "mimo-v2.5-tts" }
+            if shouldResetVoice { ttsVoice = "冰糖" }
+        case "openai":
+            ttsBaseURL = ttsBaseURL.isEmpty || ttsBaseURL.contains("xiaomimimo")
+                || ttsBaseURL.contains("elevenlabs") || ttsBaseURL.contains("dashscope")
+                || ttsBaseURL.contains("minimaxi")
+                ? "https://api.openai.com/v1" : ttsBaseURL
+            if shouldResetModel { ttsModel = "tts-1" }
+            if shouldResetVoice { ttsVoice = "alloy" }
+        case "elevenlabs":
+            ttsReuseLLMConfig = false
+            ttsBaseURL = "https://api.elevenlabs.io/v1"
+            if shouldResetModel { ttsModel = "eleven_multilingual_v2" }
+            if shouldResetVoice { ttsVoice = "21m00Tcm4TlvDq8ikWAM" }
+        case "qwen":
+            ttsReuseLLMConfig = false
+            ttsBaseURL = "https://dashscope.aliyuncs.com/api/v1"
+            if shouldResetModel { ttsModel = "qwen-tts" }
+            if shouldResetVoice { ttsVoice = "Cherry" }
+        case "minimax":
+            ttsReuseLLMConfig = false
+            ttsBaseURL = "https://api.minimaxi.com/v1"
+            if shouldResetModel { ttsModel = "speech-02-hd" }
+            if shouldResetVoice { ttsVoice = "female-tianmei" }
         default:
             break
         }

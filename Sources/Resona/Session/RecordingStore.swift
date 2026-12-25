@@ -12,21 +12,25 @@ import Foundation
 /// to Resona/recordings. SQLite can replace the JSON scan later without
 /// changing callers.
 final class RecordingStore {
-    let rootURL: URL
-    private let legacyRootURL: URL
+    private(set) var rootURL: URL
+    private var legacyRootURL: URL
 
     init() {
-        let support = FileManager.default.urls(
-            for: .applicationSupportDirectory, in: .userDomainMask
-        ).first!
-        self.rootURL = support.appendingPathComponent("Resona/recordings", isDirectory: true)
-        self.legacyRootURL = support.appendingPathComponent("Resona/meetings", isDirectory: true)
+        let base = DataStoragePaths.currentRootURL
+        self.rootURL = DataStoragePaths.recordingsURL(root: base)
+        self.legacyRootURL = DataStoragePaths.legacyMeetingsURL(root: base)
         try? FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
     }
 
     init(rootURL: URL, legacyRootURL: URL) {
         self.rootURL = rootURL
         self.legacyRootURL = legacyRootURL
+        try? FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+    }
+
+    func updateBaseDirectory(_ baseRoot: URL) {
+        rootURL = DataStoragePaths.recordingsURL(root: baseRoot)
+        legacyRootURL = DataStoragePaths.legacyMeetingsURL(root: baseRoot)
         try? FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
     }
 
@@ -358,5 +362,97 @@ final class RecordingStore {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return decoder
+    }
+}
+
+/// Resolves and migrates the user-configurable local content root
+/// (`recordings/`, `meetings/`, `digests/`, `voiceprints.json`, `glossary-asr.tsv`).
+/// Heavy downloaded ONNX runtime/models remain under Application Support.
+enum DataStoragePaths {
+    static let defaultsKey = "dataDirectoryPath"
+
+    static var defaultRootURL: URL {
+        let support = FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask
+        ).first!
+        return support.appendingPathComponent("Resona", isDirectory: true)
+    }
+
+    static func resolveRootURL(customPath: String?) -> URL {
+        let trimmed = (customPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return defaultRootURL }
+        let expanded = NSString(string: trimmed).expandingTildeInPath
+        return URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+    }
+
+    static var currentRootURL: URL {
+        resolveRootURL(customPath: UserDefaults.standard.string(forKey: defaultsKey))
+    }
+
+    static func recordingsURL(root: URL = currentRootURL) -> URL {
+        root.appendingPathComponent("recordings", isDirectory: true)
+    }
+
+    static func legacyMeetingsURL(root: URL = currentRootURL) -> URL {
+        root.appendingPathComponent("meetings", isDirectory: true)
+    }
+
+    static func digestsURL(root: URL = currentRootURL) -> URL {
+        root.appendingPathComponent("digests", isDirectory: true)
+    }
+
+    static func voiceprintsURL(root: URL = currentRootURL) -> URL {
+        root.appendingPathComponent("voiceprints.json")
+    }
+
+    static func userGlossaryURL(root: URL = currentRootURL) -> URL {
+        root.appendingPathComponent("glossary-asr.tsv")
+    }
+
+    static func inspectUserContent(at root: URL) -> (recordingCount: Int, totalBytes: Int64) {
+        let tempStore = RecordingStore(
+            rootURL: recordingsURL(root: root),
+            legacyRootURL: legacyMeetingsURL(root: root)
+        )
+        return (tempStore.list().count, tempStore.totalBytes())
+    }
+
+    /// Copies user content (`recordings/`, `meetings/`, `digests/`,
+    /// `voiceprints.json`, `glossary-asr.tsv`) from `sourceRoot` to `targetRoot`
+    /// without overwriting existing items in `targetRoot`.
+    @discardableResult
+    static func migrateUserData(from sourceRoot: URL, to targetRoot: URL) throws -> Int {
+        let src = sourceRoot.standardizedFileURL
+        let dst = targetRoot.standardizedFileURL
+        guard src != dst else { return 0 }
+        let fm = FileManager.default
+        try fm.createDirectory(at: dst, withIntermediateDirectories: true)
+        var copiedItems = 0
+
+        for subdir in ["recordings", "meetings", "digests"] {
+            let srcSub = src.appendingPathComponent(subdir, isDirectory: true)
+            guard fm.fileExists(atPath: srcSub.path) else { continue }
+            let dstSub = dst.appendingPathComponent(subdir, isDirectory: true)
+            try fm.createDirectory(at: dstSub, withIntermediateDirectories: true)
+            let children = try fm.contentsOfDirectory(at: srcSub, includingPropertiesForKeys: nil)
+            for child in children {
+                let targetChild = dstSub.appendingPathComponent(child.lastPathComponent)
+                if !fm.fileExists(atPath: targetChild.path) {
+                    try fm.copyItem(at: child, to: targetChild)
+                    copiedItems += 1
+                }
+            }
+        }
+
+        for filename in ["voiceprints.json", "glossary-asr.tsv"] {
+            let srcFile = src.appendingPathComponent(filename)
+            guard fm.fileExists(atPath: srcFile.path) else { continue }
+            let dstFile = dst.appendingPathComponent(filename)
+            if !fm.fileExists(atPath: dstFile.path) {
+                try fm.copyItem(at: srcFile, to: dstFile)
+                copiedItems += 1
+            }
+        }
+        return copiedItems
     }
 }

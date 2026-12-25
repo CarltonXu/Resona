@@ -525,6 +525,13 @@ final class SessionStore: ObservableObject {
         activeSessionID = nil
         finalizeTask = nil
 
+        if settings.voiceprintEnabled, !sessionEmbeddings.isEmpty {
+            _ = VoiceprintTagPlanner.consolidateFragmentClusters(
+                in: &segments,
+                embeddingsBySegmentID: sessionEmbeddings,
+                enrolledProfileIDs: Set(voiceprints.profiles.map(\.id))
+            )
+        }
         var finishedRecording: Recording?
         var finishedDirectory: URL?
         let finishedSegments = segments

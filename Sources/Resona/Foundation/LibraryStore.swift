@@ -563,6 +563,46 @@ final class LibraryStore: ObservableObject {
         renamingRecordingID = nil
     }
 
+    func updateRecordingDetails(_ recording: Recording, title: String? = nil, summary: String? = nil) {
+        guard var updated = recordings.first(where: { $0.id == recording.id }) else { return }
+        var changed = false
+        if let title {
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && trimmed != updated.title {
+                updated.title = trimmed
+                changed = true
+            }
+        }
+        if let summary {
+            let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalized: String? = trimmed.isEmpty ? nil : trimmed
+            if normalized != updated.summary {
+                updated.summary = normalized
+                changed = true
+            }
+        }
+        guard changed else { return }
+        let directory = store.directory(for: updated)
+        try? store.saveMetadataOnly(recording: updated, in: directory)
+        upsertRecord(updated)
+    }
+
+    func resetForDirectorySwitch() {
+        indexTask?.cancel()
+        artifactCache.removeAll()
+        artifactCacheOrder.removeAll()
+        playback.load(directory: nil, segments: [])
+        selectedRecordingID = nil
+        selectedSegments = []
+        selectedInsights = []
+        selectedInsightIndex = 0
+        selectedQAs = []
+        selectedMinutesMarkdown = ""
+        loadedRecordingID = nil
+        isLoadingSelection = false
+        refresh()
+    }
+
     func toggleFavorite(_ recording: Recording) {
         var updated = recording
         updated.isFavorite.toggle()

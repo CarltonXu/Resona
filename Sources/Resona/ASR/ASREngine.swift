@@ -99,12 +99,7 @@ enum ASREngineFactory {
 /// `~/Library/Application Support/Resona/glossary-asr.tsv`.
 enum ASRGlossary {
     static var userGlossaryURL: URL {
-        let support = FileManager.default.urls(
-            for: .applicationSupportDirectory, in: .userDomainMask
-        ).first!
-        return support
-            .appendingPathComponent("Resona", isDirectory: true)
-            .appendingPathComponent("glossary-asr.tsv")
+        DataStoragePaths.userGlossaryURL()
     }
 
     static func parse(_ content: String) -> [(String, String)] {

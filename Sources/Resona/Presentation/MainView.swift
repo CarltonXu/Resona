@@ -40,6 +40,21 @@ struct MainView: View {
         .frame(minWidth: MainWindowLayoutPolicy.minWindowWidth,
                minHeight: MainWindowLayoutPolicy.minWindowHeight)
         .background(MainWindowConfigurator())
+        .background(
+            PlaybackSpaceKeyMonitor(
+                canToggle: {
+                    !session.isActive
+                        && !session.isImportingMedia
+                        && library.selectedRecording != nil
+                        && library.playback.hasAudio
+                        && appState.taggingSegment == nil
+                        && !appState.showUpdateSheet
+                        && library.renamingRecordingID == nil
+                        && library.deletingRecording == nil
+                },
+                onToggle: { library.playback.toggle() }
+            )
+        )
     }
 
     private var mainWorkspace: some View {
@@ -476,5 +491,74 @@ extension AppState {
         return settings.translationConfigured
             ? l.tf("session.translation", settings.translationModel)
             : l.t("session.translationOff")
+    }
+}
+
+/// Intercepts the Space key on the main window to toggle audio playback while
+/// leaving text inputs (search box, inline editors, Q&A fields) untouched.
+private struct PlaybackSpaceKeyMonitor: NSViewRepresentable {
+    let canToggle: () -> Bool
+    let onToggle: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(canToggle: canToggle, onToggle: onToggle)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        context.coordinator.install()
+        return NSView()
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.canToggle = canToggle
+        context.coordinator.onToggle = onToggle
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.remove()
+    }
+
+    final class Coordinator {
+        var canToggle: () -> Bool
+        var onToggle: () -> Void
+        private var monitor: Any?
+
+        init(canToggle: @escaping () -> Bool, onToggle: @escaping () -> Void) {
+            self.canToggle = canToggle
+            self.onToggle = onToggle
+        }
+
+        func install() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self else { return event }
+                guard event.keyCode == 49 else { return event }
+                let blockedMods: NSEvent.ModifierFlags = [.command, .option, .control]
+                guard event.modifierFlags.intersection(blockedMods).isEmpty else { return event }
+                guard let window = event.window,
+                      window.identifier == NSUserInterfaceItemIdentifier("resona-main"),
+                      window.attachedSheet == nil
+                else { return event }
+                if let responder = window.firstResponder {
+                    if responder is NSTextView || responder is NSTextField {
+                        return event
+                    }
+                }
+                guard self.canToggle() else { return event }
+                self.onToggle()
+                return nil
+            }
+        }
+
+        func remove() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
+
+        deinit {
+            remove()
+        }
     }
 }

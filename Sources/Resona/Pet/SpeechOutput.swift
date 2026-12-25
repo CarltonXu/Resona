@@ -45,11 +45,13 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
         generation += 1
         let gen = generation
         isSpeaking = true
-        switch TTSProvider.from(settings.ttsProvider) {
+        let provider = TTSProvider.from(settings.ttsProvider)
+        switch provider {
         case .system:
             speakSystem(trimmed, isChinese: isChinese)
-        case .openai:
+        case .mimo, .openai, .elevenlabs, .qwen, .minimax:
             guard let config = TTSPolicy.remoteConfig(
+                provider: provider,
                 reuseLLM: settings.ttsReuseLLMConfig,
                 ttsBaseURL: settings.ttsBaseURL,
                 ttsAPIKey: settings.ttsAPIKeyInput,
@@ -61,11 +63,18 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
                 speakSystem(trimmed, isChinese: isChinese)
                 return
             }
+            let style = settings.ttsStyleInstruction
+            let speed = settings.ttsSpeed
+            let groupID = settings.ttsGroupID
             Task { @MainActor [weak self] in
                 let data = await RemoteTTSEngine.synthesize(
+                    provider: provider,
                     text: trimmed, baseURL: config.baseURL,
                     apiKey: config.apiKey, model: config.model,
-                    voice: config.voice)
+                    voice: config.voice,
+                    styleInstruction: style,
+                    speed: speed,
+                    groupID: groupID)
                 guard let self, gen == self.generation
                 else { return }
                 if let data, self.player.play(data) {
@@ -90,6 +99,82 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
                 }
                 self.speakSystem(trimmed, isChinese: isChinese)
             }
+        }
+    }
+
+    /// Diagnostic test playback used from Settings so the user hears the active
+    /// engine AND sees exact HTTP/model/fallback status.
+    func testSpeak(_ text: String, isChinese: Bool) async -> TTSProbeResult {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return TTSProbeResult(data: nil, ok: false, message: "Empty text")
+        }
+        interrupt()
+        generation += 1
+        let gen = generation
+        isSpeaking = true
+        let provider = TTSProvider.from(settings.ttsProvider)
+        switch provider {
+        case .system:
+            speakSystem(trimmed, isChinese: isChinese)
+            return TTSProbeResult(data: nil, ok: true, message: "System Voice")
+        case .mimo, .openai, .elevenlabs, .qwen, .minimax:
+            guard let config = TTSPolicy.remoteConfig(
+                provider: provider,
+                reuseLLM: settings.ttsReuseLLMConfig,
+                ttsBaseURL: settings.ttsBaseURL,
+                ttsAPIKey: settings.ttsAPIKeyInput,
+                llmBaseURL: settings.translationBaseURL,
+                llmAPIKey: settings.apiKey,
+                model: settings.ttsModel,
+                voice: settings.ttsVoice)
+            else {
+                finish()
+                return TTSProbeResult(
+                    data: nil,
+                    ok: false,
+                    message: settings.l10n.t("voice.ttsMissingEndpoint")
+                )
+            }
+            let result = await RemoteTTSEngine.synthesizeDetailed(
+                provider: provider,
+                text: trimmed,
+                baseURL: config.baseURL,
+                apiKey: config.apiKey,
+                model: config.model,
+                voice: config.voice,
+                styleInstruction: settings.ttsStyleInstruction,
+                speed: settings.ttsSpeed,
+                groupID: settings.ttsGroupID
+            )
+            guard gen == generation else { return result }
+            if let data = result.data, player.play(data) {
+                return result
+            }
+            finish()
+            return result
+        case .sherpa:
+            let dir = settings.ttsSherpaModelDir.trimmingCharacters(in: .whitespaces)
+            guard !dir.isEmpty else {
+                finish()
+                return TTSProbeResult(
+                    data: nil,
+                    ok: false,
+                    message: settings.l10n.t("voice.ttsMissingSherpaDir")
+                )
+            }
+            if let data = await sherpa.synthesize(text: trimmed, modelDir: dir),
+               gen == generation,
+               player.play(data) {
+                let kb = String(format: "%.1f KB", Double(data.count) / 1024.0)
+                return TTSProbeResult(data: data, ok: true, message: "Sherpa OK · \(kb)")
+            }
+            if gen == generation { finish() }
+            return TTSProbeResult(
+                data: nil,
+                ok: false,
+                message: settings.l10n.t("voice.ttsSherpaFailed")
+            )
         }
     }
 

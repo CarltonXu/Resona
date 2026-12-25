@@ -853,18 +853,37 @@ struct FloatingPanelView: View {
                             .padding(.top, 8)
                     }
                     ForEach(items) { segment in
+                        let speakerColor = Theme.speakerColor(for: segment)
+                        let badgeText = SpeakerAvatarFormatter.badgeText(
+                            speakerName: segment.speakerName,
+                            speakerID: segment.speakerID,
+                            track: segment.track,
+                            isChinese: l.isChinese
+                        )
                         HStack(alignment: .top, spacing: 8) {
-                            Text(l.t(segment.track == .system ? "track.systemShort" : "track.micShort"))
-                                .font(.caption2.weight(.bold))
+                            Text(badgeText)
+                                .font(badgeText.count > 1
+                                      ? .system(size: 9, weight: .bold)
+                                      : .caption2.weight(.bold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                                 .foregroundStyle(.white)
-                                .frame(width: 18, height: 18)
+                                .frame(width: 20, height: 20)
                                 .background(
-                                    segment.track == .system ? Theme.accent : Theme.memoAccent,
+                                    speakerColor,
                                     in: RoundedRectangle(cornerRadius: 5, style: .continuous)
                                 )
                                 .padding(.top, 2)
 
                             VStack(alignment: .leading, spacing: 3) {
+                                if let name = segment.speakerName, !name.isEmpty,
+                                   SpeakerAvatarFormatter.isNamedSpeaker(
+                                    speakerName: name, speakerID: segment.speakerID
+                                   ) {
+                                    Text(name)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(speakerColor)
+                                }
                                 Text(segment.text)
                                     .font(.callout)
                                     .foregroundStyle(segment.isPartial ? .secondary : .primary)
@@ -971,20 +990,37 @@ struct FloatingPanelView: View {
                         }
                     }
                     ForEach(items) { segment in
+                        let speakerColor = Theme.speakerColor(for: segment)
+                        let badgeText = SpeakerAvatarFormatter.badgeText(
+                            speakerName: segment.speakerName,
+                            speakerID: segment.speakerID,
+                            track: segment.track,
+                            isChinese: l.isChinese
+                        )
                         HStack(alignment: .top, spacing: 10) {
-                            Text(l.t(segment.track == .system
-                                     ? "track.systemShort" : "track.micShort"))
-                                .font(.caption2.weight(.bold))
+                            Text(badgeText)
+                                .font(badgeText.count > 1
+                                      ? .system(size: 9, weight: .bold)
+                                      : .caption2.weight(.bold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                                 .foregroundStyle(.white)
-                                .frame(width: 20, height: 20)
+                                .frame(width: 22, height: 22)
                                 .background(
-                                    (segment.track == .system ? Theme.accent : Theme.memoAccent)
-                                        .opacity(0.85),
+                                    speakerColor.opacity(0.88),
                                     in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 )
                                 .padding(.top, 3)
 
                             VStack(alignment: .leading, spacing: 3) {
+                                if let name = segment.speakerName, !name.isEmpty,
+                                   SpeakerAvatarFormatter.isNamedSpeaker(
+                                    speakerName: name, speakerID: segment.speakerID
+                                   ) {
+                                    Text(name)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.white.opacity(0.72))
+                                }
                                 if settings.showOriginal {
                                     Text(segment.text)
                                         .font(.system(size: settings.subtitleFontSize,

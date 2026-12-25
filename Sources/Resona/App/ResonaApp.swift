@@ -50,6 +50,7 @@ struct ResonaApp: App {
                 .environmentObject(appState.library)
                 .environmentObject(appState.intelligence)
         }
+        .windowResizability(.contentMinSize)
     }
 
     private var colorScheme: ColorScheme? {

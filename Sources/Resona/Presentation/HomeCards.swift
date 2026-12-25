@@ -94,7 +94,7 @@ struct HomeOverviewCard: View {
                                 Image(systemName: sprout.isTodo ? "checkmark.square" : "sparkle")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(sprout.isTodo ? Theme.accent : .orange)
-                                Text(sprout.text)
+                                RichMarkdownView.inlineText(sprout.text)
                                     .font(.callout)
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)

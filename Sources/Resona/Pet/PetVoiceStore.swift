@@ -68,6 +68,9 @@ final class PetVoiceStore: ObservableObject {
     /// frames is exactly the silent-deaf failure Carlton hit.
     @Published private(set) var wakeLevel: Double = 0
     @Published private(set) var wakeHitCount = 0
+    @Published private(set) var ttsTestRunning = false
+    @Published private(set) var ttsTestSuccess: Bool?
+    @Published private(set) var ttsTestMessage: String = ""
     @Published private(set) var lastWakeHitAt: Date?
     @Published private(set) var micFramesReceived = 0
     @Published private(set) var micIsRunning = false
@@ -399,6 +402,24 @@ final class PetVoiceStore: ObservableObject {
         speech.speak(SpeechPolicy.spokenText(text),
                      isChinese: settings.l10n.isChinese)
         isSpeaking = speech.isSpeaking
+    }
+
+    func testSpeechConfiguration(_ text: String) {
+        guard !ttsTestRunning else { return }
+        ttsTestRunning = true
+        ttsTestSuccess = nil
+        ttsTestMessage = ""
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await self.speech.testSpeak(
+                SpeechPolicy.spokenText(text),
+                isChinese: self.settings.l10n.isChinese
+            )
+            self.ttsTestRunning = false
+            self.ttsTestSuccess = result.ok
+            self.ttsTestMessage = result.message
+            self.isSpeaking = self.speech.isSpeaking
+        }
     }
 
     /// A 问问它 answer: bubble carries the gist beside the

@@ -10,9 +10,43 @@ struct PlaybackBar: View {
     let recording: Recording
     @ObservedObject var player: PlaybackController
 
+    @State private var isEditingTitle = false
+    @State private var titleDraft = ""
+    @FocusState private var titleFocused: Bool
+    @State private var isHoveringTitle = false
+
+    @State private var isEditingSummary = false
+    @State private var summaryDraft = ""
+    @FocusState private var summaryFocused: Bool
+    @State private var isHoveringSummary = false
+
     private var l: L10n { settings.l10n }
     private var kindColor: Color {
         recording.kind.accentColor
+    }
+
+    private func beginTitleEdit() {
+        titleDraft = recording.title
+        isEditingTitle = true
+        titleFocused = true
+    }
+
+    private func commitTitleEdit() {
+        guard isEditingTitle else { return }
+        isEditingTitle = false
+        library.updateRecordingDetails(recording, title: titleDraft, summary: nil)
+    }
+
+    private func beginSummaryEdit() {
+        summaryDraft = recording.summary ?? ""
+        isEditingSummary = true
+        summaryFocused = true
+    }
+
+    private func commitSummaryEdit() {
+        guard isEditingSummary else { return }
+        isEditingSummary = false
+        library.updateRecordingDetails(recording, title: nil, summary: summaryDraft)
     }
 
     var body: some View {
@@ -30,9 +64,41 @@ struct PlaybackBar: View {
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
-                        Text(recording.title)
-                            .font(.title3.weight(.bold))
-                            .lineLimit(1)
+                        if isEditingTitle {
+                            TextField(l.t("action.rename"), text: $titleDraft)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.title3.weight(.bold))
+                                .focused($titleFocused)
+                                .onSubmit { commitTitleEdit() }
+                                .onExitCommand { isEditingTitle = false }
+                                .onChange(of: titleFocused) { _, focused in
+                                    if !focused && isEditingTitle {
+                                        commitTitleEdit()
+                                    }
+                                }
+                                .frame(minWidth: 180, maxWidth: 420)
+                        } else {
+                            HStack(spacing: 5) {
+                                Text(recording.title)
+                                    .font(.title3.weight(.bold))
+                                    .lineLimit(1)
+                                if isHoveringTitle {
+                                    Image(systemName: "pencil")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(
+                                isHoveringTitle ? Theme.subtleFill : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            )
+                            .contentShape(Rectangle())
+                            .onHover { isHoveringTitle = $0 }
+                            .onTapGesture(count: 2) { beginTitleEdit() }
+                            .help(l.t("playback.doubleClickEditTitle"))
+                        }
                         Text(recording.kind.displayName(l))
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(kindColor)
@@ -57,11 +123,63 @@ struct PlaybackBar: View {
                                 .frame(width: 48, height: 14)
                         }
                     }
-                    if let summary = recording.summary, !summary.isEmpty {
-                        Text(summary)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
+                    if isEditingSummary {
+                        HStack(spacing: 6) {
+                            TextField(l.t("playback.descriptionPlaceholder"),
+                                      text: $summaryDraft,
+                                      axis: .vertical)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.caption)
+                                .lineLimit(1...3)
+                                .focused($summaryFocused)
+                                .onSubmit { commitSummaryEdit() }
+                                .onExitCommand { isEditingSummary = false }
+                                .onChange(of: summaryFocused) { _, focused in
+                                    if !focused && isEditingSummary {
+                                        commitSummaryEdit()
+                                    }
+                                }
+                            Button {
+                                commitSummaryEdit()
+                            } label: {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(Theme.accent)
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                isEditingSummary = false
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .frame(maxWidth: 520)
+                    } else {
+                        let hasSummary = recording.summary?.isEmpty == false
+                        HStack(spacing: 4) {
+                            Text(hasSummary
+                                 ? (recording.summary ?? "")
+                                 : l.t("playback.addDescription"))
+                                .font(.caption)
+                                .foregroundStyle(hasSummary ? .secondary : .tertiary)
+                                .lineLimit(2)
+                            if isHoveringSummary {
+                                Image(systemName: "pencil")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(
+                            isHoveringSummary ? Theme.subtleFill : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        )
+                        .contentShape(Rectangle())
+                        .onHover { isHoveringSummary = $0 }
+                        .onTapGesture(count: 2) { beginSummaryEdit() }
+                        .help(l.t("playback.doubleClickEditDescription"))
                     }
                 }
 
@@ -222,6 +340,7 @@ struct PlaybackBar: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!player.hasAudio)
+                    .help(l.t("playback.spaceHint"))
 
                     Button { player.skip(by: 10) } label: {
                         Image(systemName: "goforward.10")
@@ -271,6 +390,16 @@ struct PlaybackBar: View {
                 }
 
                 HStack(spacing: 8) {
+                    if player.isFilteredPlaybackActive {
+                        Label(l.t("playback.filteredMode"),
+                              systemImage: "line.3.horizontal.decrease.circle.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Theme.accentTint, in: Capsule())
+                            .fixedSize()
+                    }
                     if player.hasAudio {
                         trackPicker(iconOnly: true)
                             .fixedSize()
@@ -297,6 +426,10 @@ struct PlaybackBar: View {
         }
         .padding(18)
         .cardStyle()
+        .onChange(of: recording.id) {
+            isEditingTitle = false
+            isEditingSummary = false
+        }
     }
 
     private func trackPicker(iconOnly: Bool) -> some View {

@@ -38,6 +38,18 @@ struct SettingsAIPage: View {
         ScrollViewReader { proxy in
             Form {
                 Section {
+                    SettingsPageHeader(
+                        icon: "sparkles",
+                        tint: Theme.accent,
+                        title: l.t("settings.ai"),
+                        subtitle: l.t("ai.pageSubtitle"),
+                        statusText: settings.translationConfigured
+                            ? settings.translationModel
+                            : l.t("settings.statusOff"),
+                        statusColor: settings.translationConfigured ? .green : .secondary
+                    )
+                }
+                Section {
                     Picker(l.t("settings.translationService"),
                            selection: $settings.translationProvider) {
                         Text(l.t("settings.providerNone")).tag("none")
@@ -77,27 +89,33 @@ struct SettingsAIPage: View {
                         fallbackHighlightIDs: ["ai.apiProtocol"])
                 }
                 Section {
-                    TextField(
-                        l.t("settings.baseURL"),
+                    SettingsInputField(
+                        title: l.t("settings.baseURL"),
                         text: $settings.translationBaseURL,
-                        prompt: Text("https://dashscope.aliyuncs.com/compatible-mode/v1"))
-                        .settingsAnchor("ai.baseURL",
-                                        highlightID: highlightID)
-                    TextField(l.t("settings.model"),
-                              text: $settings.translationModel,
-                              prompt: Text("qwen-plus"))
-                        .settingsAnchor("ai.model",
-                                        highlightID: highlightID)
-                    SecureField(l.t("settings.apiKey"),
-                                text: $settings.apiKeyInput)
-                        .settingsAnchor("ai.apiKey",
-                                        highlightID: highlightID)
+                        prompt: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                        monospaced: true
+                    )
+                    .settingsAnchor("ai.baseURL", highlightID: highlightID)
+                    SettingsInputField(
+                        title: l.t("settings.model"),
+                        text: $settings.translationModel,
+                        prompt: "qwen-plus",
+                        monospaced: true
+                    )
+                    .settingsAnchor("ai.model", highlightID: highlightID)
+                    SettingsSecretField(
+                        title: l.t("settings.apiKey"),
+                        text: $settings.apiKeyInput,
+                        prompt: "sk-..."
+                    )
+                    .settingsAnchor("ai.apiKey", highlightID: highlightID)
                     HStack(spacing: 10) {
                         Button(intelligence.aiTestRunning
                                ? l.t("ai.testing")
                                : l.t("ai.testButton")) {
                             intelligence.testAIConnection()
                         }
+                        .buttonStyle(SoftButtonStyle())
                         .disabled(intelligence.aiTestRunning
                                   || !settings.translationConfigured)
                         if intelligence.aiTestRunning {

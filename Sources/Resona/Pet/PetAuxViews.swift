@@ -415,11 +415,11 @@ struct PetAuxContainerView: View {
             if expanded {
                 ScrollView(.vertical, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(suggestion.reply)
-                            .font(.callout)
-                            .foregroundStyle(.primary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        RichMarkdownView(
+                            markdown: suggestion.reply,
+                            style: .compact()
+                        )
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         ForEach(suggestion.alternatives, id: \.self) { alt in
                             Button {
                                 intelligence.copyReplySuggestion(alt)
@@ -430,7 +430,7 @@ struct PetAuxContainerView: View {
                                             ? "checkmark" : "doc.on.doc")
                                         .font(.system(size: 9, weight: .bold))
                                         .padding(.top, 2)
-                                    Text(alt)
+                                    RichMarkdownView.inlineText(alt)
                                         .multilineTextAlignment(.leading)
                                     Spacer(minLength: 0)
                                 }
@@ -443,7 +443,7 @@ struct PetAuxContainerView: View {
                 }
                 .frame(maxHeight: .infinity)
             } else {
-                Text(suggestion.reply)
+                RichMarkdownView.inlineText(suggestion.reply)
                     .font(.callout)
                     .foregroundStyle(.primary)
                     .lineLimit(3)
@@ -457,7 +457,7 @@ struct PetAuxContainerView: View {
                                 intelligence.replyCopiedText == alt
                                     ? "checkmark" : "doc.on.doc")
                                 .font(.system(size: 9, weight: .bold))
-                            Text(alt).lineLimit(2)
+                            RichMarkdownView.inlineText(alt).lineLimit(2)
                             Spacer(minLength: 0)
                         }
                         .font(.caption2)
@@ -512,10 +512,16 @@ struct PetAuxContainerView: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                Text(item.answer)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                RichMarkdownView(
+                    markdown: item.answer,
+                    style: .compact(
+                        primaryText: .secondary,
+                        secondaryText: .secondary,
+                        accent: item.isCopilotAnswer ? Theme.accent : .green
+                    )
+                )
+                .frame(maxWidth: .infinity, maxHeight: 44, alignment: .topLeading)
+                .clipped()
             }
             Spacer(minLength: 0)
             Button {

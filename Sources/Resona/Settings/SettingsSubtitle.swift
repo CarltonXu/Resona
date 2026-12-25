@@ -15,6 +15,18 @@ struct SettingsSubtitlePage: View {
         ScrollViewReader { proxy in
             Form {
                 Section {
+                    SettingsPageHeader(
+                        icon: "captions.bubble.fill",
+                        tint: Theme.accentSecondary,
+                        title: l.t("settings.overlay"),
+                        subtitle: l.t("overlay.pageSubtitle"),
+                        statusText: settings.showOverlay
+                            ? l.t("settings.statusOn")
+                            : l.t("settings.statusOff"),
+                        statusColor: settings.showOverlay ? Theme.accent : .secondary
+                    )
+                }
+                Section {
                     Toggle(l.t("settings.showOverlay"),
                            isOn: $settings.showOverlay)
                         .settingsAnchor("overlay.showOverlay",

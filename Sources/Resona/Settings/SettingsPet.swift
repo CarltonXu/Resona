@@ -45,6 +45,18 @@ struct SettingsPetPage: View {
     private var form: some View {
         Form {
             Section {
+                SettingsPageHeader(
+                    icon: "pawprint.fill",
+                    tint: Theme.memoAccent,
+                    title: l.t("settings.pet"),
+                    subtitle: l.t("pet.pageSubtitle"),
+                    statusText: settings.showOctopusPet
+                        ? l.t("settings.statusOn")
+                        : l.t("settings.statusOff"),
+                    statusColor: settings.showOctopusPet ? Theme.memoAccent : .secondary
+                )
+            }
+            Section {
                 Toggle(l.t("pet.show"),
                        isOn: $settings.showOctopusPet)
                     .settingsAnchor("pet.show",

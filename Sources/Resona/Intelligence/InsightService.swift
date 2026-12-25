@@ -93,28 +93,33 @@ final class InsightService {
         screenTexts: [ScreenTextEntry] = [],
         onPartial: (@Sendable (String) -> Void)? = nil
     ) async throws -> String {
-        let rawTranscript = Self.formatTranscript(segments)
+        let rawTranscript = Self.formatTranscriptForMinutes(segments)
         guard !rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw CaptureError.message("insight.noTranscript")
         }
-        let hasDraft = !existingMarkdown
-            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasDraft = !isFinal
+            && !existingMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         // Delta is capped too: a manual/final pass after a long
         // gap must stay bounded like a full pass.
         let transcript = MinutesPlanner.cap(
             rawTranscript, budget: MinutesPlanner.transcriptCharBudget)
         let phaseNote = isFinal
-            ? "录音已结束，请输出完整、精炼的最终版智能纪要。"
-            : "录音仍在进行中，请基于目前为止的逐字稿实时滚动更新智能纪要，保留已有正确结构并补充新进展。"
+            ? "录音已结束，请输出最终精炼版智能纪要（允许彻底合并同类议题、删减铺垫与已被推翻的讨论，只保留高价值结论与行动项）。"
+            : "录音仍在进行中，请基于新增内容滚动更新纪要：将新信息合并进已有议题，精简过时或被后续推翻的表述，不要流水账追加。"
         let system = """
-        你是 Resona 的实时智能纪要引擎。\(phaseNote)
-        请直接输出排版丰富的 Markdown 文档（不要用 ```markdown 外层围栏包裹整篇文档）：
-        - 用 `> ` 引用块总结当前核心结论（1-3 句）
-        - 用 `## ` 划分议题章节，标题可附带时间点如 `## 方案讨论 (02:15)`
-        - 重点内容用 **加粗**，待办事项用 `- [ ] 事项`
-        - 涉及方案对比、分工或时间安排时，用标准 Markdown 表格 `| 列1 | 列2 |`
-        - 如果讨论了流程、步骤、架构或因果关系，可附加一个 ` ```mermaid ` 流程图（如 `flowchart LR` 或 `A --> B --> C`）
-        不要编造逐字稿与画面文字里没有的内容；用逐字稿的主要语言输出。
+        你是 Resona 的高信噪比智能纪要引擎（参考飞书智能纪要与首席幕僚标准）。\(phaseNote)
+
+        降噪与组织铁律：
+        1. 彻底过滤寒暄、试音、口头禅（“嗯/那个/就是”）、无实质增量的重复确认、已放弃或未收敛的发散闲聊。
+        2. 严禁写成按时间线或发言人逐条复述的流水账（禁止“02:15 张三表示… / 02:40 李四认为…”写法，禁止汇总“发言时间 / 发言人 / 表述”列表或表格）。
+        3. 按「主题与结论」合并同类项：同一议题无论前后谈过几次，都归入同一个 `## 议题` 下，只保留核心观点、分歧点与最终结论/依据（精准保留人名、产品名、数字、指标、日期）。
+        4. 不要编造逐字稿与画面文字里没有的信息；使用逐字稿的主要语言输出。
+
+        排版规范（直接输出 Markdown，不要用 ```markdown 包裹整篇）：
+        - 开头用 `> ` 引用块给出 **1-3 句核心结论（TL;DR）**，让人一眼看懂本次最核心产出。
+        - 用 `## ` 划分精炼章节（例如 `## 关键决策`、`## 核心议题`、`## 待办事项`、`## 待确认与风险`）；无对应内容的章节直接省略，宁缺毋滥。
+        - 仅将明确做出承诺的事项写入待办：`- [ ] 事项 — 负责人 · 截止时间`（未提到负责人或截止时间就省略对应字段，不要凑“待定”废话）。
+        - 仅在确实存在**多方案/多维度对比或排期分工**时才画 Markdown 表格；仅在确实讨论了**清晰步骤流转或系统链路**时才附 ` ```mermaid ` 流程图，切忌为了凑格式而硬画图表。
         """
         var user = "记录类型：\(recording.kind.displayName(L10n(mode: "zh")))\n标题：\(recording.title)"
         let context = MinutesSourceComposer.contextBlock(
@@ -203,6 +208,26 @@ final class InsightService {
     static func formatTranscript(_ segments: [Segment]) -> String {
         segments.sorted { $0.start < $1.start }
             .map { "[\($0.timeLabel)] \(speakerLabel(for: $0))：\($0.text)" }
+            .joined(separator: "\n")
+    }
+
+    /// Merge consecutive utterances by the same speaker into cohesive turns
+    /// without per-sentence timestamps so minutes prompts stay concise and focus
+    /// on substance rather than chronological speaking logs.
+    static func formatTranscriptForMinutes(_ segments: [Segment]) -> String {
+        let sorted = segments.sorted { $0.start < $1.start }
+        var turns: [(speaker: String, lines: [String])] = []
+        for seg in sorted {
+            let trimmed = seg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let speaker = speakerLabel(for: seg)
+            if let last = turns.last, last.speaker == speaker {
+                turns[turns.count - 1].lines.append(trimmed)
+            } else {
+                turns.append((speaker: speaker, lines: [trimmed]))
+            }
+        }
+        return turns.map { "\($0.speaker)：\($0.lines.joined(separator: " "))" }
             .joined(separator: "\n")
     }
 

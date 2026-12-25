@@ -1,10 +1,57 @@
 import SwiftUI
 
-/// Lightweight block-level Markdown renderer tailored for Resona Smart Minutes:
-/// renders headings, quote callouts, task lists, bullets, tables, code blocks,
-/// and Mermaid flowcharts as styled visual cards.
+/// Lightweight block-level Markdown renderer tailored for Resona Smart Minutes,
+/// insights, Q&A answers, sprouts, and pet chat bubbles.
 struct RichMarkdownView: View {
+    struct Style: Equatable {
+        let isCompact: Bool
+        let primaryText: Color
+        let secondaryText: Color
+        let accent: Color
+        let quoteFill: Color
+        let codeFill: Color
+        let tableHeaderFill: Color
+        let tableStripeFill: Color
+        let dividerColor: Color
+        let blockSpacing: CGFloat
+
+        static let document = Style(
+            isCompact: false,
+            primaryText: .primary,
+            secondaryText: .secondary,
+            accent: Theme.accent,
+            quoteFill: Theme.accentTint,
+            codeFill: Theme.subtleFill,
+            tableHeaderFill: Theme.accentTint,
+            tableStripeFill: Theme.subtleFill,
+            dividerColor: Theme.hairline,
+            blockSpacing: 10
+        )
+
+        static func compact(
+            primaryText: Color = .primary,
+            secondaryText: Color = .secondary,
+            accent: Color = Theme.accent,
+            surfaceTint: Color = Theme.subtleFill,
+            hairline: Color = Theme.hairline
+        ) -> Style {
+            Style(
+                isCompact: true,
+                primaryText: primaryText,
+                secondaryText: secondaryText,
+                accent: accent,
+                quoteFill: accent.opacity(0.10),
+                codeFill: surfaceTint,
+                tableHeaderFill: accent.opacity(0.12),
+                tableStripeFill: surfaceTint,
+                dividerColor: hairline,
+                blockSpacing: 5
+            )
+        }
+    }
+
     let markdown: String
+    let style: Style
 
     /// Parsed blocks, cached across body evaluations. Parsing used
     /// to run inline in `body` (and every block built an
@@ -22,8 +69,9 @@ struct RichMarkdownView: View {
     @State private var blocks: [Block]
     @State private var parsedMarkdown: String
 
-    init(markdown: String) {
+    init(markdown: String, style: Style = .document) {
         self.markdown = markdown
+        self.style = style
         if let cached = Self.cachedBlocks(for: markdown) {
             _blocks = State(initialValue: cached)
             _parsedMarkdown = State(initialValue: markdown)
@@ -75,6 +123,7 @@ struct RichMarkdownView: View {
         case quote(id: Int, text: String)
         case todo(id: Int, checked: Bool, text: String)
         case bullet(id: Int, text: String)
+        case ordered(id: Int, marker: String, text: String)
         case paragraph(id: Int, text: String)
         case table(id: Int, headers: [String], rows: [[String]])
         case mermaid(id: Int, code: String)
@@ -87,6 +136,7 @@ struct RichMarkdownView: View {
                  .quote(let id, _),
                  .todo(let id, _, _),
                  .bullet(let id, _),
+                 .ordered(let id, _, _),
                  .paragraph(let id, _),
                  .table(let id, _, _),
                  .mermaid(let id, _),
@@ -135,104 +185,146 @@ struct RichMarkdownView: View {
     }
 
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: 10) {
-            // Never blank: while a large document parses (or if
-            // parsing ever yields nothing), show plain text.
-            if blocks.isEmpty,
-               markdown.contains(where: { !$0.isWhitespace }) {
-                Text(String(markdown.prefix(4_000)))
-                    .font(.callout)
-                    .lineSpacing(3)
-                    .textSelection(.enabled)
-            }
-            ForEach(blocks) { block in
-                switch block {
-                case .heading(_, let level, let text):
-                    VStack(alignment: .leading, spacing: 4) {
-                        inlineMarkdown(text)
-                            .font(level == 1 ? .title3.bold()
-                                  : (level == 2 ? .headline : .subheadline.weight(.semibold)))
-                            .foregroundStyle(.primary)
-                            .textSelection(.enabled)
-                    }
-                    .padding(.top, level <= 2 ? 6 : 2)
-
-                case .quote(_, let text):
-                    HStack(spacing: 10) {
-                        RoundedRectangle(cornerRadius: 1.5)
-                            .fill(Theme.accent)
-                            .frame(width: 3)
-                        inlineMarkdown(text)
-                            .font(.callout)
-                            .lineSpacing(3)
-                            .textSelection(.enabled)
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.accentTint,
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                case .todo(_, let checked, let text):
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: checked ? "checkmark.square.fill" : "square")
-                            .font(.callout)
-                            .foregroundStyle(checked ? Theme.memoAccent : Theme.accent)
-                            .padding(.top, 2)
-                        inlineMarkdown(text)
-                            .font(.callout)
-                            .strikethrough(checked, color: .secondary)
-                            .foregroundStyle(checked ? .secondary : .primary)
-                            .lineSpacing(2)
-                            .textSelection(.enabled)
-                    }
-
-                case .bullet(_, let text):
-                    HStack(alignment: .top, spacing: 8) {
-                        Circle()
-                            .fill(Theme.accent)
-                            .frame(width: 5, height: 5)
-                            .padding(.top, 6)
-                        inlineMarkdown(text)
-                            .font(.callout)
-                            .lineSpacing(2)
-                            .textSelection(.enabled)
-                    }
-
-                case .paragraph(_, let text):
-                    inlineMarkdown(text)
-                        .font(.callout)
-                        .lineSpacing(3)
-                        .textSelection(.enabled)
-
-                case .table(_, let headers, let rows):
-                    tableView(headers: headers, rows: rows)
-
-                case .mermaid(_, let code):
-                    mermaidFlowCard(code: code)
-
-                case .code(_, let lang, let code):
-                    VStack(alignment: .leading, spacing: 4) {
-                        if !lang.isEmpty {
-                            Text(lang.uppercased())
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                        Text(code)
-                            .font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled)
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.subtleFill,
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                case .divider:
-                    Divider().opacity(0.6).padding(.vertical, 4)
+        Group {
+            if style.isCompact {
+                VStack(alignment: .leading, spacing: style.blockSpacing) {
+                    blockList
+                }
+            } else {
+                LazyVStack(alignment: .leading, spacing: style.blockSpacing) {
+                    blockList
                 }
             }
         }
         .onAppear { parseIfNeeded() }
         .onChange(of: markdown) { parseIfNeeded() }
+    }
+
+    @ViewBuilder
+    private var blockList: some View {
+        // Never blank: while a large document parses (or if
+        // parsing ever yields nothing), show plain text.
+        if blocks.isEmpty,
+           markdown.contains(where: { !$0.isWhitespace }) {
+            Text(String(markdown.prefix(4_000)))
+                .font(.callout)
+                .foregroundStyle(style.primaryText)
+                .lineSpacing(style.isCompact ? 2 : 3)
+                .textSelection(.enabled)
+        }
+        ForEach(blocks) { block in
+            switch block {
+            case .heading(_, let level, let text):
+                VStack(alignment: .leading, spacing: 4) {
+                    inlineMarkdown(text)
+                        .font(headingFont(level: level))
+                        .foregroundStyle(style.primaryText)
+                        .textSelection(.enabled)
+                }
+                .padding(.top, style.isCompact ? 2 : (level <= 2 ? 6 : 2))
+
+            case .quote(_, let text):
+                HStack(spacing: style.isCompact ? 8 : 10) {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(style.accent)
+                        .frame(width: 3)
+                    inlineMarkdown(text)
+                        .font(.callout)
+                        .foregroundStyle(style.primaryText)
+                        .lineSpacing(style.isCompact ? 2 : 3)
+                        .textSelection(.enabled)
+                }
+                .padding(style.isCompact ? 8 : 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(style.quoteFill,
+                            in: RoundedRectangle(cornerRadius: style.isCompact ? 8 : 10,
+                                                 style: .continuous))
+
+            case .todo(_, let checked, let text):
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: checked ? "checkmark.square.fill" : "square")
+                        .font(.callout)
+                        .foregroundStyle(checked ? Theme.memoAccent : style.accent)
+                        .padding(.top, 2)
+                    inlineMarkdown(text)
+                        .font(.callout)
+                        .strikethrough(checked, color: style.secondaryText)
+                        .foregroundStyle(checked ? style.secondaryText : style.primaryText)
+                        .lineSpacing(2)
+                        .textSelection(.enabled)
+                }
+
+            case .bullet(_, let text):
+                HStack(alignment: .top, spacing: 8) {
+                    Circle()
+                        .fill(style.accent)
+                        .frame(width: 5, height: 5)
+                        .padding(.top, 6)
+                    inlineMarkdown(text)
+                        .font(.callout)
+                        .foregroundStyle(style.primaryText)
+                        .lineSpacing(2)
+                        .textSelection(.enabled)
+                }
+
+            case .ordered(_, let marker, let text):
+                HStack(alignment: .top, spacing: 6) {
+                    Text(marker)
+                        .font(.callout.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(style.accent)
+                    inlineMarkdown(text)
+                        .font(.callout)
+                        .foregroundStyle(style.primaryText)
+                        .lineSpacing(2)
+                        .textSelection(.enabled)
+                }
+
+            case .paragraph(_, let text):
+                inlineMarkdown(text)
+                    .font(.callout)
+                    .foregroundStyle(style.primaryText)
+                    .lineSpacing(style.isCompact ? 2 : 3)
+                    .textSelection(.enabled)
+
+            case .table(_, let headers, let rows):
+                tableView(headers: headers, rows: rows)
+
+            case .mermaid(_, let code):
+                mermaidFlowCard(code: code)
+
+            case .code(_, let lang, let code):
+                VStack(alignment: .leading, spacing: 4) {
+                    if !lang.isEmpty {
+                        Text(lang.uppercased())
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(style.secondaryText)
+                    }
+                    Text(code)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(style.primaryText)
+                        .textSelection(.enabled)
+                }
+                .padding(style.isCompact ? 9 : 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(style.codeFill,
+                            in: RoundedRectangle(cornerRadius: style.isCompact ? 8 : 10,
+                                                 style: .continuous))
+
+            case .divider:
+                Divider().opacity(0.6).padding(.vertical, style.isCompact ? 2 : 4)
+            }
+        }
+    }
+
+    private func headingFont(level: Int) -> Font {
+        if style.isCompact {
+            return level <= 2 ? .callout.weight(.bold) : .callout.weight(.semibold)
+        }
+        switch level {
+        case 1: return .title3.bold()
+        case 2: return .headline
+        default: return .subheadline.weight(.semibold)
+        }
     }
 
     /// Inline-markdown results cached by text: the same lines
@@ -244,16 +336,23 @@ struct RichMarkdownView: View {
         return cache
     }()
 
-    private func inlineMarkdown(_ text: String) -> Text {
-        if let cached = Self.inlineCache.object(forKey: text as NSString) {
+    static func inlineText(_ text: String) -> Text {
+        if let cached = inlineCache.object(forKey: text as NSString) {
             return Text(AttributedString(cached))
         }
-        if let attr = try? AttributedString(markdown: text) {
-            Self.inlineCache.setObject(
+        let opts = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace
+        )
+        if let attr = try? AttributedString(markdown: text, options: opts) {
+            inlineCache.setObject(
                 NSAttributedString(attr), forKey: text as NSString)
             return Text(attr)
         }
         return Text(text)
+    }
+
+    private func inlineMarkdown(_ text: String) -> Text {
+        Self.inlineText(text)
     }
 
     private func tableView(headers: [String], rows: [[String]]) -> some View {
@@ -262,13 +361,13 @@ struct RichMarkdownView: View {
                 ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
                     inlineMarkdown(header)
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
+                        .foregroundStyle(style.primaryText)
+                        .padding(.horizontal, style.isCompact ? 8 : 10)
+                        .padding(.vertical, style.isCompact ? 6 : 8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .background(Theme.accentTint)
+            .background(style.tableHeaderFill)
 
             ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
                 Divider().opacity(0.45)
@@ -277,19 +376,19 @@ struct RichMarkdownView: View {
                         let cell = cIdx < row.count ? row[cIdx] : ""
                         inlineMarkdown(cell)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
+                            .foregroundStyle(style.secondaryText)
+                            .padding(.horizontal, style.isCompact ? 8 : 10)
+                            .padding(.vertical, style.isCompact ? 5 : 7)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .background(rIdx % 2 == 1 ? Theme.subtleFill : Color.clear)
+                .background(rIdx % 2 == 1 ? style.tableStripeFill : Color.clear)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Theme.hairline, lineWidth: 1)
+                .stroke(style.dividerColor, lineWidth: 1)
         )
     }
 
@@ -421,13 +520,17 @@ struct RichMarkdownView: View {
             }
 
             // Divider
-            if trimmed == "---" || trimmed == "***" {
+            if trimmed == "---" || trimmed == "***" || trimmed == "___" {
                 blocks.append(.divider(id: allocID()))
                 i += 1
                 continue
             }
 
             // Headings
+            if trimmed.hasPrefix("#### ") {
+                blocks.append(.heading(id: allocID(), level: 4, text: String(trimmed.dropFirst(5))))
+                i += 1; continue
+            }
             if trimmed.hasPrefix("### ") {
                 blocks.append(.heading(id: allocID(), level: 3, text: String(trimmed.dropFirst(4))))
                 i += 1; continue
@@ -478,10 +581,31 @@ struct RichMarkdownView: View {
                 i += 1; continue
             }
 
+            // Ordered list (`1. ...`, `2) ...`)
+            if let dot = parseOrderedListPrefix(trimmed) {
+                blocks.append(.ordered(id: allocID(), marker: dot.marker, text: dot.body))
+                i += 1; continue
+            }
+
             blocks.append(.paragraph(id: allocID(), text: trimmed))
             i += 1
         }
         return blocks
+    }
+
+    private nonisolated static func parseOrderedListPrefix(_ line: String) -> (marker: String, body: String)? {
+        var idx = line.startIndex
+        while idx < line.endIndex, line[idx].isNumber {
+            idx = line.index(after: idx)
+        }
+        guard idx > line.startIndex, idx < line.endIndex else { return nil }
+        let sep = line[idx]
+        guard sep == "." || sep == ")" else { return nil }
+        let afterSep = line.index(after: idx)
+        guard afterSep < line.endIndex, line[afterSep] == " " else { return nil }
+        let marker = "\(line[..<idx])."
+        let body = String(line[line.index(after: afterSep)...])
+        return (marker, body)
     }
 
     private nonisolated static func splitTableRow(_ line: String) -> [String] {

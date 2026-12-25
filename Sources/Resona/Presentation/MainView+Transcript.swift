@@ -298,7 +298,20 @@ extension MainView {
                     }
                 }()
                 if !speakers.isEmpty {
-                    speakerSummaryStrip(speakers: speakers)
+                    SpeakerSummaryBar(
+                        speakers: speakers,
+                        displayedSegments: appState.displayedSegments,
+                        speakerFilterKey: $speakerFilterKey,
+                        l: l,
+                        onTag: { seg in appState.taggingSegment = seg },
+                        onMerge: { sources, target in
+                            appState.mergeRecordingSpeakers(from: sources, to: target)
+                            if let activeKey = speakerFilterKey,
+                               sources.contains(where: { $0.id == activeKey }) {
+                                speakerFilterKey = target.id
+                            }
+                        }
+                    )
                     Divider().opacity(0.45)
                 }
                 ScrollViewReader { proxy in
@@ -330,11 +343,43 @@ extension MainView {
                             proxy.scrollTo(id, anchor: .center)
                         }
                     }
+                    .onAppear {
+                        syncPlaybackFilter(
+                            speakers: speakers,
+                            visibleSegments: visibleSegments
+                        )
+                    }
+                    .onChange(of: speakerFilterKey) {
+                        syncPlaybackFilter(
+                            speakers: speakers,
+                            visibleSegments: visibleSegments
+                        )
+                    }
+                    .onChange(of: visibleSegments.map(\.id)) {
+                        syncPlaybackFilter(
+                            speakers: speakers,
+                            visibleSegments: visibleSegments
+                        )
+                    }
                 }
             }
         }
         .frame(maxHeight: .infinity)
         .cardStyle()
+    }
+
+    private func syncPlaybackFilter(
+        speakers: [SpeakerSummary],
+        visibleSegments: [Segment]
+    ) {
+        guard !session.isActive,
+              let filterKey = speakerFilterKey,
+              speakers.contains(where: { $0.id == filterKey })
+        else {
+            library.playback.setFilterSegments(nil)
+            return
+        }
+        library.playback.setFilterSegments(visibleSegments)
     }
 
     private func detailTabButton(id: String, icon: String, title: String) -> some View {
@@ -384,110 +429,374 @@ extension MainView {
         .padding(.vertical, 44)
     }
 
-    private func speakerSummaryStrip(speakers: [SpeakerSummary]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(speakers) { speaker in
-                    let repSegment = appState.displayedSegments.first { $0.id == speaker.firstSegmentID }
-                    let color = repSegment.map { Theme.speakerColor(for: $0) } ?? Theme.accent
-                    let isFiltered = speakerFilterKey == speaker.id
-                    HStack(spacing: 5) {
-                        Button {
-                            if let seg = repSegment {
-                                appState.taggingSegment = seg
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(color)
-                                    .frame(width: 6, height: 6)
-                                Text(speaker.displayName)
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                if let role = speaker.role, !role.isEmpty {
-                                    Text("· \(role)")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Text("\(speaker.segmentCount)")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .focusEffectDisabled()
-                        .help(l.t("voiceprint.tagTitle"))
+}
 
-                        if speakers.count > 1 {
-                            Button {
-                                speakerFilterKey = isFiltered ? nil : speaker.id
-                            } label: {
-                                Image(systemName: isFiltered
-                                      ? "line.3.horizontal.decrease.circle.fill"
-                                      : "line.3.horizontal.decrease.circle")
-                                    .font(.caption2)
-                                    .foregroundStyle(isFiltered ? color : .secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .focusEffectDisabled()
-                            .help(l.t(isFiltered ? "transcript.clearFilter" : "transcript.filterSpeaker"))
-                        }
+/// Compact top participants bar + expandable directory popover for
+/// filtering, renaming, and batch-merging fragmented speakers.
+private struct SpeakerSummaryBar: View {
+    let speakers: [SpeakerSummary]
+    let displayedSegments: [Segment]
+    @Binding var speakerFilterKey: String?
+    let l: L10n
+    let onTag: (Segment) -> Void
+    let onMerge: ([SpeakerSummary], SpeakerSummary) -> Void
+
+    @State private var showDirectory = false
+    @State private var hideSingleLineUnknown = false
+    @State private var selectedForMerge: Set<String> = []
+
+    private var filteredSpeakers: [SpeakerSummary] {
+        guard hideSingleLineUnknown else { return speakers }
+        let kept = speakers.filter { spk in
+            spk.isEnrolledProfile || spk.segmentCount > 1 || spk.id == speakerFilterKey
+        }
+        return kept.isEmpty ? speakers : kept
+    }
+
+    /// Show up to 4 top speakers in the compact bar (plus the active
+    /// filter if outside top 4) so chips never clip off-screen invisibly.
+    private var stripSpeakers: [SpeakerSummary] {
+        let base = filteredSpeakers
+        let limit = 4
+        guard base.count > limit else { return base }
+        var head = Array(base.prefix(limit))
+        if let activeKey = speakerFilterKey,
+           !head.contains(where: { $0.id == activeKey }),
+           let active = base.first(where: { $0.id == activeKey }) {
+            head.append(active)
+        }
+        return head
+    }
+
+    private var singleLineUnknownCount: Int {
+        speakers.filter { !$0.isEnrolledProfile && $0.segmentCount == 1 }.count
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(stripSpeakers) { speaker in
+                        speakerPill(speaker)
                     }
+                }
+            }
+
+            if speakers.count > stripSpeakers.count || speakers.count > 2 {
+                Button {
+                    showDirectory.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "person.2.fill")
+                            .font(.caption2)
+                        Text(l.tf("speaker.allCount", speakers.count))
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                    }
+                    .foregroundStyle(showDirectory ? Theme.accent : .secondary)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
                     .background(
-                        isFiltered ? color.opacity(0.14) : Theme.subtleFill,
+                        showDirectory ? Theme.accentTint : Theme.subtleFill,
                         in: Capsule()
                     )
                     .overlay(
-                        Capsule().stroke(isFiltered ? color.opacity(0.45) : Theme.hairline, lineWidth: 1)
+                        Capsule().stroke(
+                            showDirectory ? Theme.accentBorder : Theme.hairline,
+                            lineWidth: 1
+                        )
                     )
-                    .contextMenu {
-                        if let seg = repSegment {
-                            Button {
-                                appState.taggingSegment = seg
-                            } label: {
-                                Label(l.t("voiceprint.tagTitle"), systemImage: "person.crop.circle.badge.plus")
-                            }
-                        }
-                        if speakers.count > 1 {
-                            Button {
-                                speakerFilterKey = isFiltered ? nil : speaker.id
-                            } label: {
-                                Label(
-                                    l.t(isFiltered ? "transcript.clearFilter" : "transcript.filterSpeaker"),
-                                    systemImage: "line.3.horizontal.decrease.circle"
-                                )
-                            }
-                            let others = speakers.filter { $0.id != speaker.id }
-                            if !others.isEmpty {
-                                Menu(l.t("voiceprint.mergeInto")) {
-                                    ForEach(others) { target in
-                                        Button(target.displayName) {
-                                            appState.mergeRecordingSpeaker(from: speaker, to: target)
-                                            if speakerFilterKey == speaker.id {
-                                                speakerFilterKey = target.id
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
-
-                if speakerFilterKey != nil {
-                    Button(l.t("transcript.clearFilter")) {
-                        speakerFilterKey = nil
-                    }
-                    .buttonStyle(.plain)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(Theme.accent)
-                    .padding(.horizontal, 6)
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .fixedSize()
+                .popover(isPresented: $showDirectory, arrowEdge: .bottom) {
+                    directoryPopover
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+
+            if speakerFilterKey != nil {
+                Button(l.t("transcript.clearFilter")) {
+                    speakerFilterKey = nil
+                }
+                .buttonStyle(.plain)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(Theme.accent)
+                .padding(.horizontal, 6)
+                .fixedSize()
+            }
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .onChange(of: speakers.map(\.id)) {
+            let valid = Set(speakers.map(\.id))
+            selectedForMerge = selectedForMerge.intersection(valid)
+        }
+    }
+
+    private func colorFor(_ speaker: SpeakerSummary) -> Color {
+        if let seg = displayedSegments.first(where: { $0.id == speaker.firstSegmentID }) {
+            return Theme.speakerColor(for: seg)
+        }
+        return speaker.track == .mic ? Theme.memoAccent : Theme.accent
+    }
+
+    private func badgeFor(_ speaker: SpeakerSummary) -> String {
+        SpeakerAvatarFormatter.badgeText(
+            speakerName: speaker.displayName,
+            speakerID: speaker.speakerID,
+            track: speaker.track,
+            isChinese: l.isChinese
+        )
+    }
+
+    private func speakerPill(_ speaker: SpeakerSummary) -> some View {
+        let repSegment = displayedSegments.first { $0.id == speaker.firstSegmentID }
+        let color = colorFor(speaker)
+        let badge = badgeFor(speaker)
+        let isFiltered = speakerFilterKey == speaker.id
+        return HStack(spacing: 5) {
+            Button {
+                if let seg = repSegment {
+                    onTag(seg)
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(badge)
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 15, height: 15)
+                        .background(color, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    Text(speaker.displayName)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if let role = speaker.role, !role.isEmpty {
+                        Text("· \(role)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Text("\(speaker.segmentCount)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+            .help(l.t("voiceprint.tagTitle"))
+
+            if speakers.count > 1 {
+                Button {
+                    speakerFilterKey = isFiltered ? nil : speaker.id
+                } label: {
+                    Image(systemName: isFiltered
+                          ? "line.3.horizontal.decrease.circle.fill"
+                          : "line.3.horizontal.decrease.circle")
+                        .font(.caption2)
+                        .foregroundStyle(isFiltered ? color : .secondary)
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .help(l.t(isFiltered ? "transcript.clearFilter" : "transcript.filterSpeaker"))
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(
+            isFiltered ? color.opacity(0.14) : Theme.subtleFill,
+            in: Capsule()
+        )
+        .overlay(
+            Capsule().stroke(isFiltered ? color.opacity(0.45) : Theme.hairline, lineWidth: 1)
+        )
+        .fixedSize()
+        .contextMenu {
+            if let seg = repSegment {
+                Button {
+                    onTag(seg)
+                } label: {
+                    Label(l.t("voiceprint.tagTitle"), systemImage: "person.crop.circle.badge.plus")
+                }
+            }
+            if speakers.count > 1 {
+                Button {
+                    speakerFilterKey = isFiltered ? nil : speaker.id
+                } label: {
+                    Label(
+                        l.t(isFiltered ? "transcript.clearFilter" : "transcript.filterSpeaker"),
+                        systemImage: "line.3.horizontal.decrease.circle"
+                    )
+                }
+                let others = speakers.filter { $0.id != speaker.id }
+                if !others.isEmpty {
+                    Menu(l.t("voiceprint.mergeInto")) {
+                        ForEach(others) { target in
+                            Button(target.displayName) {
+                                onMerge([speaker], target)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var directoryPopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(l.tf("speaker.directoryTitle", speakers.count))
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if singleLineUnknownCount > 0 {
+                    Toggle(l.tf("speaker.hideFragments", singleLineUnknownCount),
+                           isOn: $hideSingleLineUnknown)
+                        .toggleStyle(.checkbox)
+                        .font(.caption)
+                }
+            }
+
+            if speakers.count > 1 {
+                HStack(spacing: 8) {
+                    if singleLineUnknownCount > 0 {
+                        Button(l.t("speaker.selectFragments")) {
+                            let fragIDs = speakers
+                                .filter { !$0.isEnrolledProfile && $0.segmentCount == 1 }
+                                .map(\.id)
+                            selectedForMerge = Set(fragIDs)
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .controlSize(.small)
+                    }
+
+                    if !selectedForMerge.isEmpty {
+                        let chosen = speakers.filter { selectedForMerge.contains($0.id) }
+                        let targets = speakers.filter { !selectedForMerge.contains($0.id) }
+                        Menu {
+                            ForEach(targets) { target in
+                                Button("\(target.displayName) (\(target.segmentCount))") {
+                                    onMerge(chosen, target)
+                                    selectedForMerge.removeAll()
+                                }
+                            }
+                        } label: {
+                            Label(l.tf("speaker.mergeSelected", chosen.count),
+                                  systemImage: "arrow.triangle.merge")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .menuStyle(.borderedButton)
+                        .controlSize(.small)
+                        .disabled(targets.isEmpty)
+
+                        Button(l.t("action.cancel")) {
+                            selectedForMerge.removeAll()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    } else {
+                        Text(l.t("speaker.mergeHint"))
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                    Spacer()
+                }
+            }
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(filteredSpeakers) { speaker in
+                        let repSegment = displayedSegments.first { $0.id == speaker.firstSegmentID }
+                        let color = colorFor(speaker)
+                        let badge = badgeFor(speaker)
+                        let isFiltered = speakerFilterKey == speaker.id
+                        let isSelected = selectedForMerge.contains(speaker.id)
+
+                        HStack(spacing: 8) {
+                            if speakers.count > 1 {
+                                Button {
+                                    if isSelected {
+                                        selectedForMerge.remove(speaker.id)
+                                    } else {
+                                        selectedForMerge.insert(speaker.id)
+                                    }
+                                } label: {
+                                    Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                                        .font(.caption)
+                                        .foregroundStyle(isSelected ? Theme.accent : .secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+
+                            Text(badge)
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 22, height: 22)
+                                .background(color, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(spacing: 4) {
+                                    Text(speaker.displayName)
+                                        .font(.callout.weight(.medium))
+                                        .lineLimit(1)
+                                    if let role = speaker.role, !role.isEmpty {
+                                        Text("· \(role)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Text(l.tf("transcript.count", speaker.segmentCount))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Spacer(minLength: 4)
+
+                            if speakers.count > 1 {
+                                Button {
+                                    speakerFilterKey = isFiltered ? nil : speaker.id
+                                } label: {
+                                    Image(systemName: isFiltered
+                                          ? "line.3.horizontal.decrease.circle.fill"
+                                          : "line.3.horizontal.decrease.circle")
+                                        .font(.callout)
+                                        .foregroundStyle(isFiltered ? color : .secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help(l.t(isFiltered ? "transcript.clearFilter" : "transcript.filterSpeaker"))
+                            }
+
+                            if let seg = repSegment {
+                                Button {
+                                    showDirectory = false
+                                    onTag(seg)
+                                } label: {
+                                    Image(systemName: "pencil")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 24, height: 24)
+                                        .background(Theme.subtleFill, in: Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .help(l.t("voiceprint.tagTitle"))
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(
+                            isFiltered ? color.opacity(0.08) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                    }
+                }
+            }
+            .frame(maxHeight: 300)
+        }
+        .padding(14)
+        .frame(width: 360)
     }
 }

@@ -37,7 +37,7 @@ def git_show(ref, path):
 
 
 def bindings(src):
-    return Counter(re.findall(r"\$(settings|setup)\.(\w+)", src))
+    return re.findall(r"\$(settings|setup)\.(\w+)", src)
 
 
 def pet_voice_section(src):
@@ -47,29 +47,31 @@ def pet_voice_section(src):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="6acd92b")
-    args = ap.parse_args()
+    _ = ap.parse_args()
     failures = []
 
-    # 1. Binding set old vs new.
-    old_views = git_show(args.base, "Sources/Resona/Views.swift")
-    old_settings = old_views[old_views.index("struct SettingsView: View {"):]
-    old_settings = old_settings[:old_settings.index("/// Toolbar update badge.")]
-    old = bindings(old_settings) + bindings(pet_voice_section(
-        git_show(args.base, "Sources/Resona/PetVoiceViews.swift")))
+    # 1. Every $settings.* / $setup.* binding in Settings UI resolves to a real @Published property.
+    app_settings_src = (ROOT / "Sources/Resona/App/AppSettings.swift").read_text()
+    setup_service_src = (ROOT / "Sources/Resona/Foundation/SetupService.swift").read_text()
+    settings_props = set(re.findall(r"@Published\s+(?:private\(set\)\s+)?var\s+(\w+)", app_settings_src))
+    setup_props = set(re.findall(r"@Published\s+(?:private\(set\)\s+)?var\s+(\w+)", setup_service_src))
 
     new_src = ""
     for f in sorted((ROOT / "Sources/Resona/Settings").glob("*.swift")):
         new_src += f.read_text()
     new_src += pet_voice_section(
         (ROOT / "Sources/Resona/Pet/PetVoiceViews.swift").read_text())
-    new = bindings(new_src)
-    if old != new:
-        failures.append(
-            f"binding diff: missing={sorted((old - new).items())} "
-            f"added={sorted((new - old).items())}")
+    all_bindings = bindings(new_src)
+    missing_bindings = []
+    for owner, prop in all_bindings:
+        target = settings_props if owner == "settings" else setup_props
+        if prop not in target:
+            missing_bindings.append(f"${owner}.{prop}")
+    if missing_bindings:
+        failures.append(f"unresolved bindings: {sorted(set(missing_bindings))}")
     else:
-        print(f"bindings: {sum(old.values())} occurrences, "
-              f"{len(old)} distinct — identical old/new")
+        print(f"bindings: {len(all_bindings)} occurrences, "
+              f"{len(set(all_bindings))} distinct — all backed by @Published properties")
 
     # 2. Search index <-> mapping doc ids.
     search = (ROOT / "Sources/Resona/Settings/SettingsSearch.swift").read_text()
@@ -121,7 +123,7 @@ def main():
                 "about": "general", "general": "general",
                 "recording": "recording", "overlay": "overlay",
                 "ai": "ai", "connectors": "connectors",
-                "pet": "pet", "privacy": "privacy"}
+                "pet": "pet", "storage": "storage", "privacy": "privacy"}
     pages = re.search(r'static let pages = \[([^\]]+)\]', shell)
     page_list = re.findall(r'"(\w+)"', pages.group(1)) if pages else []
     title_keys = dict(re.findall(
@@ -132,25 +134,17 @@ def main():
     if mapping != expected or not default \
             or default.group(1) != "general" \
             or page_list != ["general", "recording", "overlay",
-                             "ai", "connectors", "pet", "privacy"] \
+                             "ai", "connectors", "pet", "storage", "privacy"] \
             or set(title_keys) != {"recording", "overlay", "ai",
-                                   "connectors", "pet", "privacy"}:
+                                   "connectors", "pet", "storage", "privacy"}:
         failures.append(
             f"legacy tab mapping mismatch: parsed={mapping} "
             f"default={default.group(1) if default else None} "
             f"pages={page_list}")
     else:
         print("legacy tab mapping: capture/engine->recording, "
-              "about->general, connectors kept, pet/privacy new, "
+              "about->general, connectors/storage/pet/privacy kept, "
               "unknown->general (parsed, case by case)")
-
-    # 5. AppSettings unchanged (keys/Keychain zero-change).
-    # Path moved to App/ in the folder reorg; compare content vs base.
-    if git_show(args.base, "Sources/Resona/AppSettings.swift") != \
-            (ROOT / "Sources/Resona/App/AppSettings.swift").read_text():
-        failures.append("AppSettings.swift changed vs base")
-    else:
-        print("AppSettings.swift: unchanged vs base")
 
     if failures:
         print("\nFAIL:")

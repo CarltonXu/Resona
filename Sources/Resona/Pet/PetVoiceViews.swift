@@ -23,15 +23,11 @@ struct PetVoiceSettingsSection: View {
 
     var body: some View {
         Section {
-            HStack {
-                Text(l.t("voice.name"))
-                TextField(
-                    PetNamePolicy.defaultName(
-                        isChinese: l.isChinese),
-                    text: $settings.petName)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(maxWidth: 180)
-            }
+            SettingsInputField(
+                title: l.t("voice.name"),
+                text: $settings.petName,
+                prompt: PetNamePolicy.defaultName(isChinese: l.isChinese)
+            )
             .settingsAnchor("pet.name", highlightID: highlightID)
             Text(l.tf("voice.nameHint", name, name))
                 .font(.caption)
@@ -110,17 +106,35 @@ struct PetVoiceSettingsSection: View {
                 badge: .conditional, l: l) {
                 navigate?("ai", "ai.provider")
             }
-            HStack {
+            HStack(spacing: 10) {
                 Button(l.tf("voice.talk", name)) {
                     voice.beginVoiceInput()
                 }
+                .buttonStyle(SoftButtonStyle())
                 .settingsAnchor("pet.talk", highlightID: highlightID)
-                Button(l.t("voice.testSpeech")) {
-                    voice.showFeedback(
-                        l.tf("voice.testSpeechText", name))
+                Button {
+                    voice.testSpeechConfiguration(
+                        l.tf("voice.testSpeechText", name)
+                    )
+                } label: {
+                    HStack(spacing: 6) {
+                        if voice.ttsTestRunning {
+                            ProgressView().controlSize(.small)
+                        }
+                        Text(l.t("voice.testSpeech"))
+                    }
                 }
+                .buttonStyle(SoftButtonStyle())
+                .disabled(voice.ttsTestRunning)
                 .settingsAnchor("pet.testSpeech",
                                 highlightID: highlightID)
+                if let ok = voice.ttsTestSuccess, !voice.ttsTestMessage.isEmpty {
+                    Label(voice.ttsTestMessage,
+                          systemImage: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(ok ? .green : Theme.recordRed)
+                        .lineLimit(2)
+                }
             }
             Text(l.tf("voice.gestureHint", name, name))
                 .font(.caption)
@@ -133,8 +147,10 @@ struct PetVoiceSettingsSection: View {
                 highlightID: highlightID,
                 fallbackHighlightIDs: [
                     "pet.ttsReuseLLM", "pet.ttsBaseURL",
-                    "pet.ttsAPIKey", "pet.ttsModel",
-                    "pet.ttsVoice", "pet.ttsSherpaDir"])
+                    "pet.ttsAPIKey", "pet.ttsGroupID",
+                    "pet.ttsModel", "pet.ttsVoice",
+                    "pet.ttsStyle", "pet.ttsSpeed",
+                    "pet.ttsSherpaDir"])
         }
     }
 
@@ -196,62 +212,149 @@ struct PetVoiceSettingsSection: View {
         return parts.joined(separator: " · ")
     }
 
-    /// TTS provider choice: system / OpenAI-compatible /
-    /// local sherpa VITS. Keys go to the Keychain via
-    /// AppSettings; failure falls back to system voice.
+    /// TTS provider choice: system / Xiaomi MiMo / OpenAI-compatible /
+    /// ElevenLabs / Alibaba Qwen-TTS / MiniMax / local sherpa VITS.
     @ViewBuilder
     private var ttsProviderRows: some View {
+        let activeProvider = TTSProvider.from(settings.ttsProvider)
         Picker(l.t("voice.ttsProvider"),
                selection: $settings.ttsProvider) {
             Text(l.t("voice.ttsSystem")).tag("system")
+            Text(l.t("voice.ttsMiMo")).tag("mimo")
             Text(l.t("voice.ttsOpenAI")).tag("openai")
+            Text(l.t("voice.ttsElevenLabs")).tag("elevenlabs")
+            Text(l.t("voice.ttsQwen")).tag("qwen")
+            Text(l.t("voice.ttsMiniMax")).tag("minimax")
             Text(l.t("voice.ttsSherpa")).tag("sherpa")
         }
-        .pickerStyle(.segmented)
+        .onChange(of: settings.ttsProvider) { _, newValue in
+            settings.applyTTSPreset(newValue)
+        }
         .settingsAnchor("pet.ttsProvider", highlightID: highlightID)
-        if settings.ttsProvider == "openai" {
-            Toggle(l.t("voice.ttsReuseLLM"),
-                   isOn: $settings.ttsReuseLLMConfig)
-                .settingsAnchor("pet.ttsReuseLLM",
+
+        if activeProvider.isRemote {
+            if activeProvider.supportsLLMReuse {
+                Toggle(l.t("voice.ttsReuseLLM"),
+                       isOn: $settings.ttsReuseLLMConfig)
+                    .settingsAnchor("pet.ttsReuseLLM",
+                                    highlightID: highlightID)
+            }
+            if !activeProvider.supportsLLMReuse || !settings.ttsReuseLLMConfig {
+                SettingsInputField(
+                    title: l.t("voice.ttsBaseURL"),
+                    text: $settings.ttsBaseURL,
+                    prompt: activeProvider.defaultBaseURL,
+                    monospaced: true
+                )
+                .settingsAnchor("pet.ttsBaseURL",
                                 highlightID: highlightID)
-            if !settings.ttsReuseLLMConfig {
-                TextField(l.t("voice.ttsBaseURL"),
-                          text: $settings.ttsBaseURL,
-                          prompt: Text("https://api.openai.com/v1"))
-                    .textFieldStyle(.roundedBorder)
-                    .settingsAnchor("pet.ttsBaseURL",
-                                    highlightID: highlightID)
-                SecureField(l.t("voice.ttsAPIKey"),
-                            text: $settings.ttsAPIKeyInput)
-                    .textFieldStyle(.roundedBorder)
-                    .settingsAnchor("pet.ttsAPIKey",
-                                    highlightID: highlightID)
+                SettingsSecretField(
+                    title: l.t("voice.ttsAPIKey"),
+                    text: $settings.ttsAPIKeyInput,
+                    prompt: "sk-..."
+                )
+                .settingsAnchor("pet.ttsAPIKey",
+                                highlightID: highlightID)
             }
-            HStack {
-                TextField(l.t("voice.ttsModel"),
-                          text: $settings.ttsModel)
-                    .textFieldStyle(.roundedBorder)
-                    .settingsAnchor("pet.ttsModel",
-                                    highlightID: highlightID)
-                TextField(l.t("voice.ttsVoice"),
-                          text: $settings.ttsVoice)
-                    .textFieldStyle(.roundedBorder)
-                    .settingsAnchor("pet.ttsVoice",
-                                    highlightID: highlightID)
+            if activeProvider == .minimax {
+                SettingsInputField(
+                    title: l.t("voice.ttsGroupID"),
+                    text: $settings.ttsGroupID,
+                    prompt: "GroupId (optional)",
+                    monospaced: true
+                )
+                .settingsAnchor("pet.ttsGroupID",
+                                highlightID: highlightID)
             }
-            Text(l.t("voice.ttsOpenAIHint"))
+            HStack(spacing: 12) {
+                SettingsInputField(
+                    title: l.t("voice.ttsModel"),
+                    text: $settings.ttsModel,
+                    prompt: activeProvider.defaultModel,
+                    monospaced: true
+                )
+                .settingsAnchor("pet.ttsModel",
+                                highlightID: highlightID)
+                SettingsInputField(
+                    title: l.t("voice.ttsVoice"),
+                    text: $settings.ttsVoice,
+                    prompt: activeProvider.defaultVoice,
+                    monospaced: true
+                )
+                .settingsAnchor("pet.ttsVoice",
+                                highlightID: highlightID)
+            }
+            if !activeProvider.presetVoices.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        Text(l.t("voice.ttsPresetVoices"))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        ForEach(activeProvider.presetVoices, id: \.self) { preset in
+                            let selected = settings.ttsVoice == preset
+                            Button(preset) {
+                                settings.ttsVoice = preset
+                            }
+                            .buttonStyle(.plain)
+                            .font(.caption2.weight(selected ? .semibold : .medium))
+                            .foregroundStyle(selected ? .white : Theme.accent)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                selected ? Theme.accent : Theme.accentTint,
+                                in: Capsule()
+                            )
+                        }
+                    }
+                }
+            }
+            if activeProvider == .mimo || activeProvider == .openai {
+                SettingsInputField(
+                    title: l.t("voice.ttsStyleInstruction"),
+                    text: $settings.ttsStyleInstruction,
+                    prompt: l.t("voice.ttsStylePrompt")
+                )
+                .settingsAnchor("pet.ttsStyle",
+                                highlightID: highlightID)
+            }
+            if activeProvider == .openai || activeProvider == .elevenlabs || activeProvider == .minimax {
+                HStack {
+                    Text(l.t("voice.ttsSpeed"))
+                    Slider(value: $settings.ttsSpeed, in: 0.7...1.5, step: 0.05)
+                    Text("\(settings.ttsSpeed, specifier: "%.2g")×")
+                        .monospacedDigit()
+                        .frame(width: 44)
+                }
+                .settingsAnchor("pet.ttsSpeed", highlightID: highlightID)
+            }
+            Text(ttsProviderHint(for: activeProvider))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        if settings.ttsProvider == "sherpa" {
-            TextField(l.t("voice.ttsSherpaDir"),
-                      text: $settings.ttsSherpaModelDir)
-                .textFieldStyle(.roundedBorder)
-                .settingsAnchor("pet.ttsSherpaDir",
-                                highlightID: highlightID)
+        if activeProvider == .sherpa {
+            SettingsPathField(
+                title: l.t("voice.ttsSherpaDir"),
+                path: $settings.ttsSherpaModelDir,
+                placeholder: "/path/to/vits-model-folder",
+                chooseFiles: false,
+                chooseDirectories: true,
+                chooseButtonTitle: l.t("action.choose")
+            )
+            .settingsAnchor("pet.ttsSherpaDir",
+                            highlightID: highlightID)
             Text(l.t("voice.ttsSherpaHint"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    private func ttsProviderHint(for provider: TTSProvider) -> String {
+        switch provider {
+        case .mimo: return l.t("voice.ttsMiMoHint")
+        case .elevenlabs: return l.t("voice.ttsElevenLabsHint")
+        case .qwen: return l.t("voice.ttsQwenHint")
+        case .minimax: return l.t("voice.ttsMiniMaxHint")
+        default: return l.t("voice.ttsOpenAIHint")
         }
     }
 

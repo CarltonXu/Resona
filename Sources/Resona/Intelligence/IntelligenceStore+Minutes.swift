@@ -102,8 +102,8 @@ extension IntelligenceStore {
         }
         let plan = MinutesPlanner.plan(
             segments: segments,
-            existingDraft: live && !sameSession ? "" : existing,
-            cursorID: live && sameSession ? minutesCursorID : nil)
+            existingDraft: (isFinal || (live && !sameSession)) ? "" : existing,
+            cursorID: (!isFinal && live && sameSession) ? minutesCursorID : nil)
         guard plan.mode != .upToDate else {
             let recomposed = MinutesSourceComposer.applying(
                 source: source, screenTexts: texts, to: existing,

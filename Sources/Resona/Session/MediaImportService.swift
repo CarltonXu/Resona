@@ -308,6 +308,13 @@ extension SessionStore {
             acceptsSegments = false
             try Task.checkCancellation()
 
+            if voiceprintOn, !collectedEmbeddings.isEmpty {
+                _ = VoiceprintTagPlanner.consolidateFragmentClusters(
+                    in: &collectedSegments,
+                    embeddingsBySegmentID: collectedEmbeddings,
+                    enrolledProfileIDs: Set(voiceprints.profiles.map(\.id))
+                )
+            }
             var finished = recording
             finished.endedAt = recording.startedAt.addingTimeInterval(totalDuration)
             try store.save(recording: finished, segments: collectedSegments, in: directory)

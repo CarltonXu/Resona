@@ -62,6 +62,14 @@ enum VoiceprintVector {
 enum VoiceprintPolicy {
     static let profileMatchThreshold: Float = 0.56
     static let sessionClusterThreshold: Float = 0.54
+    /// Slightly looser threshold when attaching short (< 1.8s) or low-text
+    /// utterances so breathing/interjections don't explode into dozens of clusters.
+    static let shortUtteranceAttachThreshold: Float = 0.44
+    /// Mic track usually represents the local user; keep it cohesive unless clearly distinct.
+    static let micClusterThreshold: Float = 0.42
+    static let maxAutoSystemClusters: Int = 10
+    static let maxAutoMicClusters: Int = 2
+    static let fragmentConsolidationThreshold: Float = 0.45
     static let similarClusterPropagationThreshold: Float = 0.52
 
     static func matchProfile(
@@ -242,6 +250,89 @@ enum VoiceprintTagPlanner {
         )
     }
 
+    /// Consolidate tiny 1–2 utterance temporary clusters into established
+    /// same-track clusters (`>= 3` utterances, or the closest cluster if above cap)
+    /// to prevent single-meeting speaker fragmentation (10–20+ speakers).
+    /// Enrolled profiles are never modified or stolen.
+    static func consolidateFragmentClusters(
+        in segments: inout [Segment],
+        embeddingsBySegmentID: [UUID: [Float]],
+        enrolledProfileIDs: Set<String>,
+        threshold: Float = VoiceprintPolicy.fragmentConsolidationThreshold
+    ) -> Int {
+        guard !embeddingsBySegmentID.isEmpty else { return 0 }
+        var changedCount = 0
+
+        for track in Track.allCases {
+            var groups: [String: [Int]] = [:]
+            for idx in segments.indices {
+                let seg = segments[idx]
+                guard !seg.isPartial, seg.track == track,
+                      let sid = seg.speakerID,
+                      !enrolledProfileIDs.contains(sid),
+                      sid.hasPrefix(track == .mic ? "mic-" : "sys-")
+                else { continue }
+                groups[sid, default: []].append(idx)
+            }
+            guard groups.count > 1 else { continue }
+
+            var centroids: [String: [Float]] = [:]
+            for (sid, indices) in groups {
+                let embs = indices.compactMap { idx -> [Float]? in
+                    guard let raw = embeddingsBySegmentID[segments[idx].id] else { return nil }
+                    let norm = VoiceprintVector.l2Normalize(raw)
+                    return norm.isEmpty ? nil : norm
+                }
+                if !embs.isEmpty {
+                    centroids[sid] = VoiceprintVector.mergeCentroid(
+                        existing: [], existingCount: 0, newSamples: embs
+                    )
+                }
+            }
+
+            let majorIDs = groups
+                .filter { $0.value.count >= 3 && centroids[$0.key] != nil }
+                .sorted { $0.value.count > $1.value.count }
+                .map(\.key)
+            guard !majorIDs.isEmpty else { continue }
+
+            let minorIDs = groups
+                .filter { $0.value.count <= 2 }
+                .map(\.key)
+
+            for minorID in minorIDs {
+                guard let minorCentroid = centroids[minorID],
+                      let minorIndices = groups[minorID]
+                else { continue }
+
+                var bestTarget: String?
+                var bestScore: Float = -1
+                for majorID in majorIDs where majorID != minorID {
+                    guard let majorCentroid = centroids[majorID] else { continue }
+                    let score = VoiceprintVector.cosineSimilarity(minorCentroid, majorCentroid)
+                    if score > bestScore {
+                        bestScore = score
+                        bestTarget = majorID
+                    }
+                }
+                guard let targetID = bestTarget,
+                      bestScore >= threshold,
+                      let repIdx = groups[targetID]?.first
+                else { continue }
+
+                let targetName = segments[repIdx].speakerName
+                let targetRole = segments[repIdx].speakerRole
+                for idx in minorIndices {
+                    segments[idx].speakerID = targetID
+                    segments[idx].speakerName = targetName
+                    segments[idx].speakerRole = targetRole
+                    changedCount += 1
+                }
+            }
+        }
+        return changedCount
+    }
+
     static func summarizeSpeakers(
         in segments: [Segment],
         embeddingsBySegmentID: [UUID: [Float]],
@@ -388,35 +479,147 @@ final class SessionSpeakerTracker {
         }
 
         let prefix = segment.track == .mic ? "mic" : "sys"
+        let trackIndices = clusters.indices.filter { clusters[$0].id.hasPrefix(prefix) }
         var bestIndex: Int?
-        var bestScore: Float = 0
-        for idx in clusters.indices where clusters[idx].id.hasPrefix(prefix) {
+        var bestScore: Float = -1
+        for idx in trackIndices {
             let score = VoiceprintVector.cosineSimilarity(emb, clusters[idx].centroid)
-            if score >= VoiceprintPolicy.sessionClusterThreshold && score > bestScore {
+            if score > bestScore {
                 bestScore = score
                 bestIndex = idx
             }
         }
 
+        let duration = max(0, segment.end - segment.start)
+        let isShortUtterance = duration < 1.8 || segment.text.trimmingCharacters(in: .whitespacesAndNewlines).count < 8
+        let maxClusters = segment.track == .mic
+            ? VoiceprintPolicy.maxAutoMicClusters
+            : VoiceprintPolicy.maxAutoSystemClusters
+        let baseThreshold = segment.track == .mic
+            ? VoiceprintPolicy.micClusterThreshold
+            : VoiceprintPolicy.sessionClusterThreshold
+
         if let idx = bestIndex {
-            clusters[idx].centroid = VoiceprintVector.mergeCentroid(
-                existing: clusters[idx].centroid,
-                existingCount: clusters[idx].count,
-                newSamples: [emb]
-            )
-            clusters[idx].count += 1
-            segment.speakerID = clusters[idx].id
-            segment.speakerName = clusters[idx].label
-        } else {
-            let sameTrackCount = clusters.filter { $0.id.hasPrefix(prefix) }.count
-            let letter = sameTrackCount < labels.count ? labels[sameTrackCount] : "\(sameTrackCount + 1)"
-            let id = "\(prefix)-\(sameTrackCount + 1)"
-            let label = segment.track == .mic
-                ? (isChinese ? "我方 \(letter)" : "Me \(letter)")
-                : (isChinese ? "说话人 \(letter)" : "Speaker \(letter)")
-            clusters.append(Cluster(id: id, label: label, centroid: emb, count: 1))
-            segment.speakerID = id
-            segment.speakerName = label
+            let shouldJoinDirect = bestScore >= baseThreshold
+            let shouldAttachShort = isShortUtterance && bestScore >= VoiceprintPolicy.shortUtteranceAttachThreshold
+            let atClusterCap = trackIndices.count >= maxClusters
+
+            if shouldJoinDirect || shouldAttachShort || atClusterCap {
+                // Only update centroid with confident, non-fragment utterances
+                // so noisy 1s clips do not drift the speaker centroid.
+                if shouldJoinDirect && !isShortUtterance {
+                    clusters[idx].centroid = VoiceprintVector.mergeCentroid(
+                        existing: clusters[idx].centroid,
+                        existingCount: clusters[idx].count,
+                        newSamples: [emb]
+                    )
+                }
+                clusters[idx].count += 1
+                segment.speakerID = clusters[idx].id
+                segment.speakerName = clusters[idx].label
+                return
+            }
         }
+
+        let sameTrackCount = trackIndices.count
+        let letter = sameTrackCount < labels.count ? labels[sameTrackCount] : "\(sameTrackCount + 1)"
+        let id = "\(prefix)-\(sameTrackCount + 1)"
+        let label = segment.track == .mic
+            ? (isChinese ? "我方 \(letter)" : "Me \(letter)")
+            : (isChinese ? "说话人 \(letter)" : "Speaker \(letter)")
+        clusters.append(Cluster(id: id, label: label, centroid: emb, count: 1))
+        segment.speakerID = id
+        segment.speakerName = label
+    }
+}
+
+/// Pure formatter for compact speaker avatar badges across transcript rows,
+/// compact overlays, and expanded split overlays.
+enum SpeakerAvatarFormatter {
+    private static let systemAutoPrefixes = ["说话人 ", "Speaker "]
+    private static let micAutoPrefixes = ["我方 ", "Me "]
+
+    static func badgeText(
+        speakerName: String?,
+        speakerID: String?,
+        track: Track,
+        isChinese: Bool
+    ) -> String {
+        let trimmed = speakerName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmed.isEmpty {
+            for prefix in systemAutoPrefixes where trimmed.hasPrefix(prefix) {
+                let suffix = String(trimmed.dropFirst(prefix.count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !suffix.isEmpty {
+                    return String(suffix.prefix(2))
+                }
+            }
+            for prefix in micAutoPrefixes where trimmed.hasPrefix(prefix) {
+                let suffix = String(trimmed.dropFirst(prefix.count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if suffix == "A" || suffix == "1" || suffix.isEmpty {
+                    return isChinese ? "我" : "Me"
+                }
+                return isChinese ? "我\(suffix.prefix(1))" : "M\(suffix.prefix(1))"
+            }
+            if isDefaultTrackName(trimmed) {
+                return fallbackBadge(speakerID: speakerID, track: track, isChinese: isChinese)
+            }
+            return humanInitials(for: trimmed)
+        }
+        return fallbackBadge(speakerID: speakerID, track: track, isChinese: isChinese)
+    }
+
+    static func isNamedSpeaker(
+        speakerName: String?,
+        speakerID: String?
+    ) -> Bool {
+        let trimmed = speakerName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty, !isDefaultTrackName(trimmed) else { return false }
+        for prefix in systemAutoPrefixes where trimmed.hasPrefix(prefix) { return false }
+        for prefix in micAutoPrefixes where trimmed.hasPrefix(prefix) { return false }
+        if let sid = speakerID, sid.hasPrefix("sys-") || sid.hasPrefix("mic-") {
+            return false
+        }
+        return true
+    }
+
+    private static func isDefaultTrackName(_ name: String) -> Bool {
+        name == "对方" || name == "我" || name == "System Audio" || name == "Mic"
+    }
+
+    private static func fallbackBadge(
+        speakerID: String?,
+        track: Track,
+        isChinese: Bool
+    ) -> String {
+        if track == .mic {
+            return isChinese ? "我" : "Me"
+        }
+        if let sid = speakerID, sid.hasPrefix("sys-") {
+            let numStr = String(sid.dropFirst(4))
+            if let num = Int(numStr), num >= 1, num <= 8 {
+                let letters = ["A", "B", "C", "D", "E", "F", "G", "H"]
+                return letters[num - 1]
+            }
+            if !numStr.isEmpty { return String(numStr.prefix(2)) }
+        }
+        return isChinese ? "客" : "S"
+    }
+
+    /// Surname first character for CJK names (`张三` -> `张`),
+    /// uppercase initials for Latin names (`Alice Wang` -> `AW`, `Bob` -> `B`).
+    private static func humanInitials(for name: String) -> String {
+        let tokens = name.split(whereSeparator: { $0.isWhitespace || $0 == "·" || $0 == "-" })
+        guard let firstToken = tokens.first, let firstChar = firstToken.first else {
+            return String(name.prefix(1))
+        }
+        if firstChar.isASCII && firstChar.isLetter {
+            if tokens.count >= 2, let secondChar = tokens[1].first, secondChar.isASCII && secondChar.isLetter {
+                return "\(firstChar)\(secondChar)".uppercased()
+            }
+            return String(firstChar).uppercased()
+        }
+        return String(firstChar)
     }
 }
