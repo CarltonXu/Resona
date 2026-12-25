@@ -59,6 +59,8 @@
 | 41 | `ai.apiProtocol` | ai | ai | `settings.llmSection` | `settings.apiProtocol` | `$settings.translationAPIProtocol (自定义时)` | 视配置 |
 | 42 | `ai.baseURL` | ai | ai | `settings.interface` | `settings.baseURL` | `$settings.translationBaseURL` | 视配置 |
 | 43 | `ai.model` | ai | ai | `settings.interface` | `settings.model` | `$settings.translationModel` | 视配置 |
+| 113 | `ai.fastModel` | 新增 | ai | `settings.interface` | `settings.fastModel` | `$settings.translationFastModel` | 视配置 |
+| 114 | `ai.reasoningEffort` | 新增 | ai | `settings.interface` | `settings.reasoningEffort` | `$settings.responsesReasoningEffort (Responses 时)` | 本地参数 |
 | 44 | `ai.apiKey` | ai | ai | `settings.interface` | `settings.apiKey` | `$settings.apiKeyInput (钥匙串)` | 视配置 |
 | 45 | `ai.test` | ai | ai | `settings.interface` | `ai.testButton` | `intelligence.testAIConnection()` | 视配置 |
 | 46 | `ai.autoTranslate` | ai | ai | `settings.aiAutomation` | `settings.autoTranslateMeeting` | `$settings.autoTranslateMeeting` | 视配置(逐字稿发LLM) |

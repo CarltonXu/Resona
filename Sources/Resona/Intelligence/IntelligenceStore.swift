@@ -41,6 +41,8 @@ final class IntelligenceStore: ObservableObject {
     @Published private(set) var petChatMessages: [PetChatMessage] = []
     @Published var streamingPetChatAnswer: String?
     private var petChatContextKey: String?
+    private var petChatHistories: [String: [PetChatMessage]] = [:]
+    private var loadedPetChatHistoryURL: URL?
     /// Chat panel open: suppresses the duplicate sprout bubble
     /// (the answer is already in the chat stream).
     @Published var petChatOpen = false
@@ -170,7 +172,7 @@ final class IntelligenceStore: ObservableObject {
         self.store = store
         self.eventBus = eventBus
         self.llm = LLMClient(settings: settings)
-        self.translationService = TranslationService(client: llm)
+        self.translationService = TranslationService(client: LLMClient.fastTask(settings: settings))
         self.insightService = InsightService(client: llm)
         let scout = ProactiveScoutTentacle(context: ScoutContext(
             isEnabled: { [weak self] in self?.settings.proactiveScoutEnabled ?? false },
@@ -185,8 +187,8 @@ final class IntelligenceStore: ObservableObject {
                     perSourceLimit: limit, includeAutoScoutSkills: true)
             },
             makeClient: { [weak self] in
-                // Fresh client so current provider/key settings apply.
-                LLMClient(settings: self?.settings ?? AppSettings())
+                // Use lightweight fast-task tier when configured for Scout.
+                LLMClient.fastTask(settings: self?.settings ?? AppSettings())
             },
             failureNote: { [weak self] report in self?.failureNote(for: report) },
             onSprout: { [weak self] item, recordingID in
@@ -591,6 +593,18 @@ final class IntelligenceStore: ObservableObject {
     /// (PetChatPolicy — paused/gate-off never resurrects old
     /// screen-derived context), and surfaces failures in the
     /// stream instead of a toast behind the panel.
+    /// Sync visible Pet Chat messages with `contextKey` (`""` for unattached desktop chat,
+    /// or `attached.sourceLabel`). Restores saved local history instead of discarding.
+    func syncPetChatContext(_ contextKey: String) {
+        loadPetChatHistoriesIfNeeded()
+        if petChatContextKey != contextKey {
+            petChatContextKey = contextKey
+            petChatMessages = petChatHistories[contextKey] ?? []
+        } else if petChatMessages.isEmpty, let cached = petChatHistories[contextKey], !cached.isEmpty {
+            petChatMessages = cached
+        }
+    }
+
     @discardableResult
     func askPetChat(question: String, contextSegments: [Segment],
                     recordingID: String?,
@@ -600,29 +614,29 @@ final class IntelligenceStore: ObservableObject {
             in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               !state(for: .copilot).isRunning else { return false }
-        if petChatContextKey != contextKey {
-            petChatMessages = []
-            petChatContextKey = contextKey
-        }
+        syncPetChatContext(contextKey)
         streamingPetChatAnswer = ""
+        let screenHistoryAllowed = contextKey.isEmpty
+            ? true
+            : (attachedScreenEntry != nil && settings.screenTextToLLMEnabled)
         let history = PetChatPolicy.history(
             messages: petChatMessages,
-            screenContextAllowed: attachedScreenEntry != nil
-                && settings.screenTextToLLMEnabled)
+            screenContextAllowed: screenHistoryAllowed)
         petChatMessages = PetChatPolicy.capped(
             petChatMessages + [PetChatMessage(role: .user,
                                               text: trimmed)])
+        savePetChatHistory(for: contextKey, messages: petChatMessages)
         final class ChatThrottle: @unchecked Sendable {
             var lastPaintAt = Date.distantPast
         }
         let throttle = ChatThrottle()
         let onPartialHandler: @Sendable (String) -> Void = { [weak self] partial in
             let now = Date()
-            guard now.timeIntervalSince(throttle.lastPaintAt) >= 0.08 else { return }
+            if !partial.isEmpty && now.timeIntervalSince(throttle.lastPaintAt) < 0.08 { return }
             throttle.lastPaintAt = now
             Task { @MainActor [weak self] in
                 guard let self, self.petChatContextKey == contextKey else { return }
-                self.streamingPetChatAnswer = partial
+                self.streamingPetChatAnswer = partial.isEmpty ? "" : partial
             }
         }
         runCopilot(question: trimmed,
@@ -635,9 +649,13 @@ final class IntelligenceStore: ObservableObject {
                    onAnswer: { [weak self] item in
                        guard let self else { return }
                        self.streamingPetChatAnswer = nil
-                       self.petChatMessages = PetChatPolicy.capped(
-                           self.petChatMessages + [PetChatMessage(
-                               role: .assistant, text: item.answer)])
+                       let updated = PetChatPolicy.capped(
+                           (self.petChatHistories[contextKey] ?? self.petChatMessages)
+                               + [PetChatMessage(role: .assistant, text: item.answer)])
+                       self.savePetChatHistory(for: contextKey, messages: updated)
+                       if self.petChatContextKey == contextKey {
+                           self.petChatMessages = updated
+                       }
                        self.onPetChatAnswer?(item.answer)
                    },
                    onFailure: { [weak self] message in
@@ -652,8 +670,65 @@ final class IntelligenceStore: ObservableObject {
     }
 
     func clearPetChat() {
+        loadPetChatHistoriesIfNeeded()
         streamingPetChatAnswer = nil
         petChatMessages = []
+        if let key = petChatContextKey {
+            petChatHistories.removeValue(forKey: key)
+            writePetChatHistoriesToDisk()
+        }
+    }
+
+    private func petChatHistoryURL() -> URL {
+        DataStoragePaths.currentRootURL.appendingPathComponent("pet-chat-history.json")
+    }
+
+    private func loadPetChatHistoriesIfNeeded() {
+        let url = petChatHistoryURL()
+        guard loadedPetChatHistoryURL != url else { return }
+        loadedPetChatHistoryURL = url
+        guard let data = try? Data(contentsOf: url) else {
+            petChatHistories = [:]
+            return
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        petChatHistories = (try? decoder.decode([String: [PetChatMessage]].self, from: data)) ?? [:]
+    }
+
+    private func savePetChatHistory(for key: String, messages: [PetChatMessage]) {
+        loadPetChatHistoriesIfNeeded()
+        let persistable = PetChatPolicy.capped(messages.filter { $0.role != .error })
+        if persistable.isEmpty {
+            petChatHistories.removeValue(forKey: key)
+        } else {
+            petChatHistories[key] = persistable
+        }
+        if petChatHistories.count > 20 {
+            let sortedKeys = petChatHistories.sorted { lhs, rhs in
+                let lt = lhs.value.last?.createdAt ?? .distantPast
+                let rt = rhs.value.last?.createdAt ?? .distantPast
+                return lt > rt
+            }.prefix(20).map(\.key)
+            petChatHistories = Dictionary(uniqueKeysWithValues: sortedKeys.compactMap { k in
+                petChatHistories[k].map { (k, $0) }
+            })
+        }
+        writePetChatHistoriesToDisk()
+    }
+
+    private func writePetChatHistoriesToDisk() {
+        let url = petChatHistoryURL()
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(petChatHistories) {
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     private func runCopilot(
@@ -933,7 +1008,7 @@ final class IntelligenceStore: ObservableObject {
     func translateSelectedRecording() {
         guard !state(for: .batchTranslation).isRunning,
               let recording = library.selectedRecording else { return }
-        let service = TranslationService(client: LLMClient(settings: settings))
+        let service = TranslationService(client: LLMClient.fastTask(settings: settings))
         guard service.isConfigured else { return }
         let snapshot = library.snapshot(for: recording)
         let pending = snapshot.segments.filter {

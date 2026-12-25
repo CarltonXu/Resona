@@ -104,6 +104,10 @@ extension OctopusPetController {
         }
         if auxPanel == nil { makeAuxPanel(appState: appState) }
         if borderPanel == nil { makeBorderPanel() }
+        if !restoredLeftoverMakeRoom {
+            restoredLeftoverMakeRoom = true
+            makeRoom.restoreLeftoverOnLaunch()
+        }
         observeAttach(appState: appState)
         applyPanelLevels(appState: appState)
         if !appState.perception.isAttached {

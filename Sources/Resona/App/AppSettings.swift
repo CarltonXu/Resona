@@ -13,6 +13,15 @@ final class AppSettings: ObservableObject {
     @Published var translationModel: String {
         didSet { UserDefaults.standard.set(translationModel, forKey: "translationModel") }
     }
+    /// Optional fast/lightweight model for high-frequency tasks (live translation,
+    /// reply sprout, proactive scout, tool selection). Empty reuses `translationModel`.
+    @Published var translationFastModel: String {
+        didSet { UserDefaults.standard.set(translationFastModel, forKey: "translationFastModel") }
+    }
+    /// Reasoning effort for OpenAI `/v1/responses` models ("low" | "medium" | "off").
+    @Published var responsesReasoningEffort: String {
+        didSet { UserDefaults.standard.set(responsesReasoningEffort, forKey: "responsesReasoningEffort") }
+    }
     @Published var pythonPath: String {
         didSet { UserDefaults.standard.set(pythonPath, forKey: "pythonPath") }
     }
@@ -350,6 +359,9 @@ final class AppSettings: ObservableObject {
             ?? env["RESONA_TRANSLATE_BASE_URL"] ?? ""
         translationModel = defaults.string(forKey: "translationModel")
             ?? env["RESONA_TRANSLATE_MODEL"] ?? ""
+        translationFastModel = defaults.string(forKey: "translationFastModel")
+            ?? env["RESONA_TRANSLATE_FAST_MODEL"] ?? ""
+        responsesReasoningEffort = defaults.string(forKey: "responsesReasoningEffort") ?? "low"
         // Dev-launch env (scripts/run_dev.sh) overrides stored values for the
         // current process only without overwriting UserDefaults, so Finder/DMG
         // launches never get stuck on stale development paths.

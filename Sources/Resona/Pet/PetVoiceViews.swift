@@ -632,101 +632,139 @@ struct PetVoiceSettingsSection: View {
     }
 }
 
-/// Aux-panel voice bubble: listening waveform + partial text
-/// + cancel while the command window is open; otherwise the
-/// feedback/answer text, in sync with the spoken reply.
+/// Aux-panel voice bubble (Tako `ListeningView` + `VoiceMeter` style):
+/// Adaptive 5-bar waveform, up to 5-line tail-clipped live transcript, and
+/// crisp cancel hint while listening; spoken status / barge-in banner when speaking.
 struct PetVoiceBubbleView: View {
     @ObservedObject var voice: PetVoiceStore
     @ObservedObject var settings: AppSettings
 
     private var l: L10n { settings.l10n }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: voice.isCommandListening
-                  ? "waveform" : "sparkles")
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(.white)
-                .frame(width: 22, height: 22)
-                .background(Theme.accent, in: Circle())
-                .padding(.top, 1)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(voice.petName)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    if voice.continuousVoiceMode {
-                        Text(voice.isSpeaking ? l.t("voice.bargeInTip") : l.t("voice.continuousToggle"))
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(Theme.accent)
-                            .lineLimit(1)
-                    }
-                }
-                if voice.isCommandListening {
-                    waveform
-                    Text(voice.partialText.isEmpty
-                         ? (voice.bubbleText ?? "")
-                         : voice.partialText)
-                        .font(.callout)
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                } else {
-                    Text(voice.bubbleText ?? "")
-                        .font(.callout)
-                        .foregroundStyle(.primary)
-                        .lineLimit(3)
-                }
-            }
-            Spacer(minLength: 0)
-            if voice.isCommandListening {
-                Button {
-                    voice.cancelVoiceInput()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-                .help(l.t("voice.cancel"))
-            } else if voice.isSpeaking {
-                Button {
-                    voice.interruptSpeech()
-                } label: {
-                    Image(systemName: "speaker.slash.fill")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-                .help(l.t("voice.stopSpeaking"))
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(width: CGFloat(PetAuxContentSize.cardWidth),
-               height: 84, alignment: .topLeading)
-        .background(.regularMaterial,
-                    in: RoundedRectangle(cornerRadius: 12,
-                                         style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12,
-                                  style: .continuous)
-            .stroke(Theme.accentBorder, lineWidth: 1))
-        .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
-        .padding(CGFloat(PetAuxGeometry.shadowMargin))
+    private var cardSize: CGSize {
+        let size = voice.isCommandListening
+            ? PetAuxContentSize.voiceListening
+            : PetAuxContentSize.bubble
+        let m = PetAuxGeometry.shadowMargin * 2
+        return CGSize(width: size.width - m, height: size.height - m)
     }
 
-    /// Five bars driven by the live mic level.
-    private var waveform: some View {
-        HStack(spacing: 3) {
-            ForEach(0..<5, id: \.self) { index in
-                let scale = [0.5, 0.8, 1.0, 0.8, 0.5][index]
-                Capsule()
-                    .fill(Theme.accent)
-                    .frame(width: 4,
-                           height: 4 + 14 * voice.level * scale)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 7) {
+                if voice.isCommandListening {
+                    Circle()
+                        .fill(Theme.accent)
+                        .frame(width: 8, height: 8)
+                } else {
+                    Image(systemName: voice.isSpeaking ? "speaker.wave.2.fill" : "sparkles")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                        .background(Theme.accent, in: Circle())
+                }
+                Text(voice.isCommandListening ? l.t("voice.listeningTitle") : voice.petName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if voice.continuousVoiceMode {
+                    Text(voice.isSpeaking ? l.t("voice.bargeInTip") : l.t("voice.continuousToggle"))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Theme.accent.opacity(0.12), in: Capsule())
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if voice.isCommandListening {
+                    Button {
+                        voice.cancelVoiceInput()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 20, height: 20)
+                            .background(.quaternary.opacity(0.5), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(l.t("voice.cancel"))
+                } else if voice.isSpeaking {
+                    Button {
+                        voice.interruptSpeech()
+                    } label: {
+                        Image(systemName: "speaker.slash.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 20, height: 20)
+                            .background(.quaternary.opacity(0.5), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(l.t("voice.stopSpeaking"))
+                }
+            }
+
+            if voice.isCommandListening {
+                HStack(alignment: .center, spacing: 10) {
+                    voiceMeterBars
+                    let transcript = PetVoiceTranscriptClipper.tailDisplay(
+                        voice.partialText.isEmpty ? (voice.bubbleText ?? "") : voice.partialText,
+                        maxChars: 110
+                    )
+                    Text(transcript)
+                        .font(.callout)
+                        .lineSpacing(2)
+                        .foregroundStyle(voice.partialText.isEmpty ? .secondary : .primary)
+                        .lineLimit(4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: .infinity, alignment: .center)
+
+                Text(l.t("voice.listeningHint"))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            } else {
+                Text(voice.bubbleText ?? (voice.isSpeaking ? l.t("voice.speakingHint") : ""))
+                    .font(.callout)
+                    .lineSpacing(2)
+                    .foregroundStyle(.primary)
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .frame(height: 18, alignment: .center)
-        .animation(.linear(duration: 0.08), value: voice.level)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(width: cardSize.width, height: cardSize.height, alignment: .topLeading)
+        .background(.regularMaterial,
+                    in: RoundedRectangle(cornerRadius: 14,
+                                         style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14,
+                                  style: .continuous)
+            .stroke(voice.isCommandListening ? Theme.accent.opacity(0.45) : Theme.accentBorder,
+                    lineWidth: 1))
+        .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
+        .padding(CGFloat(PetAuxGeometry.shadowMargin))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if voice.isCommandListening {
+                voice.cancelVoiceInput()
+            } else if voice.isSpeaking {
+                voice.interruptSpeech()
+            }
+        }
+    }
+
+    /// Adaptive 5-bar waveform driven by `PetVoiceMeter` (Tako `VoiceMeter` style).
+    private var voiceMeterBars: some View {
+        HStack(spacing: 3.5) {
+            ForEach(0..<min(5, voice.voiceBars.count), id: \.self) { index in
+                let val = voice.voiceBars[index]
+                Capsule()
+                    .fill(Theme.accent)
+                    .frame(width: 4, height: 6 + 22 * CGFloat(val))
+            }
+        }
+        .frame(width: 34, height: 30, alignment: .center)
+        .animation(.easeOut(duration: 0.08), value: voice.voiceBars)
     }
 }

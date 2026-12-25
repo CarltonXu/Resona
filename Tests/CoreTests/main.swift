@@ -4783,6 +4783,116 @@ do {
     let parsedResp = LLMResponsesCodec.parseResponse(data: Data(respJSON.utf8))
     checkEqual(parsedResp?.text, "Hello back!", "llm: parses Responses output message text")
     checkEqual(parsedResp?.toolCalls.first?.name, "load_skill", "llm: parses Responses function_call item")
+
+    // MARK: - Reasoning Effort + Inlined SKILL.md Catalog + Voice & Tako Chat Placement
+    let respLow = LLMResponsesCodec.buildPayload(
+        model: "openai/gpt-6.1-terra/9ee5e",
+        system: "Be concise.",
+        messages: [.user("Hello")],
+        stream: true,
+        reasoningEffort: "low"
+    )
+    checkEqual((respLow["reasoning"] as? [String: String])?["effort"], "low",
+               "llm: sets reasoning.effort=low when requested")
+    let respOff = LLMResponsesCodec.buildPayload(
+        model: "openai/gpt-6.1-terra/9ee5e",
+        system: "Be concise.",
+        messages: [.user("Hello")],
+        stream: true,
+        reasoningEffort: "off"
+    )
+    check(respOff["reasoning"] == nil, "llm: omits reasoning when effort=off")
+
+    let skillOne = SkillManifest(
+        id: "chatshub-reader",
+        name: "chatshub-reader",
+        version: "2.8.0",
+        mode: .http,
+        enabled: true,
+        summary: "Reads ChatsHub messages",
+        contentHash: "abc",
+        installedAt: Date(),
+        serviceName: "ChatsHub",
+        baseURL: "http://127.0.0.1:6132",
+        allowedPathPrefixes: ["/api/v2/"],
+        allowAutoScout: true
+    )
+    let inlinedOk = SkillPromptCatalog.inlinedCatalogBlock(
+        skills: [skillOne],
+        markdownBySkillID: ["chatshub-reader": "# API\nGET /api/v2/messages"],
+        isChinese: true
+    )
+    check(inlinedOk.fullyInlined && inlinedOk.block.contains("GET /api/v2/messages"),
+          "agent: inlines single compact SKILL.md to save load_skill turn")
+
+    let bigMarkdown = String(repeating: "x", count: 6500)
+    let inlinedTooBig = SkillPromptCatalog.inlinedCatalogBlock(
+        skills: [skillOne],
+        markdownBySkillID: ["chatshub-reader": bigMarkdown],
+        isChinese: true
+    )
+    check(!inlinedTooBig.fullyInlined,
+          "agent: falls back to progressive catalog when SKILL.md exceeds 6000 chars")
+
+    let longReply = """
+    ## 汇报概览
+    今天共有 **3 项** 推进，查看 [详情](https://example.com)。
+    """ + String(repeating: "已完成测试验证并通知相关负责人。", count: 16)
+    let spoken = SpeechPolicy.spokenReplyText(longReply, maxChars: 900)
+    check(!spoken.contains("**") && !spoken.contains("https://") && spoken.count > 160,
+          "voice: spokenReplyText strips markdown and preserves full multi-sentence reply beyond 140 chars")
+
+    var meter = PetVoiceMeter()
+    for _ in 0..<6 { _ = meter.hear(rms: 0.002) }
+    let quietSample = meter.hear(rms: 0.0025)
+    check(!quietSample.voice && quietSample.level < 0.25,
+          "voiceMeter: calm background noise stays below active voice threshold")
+    let loudSample = meter.hear(rms: 0.08)
+    check(loudSample.voice && loudSample.level > 0.4,
+          "voiceMeter: clear human voice pushes meter level and triggers voice activity")
+
+    checkEqual(
+        PetVoiceTranscriptClipper.tailDisplay("1234567890", maxChars: 6),
+        "…67890",
+        "voiceTranscriptClipper: keeps trailing active speech characters"
+    )
+
+    let takoScreen = PetRect(origin: PetPoint(x: 0, y: 0), size: PetSize(width: 1440, height: 875))
+    let desktopChat = PetDesktopChatPlacement.desktopFrame(
+        nearPetPanelOrigin: PetPoint(x: 500, y: 760),
+        rememberedOrigin: nil,
+        screens: [takoScreen]
+    )
+    check(desktopChat.maxY <= takoScreen.maxY - PetDesktopChatPlacement.topHeadroom - 15,
+          "petChat: leaves top headroom on desktop so corner-seated pet fits onscreen")
+    let seat = PetDesktopChatPlacement.seatOrigin(forChatFrame: desktopChat)
+    check(abs(seat.y - (desktopChat.maxY - PetPanelGeometry.feetOffset)) < 0.01,
+          "petChat: corner seat rests pet feet cleanly atop chat top edge")
+
+    let alreadyRoomWindow = PetRect(origin: PetPoint(x: 100, y: 60), size: PetSize(width: 800, height: 760))
+    let noMove = PetMakeRoomPlanner.plan(targetFrame: alreadyRoomWindow, visibleScreen: takoScreen)
+    check(!noMove.changed, "makeRoom: skips move when right room already fits chat drawer")
+
+    let fullWidthWindow = PetRect(origin: PetPoint(x: 180, y: 60), size: PetSize(width: 1200, height: 760))
+    let narrowedPlan = PetMakeRoomPlanner.plan(targetFrame: fullWidthWindow, visibleScreen: takoScreen)
+    check(narrowedPlan.changed
+          && narrowedPlan.putFrame.origin.x < fullWidthWindow.origin.x
+          && narrowedPlan.putFrame.size.width >= PetMakeRoomPlanner.minimumSharedTargetWidth
+          && takoScreen.maxX - narrowedPlan.putFrame.maxX >= PetMakeRoomPlanner.defaultMinChatWidth,
+          "makeRoom: slides/narrows window cleanly while respecting minimum target width & chat room")
+
+    let movedRec = MovedWindowRecord(
+        pid: 42, appName: "WeChat",
+        homeX: 180, homeY: 60, homeWidth: 1200, homeHeight: 760,
+        putX: narrowedPlan.putFrame.origin.x, putY: 60,
+        putWidth: narrowedPlan.putFrame.size.width, putHeight: 760,
+        movedAt: Date()
+    )
+    check(PetMakeRoomPlanner.isStillWherePut(current: narrowedPlan.putFrame, record: movedRec),
+          "makeRoom: verifies window stayed where placed before moving back")
+    let manuallyMoved = PetRect(origin: PetPoint(x: 320, y: 60), size: narrowedPlan.putFrame.size)
+    check(!PetMakeRoomPlanner.isStillWherePut(current: manuallyMoved, record: movedRec),
+          "makeRoom: refuses to overwrite window after user manually drags it elsewhere")
 }
 
 // MARK: - Result

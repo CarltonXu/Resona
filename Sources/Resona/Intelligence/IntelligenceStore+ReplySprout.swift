@@ -185,7 +185,7 @@ extension IntelligenceStore {
             + ReplySproutPolicy.contextText(from: entry.text)
         let raw: String
         do {
-            raw = try await LLMClient(settings: settings).chat(
+            raw = try await LLMClient.fastTask(settings: settings).chat(
                 system: system, user: user, temperature: 0.4)
         } catch {
             if !Task.isCancelled,

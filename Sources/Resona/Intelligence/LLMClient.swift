@@ -38,6 +38,8 @@ extension LLMChatClient {
 
 final class LLMClient: LLMChatClient {
     private let settings: AppSettings
+    private let modelOverride: String?
+    private let reasoningEffortOverride: String?
     private static let session: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 120
@@ -45,12 +47,35 @@ final class LLMClient: LLMChatClient {
         return URLSession(configuration: config)
     }()
 
-    init(settings: AppSettings) {
+    init(
+        settings: AppSettings,
+        modelOverride: String? = nil,
+        reasoningEffortOverride: String? = nil
+    ) {
         self.settings = settings
+        let trimmedModel = modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.modelOverride = (trimmedModel?.isEmpty == false) ? trimmedModel : nil
+        self.reasoningEffortOverride = reasoningEffortOverride
+    }
+
+    /// Lightweight client targeting the optional Fast Task Model (`translationFastModel`)
+    /// with `"low"` Responses reasoning effort for high-frequency tasks (translation,
+    /// reply sprout, proactive scout).
+    static func fastTask(settings: AppSettings) -> LLMClient {
+        let fast = settings.translationFastModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        return LLMClient(
+            settings: settings,
+            modelOverride: fast.isEmpty ? nil : fast,
+            reasoningEffortOverride: "low"
+        )
     }
 
     var isConfigured: Bool { settings.translationConfigured }
-    var modelName: String { settings.translationModel }
+    var modelName: String { modelOverride ?? settings.translationModel }
+    private var effectiveReasoningEffort: String? {
+        guard apiProtocol == .openaiResponses else { return nil }
+        return reasoningEffortOverride ?? settings.responsesReasoningEffort
+    }
 
     /// Lightweight connectivity check; returns round-trip latency in ms.
     func testConnection() async throws -> Int {
@@ -173,12 +198,13 @@ final class LLMClient: LLMChatClient {
     }
 
     /// Multi-turn tool-calling completion step for OpenAI Chat, OpenAI Responses,
-    /// and Anthropic Messages endpoints.
+    /// and Anthropic Messages endpoints. Streams text deltas live via `onDelta` when provided.
     func chatWithTools(
         system: String,
         messages: [AgentChatMessage],
         tools: [AgentToolDefinition],
-        temperature: Double = 0.2
+        temperature: Double = 0.2,
+        onDelta: (@Sendable (String) -> Void)? = nil
     ) async throws -> AgentTurnResponse {
         let proto = apiProtocol
         if proto == .openaiResponses {
@@ -186,7 +212,7 @@ final class LLMClient: LLMChatClient {
                 system: system,
                 messages: messages,
                 tools: tools,
-                onDelta: nil
+                onDelta: onDelta
             )
         }
         let isAnthropic = proto == .anthropic
@@ -200,10 +226,14 @@ final class LLMClient: LLMChatClient {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let wantsStream = (onDelta != nil)
+        if wantsStream {
+            request.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
+        }
         request.timeoutInterval = 120
         let key = settings.apiKey
 
-        let payload: [String: Any]
+        var payload: [String: Any]
         if isAnthropic {
             if !key.isEmpty { request.setValue(key, forHTTPHeaderField: "x-api-key") }
             request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
@@ -216,6 +246,15 @@ final class LLMClient: LLMChatClient {
                 system: system, messages: messages, tools: tools, temperature: temperature
             )
         }
+        if wantsStream {
+            payload["stream"] = true
+            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            return try await performToolStream(
+                request: request,
+                isAnthropic: isAnthropic,
+                onDelta: onDelta
+            )
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
         let (data, response) = try await perform {
@@ -226,6 +265,13 @@ final class LLMClient: LLMChatClient {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw CaptureError.message(settings.l10n.t("error.aiParse"))
         }
+        return try parseToolCompletionJSON(object: object, isAnthropic: isAnthropic)
+    }
+
+    private func parseToolCompletionJSON(
+        object: [String: Any],
+        isAnthropic: Bool
+    ) throws -> AgentTurnResponse {
 
         if isAnthropic {
             guard let content = object["content"] as? [[String: Any]] else {
@@ -312,7 +358,7 @@ final class LLMClient: LLMChatClient {
             }
         }
         var payload: [String: Any] = [
-            "model": settings.translationModel,
+            "model": modelName,
             "messages": encodedMsgs,
             "temperature": temperature,
         ]
@@ -374,7 +420,7 @@ final class LLMClient: LLMChatClient {
             }
         }
         var payload: [String: Any] = [
-            "model": settings.translationModel,
+            "model": modelName,
             "max_tokens": 4096,
             "system": system,
             "messages": encodedMsgs,
@@ -392,12 +438,156 @@ final class LLMClient: LLMChatClient {
         return payload
     }
 
+    private func performToolStream(
+        request: URLRequest,
+        isAnthropic: Bool,
+        onDelta: (@Sendable (String) -> Void)?
+    ) async throws -> AgentTurnResponse {
+        let (bytes, response) = try await perform {
+            try await Self.session.bytes(for: request)
+        }
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            var errData = Data()
+            for try await byte in bytes {
+                errData.append(byte)
+                if errData.count >= 16_384 { break }
+            }
+            try validateHTTP(response: response, body: errData)
+        }
+
+        var sawSSE = false
+        var nonSSELines: [String] = []
+        var streamedText = ""
+        var openAICalls: [Int: (id: String, name: String, args: String)] = [:]
+        var anthropicCalls: [Int: (id: String, name: String, args: String)] = [:]
+
+        for try await rawLine in bytes.lines {
+            try Task.checkCancellation()
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            if line.hasPrefix("event:") {
+                sawSSE = true
+                continue
+            }
+            guard line.hasPrefix("data:") else {
+                if !sawSSE { nonSSELines.append(line) }
+                continue
+            }
+            sawSSE = true
+            let payloadStr = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            if payloadStr == "[DONE]" { break }
+            guard let d = payloadStr.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any]
+            else { continue }
+
+            if isAnthropic {
+                let type = obj["type"] as? String ?? ""
+                if type == "content_block_start",
+                   let idx = obj["index"] as? Int,
+                   let block = obj["content_block"] as? [String: Any],
+                   (block["type"] as? String) == "tool_use",
+                   let id = block["id"] as? String,
+                   let name = block["name"] as? String {
+                    anthropicCalls[idx] = (id: id, name: name, args: "")
+                } else if type == "content_block_delta",
+                          let idx = obj["index"] as? Int,
+                          let delta = obj["delta"] as? [String: Any] {
+                    let dtype = delta["type"] as? String ?? ""
+                    if dtype == "text_delta", let text = delta["text"] as? String, !text.isEmpty {
+                        streamedText += text
+                        onDelta?(text)
+                    } else if dtype == "input_json_delta",
+                              let part = delta["partial_json"] as? String,
+                              var entry = anthropicCalls[idx] {
+                        entry.args += part
+                        anthropicCalls[idx] = entry
+                    }
+                } else if type == "message_stop" {
+                    break
+                }
+            } else if let choices = obj["choices"] as? [[String: Any]],
+                      let delta = choices.first?["delta"] as? [String: Any] {
+                if let text = delta["content"] as? String, !text.isEmpty {
+                    streamedText += text
+                    onDelta?(text)
+                }
+                if let tcs = delta["tool_calls"] as? [[String: Any]] {
+                    for tc in tcs {
+                        let idx = (tc["index"] as? Int) ?? 0
+                        var entry = openAICalls[idx] ?? (id: "", name: "", args: "")
+                        if let id = tc["id"] as? String, !id.isEmpty { entry.id = id }
+                        if let fn = tc["function"] as? [String: Any] {
+                            if let name = fn["name"] as? String, !name.isEmpty { entry.name += name }
+                            if let args = fn["arguments"] as? String, !args.isEmpty { entry.args += args }
+                        }
+                        openAICalls[idx] = entry
+                    }
+                }
+            }
+        }
+
+        if !sawSSE && !nonSSELines.isEmpty {
+            let joined = nonSSELines.joined(separator: "\n")
+            if let obj = try? JSONSerialization.jsonObject(with: Data(joined.utf8)) as? [String: Any] {
+                let parsed = try parseToolCompletionJSON(object: obj, isAnthropic: isAnthropic)
+                if !parsed.text.isEmpty { onDelta?(parsed.text) }
+                return parsed
+            }
+        }
+
+        let sourceCalls = isAnthropic ? anthropicCalls : openAICalls
+        let calls: [AgentToolCall] = sourceCalls.keys.sorted().compactMap { idx in
+            guard let item = sourceCalls[idx], !item.name.isEmpty else { return nil }
+            let id = item.id.isEmpty ? "call_\(idx)" : item.id
+            let args = item.args.trimmingCharacters(in: .whitespacesAndNewlines)
+            return AgentToolCall(id: id, name: item.name, argumentsJSON: args.isEmpty ? "{}" : args)
+        }
+        let trimmed = streamedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !calls.isEmpty else {
+            throw CaptureError.message(settings.l10n.t("error.aiParse"))
+        }
+        return AgentTurnResponse(text: trimmed, toolCalls: calls)
+    }
+
     // MARK: - OpenAI Responses API transport (SSE + JSON fallback)
 
     private func performResponses(
         system: String,
         messages: [AgentChatMessage],
         tools: [AgentToolDefinition],
+        onDelta: (@Sendable (String) -> Void)?
+    ) async throws -> AgentTurnResponse {
+        do {
+            return try await executeResponsesRequest(
+                system: system,
+                messages: messages,
+                tools: tools,
+                reasoningEffort: effectiveReasoningEffort,
+                onDelta: onDelta
+            )
+        } catch let err as CaptureError {
+            // Automatic fallback if gateway/model rejects the optional `reasoning` field.
+            let msg = err.localizedDescription.lowercased()
+            if effectiveReasoningEffort != nil,
+               effectiveReasoningEffort != "off",
+               msg.contains("reasoning") {
+                return try await executeResponsesRequest(
+                    system: system,
+                    messages: messages,
+                    tools: tools,
+                    reasoningEffort: nil,
+                    onDelta: onDelta
+                )
+            }
+            throw err
+        }
+    }
+
+    private func executeResponsesRequest(
+        system: String,
+        messages: [AgentChatMessage],
+        tools: [AgentToolDefinition],
+        reasoningEffort: String?,
         onDelta: (@Sendable (String) -> Void)?
     ) async throws -> AgentTurnResponse {
         guard let url = LLMURLPolicy.endpointURL(
@@ -416,11 +606,12 @@ final class LLMClient: LLMChatClient {
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         }
         let payload = LLMResponsesCodec.buildPayload(
-            model: settings.translationModel,
+            model: modelName,
             system: system,
             messages: messages,
             tools: tools,
-            stream: true
+            stream: true,
+            reasoningEffort: reasoningEffort
         )
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
@@ -573,7 +764,7 @@ final class LLMClient: LLMChatClient {
             }
             request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
             payload = [
-                "model": settings.translationModel,
+                "model": modelName,
                 "max_tokens": 4096,
                 "system": system,
                 "messages": [
@@ -586,7 +777,7 @@ final class LLMClient: LLMChatClient {
                 request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
             }
             payload = [
-                "model": settings.translationModel,
+                "model": modelName,
                 "messages": [
                     ["role": "system", "content": system],
                     ["role": "user", "content": user],

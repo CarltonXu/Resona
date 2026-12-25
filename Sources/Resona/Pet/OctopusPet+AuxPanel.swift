@@ -93,7 +93,9 @@ extension OctopusPetController {
             // Voice feedback / listening waveform outranks
             // sprouts: it answers something the user just said.
             kind = .voiceBubble
-            contentSize = PetAuxContentSize.bubble
+            contentSize = appState.voice.isCommandListening
+                ? PetAuxContentSize.voiceListening
+                : PetAuxContentSize.bubble
         } else if let suggestion
                     = appState.intelligence.replySuggestion,
                   Date().timeIntervalSince(suggestion.createdAt)

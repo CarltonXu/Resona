@@ -92,14 +92,20 @@ final class OctopusPetController: NSObject, ObservableObject,
     var auxPanel: NSPanel?
     /// Flowing monitoring border around the attached window.
     var borderPanel: NSPanel?
-    /// "问问它" chat panel beside the pet (fixed size, own
-    /// panel so chips/bubbles never fight it for the aux slot).
+    /// "问问它" chat panel beside the pet (or seated desktop mode).
     var chatPanel: NSPanel?
+    let makeRoom = WindowMakeRoomService()
     @Published var chatOpen = false
+    /// When unattached desktop chat opens, the octopus perches on the
+    /// chat card's top-left corner and moves with header drags (Tako PanelPlace).
+    @Published var petSeatedOnDesktopChat = false
+    var desktopChatOrigin: PetPoint?
+    var desktopChatSize: PetSize = PetDesktopChatPlacement.defaultSize
+    var restoredLeftoverMakeRoom = false
     /// Bumped to (re)focus the chat input without activating
     /// the app (nonactivating panel takes key status only).
     @Published var chatFocusSeq = 0
-    /// User-dragged offset of the chat panel relative to its auto placement.
+    /// User-dragged offset of the attached chat panel relative to its auto placement.
     @Published var chatUserOffset: CGSize?
     var isProgrammaticChatMove = false
     var borderView: AttachBorderView?

@@ -47,7 +47,8 @@ enum AgentRuntime {
         searchConnectors: @escaping (String, String?, Int) async -> ConnectorSearchReport<SourceHit>,
         hub: AgentHubStore,
         transcriptSegmentLimit: Int = 15,
-        extraGuidance: String = ""
+        extraGuidance: String = "",
+        onPartial: (@Sendable (String) -> Void)? = nil
     ) async throws -> String {
         let isChinese = settings.l10n.isChinese
         defer { hub.activeToolStatus = nil }
@@ -161,8 +162,25 @@ enum AgentRuntime {
             ))
         }
 
-        let catalogBlock = SkillPromptCatalog.summaryBlock(skills: enabledSkills, isChinese: isChinese)
-        let systemPrompt = buildSystemPrompt(catalogBlock: catalogBlock, extraGuidance: extraGuidance, isChinese: isChinese)
+        var markdownBySkillID: [String: String] = [:]
+        if enabledSkills.count <= 2 {
+            for skill in enabledSkills {
+                if let loaded = hub.skillService.loadSkillMarkdown(idOrName: skill.id) {
+                    markdownBySkillID[skill.id] = loaded.markdown
+                }
+            }
+        }
+        let (catalogBlock, skillsInlined) = SkillPromptCatalog.inlinedCatalogBlock(
+            skills: enabledSkills,
+            markdownBySkillID: markdownBySkillID,
+            isChinese: isChinese
+        )
+        let systemPrompt = buildSystemPrompt(
+            catalogBlock: catalogBlock,
+            skillsInlined: skillsInlined,
+            extraGuidance: extraGuidance,
+            isChinese: isChinese
+        )
 
         var userParts: [String] = []
         if !recentSegments.isEmpty {
@@ -186,10 +204,34 @@ enum AgentRuntime {
             .user(userParts.joined(separator: "\n\n"))
         ]
 
+        final class TurnStreamBuffer: @unchecked Sendable {
+            private let lock = NSLock()
+            private var text = ""
+            func reset() { lock.lock(); text = ""; lock.unlock() }
+            func append(_ delta: String) -> String {
+                lock.lock()
+                text += delta
+                let snap = text
+                lock.unlock()
+                return snap
+            }
+        }
+        let streamBuffer = TurnStreamBuffer()
+
         for step in 0..<SkillSecurityPolicy.maxAgentSteps {
             hub.activeToolStatus = step == 0
                 ? (isChinese ? "正在分析并规划工具调用…" : "Planning tools…")
                 : (isChinese ? "正在综合工具结果（第 \(step + 1) 步）…" : "Synthesizing step \(step + 1)…")
+
+            streamBuffer.reset()
+            let deltaCallback: (@Sendable (String) -> Void)?
+            if let emit = onPartial {
+                deltaCallback = { @Sendable delta in
+                    emit(streamBuffer.append(delta))
+                }
+            } else {
+                deltaCallback = nil
+            }
 
             let turn: AgentTurnResponse
             do {
@@ -197,9 +239,11 @@ enum AgentRuntime {
                     system: systemPrompt,
                     messages: conversation,
                     tools: tools,
-                    temperature: 0.25
+                    temperature: 0.25,
+                    onDelta: deltaCallback
                 )
             } catch {
+                onPartial?("")
                 if step == 0 && isToolsUnsupportedError(error) {
                     throw AgentToolsUnsupportedError.unsupported(error)
                 }
@@ -208,36 +252,69 @@ enum AgentRuntime {
 
             if turn.toolCalls.isEmpty {
                 let text = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                return text.isEmpty ? (isChinese ? "（模型未返回有效文本）" : "(Empty response)") : text
+                let finalOut = text.isEmpty ? (isChinese ? "（模型未返回有效文本）" : "(Empty response)") : text
+                onPartial?(finalOut)
+                return finalOut
             }
 
+            // Clear any speculative pre-tool prose before running tools concurrently.
+            onPartial?("")
             conversation.append(.assistant(turn.text, toolCalls: turn.toolCalls))
 
-            for call in turn.toolCalls {
-                let result = await executeToolCall(
-                    call: call,
-                    recordingID: recordingID,
-                    library: library,
-                    searchConnectors: searchConnectors,
-                    mcpLookup: mcpLookup,
-                    hub: hub,
-                    isChinese: isChinese
-                )
+            let toolNames = turn.toolCalls.map(\.name).joined(separator: "、")
+            hub.activeToolStatus = isChinese
+                ? "正在并发执行工具：\(toolNames)…"
+                : "Running tools: \(toolNames)…"
+
+            let indexedResults = await withTaskGroup(of: (Int, AgentToolResult).self) { group in
+                for (idx, call) in turn.toolCalls.enumerated() {
+                    group.addTask { @MainActor in
+                        let res = await executeToolCall(
+                            call: call,
+                            recordingID: recordingID,
+                            library: library,
+                            searchConnectors: searchConnectors,
+                            mcpLookup: mcpLookup,
+                            hub: hub,
+                            isChinese: isChinese
+                        )
+                        return (idx, res)
+                    }
+                }
+                var collected: [(Int, AgentToolResult)] = []
+                for await pair in group {
+                    collected.append(pair)
+                }
+                return collected.sorted { $0.0 < $1.0 }.map(\.1)
+            }
+            for result in indexedResults {
                 conversation.append(.tool(result))
             }
         }
 
         // Max tool steps reached: force one final answer synthesis with tools disabled.
         hub.activeToolStatus = isChinese ? "正在整理最终结论…" : "Finalizing answer…"
+        streamBuffer.reset()
+        let finalDeltaCallback: (@Sendable (String) -> Void)?
+        if let emit = onPartial {
+            finalDeltaCallback = { @Sendable delta in
+                emit(streamBuffer.append(delta))
+            }
+        } else {
+            finalDeltaCallback = nil
+        }
         let finalTurn = try await client.chatWithTools(
             system: systemPrompt,
             messages: conversation + [.user(isChinese
                 ? "已达到单次调用上限，请基于以上已获取的信息直接给出完整回答。"
                 : "Tool step limit reached. Please provide the best final answer based on gathered information.")],
             tools: [],
-            temperature: 0.25
+            temperature: 0.25,
+            onDelta: finalDeltaCallback
         )
-        return finalTurn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalOut = finalTurn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        onPartial?(finalOut)
+        return finalOut
     }
 
     @MainActor
@@ -418,22 +495,33 @@ enum AgentRuntime {
         }
     }
 
-    private static func buildSystemPrompt(catalogBlock: String, extraGuidance: String, isChinese: Bool) -> String {
+    private static func buildSystemPrompt(
+        catalogBlock: String,
+        skillsInlined: Bool,
+        extraGuidance: String,
+        isChinese: Bool
+    ) -> String {
         var lines: [String] = []
         if isChinese {
+            let skillRule = skillsInlined
+                ? "1. 下方已直接内联可用 Skills 的完整 SKILL.md 说明，可直接调用 `skill_http_request` 或 `skill_cli_exec`，无需先调用 `load_skill`。"
+                : "1. 如需调用某个 Skill（如 chatshub-reader、飞书等），先调用 `load_skill` 阅读其接口路径、参数说明，再调用 `skill_http_request` 或 `skill_cli_exec`。"
             lines.append("""
             你是 Resona 桌面智能中枢。你可以使用内置的历史检索、外部连接器、已安装的 Skills 以及 MCP 工具来查询准确事实后再回答用户。
             规则：
-            1. 如需调用某个 Skill（如 chatshub-reader、飞书等），先调用 `load_skill` 阅读其接口路径、参数说明，再调用 `skill_http_request` 或 `skill_cli_exec`。
+            \(skillRule)
             2. 严禁虚构不存在的记录或凭空猜测；工具返回错误时如实告知用户原因（例如未鉴权或无结果）。
             3. 如用户在询问“怎么回复某条消息”，站在用户视角给出可直接复制的回复草稿，并明确说明你只做建议、不会替用户发送。
             4. 使用结构清晰、重点突出的 Markdown 回答。
             """)
         } else {
+            let skillRule = skillsInlined
+                ? "1. Full SKILL.md instructions for enabled skills are already inlined below; invoke `skill_http_request` or `skill_cli_exec` directly without calling `load_skill` first."
+                : "1. Before calling a Skill's executor (`skill_http_request` or `skill_cli_exec`), inspect its endpoints/flags via `load_skill`."
             lines.append("""
             You are Resona's intelligent desktop hub. You may invoke local history search, connectors, installed Skills, and MCP tools to gather accurate facts before answering.
             Rules:
-            1. Before calling a Skill's executor (`skill_http_request` or `skill_cli_exec`), inspect its endpoints/flags via `load_skill`.
+            \(skillRule)
             2. Never fabricate facts or pretend an action was sent externally. Report auth/tool errors honestly.
             3. Respond in concise, well-structured Markdown.
             """)

@@ -70,6 +70,8 @@ enum SettingsSearchIndex {
         .init(id: "ai.apiProtocol", page: "ai", sectionKey: "settings.llmSection", titleKey: "settings.apiProtocol", scrollID: "section.ai.llm"),
         .init(id: "ai.baseURL", page: "ai", sectionKey: "settings.interface", titleKey: "settings.baseURL", scrollID: nil),
         .init(id: "ai.model", page: "ai", sectionKey: "settings.interface", titleKey: "settings.model", scrollID: nil),
+        .init(id: "ai.fastModel", page: "ai", sectionKey: "settings.interface", titleKey: "settings.fastModel", scrollID: nil),
+        .init(id: "ai.reasoningEffort", page: "ai", sectionKey: "settings.interface", titleKey: "settings.reasoningEffort", scrollID: "section.ai.llm"),
         .init(id: "ai.apiKey", page: "ai", sectionKey: "settings.interface", titleKey: "settings.apiKey", scrollID: nil),
         .init(id: "ai.test", page: "ai", sectionKey: "settings.interface", titleKey: "ai.testButton", scrollID: nil),
         .init(id: "ai.autoTranslate", page: "ai", sectionKey: "settings.aiAutomation", titleKey: "settings.autoTranslateMeeting", scrollID: nil),

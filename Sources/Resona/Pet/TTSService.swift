@@ -475,10 +475,10 @@ final class AudioDataPlayer: NSObject, AVAudioPlayerDelegate {
         return player.play()
     }
 
-    /// Lower playback to ~6% (-24dB) during speaker echo confirmation so room
+    /// Lower playback to ~2% (-34dB) during speaker echo confirmation so room
     /// speaker bleed collapses while human speech stays audible at the mic.
     func setDucked(_ ducked: Bool) {
-        player?.setVolume(ducked ? 0.06 : 1.0, fadeDuration: 0.04)
+        player?.setVolume(ducked ? 0.02 : 1.0, fadeDuration: 0.04)
     }
 
     func stop() {

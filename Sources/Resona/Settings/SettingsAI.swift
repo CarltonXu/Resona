@@ -105,6 +105,34 @@ struct SettingsAIPage: View {
 
                     SettingsRowDivider()
 
+                    SettingsInputField(
+                        title: l.t("settings.fastModel"),
+                        text: $settings.translationFastModel,
+                        prompt: l.t("settings.fastModelPrompt"),
+                        monospaced: true
+                    )
+                    .settingsAnchor("ai.fastModel", highlightID: highlightID)
+
+                    if LLMAPIProtocol.from(settings.translationAPIProtocol) == .openaiResponses {
+                        SettingsRowDivider()
+                        SettingsControlRow(
+                            title: l.t("settings.reasoningEffort"),
+                            subtitle: l.t("settings.reasoningEffortHint")
+                        ) {
+                            Picker("", selection: $settings.responsesReasoningEffort) {
+                                Text(l.t("settings.reasoningLow")).tag("low")
+                                Text(l.t("settings.reasoningMedium")).tag("medium")
+                                Text(l.t("settings.reasoningOff")).tag("off")
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                            .frame(maxWidth: 220, alignment: .trailing)
+                        }
+                        .settingsAnchor("ai.reasoningEffort", highlightID: highlightID)
+                    }
+
+                    SettingsRowDivider()
+
                     SettingsSecretField(
                         title: l.t("settings.apiKey"),
                         text: $settings.apiKeyInput,

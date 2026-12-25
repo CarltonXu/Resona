@@ -563,8 +563,21 @@ enum SpeechPolicy {
     /// gist and the bubble/chat carries the rest.
     static func spokenText(_ text: String,
                            maxChars: Int = 140) -> String {
+        spokenReplyText(text, maxChars: maxChars)
+    }
+
+    /// Strips Markdown syntax (bold, headings, code spans, blockquotes, links,
+    /// bullet prefixes) and caps cleanly at a sentence boundary. Pet chat /
+    /// voice answers use `maxChars = 900` by default so long replies aren't chopped
+    /// off mid-thought after ~15 seconds.
+    static func spokenReplyText(_ text: String,
+                                maxChars: Int = 900) -> String {
         var cleaned = text
-        for marker in ["**", "__", "`", "#", "> "] {
+        if let regex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]+\)"#) {
+            let range = NSRange(location: 0, length: (cleaned as NSString).length)
+            cleaned = regex.stringByReplacingMatches(in: cleaned, range: range, withTemplate: "$1")
+        }
+        for marker in ["**", "__", "`", "#", "> ", "- ", "* "] {
             cleaned = cleaned.replacingOccurrences(
                 of: marker, with: "")
         }
@@ -580,6 +593,41 @@ enum SpeechPolicy {
             return String(head[...cut])
         }
         return head + "…"
+    }
+}
+
+// MARK: - Tako-parity adaptive VoiceMeter & Listening transcript clipper
+
+/// Adaptive room-noise floor & rolling peak meter (ported from JoeSangAI/Tako `VoiceMeter`).
+/// Computes normalized `[0, 1]` intensity for the 5-bar waveform and detects active voice.
+struct PetVoiceMeter: Equatable {
+    private var floor: Double?
+    private var peak: Double = -200
+
+    mutating func reset() {
+        floor = nil
+        peak = -200
+    }
+
+    mutating func hear(rms: Double) -> (level: Double, voice: Bool) {
+        let db = 20.0 * log10(max(rms, 1e-6))
+        floor = min(db, (floor ?? db) + 0.05)
+        peak = max(db, peak - 0.10)
+        let low = floor ?? db
+        let span = max(14.0, peak - low)
+        let level = min(1.0, max(0.0, (db - low - 3.0) / (span - 3.0)))
+        return (level, db > low + 8.0)
+    }
+}
+
+/// Tail-keeping line clipper for live command transcript inside the fixed listening bubble.
+enum PetVoiceTranscriptClipper {
+    /// Keep the trailing portion when long utterances exceed `maxChars` so the user
+    /// always sees what they are currently speaking instead of stale opening words.
+    static func tailDisplay(_ text: String, maxChars: Int = 110) -> String {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count > maxChars else { return clean }
+        return "…" + String(clean.suffix(max(1, maxChars - 1)))
     }
 }
 
@@ -1195,7 +1243,7 @@ struct BargeInDetector: Equatable {
                 echoFloorRMS = max(echoFloorRMS * 0.985, min(rms, max(echoFloorRMS, 0.06) * 1.15))
                 return .none
             }
-            let triggerGate = min(0.25, max(0.095, echoFloorRMS * 1.55))
+            let triggerGate = min(0.26, max(0.105, echoFloorRMS * 1.65))
             if rms < triggerGate {
                 echoFloorRMS = max(echoFloorRMS * 0.99, min(rms, triggerGate * 0.92))
             }
@@ -1221,10 +1269,10 @@ struct BargeInDetector: Equatable {
             if elapsed < 0.09 {
                 return .none
             }
-            // During duck: paused system TTS drops speaker bleed to ~0; 6% AVAudioPlayer cuts bleed ~94%.
+            // During duck: paused system TTS drops speaker bleed to ~0; 2% AVAudioPlayer cuts bleed ~98%.
             let humanSpeechFloor = isOutputPausedDuringProbe
-                ? 0.016
-                : max(0.022, echoFloorRMS * 0.18)
+                ? 0.018
+                : max(0.032, echoFloorRMS * 0.25)
             if rms >= humanSpeechFloor {
                 duckActiveSeconds += dt
                 if duckActiveSeconds >= 0.10 {

@@ -546,6 +546,11 @@ enum PetAuxContentSize {
         width: PetAuxGeometry.width, height: 196 + 16)
     static let replyBubbleExpanded = PetSize(
         width: PetAuxGeometry.width, height: 290 + 16)
+    /// Voice command bubble when speaking vs expanded Tako-style
+    /// listening wave + multi-line live transcript card.
+    static let voiceListening = PetSize(
+        width: 280 + PetAuxGeometry.shadowMargin * 2,
+        height: 146 + PetAuxGeometry.shadowMargin * 2)
     /// Card width inside the aux panel (panel width minus the
     /// shadow margins on both sides).
     static var cardWidth: Double {
@@ -575,12 +580,86 @@ enum PetAuxContentSize {
 // no fresh frame = no screen text and no old history either —
 // the question goes out standalone.
 
-struct PetChatMessage: Identifiable, Equatable {
-    enum Role: Equatable { case user, assistant, error }
+struct PetChatMessage: Identifiable, Equatable, Codable {
+    enum Role: String, Equatable, Codable { case user, assistant, error }
     var id: UUID = UUID()
     var role: Role
     var text: String
     var createdAt: Date = Date()
+}
+
+// MARK: - Tako-parity desktop & attached side chat geometry (PanelPlace / Windows.placeSide)
+
+enum PetDesktopChatPlacement {
+    static let defaultSize = PetSize(width: 400, height: 520)
+    static let minSize = PetSize(width: 300, height: 340)
+    static let maxSize = PetSize(width: 640, height: 860)
+    static let attachedMinWidth: Double = 320
+    static let attachedPreferredWidth: Double = 380
+    static let attachedGap: Double = 6
+    static let seatOffsetFromLeft: Double = 56
+    static let screenMargin: Double = 16
+    static let topHeadroom: Double = 96
+
+    /// Pet panel origin that seats the octopus cozily on the top-left corner
+    /// of `chatFrame` (feet flush on the chat card's top border, y-up AppKit).
+    static func seatOrigin(forChatFrame frame: PetRect) -> PetPoint {
+        PetPoint(
+            x: frame.minX + seatOffsetFromLeft - PetPanelGeometry.panelSize.width / 2,
+            y: frame.maxY - PetPanelGeometry.feetOffset
+        )
+    }
+
+    /// Initial or remembered free desktop chat frame (AppKit y-up).
+    /// Keeps top headroom when unremembered so the seated pet fits cleanly on screen.
+    static func desktopFrame(
+        nearPetPanelOrigin petOrigin: PetPoint,
+        size: PetSize = defaultSize,
+        rememberedOrigin: PetPoint? = nil,
+        screens: [PetRect]
+    ) -> PetRect {
+        let petVisualCenterX = petOrigin.x + PetPanelGeometry.panelSize.width / 2
+        let desiredOrigin = rememberedOrigin ?? PetPoint(
+            x: petVisualCenterX - seatOffsetFromLeft,
+            y: petOrigin.y + PetPanelGeometry.feetOffset - size.height
+        )
+        let raw = PetRect(origin: desiredOrigin, size: size)
+        guard let screen = PresentationGeometry.bestScreen(for: raw, in: screens) else {
+            return raw
+        }
+        let maxW = max(minSize.width, screen.size.width - screenMargin * 2)
+        let maxH = max(minSize.height, screen.size.height - screenMargin * 2 - (rememberedOrigin == nil ? topHeadroom : 0))
+        let clampedSize = PetSize(
+            width: min(max(size.width, minSize.width), maxW),
+            height: min(max(size.height, minSize.height), maxH)
+        )
+        let topLimit = screen.maxY - screenMargin - (rememberedOrigin == nil ? topHeadroom : 0) - clampedSize.height
+        let x = min(max(desiredOrigin.x, screen.minX + screenMargin),
+                    max(screen.minX + screenMargin, screen.maxX - screenMargin - clampedSize.width))
+        let y = min(max(desiredOrigin.y, screen.minY + screenMargin),
+                    max(screen.minY + screenMargin, topLimit))
+        return PetRect(origin: PetPoint(x: x, y: y), size: clampedSize)
+    }
+
+    /// Attached right-side chat frame flush beside `windowFrame` (after MakeRoom has
+    /// nudged/narrowed the window when needed).
+    static func sideAttachedFrame(
+        windowFrame: PetRect,
+        visibleScreen: PetRect,
+        preferredWidth: Double = attachedPreferredWidth
+    ) -> PetRect {
+        let room = visibleScreen.maxX - windowFrame.maxX - attachedGap
+        let x = room >= attachedMinWidth
+            ? windowFrame.maxX + attachedGap
+            : max(visibleScreen.minX + screenMargin, visibleScreen.maxX - attachedMinWidth - screenMargin)
+        let maxAvailW = max(attachedMinWidth, visibleScreen.maxX - screenMargin - x)
+        let width = min(preferredWidth, maxAvailW)
+        let minH = min(380.0, max(240.0, visibleScreen.size.height - screenMargin * 2))
+        let height = min(max(windowFrame.size.height, minH), max(minH, visibleScreen.size.height - screenMargin * 2))
+        let y = min(max(windowFrame.minY, visibleScreen.minY + screenMargin),
+                    max(visibleScreen.minY + screenMargin, visibleScreen.maxY - screenMargin - height))
+        return PetRect(origin: PetPoint(x: x, y: y), size: PetSize(width: width, height: height))
+    }
 }
 
 enum PetChatPolicy {

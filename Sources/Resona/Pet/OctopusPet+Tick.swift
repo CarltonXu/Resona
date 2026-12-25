@@ -102,8 +102,13 @@ extension OctopusPetController {
             isHovered: isHovered,
             isDropTargeted: isDropTargeted,
             isAttached: appState.perception.isAttached)
-        let action = machine.tick(dt: dt, context: context,
-                                  randomUnit: Double.random(in: 0..<1))
+        let seatPinned = petSeatedOnDesktopChat && chatOpen
+            && !appState.perception.isAttached
+            && chatPanel?.isVisible == true
+        let action = seatPinned
+            ? .none
+            : machine.tick(dt: dt, context: context,
+                           randomUnit: Double.random(in: 0..<1))
         switch action {
         case .startCrawl(let direction):
             beginCrawl(direction: direction)
@@ -312,7 +317,11 @@ extension OctopusPetController {
         if t >= 1 {
             panel.setFrameOrigin(to)
             latchFrom = nil; latchTo = nil; latchStart = nil
-            saveCurrentOrigin()
+            if petSeatedOnDesktopChat, let chatPanel {
+                panel.order(.above, relativeTo: chatPanel.windowNumber)
+            } else {
+                saveCurrentOrigin()
+            }
             return
         }
         let e = PetEasing.easeOutBack(t, overshoot: 1.5)
@@ -390,6 +399,7 @@ extension OctopusPetController {
         // ducks further while hovered instead (peekOffset).
         let peek = appState.settings.petAutoPeek
             && !appState.perception.isAttached
+            && !petSeatedOnDesktopChat
             && !isDragging && !isMenuOpen && !confirmStop
             && !isDropTargeted
             && !SessionPolicy.isSessionBusy(

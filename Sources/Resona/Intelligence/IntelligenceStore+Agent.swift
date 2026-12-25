@@ -101,7 +101,8 @@ extension IntelligenceStore {
                         perSourceLimit: limit, includeAutoScoutSkills: false
                     )
                 },
-                hub: agentHub
+                hub: agentHub,
+                onPartial: onPartial
             )
             return LiveSproutItem(
                 title: question,
@@ -290,7 +291,8 @@ extension IntelligenceStore {
                     )
                 },
                 hub: agentHub,
-                extraGuidance: guidance
+                extraGuidance: guidance,
+                onPartial: onPartial
             )
             return (answer, activeAgentModelLabel)
         } catch AgentToolsUnsupportedError.unsupported {
@@ -317,7 +319,7 @@ extension IntelligenceStore {
         }
         guard !candidates.isEmpty else { return ConnectorSearchReport() }
 
-        let client = LLMClient(settings: settings)
+        let client = LLMClient.fastTask(settings: settings)
         let skillService = agentHub.skillService
 
         typealias IndexedOutcome = (Int, String, String, SourceSearchOutcome<SourceHit>)

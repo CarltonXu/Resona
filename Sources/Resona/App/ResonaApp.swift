@@ -110,4 +110,10 @@ final class ResonaAppDelegate: NSObject, NSApplicationDelegate {
         appState?.pet.openMainWindow()
         return false
     }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            appState?.pet.makeRoom.moveBack()
+        }
+    }
 }

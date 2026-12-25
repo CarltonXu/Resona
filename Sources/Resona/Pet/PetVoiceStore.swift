@@ -60,6 +60,8 @@ final class PetVoiceStore: ObservableObject {
     @Published private(set) var bubbleText: String?
     @Published private(set) var partialText: String = ""
     @Published private(set) var level: Double = 0
+    @Published private(set) var voiceBars: [Double] = [0.16, 0.28, 0.42, 0.28, 0.16]
+    @Published private(set) var speakingMessageID: UUID?
     @Published private(set) var isSpeaking = false
     @Published private(set) var isCommandListening = false
     @Published private(set) var continuousVoiceMode = false
@@ -83,6 +85,7 @@ final class PetVoiceStore: ObservableObject {
     private let speech: SpeechOutput
     private var machine = VoiceInteractionMachine()
     private var bargeInDetector = BargeInDetector()
+    private var voiceMeter = PetVoiceMeter()
     private var awaitingContinuousAnswer = false
     private var continuousAutoResumeTask: Task<Void, Never>?
 
@@ -329,6 +332,8 @@ final class PetVoiceStore: ObservableObject {
         isCommandListening = true
         partialText = ""
         commandFinalText = nil
+        voiceMeter.reset()
+        voiceBars = [0.16, 0.30, 0.45, 0.30, 0.16]
         bubbleText = settings.l10n.t(
             continuousVoiceMode ? "voice.continuousListening" : "voice.listening")
         bubbleUntil = .distantFuture
@@ -541,7 +546,22 @@ final class PetVoiceStore: ObservableObject {
             bubbleUntil = Date().addingTimeInterval(7)
             startTicking()
         }
-        startSpeechAndMonitorBargeIn(SpeechPolicy.spokenText(text))
+        startSpeechAndMonitorBargeIn(SpeechPolicy.spokenReplyText(text, maxChars: 900))
+    }
+
+    /// Replay or stop speaking a specific message bubble from the Pet Chat UI.
+    func toggleSpeakMessage(id: UUID, text: String) {
+        if isSpeaking && speakingMessageID == id {
+            interruptSpeech()
+            return
+        }
+        guard !(actions?.isRecording() ?? false),
+              !(actions?.isFinalizing() ?? false)
+        else { return }
+        let spoken = SpeechPolicy.spokenReplyText(text, maxChars: 1500)
+        guard !spoken.isEmpty else { return }
+        speakingMessageID = id
+        startSpeechAndMonitorBargeIn(spoken)
     }
 
     func noteContinuousTurnFailed() {
@@ -581,6 +601,7 @@ final class PetVoiceStore: ObservableObject {
 
     private func handleSpeechFinished() {
         isSpeaking = false
+        speakingMessageID = nil
         bargeInDetector.reset()
         bargeInPreRoll.removeAll()
         refreshSpokenEchoTailWindow(seconds: 6.0)
@@ -606,6 +627,7 @@ final class PetVoiceStore: ObservableObject {
     func interruptSpeech() {
         speech.interrupt()
         isSpeaking = false
+        speakingMessageID = nil
         bargeInDetector.reset()
         refreshSpokenEchoTailWindow(seconds: 6.0)
     }
@@ -829,7 +851,13 @@ final class PetVoiceStore: ObservableObject {
             wakePeakLevel = max(wakePeakLevel * 0.98, wakeLevel)
             feedWake(pcm, rms: rms)
         case .commandListening:
-            level = min(1, rms * 6)
+            let (meterLevel, _) = voiceMeter.hear(rms: rms)
+            level = meterLevel
+            let weights = [0.52, 0.84, 1.0, 0.84, 0.52]
+            voiceBars = weights.enumerated().map { idx, w in
+                let offset = idx.isMultiple(of: 2) ? 0.06 : -0.04
+                return min(1.0, max(0.10, meterLevel * w + (meterLevel > 0.05 ? offset : 0)))
+            }
             commandEngine?.feed(track: .mic, pcm16: pcm)
         case .off, .cooldown:
             wakeLevel = 0 // consumed and dropped; nothing stored

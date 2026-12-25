@@ -100,6 +100,84 @@ enum AttachPanelBehaviorPolicy {
     }
 }
 
+// MARK: - Window MakeRoom planner (Tako MakeRoom.swift)
+//
+// When the user opens the Ask-Pet drawer while attached to a target window
+// (WeChat, Lark, Slack, Chrome, etc.), MakeRoom slides and/or narrows the
+// target window left just enough to reveal the right-side chat drawer cleanly
+// without covering it — and persists the original bounds so close / detach /
+// crash recovery restores the user's window back where it was.
+
+struct MovedWindowRecord: Codable, Equatable {
+    let pid: Int32
+    let appName: String
+    let homeX: Double
+    let homeY: Double
+    let homeWidth: Double
+    let homeHeight: Double
+    let putX: Double
+    let putY: Double
+    let putWidth: Double
+    let putHeight: Double
+    let movedAt: Date
+}
+
+enum PetMakeRoomPlanner {
+    static let minimumSharedTargetWidth: Double = 420
+    static let defaultPreferredChatWidth: Double = 380
+    static let defaultMinChatWidth: Double = 320
+    static let defaultGap: Double = 6
+
+    /// Compute desired AX target window frame (horizontal slide / narrow in CG coordinates
+    /// matching AppKit horizontal X/width identically). `changed` is false when the right side
+    /// already fits `minChatWidth` cleanly.
+    static func plan(
+        targetFrame: PetRect,
+        visibleScreen: PetRect,
+        preferredChatWidth: Double = defaultPreferredChatWidth,
+        minChatWidth: Double = defaultMinChatWidth,
+        gap: Double = defaultGap
+    ) -> (putFrame: PetRect, changed: Bool) {
+        let rightRoom = visibleScreen.maxX - targetFrame.maxX - gap
+        guard rightRoom < minChatWidth else {
+            return (targetFrame, false)
+        }
+        let maxShareableChat = max(minChatWidth, visibleScreen.size.width - minimumSharedTargetWidth - gap)
+        let reservedRight = min(preferredChatWidth, maxShareableChat)
+        let desiredTargetMaxX = visibleScreen.maxX - reservedRight - gap
+
+        // Step 1: slide left as far as screen margin allows while keeping width.
+        var newX = max(visibleScreen.minX, desiredTargetMaxX - targetFrame.size.width)
+        var newWidth = targetFrame.size.width
+
+        // Step 2: if window still extends past `desiredTargetMaxX`, narrow down to >= minimumSharedTargetWidth.
+        if newX + newWidth > desiredTargetMaxX {
+            let maxAllowedWidth = max(minimumSharedTargetWidth, desiredTargetMaxX - newX)
+            newWidth = min(targetFrame.size.width, maxAllowedWidth)
+            if newX + newWidth > desiredTargetMaxX {
+                newX = max(visibleScreen.minX, desiredTargetMaxX - newWidth)
+            }
+        }
+
+        let put = PetRect(
+            origin: PetPoint(x: newX, y: targetFrame.origin.y),
+            size: PetSize(width: newWidth, height: targetFrame.size.height)
+        )
+        let changed = abs(put.origin.x - targetFrame.origin.x) > 2
+            || abs(put.size.width - targetFrame.size.width) > 2
+        return (put, changed)
+    }
+
+    static func isStillWherePut(
+        current: PetRect,
+        record: MovedWindowRecord,
+        tolerance: Double = 24
+    ) -> Bool {
+        abs(current.origin.x - record.putX) <= tolerance
+            && abs(current.size.width - record.putWidth) <= tolerance
+    }
+}
+
 /// One re-ordering the stack keeper must perform, back to front.
 enum AttachStackOrder: Equatable {
     case borderAboveTarget

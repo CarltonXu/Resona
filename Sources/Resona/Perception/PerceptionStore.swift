@@ -548,6 +548,13 @@ final class PerceptionStore: ObservableObject {
     /// Space reading from the controller — it tells "still away"
     /// apart from "back on the pet's Space but the target was
     /// minimized/hidden while away" (detach).
+    /// Force an immediate geometry poll (e.g. right after MakeRoom moves the target window).
+    @discardableResult
+    func refreshAttachedGeometryNow(spriteSize: PetSize, screens: [PetRect]) -> FollowAction {
+        lastPollAt = .distantPast
+        return pollFollow(spriteSize: spriteSize, screens: screens, busy: true)
+    }
+
     func pollFollow(spriteSize: PetSize, screens: [PetRect],
                     busy: Bool = false,
                     mousePressed: Bool = false,

@@ -164,8 +164,10 @@ struct PetChatContainerView: View {
             Rectangle().fill(pal.divider).frame(height: 1)
             inputBar
         }
-        .frame(width: CGFloat(PetAuxContentSize.chatCard.width),
-               height: CGFloat(PetAuxContentSize.chatCard.height))
+        .frame(minWidth: CGFloat(PetDesktopChatPlacement.minSize.width),
+               maxWidth: .infinity,
+               minHeight: CGFloat(PetDesktopChatPlacement.minSize.height),
+               maxHeight: .infinity)
         .background(pal.cardGradient,
                     in: RoundedRectangle(cornerRadius: 20,
                                          style: .continuous))
@@ -252,7 +254,22 @@ struct PetChatContainerView: View {
             .buttonStyle(.plain)
             .help(l.t(settings.petSpeechEnabled
                       ? "askPet.speechOn" : "askPet.speechOff"))
-            if controller.chatUserOffset != nil {
+            if !perception.isAttached && !controller.petSeatedOnDesktopChat {
+                Button {
+                    controller.recallPetToChatSeat()
+                } label: {
+                    Image(systemName: "arrow.down.to.line.compact")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(pal.accentText)
+                        .frame(width: 26, height: 26)
+                        .background(pal.chipFill, in: Circle())
+                        .overlay(Circle().stroke(pal.divider,
+                                                 lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help(l.t("askPet.recallPet"))
+            }
+            if perception.isAttached && controller.chatUserOffset != nil {
                 Button {
                     controller.resetChatOffset()
                 } label: {
@@ -299,6 +316,7 @@ struct PetChatContainerView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
+        .background(PetChatHeaderDragArea(controller: controller))
     }
 
     private var messageStream: some View {
@@ -468,6 +486,7 @@ struct PetChatContainerView: View {
                                     : pal.assistantBorder,
                                     lineWidth: 1))
                     if message.role == .assistant {
+                        let isReadingThis = voice.isSpeaking && voice.speakingMessageID == message.id
                         HStack(spacing: 12) {
                             Button {
                                 copy(message)
@@ -480,6 +499,18 @@ struct PetChatContainerView: View {
                                         ? "checkmark" : "doc.on.doc")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(pal.accentText)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                voice.toggleSpeakMessage(id: message.id, text: message.text)
+                            } label: {
+                                Label(
+                                    l.t(isReadingThis ? "askPet.stopReading" : "askPet.readAloud"),
+                                    systemImage: isReadingThis
+                                        ? "stop.circle.fill" : "speaker.wave.2")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(isReadingThis ? Color.orange : pal.accentText)
                             }
                             .buttonStyle(.plain)
 
@@ -817,6 +848,41 @@ private struct PetChatInputView: NSViewRepresentable {
             }
             onSend()
             return true
+        }
+    }
+}
+
+/// Transparent header drag grip so dragging empty header space moves the
+/// chat panel (and seated octopus synchronously) while leaving buttons clickable.
+private struct PetChatHeaderDragArea: NSViewRepresentable {
+    @ObservedObject var controller: OctopusPetController
+
+    func makeNSView(context: Context) -> DragGripNSView {
+        let view = DragGripNSView()
+        view.controller = controller
+        return view
+    }
+
+    func updateNSView(_ nsView: DragGripNSView, context: Context) {
+        nsView.controller = controller
+    }
+
+    final class DragGripNSView: NSView {
+        weak var controller: OctopusPetController?
+        private var lastMouse: NSPoint = .zero
+
+        override func mouseDown(with event: NSEvent) {
+            lastMouse = NSEvent.mouseLocation
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            let current = NSEvent.mouseLocation
+            let dx = current.x - lastMouse.x
+            let dy = current.y - lastMouse.y
+            lastMouse = current
+            Task { @MainActor [weak controller] in
+                controller?.dragChatBy(dx: Double(dx), dy: Double(dy))
+            }
         }
     }
 }

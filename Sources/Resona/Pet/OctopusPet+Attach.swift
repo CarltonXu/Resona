@@ -82,8 +82,16 @@ extension OctopusPetController {
     func applyPanelLevels(appState: AppState) {
         let attached = appState.perception.isAttached
         let attachedKind = resolvedAttachedLevelKind(appState: appState)
+        let seatedDesktopChat = !attached && petSeatedOnDesktopChat && chatOpen
         if let panel {
-            let kind = (attached && !isDragging) ? attachedKind : .freeTop
+            let kind: AttachPanelLevel
+            if attached && !isDragging {
+                kind = attachedKind
+            } else if seatedDesktopChat && !isDragging {
+                kind = .attachedNormal
+            } else {
+                kind = .freeTop
+            }
             let level = Self.level(for: kind)
             if panel.level != level { panel.level = level }
             let behavior = Self.collectionBehavior(
@@ -117,11 +125,13 @@ extension OctopusPetController {
             }
         }
         if let chatPanel {
-            // The chat sits beside the pet: attached, it belongs
-            // to the target's Space like the pet (switching
-            // desktops hides/restores it with the attachment
-            // instead of leaving it floating beside an invisible
-            // pet); free, it joins all Spaces with the pet.
+            // Unattached desktop chat sits at normal desktop level (Tako SidePanel);
+            // attached chat shares the target's attachment level & Space.
+            let level = Self.level(
+                for: attached ? attachedKind : .attachedNormal)
+            if chatPanel.level != level {
+                chatPanel.level = level
+            }
             let behavior = Self.collectionBehavior(
                 joinsAllSpaces: AttachLevelPolicy.petJoinsAllSpaces(
                     attached: attached, dragging: isDragging))
@@ -171,8 +181,13 @@ extension OctopusPetController {
                     self.borderView?.peel()
                     self.dragStrain.reset()
                     self.strainFrame = nil
+                    self.makeRoom.moveBack()
+                }
+                if self.chatOpen {
+                    self.handleAttachChangedWhileChatOpen(appState: appState)
                 }
                 if !appState.perception.isAttached,
+                   !self.petSeatedOnDesktopChat,
                    self.panel?.isVisible == true {
                     self.panel?.orderFrontRegardless()
                 }

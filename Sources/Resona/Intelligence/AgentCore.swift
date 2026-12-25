@@ -484,6 +484,48 @@ enum SkillPromptCatalog {
         }
         return ([header] + lines).joined(separator: "\n")
     }
+
+    /// Inline full `SKILL.md` guides directly into the system prompt when only 1–2 skills
+    /// are enabled and their combined markdown fits within `maxTotalChars`, saving step-1 `load_skill`
+    /// round-trips on fast Q&A. Falls back cleanly to `summaryBlock` when larger.
+    static func inlinedCatalogBlock(
+        skills: [SkillManifest],
+        markdownBySkillID: [String: String],
+        maxSkillCount: Int = 2,
+        maxTotalChars: Int = 6_000,
+        isChinese: Bool
+    ) -> (block: String, fullyInlined: Bool) {
+        let enabled = skills.filter(\.enabled)
+        guard !enabled.isEmpty else { return ("", false) }
+        guard enabled.count <= maxSkillCount else {
+            return (summaryBlock(skills: enabled, isChinese: isChinese), false)
+        }
+        var sections: [String] = []
+        var totalChars = 0
+        for s in enabled {
+            guard let md = markdownBySkillID[s.id]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !md.isEmpty else {
+                return (summaryBlock(skills: enabled, isChinese: isChinese), false)
+            }
+            totalChars += md.count
+            guard totalChars <= maxTotalChars else {
+                return (summaryBlock(skills: enabled, isChinese: isChinese), false)
+            }
+            let endpointInfo = s.mode == .http
+                ? "Base URL: \(s.baseURL) | Allowed prefixes: \(s.allowedPathPrefixes.joined(separator: ", "))"
+                : "Executable: \(s.executablePath) | Allowed prefixes: \(s.allowedCommandPrefixes.joined(separator: ", "))"
+            sections.append("""
+            ### Skill: \(s.name) (id: `\(s.id)`, v\(s.version), mode: \(s.mode.rawValue))
+            \(endpointInfo)
+            --- SKILL.md ---
+            \(md)
+            """)
+        }
+        let header = isChinese
+            ? "已安装的外部能力 Skills（完整说明已内联下方，可直接调用 `skill_http_request` / `skill_cli_exec`，无需先调用 `load_skill`）："
+            : "Installed Skills (full SKILL.md manuals inlined below — invoke `skill_http_request` / `skill_cli_exec` directly without calling `load_skill` first):"
+        return (([header] + sections).joined(separator: "\n\n"), true)
+    }
 }
 
 /// Parses safe CLI argument substitutions for external local agents.
@@ -600,7 +642,8 @@ enum LLMResponsesCodec {
         system: String,
         messages: [AgentChatMessage],
         tools: [AgentToolDefinition] = [],
-        stream: Bool = true
+        stream: Bool = true,
+        reasoningEffort: String? = nil
     ) -> [String: Any] {
         var inputItems: [[String: Any]] = []
         for msg in messages {
@@ -650,6 +693,12 @@ enum LLMResponsesCodec {
         let cleanSystem = system.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanSystem.isEmpty {
             payload["instructions"] = cleanSystem
+        }
+        if let effort = reasoningEffort?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(),
+           !effort.isEmpty, effort != "off", effort != "none" {
+            payload["reasoning"] = ["effort": effort]
         }
         if !tools.isEmpty {
             payload["tools"] = tools.map { tool in
