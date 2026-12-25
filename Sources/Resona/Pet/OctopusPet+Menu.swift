@@ -369,4 +369,50 @@ extension OctopusPetController {
             break
         }
     }
+
+    /// Confirm-stop as a native menu at the pet (double-click
+    /// during recording). AppKit constrains it on-screen; the
+    /// stop action re-checks confirmStop so a menu left open
+    /// past the timeout cannot stop a later recording.
+    func showConfirmStopMenu() {
+        guard let appState, let catcherView else { return }
+        let l = appState.settings.l10n
+        let menu = NSMenu()
+        menu.delegate = self
+        let title = NSMenuItem(title: l.t("pet.confirmStop"),
+                               action: nil, keyEquivalent: "")
+        title.isEnabled = false
+        menu.addItem(title)
+        menu.addItem(.separator())
+        let stop = NSMenuItem(
+            title: l.t("pet.confirmStopYes"),
+            action: #selector(confirmStopAction(_:)),
+            keyEquivalent: "")
+        stop.target = self
+        stop.image = NSImage(systemSymbolName: "stop.fill",
+                             accessibilityDescription: nil)
+        menu.addItem(stop)
+        let keep = NSMenuItem(
+            title: l.t("pet.confirmStopNo"),
+            action: #selector(confirmKeepAction(_:)),
+            keyEquivalent: "")
+        keep.target = self
+        keep.image = NSImage(systemSymbolName: "record.circle",
+                             accessibilityDescription: nil)
+        menu.addItem(keep)
+        menu.popUp(positioning: nil,
+                   at: NSPoint(x: catcherView.bounds.midX,
+                               y: catcherView.bounds.midY),
+                   in: catcherView)
+    }
+
+    @objc private func confirmStopAction(_ sender: NSMenuItem) {
+        guard confirmStop else { return }
+        clearConfirmStop()
+        appState?.session.stop()
+    }
+
+    @objc private func confirmKeepAction(_ sender: NSMenuItem) {
+        clearConfirmStop()
+    }
 }

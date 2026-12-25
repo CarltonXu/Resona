@@ -7,7 +7,7 @@ import SwiftUI
 /// (blueprint §2.6/§5.3 slice 5). Owned by the composition root
 /// (`AppState.pet`) and injected — no singleton. The pet only renders
 /// store state and forwards commands; behaviour/physics/hit-test rules
-/// live in PresentationCore and are unit-tested there.
+/// live in Pet*Core / PresentationCore and are unit-tested there.
 ///
 /// Character (Carlton's pick "C"): indigo gradient octopus with a glowing
 /// cyan resonance headphone ring as the state indicator, drawn

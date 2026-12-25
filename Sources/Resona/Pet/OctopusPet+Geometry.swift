@@ -5,7 +5,7 @@ import SwiftUI
 
 @MainActor
 extension OctopusPetController {
-    // MARK: Geometry (rules in PresentationCore)
+    // MARK: Geometry (rules in PresentationCore / PetPanelCore)
 
     /// Pet-body bounds per screen: full frame left/right/top,
     /// visible bottom above the Dock (PetPanelGeometry

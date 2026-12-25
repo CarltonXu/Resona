@@ -202,4 +202,56 @@ extension OctopusPetController {
             wakeEnabled: appState.settings.petWakeEnabled,
             speechEnabled: appState.settings.petSpeechEnabled)
     }
+
+    /// Flowing border on the attached window's four edges.
+    /// Click-through, below the pet, gone on detach/hide.
+    func updateBorderPanel(appState: AppState) {
+        // Suspended: border waits on the target's Space with
+        // its frozen frame; never order it in here.
+        // Held by the frame gate (Mission Control /
+        // transition): the border frame is already the stable
+        // one; never move or order it in against a thumbnail.
+        guard !appState.perception.attachedOffSpace,
+              !appState.perception.followHeld,
+              let borderPanel, let borderView else { return }
+        guard appState.perception.isAttached,
+              let windowFrame = appState.perception.attachedWindowFrame
+        else {
+            // Peel hold: ink runs back to the grip (0.32 s)
+            // before the panel goes (Tako peel).
+            if Date() >= borderPeelUntil,
+               borderPanel.isVisible {
+                borderPanel.orderOut(nil)
+            }
+            return
+        }
+        let perception = appState.perception
+        borderView.setMode(
+            perception.watchingPaused
+                || !perception.screenCaptureAuthorized ? .paused
+            : perception.isOCRRunning
+                || appState.session.isRecording ? .active
+            : .watching)
+        // 16 pt margin: ink band swell/drips live outside
+        // the window edge (Tako Enchant margin).
+        let frame = NSRect(
+            x: windowFrame.origin.x - 16, y: windowFrame.origin.y - 16,
+            width: windowFrame.size.width + 32,
+            height: windowFrame.size.height + 32)
+        if borderPanel.frame != frame {
+            // Same-frame follow: exact frame, implicit layer
+            // animations disabled (Tako's Enchant.sync), so the
+            // border never trails or eases after the window.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            borderPanel.setFrame(frame, display: false)
+            borderView.frame = NSRect(origin: .zero, size: frame.size)
+            CATransaction.commit()
+        }
+        if !borderPanel.isVisible {
+            borderPanel.orderFront(nil)
+            borderView.refreshAnimation()
+            stackCheckForced = true
+        }
+    }
 }

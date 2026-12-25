@@ -48,7 +48,7 @@
 | 资料库 Library | 列表/筛选/中文搜索、详情、收藏/重命名/删除、占用统计、回放、导出注册制 | `LibraryStore`（含 `PlaybackController`） | `LibraryCore`（搜索索引/分组/Markdown 导出原语） | `RecordingStore`（文件即数据、双读兼容） |
 | 智能层 Intelligence | 实时翻译（有界并发）、实时/最终纪要（增量）、洞察、问答、日报/周报、Scout 发芽、Copilot | `IntelligenceStore` | `IntelligenceCore`（任务状态机/翻译队列/纪要增量计划/Scout 触发策略/连接器结果聚合） | `LLMClient`、`TranslationService`、`InsightService`、`ScoutTentacle` |
 | 连接器 Connectors | 历史/Notion/飞书/自定义 HTTP 统一检索；描述符注册制；统一超时与失败语义 | 无长驻状态，按设置快照构造源 | 结果类型在 `IntelligenceCore` | `ConnectorService`（`KnowledgeSource` ×4 + `ConnectorRegistry`） |
-| 呈现面 Presentation | 主窗口、字幕浮窗、桌宠、菜单栏、设置、向导；只渲染与转发手势 | `SubtitleOverlayController`、`OctopusPetController`（组合根持有注入，无单例） | `PresentationCore`（浮窗几何/滚动策略/桌宠物理与行为机） | `Views`、`SubtitleOverlay`、`OctopusPet`、`OnboardingView`、`ResonaApp`、`Theme`、`L10n` |
+| 呈现面 Presentation | 主窗口、字幕浮窗、桌宠、菜单栏、设置、向导；只渲染与转发手势 | `SubtitleOverlayController`、`OctopusPetController`（组合根持有注入，无单例） | `PresentationCore`（浮窗几何/滚动策略/主窗布局）、`Pet*Core`（桌宠物理/行为/面板/吸附/衣橱） | `Views`、`SubtitleOverlay`、`OctopusPet`、`OnboardingView`、`ResonaApp`、`Theme`、`L10n` |
 | 平台层 Platform | 权限、全局热键、自动更新、引擎/模型安装、密钥、偏好 | `UpdateService`（更新状态机）、`SetupStore`（向导/安装状态）、`AppSettings`（偏好 + 钥匙串） | `UpdateCore`（版本/校验/决策）、`SetupCore`（资产 pin/校验/就绪判定） | `HotKeyManager`、`UpdateService`、`SetupService` |
 | 感知 Perception（新增） | 吸附绑定（注意力指向 + 来源上下文）、贴边跟随（内/外侧）、持续本地 OCR、权限降级 | `PerceptionStore` | `PerceptionCore`（吸附几何/窗口匹配/OCR 去重/纪要来源与画面文字合成） | `WindowAttachService`（CGWindowList / Accessibility 只读 / ScreenCaptureKit / Vision） |
 | 桌宠语音 PetVoice（新增） | 名字与唤醒词、喊名字唤醒（本地 KWS）、自然语言快指令、点击语音、语音回复（系统 TTS）；只建议不代发边界不变 | `PetVoiceStore`（监听状态机/麦克风/气泡/朗读的唯一所有者） | `VoiceCore`（名字策略/拼音关键词/唤醒词剔除/指令路由/监听状态机/朗读策略） | `WakeWordService`（sherpa-onnx KWS C shim + 系统拼音转写）、`SpeechOutput`（AVSpeechSynthesizer）、`PetVoiceViews`（设置区/语音气泡）；接线只在 `PetVoiceWiring`（组合根扩展） |
@@ -276,7 +276,7 @@ token）只进 macOS 钥匙串，不落 UserDefaults 明文、不进日志与
 - **术语表分开维护**：`asr/glossary-asr.tsv` 只作用于原文，
   `asr/glossary-translation.tsv` 只作用于译文。
 - **不强拆、不全协议化、不大重写**：行数不是目标（呈现面已按
-  Store 观察解耦，`Views.swift`/`OctopusPet.swift` 已按职责分文件）；
+  Store 观察解耦，`Views.swift`/`OctopusPet.swift`/`GooPetView.swift`/`PresentationCore.swift` 已按职责分文件）；
   协议只在已有两个实现或
   需测试替身的接缝（`ASREngine`、`KnowledgeSource`、
   `LLMChatClient`）。多 target 最后做，前置条件见蓝图 §5.5。
@@ -299,8 +299,8 @@ Universal Binary 覆盖（`./scripts/build_app.sh --universal`，
   进度不一致；以本文与代码为准，蓝图修订另行排期。
 - 会话 `preparing`/`finalizing` 独立状态、事件带 SessionID、
   翻译/声纹回填归属校验未落地（见上）。
-- `GooPetView.swift`（约 4700 行，桌宠形态/装扮绘制）与
-  `PresentationCore.swift`（约 3000 行）仍是单文件多职责；
-  拆分按职责另行排期，不为行数强拆。
+- `GooPetView+OutfitFestival.swift`（约 900 行）为单个
+  `drawFestivalOutfit` 函数，纯移动拆分下不可再分；其余桌宠
+  绘制与纯逻辑已按职责分文件（`GooPetView+*`、`Pet*Core`）。
 - CI 核心测试步骤待维护者手动补入（见上）。
 - 聊天（微信等）吸附、周期感知、Windows 版均未实现。

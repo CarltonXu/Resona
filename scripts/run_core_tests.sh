@@ -27,6 +27,12 @@ swiftc -Onone \
   "$ROOT/Sources/Resona/Foundation/LibraryCore.swift" \
   "$ROOT/Sources/Resona/Intelligence/IntelligenceCore.swift" \
   "$ROOT/Sources/Resona/Presentation/PresentationCore.swift" \
+  "$ROOT/Sources/Resona/Pet/PetPhysicsCore.swift" \
+  "$ROOT/Sources/Resona/Pet/PetGooCore.swift" \
+  "$ROOT/Sources/Resona/Pet/PetBehaviourCore.swift" \
+  "$ROOT/Sources/Resona/Pet/PetPanelCore.swift" \
+  "$ROOT/Sources/Resona/Pet/PetAttachCore.swift" \
+  "$ROOT/Sources/Resona/Pet/PetWardrobeCore.swift" \
   "$ROOT/Sources/Resona/Perception/PerceptionCore.swift" \
   "$ROOT/Sources/Resona/Pet/VoiceCore.swift" \
   "$ROOT/Sources/Resona/Session/RecordingStore.swift" \
