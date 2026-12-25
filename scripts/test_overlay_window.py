@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
-source = (ROOT / "Sources/Resona/SubtitleOverlay.swift").read_text()
+source = (ROOT / "Sources/Resona/Presentation/SubtitleOverlay.swift").read_text()
 controller = source.split("/// Invisible AppKit drag surface:", 1)[0]
 harness = r'''
 @MainActor

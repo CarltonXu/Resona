@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Dedicated full-window first-launch setup wizard:
 /// welcome → language/appearance → permissions → engine download →
-/// AI service (optional) → done with customizable hot key.
+/// LLM service (optional) → done with customizable hot key.
 struct OnboardingView: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var intelligence: IntelligenceStore
@@ -471,7 +471,7 @@ struct OnboardingView: View {
         }
     }
 
-    // MARK: Step 4 - AI Service (Master-Detail + Connection Test)
+    // MARK: Step 4 - LLM Service (Master-Detail + Connection Test)
 
     private var aiProviders: [(id: String, title: String, model: String, hint: String)] {
         [
