@@ -13,12 +13,16 @@ struct PetVoiceSettingsSection: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var voice: PetVoiceStore
     @ObservedObject var setup: SetupStore
+    /// Settings search/signpost highlight (Settings IA v2).
+    var highlightID: String? = nil
+    /// Jump to another settings page/item (TTS -> LLM config).
+    var navigate: SettingsNavigate? = nil
 
     private var l: L10n { settings.l10n }
     private var name: String { voice.petName }
 
     var body: some View {
-        Section(l.tf("voice.section", name)) {
+        Section {
             HStack {
                 Text(l.t("voice.name"))
                 TextField(
@@ -28,13 +32,18 @@ struct PetVoiceSettingsSection: View {
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: 180)
             }
+            .settingsAnchor("pet.name", highlightID: highlightID)
             Text(l.tf("voice.nameHint", name, name))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Toggle(l.tf("voice.wakeToggle", name, name),
                    isOn: $settings.petWakeEnabled)
+                .settingsAnchor("pet.wakeEnabled",
+                                highlightID: highlightID)
             statusRow
             wakeTestRow
+                .settingsAnchor("pet.wakeTest",
+                                highlightID: highlightID)
             Text(l.t("voice.privacy"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -50,12 +59,18 @@ struct PetVoiceSettingsSection: View {
                         Button(l.t("voice.downloadModel")) {
                             setup.runWakeWordSetup()
                         }
+                        .settingsAnchor("pet.wakeDownload",
+                                        highlightID: highlightID)
                         Button(l.t("voice.importModel")) {
                             setup.chooseLocalWakeModelDirectory()
                         }
+                        .settingsAnchor("pet.wakeImport",
+                                        highlightID: highlightID)
                         Toggle(l.t("setup.mirror"),
                                isOn: $setup.setupUseMirror)
                             .toggleStyle(.checkbox)
+                            .settingsAnchor("pet.setupMirror",
+                                            highlightID: highlightID)
                     }
                 }
             }
@@ -63,25 +78,63 @@ struct PetVoiceSettingsSection: View {
                 Button(l.t("voice.openEngineSetup")) {
                     setup.openEngineSetup()
                 }
+                .settingsAnchor("pet.openEngineSetup",
+                                highlightID: highlightID)
             }
+        } header: {
+            SettingsSectionHeader(
+                title: l.tf("voice.section", name),
+                badge: .local, l: l,
+                anchorID: "section.pet.voice",
+                highlightID: highlightID,
+                fallbackHighlightIDs: [
+                    "pet.wakeDownload", "pet.wakeImport",
+                    "pet.setupMirror", "pet.openEngineSetup"])
+        }
+        Section {
             Toggle(l.t("voice.speechToggle"),
                    isOn: $settings.petSpeechEnabled)
+                .settingsAnchor("pet.speechEnabled",
+                                highlightID: highlightID)
             Text(l.t("voice.speechHint"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             ttsProviderRows
+            // Signpost: cloud TTS can reuse the LLM service
+            // configured on the AI page.
+            SettingsStatusJumpRow(
+                title: l.t("settings.llmConfigRow"),
+                status: settings.translationProvider == "none"
+                    ? l.t("settings.statusOff")
+                    : l.t("settings.statusOn"),
+                badge: .conditional, l: l) {
+                navigate?("ai", "ai.provider")
+            }
             HStack {
                 Button(l.tf("voice.talk", name)) {
                     voice.beginVoiceInput()
                 }
+                .settingsAnchor("pet.talk", highlightID: highlightID)
                 Button(l.t("voice.testSpeech")) {
                     voice.showFeedback(
                         l.tf("voice.testSpeechText", name))
                 }
+                .settingsAnchor("pet.testSpeech",
+                                highlightID: highlightID)
             }
             Text(l.tf("voice.gestureHint", name, name))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        } header: {
+            SettingsSectionHeader(
+                title: l.t("settings.petSpeech"),
+                badge: .conditional, l: l,
+                anchorID: "section.pet.speech",
+                highlightID: highlightID,
+                fallbackHighlightIDs: [
+                    "pet.ttsReuseLLM", "pet.ttsBaseURL",
+                    "pet.ttsAPIKey", "pet.ttsModel",
+                    "pet.ttsVoice", "pet.ttsSherpaDir"])
         }
     }
 
@@ -155,24 +208,36 @@ struct PetVoiceSettingsSection: View {
             Text(l.t("voice.ttsSherpa")).tag("sherpa")
         }
         .pickerStyle(.segmented)
+        .settingsAnchor("pet.ttsProvider", highlightID: highlightID)
         if settings.ttsProvider == "openai" {
             Toggle(l.t("voice.ttsReuseLLM"),
                    isOn: $settings.ttsReuseLLMConfig)
+                .settingsAnchor("pet.ttsReuseLLM",
+                                highlightID: highlightID)
             if !settings.ttsReuseLLMConfig {
-                TextField("https://api.openai.com/v1",
-                          text: $settings.ttsBaseURL)
+                TextField(l.t("voice.ttsBaseURL"),
+                          text: $settings.ttsBaseURL,
+                          prompt: Text("https://api.openai.com/v1"))
                     .textFieldStyle(.roundedBorder)
+                    .settingsAnchor("pet.ttsBaseURL",
+                                    highlightID: highlightID)
                 SecureField(l.t("voice.ttsAPIKey"),
                             text: $settings.ttsAPIKeyInput)
                     .textFieldStyle(.roundedBorder)
+                    .settingsAnchor("pet.ttsAPIKey",
+                                    highlightID: highlightID)
             }
             HStack {
                 TextField(l.t("voice.ttsModel"),
                           text: $settings.ttsModel)
                     .textFieldStyle(.roundedBorder)
+                    .settingsAnchor("pet.ttsModel",
+                                    highlightID: highlightID)
                 TextField(l.t("voice.ttsVoice"),
                           text: $settings.ttsVoice)
                     .textFieldStyle(.roundedBorder)
+                    .settingsAnchor("pet.ttsVoice",
+                                    highlightID: highlightID)
             }
             Text(l.t("voice.ttsOpenAIHint"))
                 .font(.caption)
@@ -182,6 +247,8 @@ struct PetVoiceSettingsSection: View {
             TextField(l.t("voice.ttsSherpaDir"),
                       text: $settings.ttsSherpaModelDir)
                 .textFieldStyle(.roundedBorder)
+                .settingsAnchor("pet.ttsSherpaDir",
+                                highlightID: highlightID)
             Text(l.t("voice.ttsSherpaHint"))
                 .font(.caption)
                 .foregroundStyle(.secondary)

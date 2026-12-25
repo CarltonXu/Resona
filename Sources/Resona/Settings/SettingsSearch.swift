@@ -1,0 +1,163 @@
+import Foundation
+
+/// Settings search index: one entry per inventoried setting
+/// item, generated from the same inventory as
+/// docs/settings-ia-mapping.md (93 items) so the two cannot
+/// drift. `scripts/check_settings_ia.py` verifies index <->
+/// mapping <-> on-page anchors. Matching is a plain title
+/// substring test against both the zh and en titles — no
+/// synonym curation (design v2, question 10).
+struct SettingsSearchEntry: Identifiable, Equatable {
+    /// Stable item id; also the on-page anchor id.
+    let id: String
+    /// Canonical page id (see SettingsTab.canonical).
+    let page: String
+    let sectionKey: String
+    let titleKey: String
+    /// Anchor to scroll to when the row itself is only
+    /// conditionally present (its section header); nil
+    /// means scroll to the row anchor `id` itself.
+    let scrollID: String?
+}
+
+enum SettingsSearchIndex {
+    static let entries: [SettingsSearchEntry] = [
+        .init(id: "general.language", page: "general", sectionKey: "settings.interfaceSection", titleKey: "settings.language", scrollID: nil),
+        .init(id: "general.appearance", page: "general", sectionKey: "settings.interfaceSection", titleKey: "settings.appearance", scrollID: nil),
+        .init(id: "general.autoScroll", page: "general", sectionKey: "settings.reading", titleKey: "settings.autoScroll", scrollID: nil),
+        .init(id: "general.rerunOnboarding", page: "general", sectionKey: "settings.maintenance", titleKey: "settings.rerunOnboarding", scrollID: nil),
+        .init(id: "general.version", page: "general", sectionKey: "settings.versionSection", titleKey: "settings.version", scrollID: nil),
+        .init(id: "general.autoCheckUpdates", page: "general", sectionKey: "settings.versionSection", titleKey: "update.autoCheck", scrollID: nil),
+        .init(id: "general.checkNow", page: "general", sectionKey: "settings.versionSection", titleKey: "update.checkNow", scrollID: nil),
+        .init(id: "general.downloadUpdate", page: "general", sectionKey: "settings.versionSection", titleKey: "update.downloadAndUpdate", scrollID: "section.general.version"),
+        .init(id: "general.repoLink", page: "general", sectionKey: "about.openSource", titleKey: "about.repository", scrollID: nil),
+        .init(id: "general.releasesLink", page: "general", sectionKey: "about.openSource", titleKey: "about.releases", scrollID: nil),
+        .init(id: "general.issuesLink", page: "general", sectionKey: "about.openSource", titleKey: "about.issues", scrollID: nil),
+        .init(id: "general.license", page: "general", sectionKey: "about.openSource", titleKey: "about.license", scrollID: nil),
+        .init(id: "recording.captureSystem", page: "recording", sectionKey: "settings.captureSources", titleKey: "settings.captureSystem", scrollID: nil),
+        .init(id: "recording.captureMic", page: "recording", sectionKey: "settings.captureSources", titleKey: "settings.captureMic", scrollID: nil),
+        .init(id: "recording.memoHotKeyEnabled", page: "recording", sectionKey: "settings.memoSection", titleKey: "settings.memoHotKey", scrollID: nil),
+        .init(id: "recording.memoHotKeyRecord", page: "recording", sectionKey: "settings.memoSection", titleKey: "hotkey.label", scrollID: nil),
+        .init(id: "recording.engineStatus", page: "recording", sectionKey: "settings.engineStatus", titleKey: "settings.engineStatus", scrollID: nil),
+        .init(id: "recording.engineInstall", page: "recording", sectionKey: "settings.engineStatus", titleKey: "settings.engineInstall", scrollID: nil),
+        .init(id: "recording.asrModelFamily", page: "recording", sectionKey: "settings.engine", titleKey: "settings.asrModelFamily", scrollID: nil),
+        .init(id: "recording.asrLanguageHint", page: "recording", sectionKey: "settings.engine", titleKey: "settings.asrLanguageHint", scrollID: "section.recording.engine"),
+        .init(id: "recording.whisperDownload", page: "recording", sectionKey: "settings.engine", titleKey: "settings.whisperDownload", scrollID: "section.recording.engine"),
+        .init(id: "recording.asrEngineMode", page: "recording", sectionKey: "settings.engine", titleKey: "settings.enginePicker", scrollID: nil),
+        .init(id: "recording.voiceprintEnabled", page: "recording", sectionKey: "voiceprint.section", titleKey: "voiceprint.enable", scrollID: nil),
+        .init(id: "recording.voiceprintDownload", page: "recording", sectionKey: "voiceprint.section", titleKey: "voiceprint.download", scrollID: nil),
+        .init(id: "recording.voiceprintProfiles", page: "recording", sectionKey: "voiceprint.section", titleKey: "voiceprint.profiles", scrollID: "section.recording.voiceprint"),
+        .init(id: "recording.pythonPath", page: "recording", sectionKey: "settings.advanced", titleKey: "settings.pythonPath", scrollID: "section.recording.advanced"),
+        .init(id: "recording.modelDir", page: "recording", sectionKey: "settings.advanced", titleKey: "settings.modelDir", scrollID: "section.recording.advanced"),
+        .init(id: "recording.vadModelPath", page: "recording", sectionKey: "settings.advanced", titleKey: "settings.vadPath", scrollID: "section.recording.advanced"),
+        .init(id: "recording.workerPath", page: "recording", sectionKey: "settings.advanced", titleKey: "settings.workerPath", scrollID: "section.recording.advanced"),
+        .init(id: "overlay.showOverlay", page: "overlay", sectionKey: "settings.panel", titleKey: "settings.showOverlay", scrollID: nil),
+        .init(id: "overlay.showFloatingBar", page: "overlay", sectionKey: "settings.panel", titleKey: "settings.showFloatingBar", scrollID: nil),
+        .init(id: "overlay.showOriginal", page: "overlay", sectionKey: "settings.panel", titleKey: "settings.showOriginal", scrollID: nil),
+        .init(id: "overlay.showTranslation", page: "overlay", sectionKey: "settings.panel", titleKey: "settings.showTranslation", scrollID: nil),
+        .init(id: "overlay.edgeSnap", page: "overlay", sectionKey: "settings.panel", titleKey: "settings.edgeSnap", scrollID: nil),
+        .init(id: "overlay.fontSize", page: "overlay", sectionKey: "settings.style", titleKey: "settings.fontSize", scrollID: nil),
+        .init(id: "overlay.opacity", page: "overlay", sectionKey: "settings.style", titleKey: "settings.opacity", scrollID: nil),
+        .init(id: "overlay.width", page: "overlay", sectionKey: "settings.style", titleKey: "settings.overlayWidth", scrollID: nil),
+        .init(id: "overlay.height", page: "overlay", sectionKey: "settings.style", titleKey: "settings.overlayHeight", scrollID: nil),
+        .init(id: "overlay.preview", page: "overlay", sectionKey: "settings.preview", titleKey: "settings.preview", scrollID: nil),
+        .init(id: "ai.provider", page: "ai", sectionKey: "settings.llmSection", titleKey: "settings.translationService", scrollID: nil),
+        .init(id: "ai.apiProtocol", page: "ai", sectionKey: "settings.llmSection", titleKey: "settings.apiProtocol", scrollID: "section.ai.llm"),
+        .init(id: "ai.baseURL", page: "ai", sectionKey: "settings.interface", titleKey: "settings.baseURL", scrollID: nil),
+        .init(id: "ai.model", page: "ai", sectionKey: "settings.interface", titleKey: "settings.model", scrollID: nil),
+        .init(id: "ai.apiKey", page: "ai", sectionKey: "settings.interface", titleKey: "settings.apiKey", scrollID: nil),
+        .init(id: "ai.test", page: "ai", sectionKey: "settings.interface", titleKey: "ai.testButton", scrollID: nil),
+        .init(id: "ai.autoTranslate", page: "ai", sectionKey: "settings.aiAutomation", titleKey: "settings.autoTranslateMeeting", scrollID: nil),
+        .init(id: "ai.targetLanguage", page: "ai", sectionKey: "settings.aiAutomation", titleKey: "settings.targetLanguage", scrollID: nil),
+        .init(id: "ai.autoTitle", page: "ai", sectionKey: "settings.aiAutomation", titleKey: "settings.autoTitle", scrollID: nil),
+        .init(id: "ai.autoSummary", page: "ai", sectionKey: "settings.aiAutomation", titleKey: "settings.autoSummary", scrollID: nil),
+        .init(id: "ai.autoMinutes", page: "ai", sectionKey: "settings.aiAutomation", titleKey: "settings.autoMinutes", scrollID: nil),
+        .init(id: "ai.scout", page: "ai", sectionKey: "settings.scoutSection", titleKey: "connectors.proactiveScout", scrollID: nil),
+        .init(id: "ai.replySprout", page: "ai", sectionKey: "settings.scoutSection", titleKey: "settings.replySprout", scrollID: nil),
+        .init(id: "connectors.historySource", page: "connectors", sectionKey: "settings.localSourceSection", titleKey: "connectors.historySource", scrollID: nil),
+        .init(id: "connectors.notionEnabled", page: "connectors", sectionKey: "connectors.notionSection", titleKey: "connectors.notionEnable", scrollID: nil),
+        .init(id: "connectors.notionToken", page: "connectors", sectionKey: "connectors.notionSection", titleKey: "connectors.notionToken", scrollID: nil),
+        .init(id: "connectors.notionTest", page: "connectors", sectionKey: "connectors.notionSection", titleKey: "connectors.test", scrollID: nil),
+        .init(id: "connectors.feishuEnabled", page: "connectors", sectionKey: "connectors.feishuSection", titleKey: "connectors.feishuEnable", scrollID: nil),
+        .init(id: "connectors.feishuAppID", page: "connectors", sectionKey: "connectors.feishuSection", titleKey: "connectors.feishuAppID", scrollID: nil),
+        .init(id: "connectors.feishuAppSecret", page: "connectors", sectionKey: "connectors.feishuSection", titleKey: "connectors.feishuAppSecret", scrollID: nil),
+        .init(id: "connectors.feishuTest", page: "connectors", sectionKey: "connectors.feishuSection", titleKey: "connectors.test", scrollID: nil),
+        .init(id: "connectors.customEnabled", page: "connectors", sectionKey: "connectors.customSection", titleKey: "connectors.customEnable", scrollID: nil),
+        .init(id: "connectors.customName", page: "connectors", sectionKey: "connectors.customSection", titleKey: "connectors.customName", scrollID: nil),
+        .init(id: "connectors.customURL", page: "connectors", sectionKey: "connectors.customSection", titleKey: "connectors.customURL", scrollID: nil),
+        .init(id: "connectors.customToken", page: "connectors", sectionKey: "connectors.customSection", titleKey: "connectors.customToken", scrollID: nil),
+        .init(id: "connectors.customTest", page: "connectors", sectionKey: "connectors.customSection", titleKey: "connectors.test", scrollID: nil),
+        .init(id: "pet.show", page: "pet", sectionKey: "settings.petAppearance", titleKey: "pet.show", scrollID: nil),
+        .init(id: "pet.activity", page: "pet", sectionKey: "settings.petAppearance", titleKey: "pet.activity", scrollID: nil),
+        .init(id: "pet.autoPeek", page: "pet", sectionKey: "settings.petAppearance", titleKey: "pet.autoPeek", scrollID: nil),
+        .init(id: "pet.outfit", page: "pet", sectionKey: "settings.petAppearance", titleKey: "pet.outfit", scrollID: nil),
+        .init(id: "pet.birthdayMonth", page: "pet", sectionKey: "settings.petAppearance", titleKey: "pet.birthdayMonth", scrollID: nil),
+        .init(id: "pet.birthdayDay", page: "pet", sectionKey: "settings.petAppearance", titleKey: "pet.birthdayDay", scrollID: nil),
+        .init(id: "pet.name", page: "pet", sectionKey: "voice.section", titleKey: "voice.name", scrollID: nil),
+        .init(id: "pet.wakeEnabled", page: "pet", sectionKey: "voice.section", titleKey: "voice.wakeToggle", scrollID: nil),
+        .init(id: "pet.wakeTest", page: "pet", sectionKey: "voice.section", titleKey: "voice.wakeTest", scrollID: nil),
+        .init(id: "pet.wakeDownload", page: "pet", sectionKey: "voice.section", titleKey: "voice.downloadModel", scrollID: "section.pet.voice"),
+        .init(id: "pet.wakeImport", page: "pet", sectionKey: "voice.section", titleKey: "voice.importModel", scrollID: "section.pet.voice"),
+        .init(id: "pet.setupMirror", page: "pet", sectionKey: "voice.section", titleKey: "setup.mirror", scrollID: "section.pet.voice"),
+        .init(id: "pet.openEngineSetup", page: "pet", sectionKey: "voice.section", titleKey: "voice.openEngineSetup", scrollID: "section.pet.voice"),
+        .init(id: "pet.speechEnabled", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.speechToggle", scrollID: nil),
+        .init(id: "pet.ttsProvider", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.ttsProvider", scrollID: nil),
+        .init(id: "pet.ttsReuseLLM", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.ttsReuseLLM", scrollID: "section.pet.speech"),
+        .init(id: "pet.ttsBaseURL", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.ttsBaseURL", scrollID: "section.pet.speech"),
+        .init(id: "pet.ttsAPIKey", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.ttsAPIKey", scrollID: "section.pet.speech"),
+        .init(id: "pet.ttsModel", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.ttsModel", scrollID: "section.pet.speech"),
+        .init(id: "pet.ttsVoice", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.ttsVoice", scrollID: "section.pet.speech"),
+        .init(id: "pet.ttsSherpaDir", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.ttsSherpaDir", scrollID: "section.pet.speech"),
+        .init(id: "pet.talk", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.talk", scrollID: nil),
+        .init(id: "pet.testSpeech", page: "pet", sectionKey: "settings.petSpeech", titleKey: "voice.testSpeech", scrollID: nil),
+        .init(id: "pet.continuousWatching", page: "pet", sectionKey: "settings.petPerception", titleKey: "settings.continuousWatching", scrollID: nil),
+        .init(id: "pet.screenTextToLLM", page: "pet", sectionKey: "settings.petPerception", titleKey: "settings.screenTextToLLM", scrollID: nil),
+        .init(id: "privacy.storageUsed", page: "privacy", sectionKey: "settings.data", titleKey: "settings.storageUsed", scrollID: nil),
+        .init(id: "privacy.dataPath", page: "privacy", sectionKey: "settings.data", titleKey: "settings.dataPath", scrollID: nil),
+        .init(id: "privacy.openDataFolder", page: "privacy", sectionKey: "settings.data", titleKey: "settings.openDataFolder", scrollID: nil),
+    ]
+
+    /// Title with format placeholders resolved for display
+    /// and matching (pet name for %@, blank for %d).
+    static func displayTitle(_ entry: SettingsSearchEntry,
+                             l: L10n, petName: String) -> String {
+        resolved(L10n.zh[entry.titleKey] ?? entry.titleKey,
+                 l: l, petName: petName,
+                 preferChinese: l.isChinese, entry: entry)
+    }
+
+    static func displaySection(_ entry: SettingsSearchEntry,
+                               l: L10n, petName: String) -> String {
+        let raw = l.t(entry.sectionKey)
+        return raw.replacingOccurrences(of: "%@", with: petName)
+    }
+
+    private static func resolved(_ zhTitle: String, l: L10n,
+                                 petName: String,
+                                 preferChinese: Bool,
+                                 entry: SettingsSearchEntry) -> String {
+        let raw = preferChinese ? zhTitle
+            : (L10n.en[entry.titleKey] ?? zhTitle)
+        return raw
+            .replacingOccurrences(of: "%@", with: petName)
+            .replacingOccurrences(of: "%d", with: "")
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    static func matches(query: String, l: L10n,
+                        petName: String) -> [SettingsSearchEntry] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+            .lowercased()
+        guard !q.isEmpty else { return [] }
+        return entries.filter { entry in
+            let zh = resolved(L10n.zh[entry.titleKey] ?? "",
+                              l: l, petName: petName,
+                              preferChinese: true, entry: entry)
+            let en = resolved(L10n.en[entry.titleKey] ?? "",
+                              l: l, petName: petName,
+                              preferChinese: false, entry: entry)
+            return zh.lowercased().contains(q)
+                || en.lowercased().contains(q)
+        }
+    }
+}
