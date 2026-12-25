@@ -1,9 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Dedicated Data & Storage settings page: shows current storage location,
-/// disk usage, safe directory switching (migrate vs switch-only confirmation),
-/// and Finder access.
+/// Dedicated Data & Storage settings page.
 struct SettingsStoragePage: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var session: SessionStore
@@ -35,26 +33,25 @@ struct SettingsStoragePage: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            Form {
-                Section {
-                    SettingsPageHeader(
-                        icon: "externaldrive.fill",
-                        tint: Theme.accent,
-                        title: l.t("settings.storage"),
-                        subtitle: l.t("storage.pageSubtitle"),
-                        statusText: RecordingStore.formatBytes(library.storageBytes),
-                        statusColor: Theme.accent
-                    )
-                }
+        SettingsPageCanvas(
+            scrollRequest: scrollRequest,
+            page: "storage",
+            onScrollConsumed: onScrollConsumed
+        ) {
+                SettingsPageHeader(
+                    icon: "externaldrive.fill",
+                    tint: Theme.accent,
+                    title: l.t("settings.storage"),
+                    subtitle: l.t("storage.pageSubtitle"),
+                    statusText: RecordingStore.formatBytes(library.storageBytes),
+                    statusColor: Theme.accent
+                )
 
-                Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
+                SettingsCard {
+                    HStack(alignment: .center, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 4) {
                             Text(l.t("storage.currentLocation"))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            Spacer()
+                                .font(.callout)
                             Text(isUsingDefaultPath
                                  ? l.t("storage.defaultTag")
                                  : l.t("storage.customTag"))
@@ -67,23 +64,28 @@ struct SettingsStoragePage: View {
                                     in: Capsule()
                                 )
                         }
+                        .frame(width: 152, alignment: .leading)
+
                         Text(currentPathString)
                             .font(.caption.monospaced())
                             .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                             .textSelection(.enabled)
                             .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: 34, maxHeight: 34, alignment: .leading)
                             .background(
-                                Color(nsColor: .textBackgroundColor),
+                                Theme.subtleFill,
                                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+                                    .stroke(Theme.hairline, lineWidth: 1)
                             )
                     }
                     .settingsAnchor("storage.dataPath", highlightID: highlightID)
+
+                    SettingsRowDivider()
 
                     HStack(spacing: 10) {
                         Button {
@@ -110,6 +112,8 @@ struct SettingsStoragePage: View {
                         }
                         .buttonStyle(SoftButtonStyle())
                         .settingsAnchor("storage.openDataFolder", highlightID: highlightID)
+
+                        Spacer()
                     }
 
                     if isBusyCapturing {
@@ -129,7 +133,7 @@ struct SettingsStoragePage: View {
                     )
                 }
 
-                Section {
+                SettingsCard {
                     HStack {
                         Text(l.t("storage.recordingsCountLabel"))
                             .foregroundStyle(.secondary)
@@ -137,6 +141,9 @@ struct SettingsStoragePage: View {
                         Text("\(library.recordings.count)")
                             .font(.callout.monospacedDigit().weight(.semibold))
                     }
+
+                    SettingsRowDivider()
+
                     HStack {
                         Text(l.t("settings.storageUsedLabel"))
                             .foregroundStyle(.secondary)
@@ -146,6 +153,8 @@ struct SettingsStoragePage: View {
                     }
                     .settingsAnchor("storage.storageUsed", highlightID: highlightID)
 
+                    SettingsRowDivider()
+
                     SettingsStatusJumpRow(
                         title: l.t("settings.privacyVoiceprint"),
                         status: l.tf("settings.voiceprintCount", voiceprints.profiles.count),
@@ -154,6 +163,8 @@ struct SettingsStoragePage: View {
                     ) {
                         navigate("recording", "recording.voiceprintEnabled")
                     }
+
+                    SettingsRowDivider()
 
                     SettingsStatusJumpRow(
                         title: l.t("settings.privacy"),
@@ -171,15 +182,7 @@ struct SettingsStoragePage: View {
                     )
                 }
             }
-            .formStyle(.grouped)
-            .modifier(SettingsScrollModifier(
-                proxy: proxy,
-                request: scrollRequest,
-                page: "storage",
-                onConsumed: onScrollConsumed
-            ))
-        }
-        .onAppear { library.refresh() }
+            .onAppear { library.refresh() }
         .confirmationDialog(
             l.t("storage.switchConfirmTitle"),
             isPresented: $showSwitchDialog,

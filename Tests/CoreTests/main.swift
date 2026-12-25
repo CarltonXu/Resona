@@ -2747,6 +2747,31 @@ do {
     checkEqual(capped.last?.text, "frame 79",
                "continuous: cap keeps latest")
 
+    // Hybrid AX + OCR perception policy (L1) & DraftFillOutcome (L2).
+    check(ContinuousWatchPolicy.shouldCapture(
+        now: t0.addingTimeInterval(ContinuousWatchPolicy.axInterval + 0.1),
+        lastCaptureAt: t0, attached: true, paused: false,
+        enabled: true, authorized: true,
+        minInterval: ContinuousWatchPolicy.axInterval),
+        "hybrid: AX mode honors shorter axInterval")
+    check(!ContinuousWatchPolicy.shouldCapture(
+        now: t0.addingTimeInterval(1.0),
+        lastCaptureAt: t0, attached: true, paused: false,
+        enabled: true, authorized: true,
+        minInterval: ContinuousWatchPolicy.axInterval),
+        "hybrid: AX interval throttle still holds")
+    check(!HybridPerceptionPolicy.isSubstantialAXText(
+        ["微信", "发送"], windowTitle: "微信"),
+        "hybrid: chrome-only AX lines fall back to OCR")
+    check(HybridPerceptionPolicy.isSubstantialAXText(
+        ["张三：下午三点对一下发布清单", "好的，我先整理文档再同步"], windowTitle: "项目群"),
+        "hybrid: real chat AX lines count as substantial")
+    check(DraftFillOutcome.filledAXValue.succeeded
+          && DraftFillOutcome.filledPasteboard.succeeded
+          && !DraftFillOutcome.inputNotFound.succeeded
+          && !DraftFillOutcome.needsAccessibilityPermission.succeeded,
+          "hybrid: DraftFillOutcome succeeded semantics")
+
     // Context block: continuous wording, timestamps, budget.
     let entry = ScreenTextEntry(
         capturedAt: Date(timeIntervalSince1970: 1_767_225_600),
@@ -3257,6 +3282,24 @@ do {
     checkEqual(AttachLevelPolicy.petLevel(attached: false,
                                           dragging: false),
                .freeTop, "stack: free pet keeps top level")
+    checkEqual(AttachLevelPolicy.effectiveAttachedLevel(
+        targetIsFrontmostApp: true,
+        zOrderFrontToBack: [20, 10, 1],
+        target: 1, ownWindowIDs: [10, 20]),
+        .attachedFront,
+        "stack: unoccluded frontmost target promotes attached level")
+    checkEqual(AttachLevelPolicy.effectiveAttachedLevel(
+        targetIsFrontmostApp: true,
+        zOrderFrontToBack: [900, 20, 10, 1],
+        target: 1, ownWindowIDs: [10, 20]),
+        .attachedNormal,
+        "stack: covering window keeps normal attached level")
+    checkEqual(AttachLevelPolicy.effectiveAttachedLevel(
+        targetIsFrontmostApp: false,
+        zOrderFrontToBack: [1],
+        target: 1, ownWindowIDs: [10, 20]),
+        .attachedNormal,
+        "stack: background target keeps normal attached level")
     check(!AttachLevelPolicy.petJoinsAllSpaces(attached: true,
                                                dragging: false),
           "stack: attached pet stays in target Space")

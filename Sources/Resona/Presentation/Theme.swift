@@ -208,9 +208,9 @@ struct ResonanceWave: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !active)) { context in
             Canvas { canvas, size in
-                let time = context.date.timeIntervalSinceReferenceDate
+                let time = active ? context.date.timeIntervalSinceReferenceDate : 0.0
                 let amp = size.height * (0.09 + 0.36 * min(max(level, 0), 1))
-                for (phase, opacity, width) in [(0.0, 1.0, 2.4), (Double.pi, 0.48, 1.8)] {
+                for (phase, opacity, width) in [(Double.pi, 1.0, 2.4), (0.0, 0.48, 1.8)] {
                     var path = Path()
                     let steps = 72
                     for step in 0...steps {
@@ -230,6 +230,170 @@ struct ResonanceWave: View {
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// Programmatic brand artwork so Dock icon, menu-bar status icon,
+/// and Settings General Version & Updates mark stay 100% unified.
+enum BrandLogoRenderer {
+    /// Monochrome dual intersecting wave lines for macOS menu bar (`isTemplate = true`).
+    static func menuBarImage(isRecording: Bool, isPaused: Bool) -> NSImage {
+        let size = NSSize(width: 22, height: 18)
+        let image = NSImage(size: size, flipped: false) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            let waveWidth: CGFloat = 17.5
+            let startX = (rect.width - waveWidth) / 2
+            let centerY = rect.height / 2
+            let amp: CGFloat = isRecording && !isPaused ? 6.0 : 5.0
+            let waves: [(Double, CGFloat, CGFloat)] = [
+                (0.0, isPaused ? 0.32 : 0.45, 1.45),
+                (Double.pi, isPaused ? 0.62 : 1.0, 1.95),
+            ]
+            for (phase, alpha, lineWidth) in waves {
+                let path = CGMutablePath()
+                let steps = 60
+                for s in 0...steps {
+                    let t = Double(s) / Double(steps)
+                    let env = sin(t * Double.pi)
+                    let x = startX + CGFloat(t) * waveWidth
+                    let y = centerY + CGFloat(sin(t * Double.pi * 3 + phase) * env) * amp
+                    if s == 0 { path.move(to: CGPoint(x: x, y: y)) }
+                    else { path.addLine(to: CGPoint(x: x, y: y)) }
+                }
+                ctx.saveGState()
+                ctx.setStrokeColor(NSColor.black.withAlphaComponent(alpha).cgColor)
+                ctx.setLineWidth(lineWidth)
+                ctx.setLineCap(.round)
+                ctx.setLineJoin(.round)
+                ctx.addPath(path)
+                ctx.strokePath()
+                ctx.restoreGState()
+            }
+            if isRecording && !isPaused {
+                ctx.setFillColor(NSColor.black.cgColor)
+                ctx.fillEllipse(in: CGRect(x: rect.width - 4.2, y: rect.height - 4.5, width: 3.4, height: 3.4))
+            }
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
+    /// Canonical Dock icon matching Settings General's Version & Updates emblem.
+    static func dockIconImage(pixelSize: CGFloat = 512) -> NSImage {
+        let size = NSSize(width: pixelSize, height: pixelSize)
+        return NSImage(size: size, flipped: false) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            let inset = rect.width * (100.0 / 1024.0)
+            let iconRect = rect.insetBy(dx: inset, dy: inset)
+            let radius = iconRect.width * (20.0 / 72.0)
+            let squircle = CGPath(
+                roundedRect: iconRect,
+                cornerWidth: radius,
+                cornerHeight: radius,
+                transform: nil
+            )
+
+            ctx.saveGState()
+            ctx.addPath(squircle)
+            ctx.clip()
+            let colors = [
+                CGColor(srgbRed: 0.36, green: 0.32, blue: 0.95, alpha: 1.0),
+                CGColor(srgbRed: 0.62, green: 0.36, blue: 0.98, alpha: 1.0),
+            ] as CFArray
+            if let gradient = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: colors,
+                locations: [0.0, 1.0]
+            ) {
+                // AppKit graphics context is y-up: top-left -> bottom-right.
+                ctx.drawLinearGradient(
+                    gradient,
+                    start: CGPoint(x: iconRect.minX, y: iconRect.maxY),
+                    end: CGPoint(x: iconRect.maxX, y: iconRect.minY),
+                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+                )
+            }
+            ctx.restoreGState()
+
+            // Centered ResonanceWave matching SettingsGeneral (48/72 width, 26/72 height, level 0.6).
+            let waveWidth = iconRect.width * (48.0 / 72.0)
+            let waveHeight = iconRect.height * (26.0 / 72.0)
+            let amp = waveHeight * (0.09 + 0.36 * 0.6)
+            let startX = iconRect.midX - waveWidth / 2
+            let midY = iconRect.midY
+            let scale = iconRect.width / 72.0
+            let waves: [(Double, CGFloat, CGFloat)] = [
+                (0.0, 0.48, 1.8 * scale),
+                (Double.pi, 1.0, 2.4 * scale),
+            ]
+            for (phase, alpha, lineWidth) in waves {
+                let path = CGMutablePath()
+                let steps = 96
+                for s in 0...steps {
+                    let t = Double(s) / Double(steps)
+                    let env = sin(t * Double.pi)
+                    let x = startX + CGFloat(t) * waveWidth
+                    let y = midY + CGFloat(sin(t * Double.pi * 3 + phase) * env) * amp
+                    if s == 0 { path.move(to: CGPoint(x: x, y: y)) }
+                    else { path.addLine(to: CGPoint(x: x, y: y)) }
+                }
+                ctx.saveGState()
+                ctx.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: alpha))
+                ctx.setLineWidth(lineWidth)
+                ctx.setLineCap(.round)
+                ctx.setLineJoin(.round)
+                ctx.addPath(path)
+                ctx.strokePath()
+                ctx.restoreGState()
+            }
+            return true
+        }
+    }
+}
+
+/// Flow layout that wraps chips/pills onto subsequent rows when horizontal
+/// space narrows instead of clipping trailing options out of sight.
+struct WrappingFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 6
+    var verticalSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        return arrange(maxWidth: maxWidth, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let result = arrange(maxWidth: bounds.width, subviews: subviews)
+        for (index, subview) in subviews.enumerated() where index < result.frames.count {
+            let frame = result.frames[index]
+            subview.place(
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                proposal: ProposedViewSize(frame.size)
+            )
+        }
+    }
+
+    private func arrange(maxWidth: CGFloat, subviews: Subviews) -> (size: CGSize, frames: [CGRect]) {
+        var frames: [CGRect] = []
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var totalWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
+            rowHeight = max(rowHeight, size.height)
+            x += size.width + horizontalSpacing
+            totalWidth = max(totalWidth, x - horizontalSpacing)
+        }
+        return (CGSize(width: totalWidth, height: y + rowHeight), frames)
     }
 }
 

@@ -22,11 +22,34 @@ extension OctopusPetController {
             // .floating = 3 draws *under* it).
             return NSWindow.Level(
                 rawValue: NSWindow.Level.mainMenu.rawValue + 1)
+        case .attachedFront:
+            return NSWindow.Level(
+                rawValue: NSWindow.Level.normal.rawValue + 1)
         case .attachedNormal:
             return .normal
         case .floating:
             return .floating
         }
+    }
+
+    private func resolvedAttachedLevelKind(appState: AppState) -> AttachPanelLevel {
+        guard appState.perception.isAttached,
+              !isDragging,
+              let targetID = appState.perception.attachedWindowIDValue,
+              let attachedPID = appState.perception.attachedPID,
+              let zOrder = appState.perception.attachedZOrder()
+        else { return .attachedNormal }
+        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        var ownIDs: Set<Int> = []
+        if let n = panel?.windowNumber { ownIDs.insert(n) }
+        if let n = borderPanel?.windowNumber { ownIDs.insert(n) }
+        if let n = auxPanel?.windowNumber { ownIDs.insert(n) }
+        if let n = chatPanel?.windowNumber { ownIDs.insert(n) }
+        return AttachLevelPolicy.effectiveAttachedLevel(
+            targetIsFrontmostApp: frontPID == attachedPID,
+            zOrderFrontToBack: zOrder,
+            target: Int(targetID),
+            ownWindowIDs: ownIDs)
     }
 
     /// Aux kinds that belong to the attachment stack (ordered
@@ -58,9 +81,9 @@ extension OctopusPetController {
 
     func applyPanelLevels(appState: AppState) {
         let attached = appState.perception.isAttached
+        let attachedKind = resolvedAttachedLevelKind(appState: appState)
         if let panel {
-            let kind = AttachLevelPolicy.petLevel(
-                attached: attached, dragging: isDragging)
+            let kind = (attached && !isDragging) ? attachedKind : .freeTop
             let level = Self.level(for: kind)
             if panel.level != level { panel.level = level }
             let behavior = Self.collectionBehavior(
@@ -71,10 +94,9 @@ extension OctopusPetController {
             }
         }
         if let borderPanel {
-            // The border only exists while attached: always
-            // ordinary level, stacked above the target.
-            if borderPanel.level != .normal {
-                borderPanel.level = .normal
+            let level = Self.level(for: attachedKind)
+            if borderPanel.level != level {
+                borderPanel.level = level
             }
             let behavior = Self.collectionBehavior(
                 joinsAllSpaces: false)
@@ -86,7 +108,7 @@ extension OctopusPetController {
             let stacked = auxIsStacked(kind: auxKind,
                                        attached: attached)
             let level = Self.level(
-                for: stacked ? .attachedNormal : .floating)
+                for: stacked ? attachedKind : .floating)
             if auxPanel.level != level { auxPanel.level = level }
             let behavior = Self.collectionBehavior(
                 joinsAllSpaces: !stacked)
@@ -185,6 +207,28 @@ extension OctopusPetController {
         else { return }
         stackCheckForced = false
         lastStackCheckAt = now
+
+        let attachedKind = resolvedAttachedLevelKind(appState: appState)
+        if attachedKind == .attachedFront {
+            // Target is frontmost & unoccluded, so border/pet/aux sit cleanly
+            // at normal+1. Only verify internal relative order without touching
+            // the target window, preventing WindowServer re-composite flicker.
+            applyPanelLevels(appState: appState)
+            if borderPanel?.isVisible == true,
+               !isDragging, panel?.isVisible == true,
+               let borderID = borderPanel?.windowNumber {
+                panel?.order(.above, relativeTo: borderID)
+            }
+            if auxPanel?.isVisible == true,
+               auxIsStacked(kind: auxKind, attached: true),
+               let anchor = (!isDragging && panel?.isVisible == true)
+                    ? panel?.windowNumber : borderPanel?.windowNumber {
+                auxPanel?.order(.above, relativeTo: anchor)
+            }
+            return
+        }
+
+        applyPanelLevels(appState: appState)
         guard let zOrder = appState.perception.attachedZOrder()
         else { return }
         let borderID = (borderPanel?.isVisible == true)
@@ -222,13 +266,17 @@ extension OctopusPetController {
         guard let appState, appState.perception.isAttached
         else { return }
         let now = Date()
-        stackBusyUntil = now.addingTimeInterval(
-            AttachFollowPolicy.stackBusyTail)
         attachBusyUntil = now.addingTimeInterval(
             AttachFollowPolicy.busyTail)
-        stackCheckForced = true
-        updateAttachStack(appState: appState, now: now)
-        ensureStackDisplayLink()
+        let attachedKind = resolvedAttachedLevelKind(appState: appState)
+        applyPanelLevels(appState: appState)
+        if attachedKind == .attachedNormal {
+            stackBusyUntil = now.addingTimeInterval(
+                AttachFollowPolicy.stackBusyTail)
+            stackCheckForced = true
+            updateAttachStack(appState: appState, now: now)
+            ensureStackDisplayLink()
+        }
         ensureTickRate()
     }
 

@@ -114,7 +114,10 @@ extension OctopusPetController {
                             ? l.t("attach.llmOn")
                             : l.t("attach.llmOff"))
         case .detailPermissionHint:
-            return l.t("attach.permissionHint")
+            if !perception.screenCaptureAuthorized {
+                return l.t("attach.permissionHint")
+            }
+            return l.t("attach.permissionAccessibilityHint")
         case .detailReplyHint:
             if !appState.settings.screenTextToLLMEnabled {
                 return l.t("reply.gateOffHint")
@@ -133,7 +136,10 @@ extension OctopusPetController {
         case .continuousToggle:
             return l.t("attach.continuous")
         case .openPermissionSettings:
-            return l.t("attach.permissionOpen")
+            if !perception.screenCaptureAuthorized {
+                return l.t("attach.permissionOpen")
+            }
+            return l.t("attach.permissionAccessibilityOpen")
         case .restartApp:
             return l.t("attach.permissionRestart")
         case .detach:
@@ -331,7 +337,7 @@ extension OctopusPetController {
             appState.settings.replySproutEnabled.toggle()
             appState.intelligence.replySproutSettingChanged()
         case .openPermissionSettings:
-            perception.openScreenCaptureSettings()
+            perception.requestMissingPermission()
         case .restartApp:
             restartApp()
         case .detach:

@@ -41,7 +41,7 @@ struct ResonaApp: App {
             MenuBarLabelView(session: appState.session)
         }
 
-        Settings {
+        Window(appState.settings.l10n.t("menu.settings"), id: "settings") {
             SettingsView(settings: appState.settings, updater: appState.updater, setup: appState.setup)
                 .environmentObject(appState)
                 .environmentObject(appState.session)
@@ -50,7 +50,16 @@ struct ResonaApp: App {
                 .environmentObject(appState.library)
                 .environmentObject(appState.intelligence)
         }
+        .defaultSize(width: 880, height: 680)
         .windowResizability(.contentMinSize)
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button(appState.settings.l10n.t("menu.settings")) {
+                    appState.openSettingsWindow()
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
+        }
     }
 
     private var colorScheme: ColorScheme? {
@@ -67,6 +76,7 @@ struct ResonaApp: App {
 /// labels and disabled states track the state machine without
 /// AppState forwarding (blueprint §2.6/§5.3 slice 6).
 private struct MenuBarContentView: View {
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject var appState: AppState
     @ObservedObject var session: SessionStore
 
@@ -90,8 +100,9 @@ private struct MenuBarContentView: View {
         }
         Text(session.state.label(l))
         Divider()
-        SettingsLink {
-            Text(l.t("menu.settings"))
+        Button(l.t("menu.settings")) {
+            NSApp.activate(ignoringOtherApps: true)
+            openWindow(id: "settings")
         }
         Button(l.t("menu.quit")) {
             NSApplication.shared.terminate(nil)
@@ -105,8 +116,11 @@ private struct MenuBarLabelView: View {
     @ObservedObject var session: SessionStore
 
     var body: some View {
-        Image(systemName: session.isPaused ? "pause.circle.fill"
-              : session.isRecording ? "waveform.circle.fill" : "captions.bubble")
+        Image(nsImage: BrandLogoRenderer.menuBarImage(
+            isRecording: session.isRecording,
+            isPaused: session.isPaused
+        ))
+        .accessibilityLabel("Resona")
     }
 }
 
@@ -119,6 +133,10 @@ private struct OpenMainWindowCapturer: View {
     var body: some View {
         Color.clear.onAppear {
             appState.openMainWindowAction = { openWindow(id: "main") }
+            appState.openSettingsAction = {
+                NSApp.activate(ignoringOtherApps: true)
+                openWindow(id: "settings")
+            }
         }
     }
 }
@@ -130,6 +148,10 @@ private struct OpenMainWindowCapturer: View {
 /// forward at all).
 final class ResonaAppDelegate: NSObject, NSApplicationDelegate {
     weak var appState: AppState?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.applicationIconImage = BrandLogoRenderer.dockIconImage(pixelSize: 512)
+    }
 
     func applicationShouldHandleReopen(
         _ sender: NSApplication,

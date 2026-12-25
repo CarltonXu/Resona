@@ -9,7 +9,7 @@ struct HomeOverviewCard: View {
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
     @ObservedObject var setup: SetupStore
-    @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
     @State private var isDropTargeted = false
     @State private var isHoveringDropzone = false
 
@@ -61,7 +61,7 @@ struct HomeOverviewCard: View {
             if !intelligence.isConfigured {
                 Button {
                     appState.settingsTab = "ai"
-                    openSettings()
+                    openWindow(id: "settings")
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "sparkles")
@@ -105,7 +105,7 @@ struct HomeOverviewCard: View {
                 Spacer()
                 Button {
                     appState.settingsTab = "storage"
-                    openSettings()
+                    openWindow(id: "settings")
                 } label: {
                     Text(l.t("home.manageStorage"))
                         .font(.caption2.weight(.semibold))

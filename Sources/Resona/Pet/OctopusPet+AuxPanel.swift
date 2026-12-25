@@ -152,11 +152,12 @@ extension OctopusPetController {
             auxPanel.setFrame(frame, display: false)
             auxPanel.contentView?.frame = NSRect(origin: .zero, size: size)
         }
-        // Chips are read-only indicators: click-through. The
-        // bubble takes its own clicks (the hosting view rejects
-        // the transparent shadow ring).
+        // Chips are read-only indicators except when watching
+        // needs a missing permission action button.
         let clickThrough = kind == .chipPreview || kind == .chipNotice
-            || kind == .chipWatching
+            || (kind == .chipWatching
+                && perception.screenCaptureAuthorized
+                && perception.accessibilityTrusted)
         if auxPanel.ignoresMouseEvents != clickThrough {
             auxPanel.ignoresMouseEvents = clickThrough
         }
@@ -195,7 +196,8 @@ extension OctopusPetController {
             canImport: appState.setup.engineReady
                 && !appState.session.isImportingMedia,
             attached: appState.perception.isAttached,
-            permissionNeeded: !appState.perception.screenCaptureAuthorized,
+            permissionNeeded: !appState.perception.screenCaptureAuthorized
+                || !appState.perception.accessibilityTrusted,
             continuousWatching: appState.perception.continuousWatchingEnabled,
             watchingPaused: appState.perception.watchingPaused,
             ocrRunning: appState.perception.isOCRRunning,

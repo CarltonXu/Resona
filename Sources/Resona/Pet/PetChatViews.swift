@@ -116,6 +116,7 @@ struct PetChatContainerView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var draft = ""
     @State private var copiedID: UUID?
+    @State private var filledID: UUID?
 
     private var pal: PetChatPalette { PetChatPalette(colorScheme) }
 
@@ -441,19 +442,43 @@ struct PetChatContainerView: View {
                                     : pal.assistantBorder,
                                     lineWidth: 1))
                     if message.role == .assistant {
-                        Button {
-                            copy(message)
-                        } label: {
-                            Label(
-                                copiedID == message.id
-                                    ? l.t("reply.copied")
-                                    : l.t("reply.copy"),
-                                systemImage: copiedID == message.id
-                                    ? "checkmark" : "doc.on.doc")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(pal.accentText)
+                        HStack(spacing: 12) {
+                            Button {
+                                copy(message)
+                            } label: {
+                                Label(
+                                    copiedID == message.id
+                                        ? l.t("reply.copied")
+                                        : l.t("reply.copy"),
+                                    systemImage: copiedID == message.id
+                                        ? "checkmark" : "doc.on.doc")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(pal.accentText)
+                            }
+                            .buttonStyle(.plain)
+
+                            if perception.isAttached {
+                                Button {
+                                    Task {
+                                        let outcome = await appState
+                                            .fillReplyIntoAttachedWindow(message.text)
+                                        if outcome.succeeded {
+                                            filledID = message.id
+                                        }
+                                    }
+                                } label: {
+                                    Label(
+                                        filledID == message.id
+                                            ? l.t("reply.filled")
+                                            : l.t("reply.fillInput"),
+                                        systemImage: filledID == message.id
+                                            ? "checkmark" : "square.and.pencil")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(pal.accentText)
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
-                        .buttonStyle(.plain)
                         .padding(.leading, 4)
                     }
                 }

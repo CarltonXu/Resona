@@ -21,8 +21,12 @@ import Foundation
 enum AttachPanelLevel: Equatable {
     /// Free/carried pet: one step above the menu bar.
     case freeTop
-    /// Attached to a window: ordinary window level, stacked
-    /// immediately above the target by ordering, not level.
+    /// Attached when target window is active/unoccluded: 1 step above
+    /// `.normal` so clicks inside the target never raise it past the pet
+    /// for a vblank frame inside WindowServer (zero click flash).
+    case attachedFront
+    /// Attached when another normal window covers the target: ordinary
+    /// window level, stacked immediately above the target.
     case attachedNormal
     /// Aux chip/bubble that is not part of the attachment.
     case floating
@@ -32,6 +36,23 @@ enum AttachLevelPolicy {
     static func petLevel(attached: Bool,
                          dragging: Bool) -> AttachPanelLevel {
         attached && !dragging ? .attachedNormal : .freeTop
+    }
+
+    /// Promote attached panels 1 step above `.normal` while the attached
+    /// app is frontmost and no non-Resona layer-0 window covers `target`.
+    /// Whenever another window or app comes in front, drop back to
+    /// `.attachedNormal` so covering windows paint naturally above pet/border.
+    static func effectiveAttachedLevel(
+        targetIsFrontmostApp: Bool,
+        zOrderFrontToBack: [Int],
+        target: Int,
+        ownWindowIDs: Set<Int>
+    ) -> AttachPanelLevel {
+        guard targetIsFrontmostApp else { return .attachedNormal }
+        let occluded = zOrderFrontToBack.contains {
+            $0 != target && !ownWindowIDs.contains($0)
+        }
+        return occluded ? .attachedNormal : .attachedFront
     }
 
     /// Whether the pet joins all Spaces. Attached it belongs to

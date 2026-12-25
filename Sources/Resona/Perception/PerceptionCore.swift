@@ -1479,10 +1479,13 @@ final class MinutesTimelineCache: @unchecked Sendable {
 // scraping, no Accessibility content reads, no hands.
 
 enum ContinuousWatchPolicy {
-    /// Seconds between captures while attached. OCR is local
+    /// Seconds between OCR captures while attached. OCR is local
     /// Vision on a capped frame; 10s keeps CPU negligible while
     /// still tracking slides/chat closely enough for minutes.
     static let interval: Double = 10
+    /// Faster cadence when the target window exposes its Accessibility
+    /// text tree directly (< 10ms read, zero GPU/Vision cost).
+    static let axInterval: Double = 3
     /// First capture happens this soon after attach/resume so
     /// the summary chip is useful immediately.
     static let initialDelay: Double = 1.5
@@ -1509,13 +1512,14 @@ enum ContinuousWatchPolicy {
                               attached: Bool, paused: Bool,
                               enabled: Bool,
                               authorized: Bool,
-                              offSpace: Bool = false) -> Bool {
+                              offSpace: Bool = false,
+                              minInterval: Double = interval) -> Bool {
         // Suspended on another Space: never capture a window
         // the user is not looking at; resume on switch-back.
         guard attached, enabled, authorized, !paused, !offSpace
         else { return false }
         guard let lastCaptureAt else { return true }
-        return now.timeIntervalSince(lastCaptureAt) >= interval
+        return now.timeIntervalSince(lastCaptureAt) >= minInterval
     }
 
     /// Material change between two cleaned OCR texts: enough
@@ -1959,5 +1963,37 @@ enum ReplySuggestionParser {
         return ReplySuggestion(
             sourceLabel: sourceLabel, reply: reply,
             alternatives: alternatives, createdAt: now)
+    }
+}
+
+// MARK: - Hybrid AX + OCR Perception & Draft-Only Fill Policy
+
+enum HybridPerceptionPolicy {
+    /// Decide whether text extracted from macOS Accessibility tree is rich
+    /// enough to bypass Vision OCR for the current frame. Empty shells or
+    /// strings matching only the window title fall back to OCR.
+    static func isSubstantialAXText(_ lines: [String], windowTitle: String?) -> Bool {
+        let cleaned = OCRTextCleaner.clean(lines: lines)
+        guard !cleaned.isEmpty else { return false }
+        let titleKey = OCRTextCleaner.comparisonKey(windowTitle ?? "")
+        if !titleKey.isEmpty,
+           OCRTextCleaner.comparisonKey(cleaned) == titleKey {
+            return false
+        }
+        let lineCount = cleaned.split(separator: "\n").count
+        let compactCount = cleaned.filter { !$0.isWhitespace && !$0.isNewline }.count
+        return lineCount >= 3 || compactCount >= 16
+    }
+}
+
+enum DraftFillOutcome: Equatable {
+    case filledAXValue
+    case filledPasteboard
+    case needsAccessibilityPermission
+    case windowNotFound
+    case inputNotFound
+
+    var succeeded: Bool {
+        self == .filledAXValue || self == .filledPasteboard
     }
 }

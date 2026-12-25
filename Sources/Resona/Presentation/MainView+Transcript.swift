@@ -129,8 +129,8 @@ extension MainView {
                 .controlSize(.small)
             } else if !intelligence.isConfigured,
                       error == l.t("error.aiNotConfigured") {
-                SettingsLink {
-                    Text(l.t("menu.settings"))
+                Button(l.t("menu.settings")) {
+                    appState.openSettingsWindow(tab: "ai")
                 }
                 .buttonStyle(SoftButtonStyle())
                 .controlSize(.small)

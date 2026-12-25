@@ -185,6 +185,8 @@ struct SettingsSectionHeader: View {
     var body: some View {
         HStack(spacing: 6) {
             Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
             if let badge {
                 SettingsPrivacyBadge(kind: badge, l: l)
             }
@@ -271,21 +273,31 @@ struct SettingsAnchorBar: View {
     let onTap: (String) -> Void
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(items) { item in
-                    Button(item.title) { onTap(item.anchorID) }
-                        .buttonStyle(.plain)
+        WrappingFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+            ForEach(items) { item in
+                Button {
+                    onTap(item.anchorID)
+                } label: {
+                    Text(item.title)
                         .font(.caption.weight(.medium))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
                         .background(Theme.subtleFill, in: Capsule())
-                        .focusEffectDisabled()
+                        .overlay(
+                            Capsule().stroke(Theme.hairline, lineWidth: 1)
+                        )
+                        .contentShape(Capsule())
                 }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .fixedSize()
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
         }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.window)
     }
 }
 
@@ -324,6 +336,7 @@ struct SettingsView: View {
     @ObservedObject var setup: SetupStore
 
     @State private var searchQuery = ""
+    @State private var searchFocused = false
     @State private var highlightID: String?
     @State private var scrollRequest: SettingsScrollRequest?
     @State private var jumpNonce = 0
@@ -341,8 +354,8 @@ struct SettingsView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         // User-resizable settings window with sensible min/default/max bounds.
-        .frame(minWidth: 720, idealWidth: 840, maxWidth: 1160,
-               minHeight: 560, idealHeight: 680, maxHeight: 920)
+        .frame(minWidth: 740, idealWidth: 880, maxWidth: .infinity,
+               minHeight: 560, idealHeight: 680, maxHeight: .infinity)
         .background(SettingsWindowConfigurator())
         .preferredColorScheme(colorScheme)
         .transaction { $0.animation = nil }
@@ -394,9 +407,12 @@ struct SettingsView: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
                     .font(.callout)
-                TextField(l.t("settings.searchPlaceholder"),
-                          text: $searchQuery)
-                    .textFieldStyle(.plain)
+                SettingsNativeTextField(
+                    text: $searchQuery,
+                    prompt: l.t("settings.searchPlaceholder"),
+                    isFocused: $searchFocused
+                )
+                .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28)
                 if !searchQuery.isEmpty {
                     Button {
                         searchQuery = ""
@@ -409,10 +425,15 @@ struct SettingsView: View {
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(Theme.subtleFill,
-                        in: RoundedRectangle(cornerRadius: 8,
-                                             style: .continuous))
+            .padding(.vertical, 2)
+            .background(
+                Color(nsColor: .textBackgroundColor),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(searchFocused ? Theme.accent : Color.primary.opacity(0.16),
+                            lineWidth: searchFocused ? 1.5 : 1)
+            )
             .padding(.bottom, 8)
 
             if searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -425,7 +446,7 @@ struct SettingsView: View {
             }
         }
         .padding(12)
-        .frame(width: 216)
+        .frame(width: 242)
         .background(Theme.subtleFill)
     }
 
@@ -434,18 +455,24 @@ struct SettingsView: View {
         return Button {
             appState.settingsTab = tab
         } label: {
-            Label(l.t(SettingsTab.titleKey(tab)),
-                  systemImage: SettingsTab.icon(tab))
-                .font(.callout.weight(selected ? .semibold : .regular))
-                .foregroundStyle(selected ? Theme.accent : .primary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(
-                    selected ? Theme.accentTint : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 8,
-                                         style: .continuous))
-                .contentShape(Rectangle())
+            HStack(spacing: 8) {
+                Image(systemName: SettingsTab.icon(tab))
+                    .font(.callout.weight(.medium))
+                    .frame(width: 18, alignment: .center)
+                Text(l.t(SettingsTab.titleKey(tab)))
+                    .font(.callout.weight(selected ? .semibold : .regular))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.88)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(selected ? Theme.accent : .primary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                selected ? Theme.accentTint : Color.clear,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
@@ -571,28 +598,55 @@ struct SettingsView: View {
     }
 }
 
-/// Hides the default "Resona Settings" titlebar text so the
-/// custom left sidebar divider reaches the top cleanly, and
-/// ensures the window is freely resizable within min/max bounds.
+/// Configures the Settings NSWindow with transparent titlebar,
+/// free edge/corner resizing, default initial size, and min/max bounds.
 struct SettingsWindowConfigurator: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         ConfigView()
     }
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    func updateNSView(_ nsView: NSView, context: Context) {
+        (nsView as? ConfigView)?.applyWindowBounds()
+    }
 
     private final class ConfigView: NSView {
+        private var configuredWindowID: ObjectIdentifier?
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            applyWindowBounds()
+        }
+
+        func applyWindowBounds() {
             guard let window else { return }
+            let minSize = NSSize(width: 740, height: 560)
+            let defaultSize = NSSize(width: 880, height: 680)
+            let maxSize = NSSize(width: 1200, height: 920)
+
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
-            window.styleMask.insert(.resizable)
-            window.contentMinSize = NSSize(width: 720, height: 560)
-            window.contentMaxSize = NSSize(width: 1160, height: 920)
-            if window.frame.width < 820 && window.frame.height < 640 {
-                var frame = window.frame
-                frame.size = NSSize(width: 840, height: 680)
-                window.setFrame(frame, display: true)
+            if !window.styleMask.contains(.resizable) {
+                window.styleMask.insert(.resizable)
+            }
+            window.contentMinSize = minSize
+            window.contentMaxSize = maxSize
+            window.minSize = minSize
+            window.maxSize = maxSize
+
+            let id = ObjectIdentifier(window)
+            guard configuredWindowID != id else { return }
+            configuredWindowID = id
+
+            DispatchQueue.main.async { [weak window] in
+                guard let window else { return }
+                window.styleMask.insert(.resizable)
+                window.minSize = minSize
+                window.maxSize = maxSize
+                window.contentMinSize = minSize
+                window.contentMaxSize = maxSize
+                let size = window.frame.size
+                if size.width < minSize.width || size.height < minSize.height {
+                    window.setContentSize(defaultSize)
+                }
             }
         }
     }

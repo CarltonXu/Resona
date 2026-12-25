@@ -128,49 +128,48 @@ extension MainView {
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
 
-            // Style 1: Natural-width scrollable filter pill strip with item counts.
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
-                    ForEach(LibraryFilter.allCases) { filter in
-                        let selected = library.filter == filter
-                        let count = library.count(for: filter)
-                        Button {
-                            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
-                                library.filter = filter
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(filter.displayName(l))
-                                    .font(.caption.weight(selected ? .semibold : .medium))
-                                if count > 0 {
-                                    Text("\(count)")
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(selected ? Theme.accent : .secondary)
-                                }
-                            }
-                            .foregroundStyle(selected ? Theme.accent : .secondary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4.5)
-                            .background(
-                                selected ? Theme.accentTint : Theme.subtleFill,
-                                in: Capsule()
-                            )
-                            .overlay(
-                                Capsule().stroke(
-                                    selected ? Theme.accentBorder : Theme.hairline,
-                                    lineWidth: 1
-                                )
-                            )
-                            .contentShape(Capsule())
+            // Filter pills: wrap cleanly onto a second row when the sidebar is narrow
+            // instead of clipping trailing pills behind a horizontal scroll view.
+            WrappingFlowLayout(horizontalSpacing: 5, verticalSpacing: 5) {
+                ForEach(LibraryFilter.allCases) { filter in
+                    let selected = library.filter == filter
+                    let count = library.count(for: filter)
+                    Button {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                            library.filter = filter
                         }
-                        .buttonStyle(.plain)
-                        .focusEffectDisabled()
-                        .fixedSize()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(filter.displayName(l))
+                                .font(.caption.weight(selected ? .semibold : .medium))
+                            if count > 0 {
+                                Text("\(count)")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(selected ? Theme.accent : .secondary)
+                            }
+                        }
+                        .foregroundStyle(selected ? Theme.accent : .secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4.5)
+                        .background(
+                            selected ? Theme.accentTint : Theme.subtleFill,
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule().stroke(
+                                selected ? Theme.accentBorder : Theme.hairline,
+                                lineWidth: 1
+                            )
+                        )
+                        .contentShape(Capsule())
                     }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                    .fixedSize()
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 2)
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 2)
             .padding(.bottom, 6)
 
             if !library.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || library.favoritesOnly {
@@ -324,8 +323,7 @@ extension MainView {
                 .help(l.t("settings.openDataFolder"))
 
                 Button {
-                    appState.settingsTab = "storage"
-                    openSettings()
+                    appState.openSettingsWindow(tab: "storage")
                 } label: {
                     Image(systemName: "gearshape")
                         .font(.caption)

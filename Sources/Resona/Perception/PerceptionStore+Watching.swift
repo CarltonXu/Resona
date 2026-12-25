@@ -17,23 +17,47 @@ extension PerceptionStore {
             return
         }
         updatePermissionState()
-        if !screenCaptureAuthorized {
-            UserDefaults.standard.set(
-                true, forKey: Self.askedScreenCaptureKey)
-            let granted = service.requestScreenCapture()
-            updatePermissionState()
-            guard granted && screenCaptureAuthorized else {
-                showNotice(l.t("attach.permissionNeeded"), duration: 10)
-                return
-            }
-            startContinuousWatchingIfNeeded()
-        }
         setOCRRunning(true)
         setLastCaptureAttemptAt(Date())
         showNotice(l.t("attach.ocrRunning"), duration: 30)
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.setOCRRunning(false) }
+
+            // L1 fast path: bounded Accessibility tree read before screen-capture OCR.
+            if self.accessibilityTrusted, let pid = self.attachedPID {
+                let snapshot = await self.service.readAccessibilitySnapshot(
+                    pid: pid, windowFrame: self.attachedWindowFrame)
+                guard self.isAttached,
+                      self.attachedWindowID == windowID,
+                      !self.watchingPaused,
+                      !self.attachedOffSpace else { return }
+                if snapshot.userIsTyping {
+                    self.onUserTypingDetected?()
+                }
+                let title = self.attached?.windowTitle ?? context.windowTitle
+                if HybridPerceptionPolicy.isSubstantialAXText(
+                    snapshot.lines, windowTitle: title) {
+                    self.lastCaptureUsedAX = true
+                    self.applyManualCaptureLines(snapshot.lines, context: context)
+                    return
+                }
+            }
+
+            self.lastCaptureUsedAX = false
+            if !self.screenCaptureAuthorized {
+                UserDefaults.standard.set(
+                    true, forKey: Self.askedScreenCaptureKey)
+                let granted = self.service.requestScreenCapture()
+                self.updatePermissionState()
+                guard granted && self.screenCaptureAuthorized else {
+                    self.showNotice(self.l.t("attach.permissionNeeded"),
+                                    duration: 10)
+                    return
+                }
+                self.startContinuousWatchingIfNeeded()
+            }
+
             do {
                 let lines = try await self.service
                     .captureScreenTextLines(windowID: windowID)
@@ -41,26 +65,7 @@ extension PerceptionStore {
                       self.attachedWindowID == windowID,
                       !self.watchingPaused,
                       !self.attachedOffSpace else { return }
-                self.recordSuccessfulFrame()
-                let text = OCRTextCleaner.clean(lines: lines)
-                guard !text.isEmpty else {
-                    self.showNotice(self.l.t("attach.ocrEmpty"))
-                    return
-                }
-                self.noteSummary(of: text)
-                let entry = ScreenTextEntry(
-                    capturedAt: Date(), appName: context.appName,
-                    windowTitle: context.windowTitle, text: text)
-                self.setLatestScreenEntry(entry)
-                let isNew = self.onScreenText?(entry, false)
-                    ?? self.queuePendingScreenText(entry)
-                if isNew {
-                    self.incrementEntriesThisAttach()
-                    self.emitCharGrab(text: text)
-                }
-                self.showNotice(isNew
-                    ? self.l.tf("attach.ocrDone", text.count)
-                    : self.l.t("attach.ocrDuplicate"))
+                self.applyManualCaptureLines(lines, context: context)
             } catch PerceptionServiceError.screenCaptureDenied {
                 self.updatePermissionState()
                 self.showNotice(self.l.t("attach.permissionNeeded"),
@@ -70,6 +75,32 @@ extension PerceptionStore {
                 self.showNotice(self.l.t("attach.ocrFailed"))
             }
         }
+    }
+
+    private func applyManualCaptureLines(
+        _ lines: [String], context: AttachedWindowContext
+    ) {
+        recordSuccessfulFrame()
+        let text = OCRTextCleaner.clean(lines: lines)
+        guard !text.isEmpty else {
+            showNotice(l.t("attach.ocrEmpty"))
+            return
+        }
+        noteSummary(of: text)
+        let entry = ScreenTextEntry(
+            capturedAt: Date(), appName: context.appName,
+            windowTitle: attached?.windowTitle ?? context.windowTitle,
+            text: text)
+        setLatestScreenEntry(entry)
+        let isNew = onScreenText?(entry, false)
+            ?? queuePendingScreenText(entry)
+        if isNew {
+            incrementEntriesThisAttach()
+            emitCharGrab(text: text)
+        }
+        showNotice(isNew
+            ? l.tf("attach.ocrDone", text.count)
+            : l.t("attach.ocrDuplicate"))
     }
 
     func noteSummary(of text: String) {
@@ -123,7 +154,7 @@ extension PerceptionStore {
     func setContinuousWatchingEnabled(_ enabled: Bool) {
         settings.continuousWatchingEnabled = enabled
         continuousSettingChanged()
-        if enabled, isAttached, !screenCaptureAuthorized {
+        if enabled, isAttached, !canWatchScreenContent {
             UserDefaults.standard.set(
                 true, forKey: Self.askedScreenCaptureKey)
             let granted = service.requestScreenCapture()
@@ -156,7 +187,7 @@ extension PerceptionStore {
             alreadyRunning: continuousTask != nil)
         else { return }
         updatePermissionState()
-        guard screenCaptureAuthorized else { return }
+        guard canWatchScreenContent else { return }
         let generation = continuousGate.begin()
         continuousTask = Task { @MainActor [weak self] in
             try? await Task.sleep(
@@ -166,8 +197,10 @@ extension PerceptionStore {
                       self.continuousGate.isCurrent(generation)
                 else { break }
                 await self.continuousCaptureOnce()
-                try? await Task.sleep(
-                    for: .seconds(ContinuousWatchPolicy.interval))
+                let delay = self.lastCaptureUsedAX
+                    ? ContinuousWatchPolicy.axInterval
+                    : ContinuousWatchPolicy.interval
+                try? await Task.sleep(for: .seconds(delay))
             }
             if let self, self.continuousGate.isCurrent(generation) {
                 self.continuousTask = nil
@@ -182,17 +215,51 @@ extension PerceptionStore {
     }
 
     private func continuousCaptureOnce() async {
+        updatePermissionState()
+        let activeInterval = lastCaptureUsedAX
+            ? ContinuousWatchPolicy.axInterval
+            : ContinuousWatchPolicy.interval
         guard !isOCRRunning,
               let context = attached, let windowID = attachedWindowID,
               ContinuousWatchPolicy.shouldCapture(
                 now: Date(), lastCaptureAt: lastContinuousCaptureAt,
                 attached: isAttached, paused: watchingPaused,
                 enabled: settings.continuousWatchingEnabled,
-                authorized: screenCaptureAuthorized,
-                offSpace: attachedOffSpace)
+                authorized: canWatchScreenContent,
+                offSpace: attachedOffSpace,
+                minInterval: activeInterval)
         else { return }
         lastContinuousCaptureAt = Date()
         setLastCaptureAttemptAt(Date())
+
+        // L1: try fast bounded Accessibility read before expensive screenshot + Vision OCR.
+        if accessibilityTrusted, let pid = attachedPID {
+            let snapshot = await service.readAccessibilitySnapshot(
+                pid: pid, windowFrame: attachedWindowFrame)
+            guard isAttached, attachedWindowID == windowID,
+                  !watchingPaused, !attachedOffSpace else { return }
+            if snapshot.userIsTyping {
+                onUserTypingDetected?()
+            }
+            let title = attached?.windowTitle ?? context.windowTitle
+            if HybridPerceptionPolicy.isSubstantialAXText(
+                snapshot.lines, windowTitle: title) {
+                let text = OCRTextCleaner.clean(lines: snapshot.lines)
+                if !text.isEmpty {
+                    lastCaptureUsedAX = true
+                    continuousFailures = 0
+                    recordSuccessfulFrame()
+                    processContinuousText(
+                        text, context: context,
+                        allowReplySprout: !snapshot.userIsTyping)
+                    return
+                }
+            }
+        }
+
+        lastCaptureUsedAX = false
+        guard screenCaptureAuthorized else { return }
+
         do {
             let frame = try await service.captureWindowFrame(
                 windowID: windowID, maxWidth: 1600)
@@ -224,46 +291,7 @@ extension PerceptionStore {
                   !watchingPaused, !attachedOffSpace else { return }
             let text = OCRTextCleaner.clean(lines: lines)
             guard !text.isEmpty else { return }
-            noteSummary(of: text)
-            setLatestScreenEntry(ScreenTextEntry(
-                capturedAt: Date(), appName: context.appName,
-                windowTitle: attached?.windowTitle
-                    ?? context.windowTitle,
-                text: text))
-            if OCRTextCleaner.comparisonKey(text)
-                != OCRTextCleaner.comparisonKey(lastGrabText) {
-                emitCharGrab(text: text)
-            }
-            lastGrabText = text
-            guard ContinuousWatchPolicy.isMaterialChange(
-                previous: lastContinuousText, next: text)
-            else {
-                if Self.hasAddedLines(
-                    previous: lastContinuousText, next: text) {
-                    lastContinuousText = text
-                    onReplyCandidateFrame?(ScreenTextEntry(
-                        capturedAt: Date(),
-                        appName: context.appName,
-                        windowTitle: attached?.windowTitle
-                            ?? context.windowTitle,
-                        text: text))
-                }
-                return
-            }
-            if OCRSimilarity.isNearDuplicate(
-                previous: lastContinuousText, next: text) {
-                lastContinuousText = text
-                return
-            }
-            lastContinuousText = text
-            let entry = ScreenTextEntry(
-                capturedAt: Date(), appName: context.appName,
-                windowTitle: attached?.windowTitle
-                    ?? context.windowTitle,
-                text: text)
-            let isNew = onScreenText?(entry, true)
-                ?? queuePendingScreenText(entry)
-            if isNew { incrementEntriesThisAttach() }
+            processContinuousText(text, context: context, allowReplySprout: true)
         } catch PerceptionServiceError.screenCaptureDenied {
             stopContinuousWatching()
             updatePermissionState()
@@ -285,6 +313,50 @@ extension PerceptionStore {
                 }
             }
         }
+    }
+
+    private func processContinuousText(
+        _ text: String,
+        context: AttachedWindowContext,
+        allowReplySprout: Bool
+    ) {
+        noteSummary(of: text)
+        let title = attached?.windowTitle ?? context.windowTitle
+        setLatestScreenEntry(ScreenTextEntry(
+            capturedAt: Date(), appName: context.appName,
+            windowTitle: title, text: text))
+        if OCRTextCleaner.comparisonKey(text)
+            != OCRTextCleaner.comparisonKey(lastGrabText) {
+            emitCharGrab(text: text)
+        }
+        lastGrabText = text
+        guard ContinuousWatchPolicy.isMaterialChange(
+            previous: lastContinuousText, next: text)
+        else {
+            if allowReplySprout,
+               Self.hasAddedLines(
+                previous: lastContinuousText, next: text) {
+                lastContinuousText = text
+                onReplyCandidateFrame?(ScreenTextEntry(
+                    capturedAt: Date(),
+                    appName: context.appName,
+                    windowTitle: title,
+                    text: text))
+            }
+            return
+        }
+        if OCRSimilarity.isNearDuplicate(
+            previous: lastContinuousText, next: text) {
+            lastContinuousText = text
+            return
+        }
+        lastContinuousText = text
+        let entry = ScreenTextEntry(
+            capturedAt: Date(), appName: context.appName,
+            windowTitle: title, text: text)
+        let isNew = onScreenText?(entry, allowReplySprout)
+            ?? queuePendingScreenText(entry)
+        if isNew { incrementEntriesThisAttach() }
     }
 
     private static func hasAddedLines(previous: String,

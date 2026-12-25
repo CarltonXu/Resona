@@ -273,6 +273,7 @@ struct OctopusPetContainerView: View {
 /// sizes from PetAuxContentSize, so the fixed-size panel the
 /// controller places always contains the whole card.
 struct PetAuxContainerView: View {
+    @EnvironmentObject var appState: AppState
     @EnvironmentObject var session: SessionStore
     @EnvironmentObject var intelligence: IntelligenceStore
     @ObservedObject var controller: OctopusPetController
@@ -294,7 +295,7 @@ struct PetAuxContainerView: View {
             return l.tf("attach.pausedWatching",
                         attached.sourceLabel)
         }
-        if !perception.screenCaptureAuthorized {
+        if !perception.canWatchScreenContent {
             return l.tf("attach.watchingNoPermission",
                         attached.sourceLabel)
         }
@@ -331,11 +332,15 @@ struct PetAuxContainerView: View {
                 icon: perception.isAttached ? "eye.fill" : "info.circle",
                 text: perception.notice ?? "")
         case .chipWatching:
+            let needsAuth = !perception.screenCaptureAuthorized
+                || !perception.accessibilityTrusted
             attachChip(
                 icon: perception.watchingPaused
-                    || !perception.screenCaptureAuthorized
+                    || !perception.canWatchScreenContent
                     ? "eye.slash.fill" : "eye.fill",
-                text: watchingChipText)
+                text: watchingChipText,
+                actionTitle: needsAuth ? l.t("attach.authorizeNow") : nil,
+                onAction: needsAuth ? { perception.requestMissingPermission() } : nil)
         case .bubble:
             if let latest = intelligence.liveSprouts.first {
                 sproutBubble(latest)
@@ -351,7 +356,12 @@ struct PetAuxContainerView: View {
         }
     }
 
-    private func attachChip(icon: String, text: String) -> some View {
+    private func attachChip(
+        icon: String,
+        text: String,
+        actionTitle: String? = nil,
+        onAction: (() -> Void)? = nil
+    ) -> some View {
         HStack(spacing: 6) {
             Image(systemName: icon)
                 .font(.system(size: 9, weight: .bold))
@@ -363,6 +373,12 @@ struct PetAuxContainerView: View {
                 .foregroundStyle(.primary)
                 .lineLimit(2)
             Spacer(minLength: 0)
+            if let actionTitle, let onAction {
+                Button(actionTitle, action: onAction)
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.accent)
+                    .controlSize(.mini)
+            }
         }
         .padding(.leading, 8)
         .padding(.trailing, 10)
@@ -483,7 +499,27 @@ struct PetAuxContainerView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                Text(l.t("reply.copyOnlyShort"))
+                if perception.isAttached {
+                    Button {
+                        Task {
+                            _ = await appState
+                                .fillReplyIntoAttachedWindow(suggestion.reply)
+                        }
+                    } label: {
+                        Label(
+                            intelligence.replyFilledText == suggestion.reply
+                                ? l.t("reply.filled")
+                                : l.t("reply.fillInput"),
+                            systemImage: intelligence.replyFilledText == suggestion.reply
+                                ? "checkmark" : "square.and.pencil")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                Text(l.t(perception.isAttached
+                         ? "reply.draftOnlyShort"
+                         : "reply.copyOnlyShort"))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .lineLimit(2)

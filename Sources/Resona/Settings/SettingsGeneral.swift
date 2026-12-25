@@ -1,11 +1,6 @@
 import SwiftUI
 
-/// General page: interface, reading, maintenance, and the old
-/// About page folded in at the bottom (version, updates, open
-/// source links) — it was ~6 items and did not earn a sidebar
-/// slot (design v2, question 8). The memo hot key and pet
-/// controls that used to live here moved to Recording and
-/// Desktop Pet; library data moved to Privacy & Data.
+/// General page: interface, reading, maintenance, updates, and About.
 struct SettingsGeneralPage: View {
     @EnvironmentObject var appState: AppState
     @ObservedObject var settings: AppSettings
@@ -19,52 +14,65 @@ struct SettingsGeneralPage: View {
     private var l: L10n { settings.l10n }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            Form {
-                Section {
-                    SettingsPageHeader(
-                        icon: "gearshape.fill",
-                        tint: Theme.accent,
-                        title: l.t("settings.general"),
-                        subtitle: l.t("general.pageSubtitle"),
-                        statusText: "v\(UpdateService.currentVersion)",
-                        statusColor: Theme.accent
-                    )
-                }
-                Section {
-                    Picker(l.t("settings.language"),
-                           selection: $settings.languageMode) {
-                        Text(l.t("settings.languageSystem")).tag("system")
-                        Text("中文").tag("zh")
-                        Text("English").tag("en")
+        SettingsPageCanvas(
+            scrollRequest: scrollRequest,
+            page: "general",
+            onScrollConsumed: onScrollConsumed
+        ) {
+                SettingsPageHeader(
+                    icon: "gearshape.fill",
+                    tint: Theme.accent,
+                    title: l.t("settings.general"),
+                    subtitle: l.t("general.pageSubtitle"),
+                    statusText: "v\(UpdateService.currentVersion)",
+                    statusColor: Theme.accent
+                )
+
+                SettingsCard {
+                    SettingsControlRow(title: l.t("settings.language")) {
+                        Picker("", selection: $settings.languageMode) {
+                            Text(l.t("settings.languageSystem")).tag("system")
+                            Text("中文").tag("zh")
+                            Text("English").tag("en")
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 180, alignment: .trailing)
                     }
-                    .settingsAnchor("general.language",
-                                    highlightID: highlightID)
-                    Picker(l.t("settings.appearance"),
-                           selection: $settings.appearanceMode) {
-                        Text(l.t("settings.appearanceSystem")).tag("system")
-                        Text(l.t("settings.appearanceLight")).tag("light")
-                        Text(l.t("settings.appearanceDark")).tag("dark")
+                    .settingsAnchor("general.language", highlightID: highlightID)
+
+                    SettingsRowDivider()
+
+                    SettingsControlRow(title: l.t("settings.appearance")) {
+                        Picker("", selection: $settings.appearanceMode) {
+                            Text(l.t("settings.appearanceSystem")).tag("system")
+                            Text(l.t("settings.appearanceLight")).tag("light")
+                            Text(l.t("settings.appearanceDark")).tag("dark")
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 240)
                     }
-                    .pickerStyle(.segmented)
-                    .settingsAnchor("general.appearance",
-                                    highlightID: highlightID)
+                    .settingsAnchor("general.appearance", highlightID: highlightID)
                 } header: {
                     SettingsSectionHeader(
                         title: l.t("settings.interfaceSection"),
                         badge: .local, l: l)
                 }
-                Section {
-                    Toggle(l.t("settings.autoScroll"),
-                           isOn: $settings.autoScroll)
-                        .settingsAnchor("general.autoScroll",
-                                        highlightID: highlightID)
+
+                SettingsCard {
+                    SettingsControlRow(title: l.t("settings.autoScroll")) {
+                        Toggle("", isOn: $settings.autoScroll)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                    }
+                    .settingsAnchor("general.autoScroll", highlightID: highlightID)
                 } header: {
                     SettingsSectionHeader(
                         title: l.t("settings.reading"),
                         badge: .local, l: l)
                 }
-                Section {
+
+                SettingsCard {
                     SettingsStatusJumpRow(
                         title: l.t("settings.storage"),
                         status: appState.currentDataDirectoryURL.lastPathComponent,
@@ -73,45 +81,49 @@ struct SettingsGeneralPage: View {
                     ) {
                         navigate("storage", "storage.dataPath")
                     }
-                    Button(l.t("settings.rerunOnboarding")) {
-                        setup.rerunOnboarding()
+
+                    SettingsRowDivider()
+
+                    HStack {
+                        Button(l.t("settings.rerunOnboarding")) {
+                            setup.rerunOnboarding()
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        Spacer()
                     }
-                    .buttonStyle(SoftButtonStyle())
-                    .settingsAnchor("general.rerunOnboarding",
-                                    highlightID: highlightID)
+                    .settingsAnchor("general.rerunOnboarding", highlightID: highlightID)
                 } header: {
                     SettingsSectionHeader(
                         title: l.t("settings.maintenance"),
                         badge: .local, l: l)
                 }
-                Section {
+
+                SettingsCard {
                     VStack(spacing: 10) {
                         ZStack {
-                            RoundedRectangle(cornerRadius: 20,
-                                             style: .continuous)
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
                                 .fill(Theme.accentGradient)
-                                .frame(width: 76, height: 76)
-                                .shadow(color: Theme.accent.opacity(0.32),
-                                        radius: 12, y: 4)
-                            ResonanceWave(level: 0.6, active: false,
-                                          color: .white)
-                                .frame(width: 52, height: 28)
+                                .frame(width: 72, height: 72)
+                                .shadow(color: Theme.accent.opacity(0.32), radius: 12, y: 4)
+                            ResonanceWave(level: 0.6, active: false, color: .white)
+                                .frame(width: 48, height: 26)
                         }
                         Text("Resona").font(.title2.bold())
-                        Text(l.tf("settings.version",
-                                  UpdateService.currentVersion))
+                        Text(l.tf("settings.version", UpdateService.currentVersion))
                             .font(.callout.monospacedDigit())
                             .foregroundStyle(.secondary)
                         Text(l.t("settings.aboutBody"))
                             .font(.callout)
                             .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
-                            .frame(maxWidth: 420)
+                            .frame(maxWidth: 460)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
-                    .settingsAnchor("general.version",
-                                    highlightID: highlightID)
+                    .settingsAnchor("general.version", highlightID: highlightID)
+
+                    SettingsRowDivider()
+
                     HStack {
                         Label(l.t("update.section"),
                               systemImage: "arrow.triangle.2.circlepath.circle")
@@ -119,11 +131,14 @@ struct SettingsGeneralPage: View {
                         Spacer()
                         updateStatusBadge
                     }
-                    Toggle(l.t("update.autoCheck"),
-                           isOn: $settings.autoCheckUpdates)
-                        .toggleStyle(.switch)
-                        .settingsAnchor("general.autoCheckUpdates",
-                                        highlightID: highlightID)
+
+                    SettingsControlRow(title: l.t("update.autoCheck")) {
+                        Toggle("", isOn: $settings.autoCheckUpdates)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                    }
+                    .settingsAnchor("general.autoCheckUpdates", highlightID: highlightID)
+
                     HStack(spacing: 10) {
                         Button {
                             appState.checkForUpdates(manual: true)
@@ -137,22 +152,20 @@ struct SettingsGeneralPage: View {
                         }
                         .buttonStyle(SoftButtonStyle())
                         .disabled({
-                            if case .checking = updater.state {
-                                return true
-                            }
+                            if case .checking = updater.state { return true }
                             return false
                         }())
-                        .settingsAnchor("general.checkNow",
-                                        highlightID: highlightID)
+                        .settingsAnchor("general.checkNow", highlightID: highlightID)
+
                         if updater.availableRelease != nil {
                             Button(l.t("update.downloadAndUpdate")) {
                                 appState.showUpdateSheet = true
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(Theme.accent)
-                            .settingsAnchor("general.downloadUpdate",
-                                            highlightID: highlightID)
+                            .settingsAnchor("general.downloadUpdate", highlightID: highlightID)
                         }
+                        Spacer()
                     }
                 } header: {
                     SettingsSectionHeader(
@@ -162,19 +175,23 @@ struct SettingsGeneralPage: View {
                         highlightID: highlightID,
                         fallbackHighlightIDs: ["general.downloadUpdate"])
                 }
-                Section {
+
+                SettingsCard {
                     aboutLinkRow(title: l.t("about.repository"),
                                  value: UpdateService.repoSlug,
                                  url: UpdateService.repoURL,
                                  anchorID: "general.repoLink")
+                    SettingsRowDivider()
                     aboutLinkRow(title: l.t("about.releases"),
                                  value: "GitHub Releases",
                                  url: UpdateService.releasesPageURL,
                                  anchorID: "general.releasesLink")
+                    SettingsRowDivider()
                     aboutLinkRow(title: l.t("about.issues"),
                                  value: "GitHub Issues",
                                  url: UpdateService.issuesURL,
                                  anchorID: "general.issuesLink")
+                    SettingsRowDivider()
                     HStack {
                         Text(l.t("about.license"))
                             .font(.callout)
@@ -184,20 +201,14 @@ struct SettingsGeneralPage: View {
                             .font(.callout.monospaced())
                             .foregroundStyle(.primary)
                     }
-                    .settingsAnchor("general.license",
-                                    highlightID: highlightID)
+                    .settingsAnchor("general.license", highlightID: highlightID)
                 } header: {
                     SettingsSectionHeader(
                         title: l.t("about.openSource"),
                         badge: .network, l: l)
                 }
             }
-            .formStyle(.grouped)
-            .modifier(SettingsScrollModifier(
-                proxy: proxy, request: scrollRequest, page: "general",
-                onConsumed: onScrollConsumed))
         }
-    }
 
     @ViewBuilder
     private var updateStatusBadge: some View {
@@ -208,8 +219,7 @@ struct SettingsGeneralPage: View {
             Text(l.t("update.checking"))
                 .font(.caption).foregroundStyle(.secondary)
         case .upToDate:
-            Label(l.t("update.upToDate"),
-                  systemImage: "checkmark.circle.fill")
+            Label(l.t("update.upToDate"), systemImage: "checkmark.circle.fill")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.green)
         case .available(let info):
@@ -243,8 +253,7 @@ struct SettingsGeneralPage: View {
     }
 
     private func aboutLinkRow(title: String, value: String,
-                              url: URL,
-                              anchorID: String) -> some View {
+                              url: URL, anchorID: String) -> some View {
         HStack {
             Text(title)
                 .font(.callout)

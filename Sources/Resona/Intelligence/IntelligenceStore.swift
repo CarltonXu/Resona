@@ -54,11 +54,13 @@ final class IntelligenceStore: ObservableObject {
     /// panel. Deduped: the same notice is not re-published.
     @Published var scoutFailureNotice: String?
     /// Latest reply-sprout suggestion for the pet bubble
-    /// (copy-only; never typed into any input, never sent).
+    /// (copy or draft-fill into the attached window; never auto-sent).
     /// Cleared on dismiss/copy/detach/conversation moving on.
     @Published private(set) var replySuggestion: ReplySuggestion?
     /// Which alternative was copied last (bubble feedback).
     @Published private(set) var replyCopiedText: String?
+    /// Which suggestion was draft-filled last (bubble feedback).
+    @Published private(set) var replyFilledText: String?
     @Published var batchTranslateProgress: Double = 0
     @Published var aiTestRunning: Bool = false
     @Published var aiTestSuccess: Bool?
@@ -126,10 +128,17 @@ final class IntelligenceStore: ObservableObject {
     func setReplySuggestion(_ suggestion: ReplySuggestion?, copiedText: String?) {
         replySuggestion = suggestion
         replyCopiedText = copiedText
+        if suggestion == nil {
+            replyFilledText = nil
+        }
     }
 
     func setReplyCopiedText(_ copiedText: String?) {
         replyCopiedText = copiedText
+    }
+
+    func setReplyFilledText(_ filledText: String?) {
+        replyFilledText = filledText
     }
     /// Composition-root fact: attached + continuous watching
     /// on + not paused. Pause/continuous-off also actively

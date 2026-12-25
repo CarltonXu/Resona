@@ -15,6 +15,12 @@ import Vision
 /// Recording permission). Nothing here clicks, types, scrolls,
 /// sends, or writes AX attributes. The captured image is OCR'd in
 /// memory and discarded — never persisted, never uploaded.
+/// Result of a fast Accessibility read of the attached window.
+struct AXWindowSnapshot: Sendable {
+    let lines: [String]
+    let userIsTyping: Bool
+}
+
 enum PerceptionServiceError: Error {
     case screenCaptureDenied
     case windowNotFound
@@ -52,6 +58,13 @@ final class WindowAttachService {
 
     var accessibilityTrusted: Bool {
         AXIsProcessTrusted()
+    }
+
+    @discardableResult
+    func requestAccessibility(prompt: Bool = true) -> Bool {
+        if accessibilityTrusted { return true }
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary
+        return AXIsProcessTrustedWithOptions(options)
     }
 
     func openScreenCaptureSettings() {
@@ -322,32 +335,368 @@ final class WindowAttachService {
         return value as? String
     }
 
-    /// AX position/size are in CG coordinates (y-down); convert the
-    /// candidate frame back for comparison via the primary height.
+    private static func axStringStatic(_ element: AXUIElement, _ attribute: String) -> String? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            element, attribute as CFString, &value) == .success
+        else { return nil }
+        return value as? String
+    }
+
+    private static func axBoolStatic(_ element: AXUIElement, _ attribute: String) -> Bool? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            element, attribute as CFString, &value) == .success,
+              let number = value as? NSNumber
+        else { return nil }
+        return number.boolValue
+    }
+
+    private static func axCGFrame(_ element: AXUIElement) -> CGRect? {
+        var posVal: CFTypeRef?
+        var sizeVal: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+                element, kAXPositionAttribute as CFString, &posVal) == .success,
+              AXUIElementCopyAttributeValue(
+                element, kAXSizeAttribute as CFString, &sizeVal) == .success,
+              let posVal, let sizeVal,
+              CFGetTypeID(posVal) == AXValueGetTypeID(),
+              CFGetTypeID(sizeVal) == AXValueGetTypeID()
+        else { return nil }
+        var pos = CGPoint.zero
+        var size = CGSize.zero
+        AXValueGetValue(posVal as! AXValue, .cgPoint, &pos)
+        AXValueGetValue(sizeVal as! AXValue, .cgSize, &size)
+        return CGRect(origin: pos, size: size)
+    }
+
+    private static func axFrameDistanceStatic(
+        _ window: AXUIElement,
+        to appKitFrame: PetRect,
+        primaryHeight: Double
+    ) -> Double {
+        guard let cg = axCGFrame(window) else { return .greatestFiniteMagnitude }
+        let cgY = primaryHeight - appKitFrame.origin.y - appKitFrame.size.height
+        return abs(Double(cg.origin.x) - appKitFrame.origin.x)
+            + abs(Double(cg.origin.y) - cgY)
+            + abs(Double(cg.size.width) - appKitFrame.size.width)
+            + abs(Double(cg.size.height) - appKitFrame.size.height)
+    }
+
     private func axFrameDistance(_ window: AXUIElement,
                                  to appKitFrame: PetRect) -> Double {
-        var positionValue: CFTypeRef?
-        var sizeValue: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
-                window, kAXPositionAttribute as CFString,
-                &positionValue) == .success,
-              AXUIElementCopyAttributeValue(
-                window, kAXSizeAttribute as CFString,
-                &sizeValue) == .success,
-              let positionValue, let sizeValue,
-              CFGetTypeID(positionValue) == AXValueGetTypeID(),
-              CFGetTypeID(sizeValue) == AXValueGetTypeID()
-        else { return .greatestFiniteMagnitude }
-        var position = CGPoint.zero
-        var size = CGSize.zero
-        AXValueGetValue(positionValue as! AXValue, .cgPoint, &position)
-        AXValueGetValue(sizeValue as! AXValue, .cgSize, &size)
         let primaryHeight = Double(NSScreen.screens.first?.frame.height ?? 0)
-        let cgY = primaryHeight - appKitFrame.origin.y - appKitFrame.size.height
-        return abs(Double(position.x) - appKitFrame.origin.x)
-            + abs(Double(position.y) - cgY)
-            + abs(Double(size.width) - appKitFrame.size.width)
-            + abs(Double(size.height) - appKitFrame.size.height)
+        return Self.axFrameDistanceStatic(window, to: appKitFrame, primaryHeight: primaryHeight)
+    }
+
+    // MARK: Fast AX Text Reading & Typing Detection (L1)
+
+    /// Tracks PIDs for which best-effort Electron/Chromium AX tree activation
+    /// was already sent so we never spam the target app every cycle.
+    private static let manualAXLock = NSLock()
+    private nonisolated(unsafe) static var manualAXEnabledPIDs: Set<Int32> = []
+
+    /// Bounded Accessibility tree read (non-blocking off-main). Skips secure
+    /// password fields (`AXSecureTextField`) and hidden controls; detects
+    /// whether the user is actively typing in an input box of `pid`.
+    func readAccessibilitySnapshot(
+        pid: Int32,
+        windowFrame: PetRect?,
+        isFrontmostTarget: Bool,
+        primaryScreenHeight: Double
+    ) async -> AXWindowSnapshot {
+        guard accessibilityTrusted else {
+            return AXWindowSnapshot(lines: [], userIsTyping: false)
+        }
+        return await Task.detached(priority: .userInitiated) {
+            Self.readAccessibilitySync(
+                pid: pid,
+                windowFrame: windowFrame,
+                isFrontmostTarget: isFrontmostTarget,
+                primaryHeight: primaryScreenHeight
+            )
+        }.value
+    }
+
+    private static func readAccessibilitySync(
+        pid: Int32,
+        windowFrame: PetRect?,
+        isFrontmostTarget: Bool,
+        primaryHeight: Double
+    ) -> AXWindowSnapshot {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.20)
+
+        var shouldEnableManualAX = false
+        manualAXLock.lock()
+        if !manualAXEnabledPIDs.contains(pid) {
+            manualAXEnabledPIDs.insert(pid)
+            shouldEnableManualAX = true
+        }
+        manualAXLock.unlock()
+        if shouldEnableManualAX {
+            _ = AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        }
+
+        // Check if the user is actively typing a non-empty draft in the target app.
+        var userIsTyping = false
+        if isFrontmostTarget {
+            var focusedRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(
+                app, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+               let focusedRef,
+               CFGetTypeID(focusedRef) == AXUIElementGetTypeID() {
+                let focused = focusedRef as! AXUIElement
+                let role = axStringStatic(focused, kAXRoleAttribute) ?? ""
+                if role == "AXTextArea" || role == "AXTextField" || role == "AXComboBox" {
+                    let val = (axStringStatic(focused, kAXValueAttribute) ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !val.isEmpty {
+                        userIsTyping = true
+                    }
+                }
+            }
+        }
+
+        guard let targetWindow = locateAXWindow(
+            app: app, windowFrame: windowFrame, primaryHeight: primaryHeight
+        ) else {
+            return AXWindowSnapshot(lines: [], userIsTyping: userIsTyping)
+        }
+
+        var lines: [String] = []
+        var visitedNodes = 0
+        let maxNodes = 360
+        let maxDepth = 14
+        let deadline = Date().addingTimeInterval(0.22)
+
+        func walk(_ element: AXUIElement, depth: Int) {
+            guard visitedNodes < maxNodes, depth <= maxDepth, Date() < deadline else { return }
+            visitedNodes += 1
+
+            let role = axStringStatic(element, kAXRoleAttribute) ?? ""
+            if role == "AXSecureTextField" || role == "AXScrollBar"
+                || role == "AXMenuBar" || role == "AXImage" {
+                return
+            }
+            if axBoolStatic(element, kAXHiddenAttribute) == true {
+                return
+            }
+
+            // Collect readable text values.
+            var candidates: [String] = []
+            if let value = axStringStatic(element, kAXValueAttribute),
+               role == "AXStaticText" || role == "AXTextArea" || role == "AXTextField" {
+                candidates.append(value)
+            }
+            if let title = axStringStatic(element, kAXTitleAttribute),
+               role == "AXStaticText" || role == "AXHeading" || role == "AXLink"
+                || role == "AXCell" || (role == "AXButton" && title.count >= 2) {
+                candidates.append(title)
+            }
+            if candidates.isEmpty,
+               role == "AXStaticText" || role == "AXGroup" || role == "AXCell",
+               let desc = axStringStatic(element, kAXDescriptionAttribute),
+               desc.count >= 2 {
+                candidates.append(desc)
+            }
+
+            for raw in candidates {
+                for subline in raw.split(whereSeparator: \.isNewline) {
+                    let clean = String(subline).trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !clean.isEmpty else { continue }
+                    if lines.last != clean {
+                        lines.append(clean)
+                    }
+                    if lines.count >= 180 { return }
+                }
+            }
+
+            var childrenRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(
+                element, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+                  let children = childrenRef as? [AXUIElement]
+            else { return }
+            for child in children {
+                if visitedNodes >= maxNodes || lines.count >= 180 || Date() >= deadline { break }
+                walk(child, depth: depth + 1)
+            }
+        }
+
+        walk(targetWindow, depth: 0)
+        return AXWindowSnapshot(lines: lines, userIsTyping: userIsTyping)
+    }
+
+    private static func locateAXWindow(
+        app: AXUIElement,
+        windowFrame: PetRect?,
+        primaryHeight: Double
+    ) -> AXUIElement? {
+        var windowsRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(
+            app, kAXWindowsAttribute as CFString, &windowsRef) == .success,
+           let windows = windowsRef as? [AXUIElement],
+           !windows.isEmpty {
+            if let windowFrame {
+                var best: (element: AXUIElement, score: Double)?
+                for w in windows {
+                    let score = axFrameDistanceStatic(w, to: windowFrame, primaryHeight: primaryHeight)
+                    if best == nil || score < best!.score {
+                        best = (w, score)
+                    }
+                }
+                if let best, best.score < 120 {
+                    return best.element
+                }
+            }
+            return windows.first
+        }
+        var focusedRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(
+            app, kAXFocusedWindowAttribute as CFString, &focusedRef) == .success,
+           let focusedRef,
+           CFGetTypeID(focusedRef) == AXUIElementGetTypeID() {
+            return (focusedRef as! AXUIElement)
+        }
+        return nil
+    }
+
+    // MARK: Draft-Only Input Fill (L2 — never presses Enter/Send)
+
+    /// MainActor convenience overload for reading an AX snapshot without forcing callers to import AppKit.
+    @MainActor
+    func readAccessibilitySnapshot(pid: Int32, windowFrame: PetRect?) async -> AXWindowSnapshot {
+        let isFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        let primaryHeight = Double(NSScreen.screens.first?.frame.height ?? 0)
+        return await readAccessibilitySnapshot(
+            pid: pid,
+            windowFrame: windowFrame,
+            isFrontmostTarget: isFrontmost,
+            primaryScreenHeight: primaryHeight
+        )
+    }
+
+    /// Fill `text` as a draft into the attached window's active/compose text field.
+    /// Never simulates Return/Enter or clicks Send — the user always reviews and sends.
+    @MainActor
+    func fillDraftIntoAttachedWindow(
+        text: String,
+        pid: Int32,
+        windowFrame: PetRect?
+    ) async -> DraftFillOutcome {
+        guard accessibilityTrusted else {
+            return .needsAccessibilityPermission
+        }
+        guard let runningApp = NSRunningApplication(processIdentifier: pid) else {
+            return .windowNotFound
+        }
+
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        let primaryHeight = Double(NSScreen.screens.first?.frame.height ?? 0)
+        guard let targetWindow = Self.locateAXWindow(
+            app: app, windowFrame: windowFrame, primaryHeight: primaryHeight
+        ) else {
+            return .windowNotFound
+        }
+
+        runningApp.activate(options: [])
+        _ = AXUIElementPerformAction(targetWindow, kAXRaiseAction as CFString)
+        try? await Task.sleep(for: .milliseconds(70))
+
+        // 1. Prefer already-focused text input if inside target app; else locate bottom-most compose input.
+        let targetInput = Self.findEditableInput(app: app, window: targetWindow)
+        if let targetInput {
+            _ = AXUIElementSetAttributeValue(targetInput, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            var isSettable: DarwinBoolean = false
+            if AXUIElementIsAttributeSettable(targetInput, kAXValueAttribute as CFString, &isSettable) == .success,
+               isSettable.boolValue,
+               AXUIElementSetAttributeValue(targetInput, kAXValueAttribute as CFString, text as CFTypeRef) == .success {
+                let verify = Self.axStringStatic(targetInput, kAXValueAttribute) ?? ""
+                if verify == text || (!text.isEmpty && verify.contains(String(text.prefix(min(8, text.count))))) {
+                    return .filledAXValue
+                }
+            }
+        } else {
+            // If we cannot even confirm an input box exists, still check if a WebView/Electron app
+            // holds focus on a generic web area; otherwise let the user paste manually rather than pasting blindly.
+            var focusedRef: CFTypeRef?
+            let hasFocusInApp = AXUIElementCopyAttributeValue(
+                app, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success
+            guard hasFocusInApp else { return .inputNotFound }
+        }
+
+        // 2. Clipboard-preserving Cmd+V draft insertion (never presses Return).
+        let pasteboard = NSPasteboard.general
+        let previousText = pasteboard.string(forType: .string)
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        try? await Task.sleep(for: .milliseconds(60))
+
+        let source = CGEventSource(stateID: .hidSystemState)
+        if let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
+           let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) {
+            keyDown.flags = .maskCommand
+            keyUp.flags = .maskCommand
+            keyDown.post(tap: .cghidEventTap)
+            keyUp.post(tap: .cghidEventTap)
+        }
+
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(500))
+            if NSPasteboard.general.string(forType: .string) == text {
+                NSPasteboard.general.clearContents()
+                if let previousText {
+                    NSPasteboard.general.setString(previousText, forType: .string)
+                }
+            }
+        }
+        return .filledPasteboard
+    }
+
+    private static func findEditableInput(app: AXUIElement, window: AXUIElement) -> AXUIElement? {
+        var focusedRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(
+            app, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+           let focusedRef,
+           CFGetTypeID(focusedRef) == AXUIElementGetTypeID() {
+            let el = focusedRef as! AXUIElement
+            let role = axStringStatic(el, kAXRoleAttribute) ?? ""
+            if role == "AXTextArea" || role == "AXTextField" || role == "AXComboBox" {
+                return el
+            }
+        }
+
+        var best: (element: AXUIElement, score: Double)?
+        var visited = 0
+        func search(_ element: AXUIElement, depth: Int) {
+            guard visited < 320, depth <= 14 else { return }
+            visited += 1
+            let role = axStringStatic(element, kAXRoleAttribute) ?? ""
+            if role == "AXSecureTextField" || role == "AXScrollBar" || role == "AXMenuBar" {
+                return
+            }
+            if role == "AXTextArea" || role == "AXTextField" {
+                if let rect = axCGFrame(element), rect.width >= 80, rect.height >= 16 {
+                    // Bottom-most & widest text input is almost always the chat compose bar.
+                    let score = Double(rect.maxY) + Double(rect.width) * 0.25
+                    if best == nil || score > best!.score {
+                        best = (element, score)
+                    }
+                }
+            }
+            var childrenRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(
+                element, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+                  let children = childrenRef as? [AXUIElement]
+            else { return }
+            for child in children {
+                if visited >= 320 { break }
+                search(child, depth: depth + 1)
+            }
+        }
+        search(window, depth: 0)
+        return best?.element
     }
 
     // MARK: Frame capture + local OCR (attached window only)

@@ -129,10 +129,12 @@ final class PerceptionStore: ObservableObject {
     /// Pause / continuous-off / resume: reply sprout must stop
     /// and rebuild its baseline (privacy copy: pause stops now).
     var onWatchingInterrupted: (() -> Void)?
+    var onUserTypingDetected: (() -> Void)?
 
     let settings: AppSettings
     let service = WindowAttachService()
     var attachedWindowID: UInt32?
+    private(set) var attachedPID: Int32?
     private var alongRatio: Double = 0.5
     private var lastPreviewAt: Date = .distantPast
     private var lastPreviewPlacement: AttachPlacement?
@@ -153,12 +155,18 @@ final class PerceptionStore: ObservableObject {
     var continuousGate = ContinuousWatchGate()
     var lastContinuousCaptureAt: Date?
     var lastContinuousText = ""
+    private var promptedAccessibilityThisSession = false
     /// Static-page economy: thumbnail signature of the last
     /// OCR'd frame + heartbeat backoff (FrameDiffPolicy /
     /// StaticHeartbeat in PerceptionCore).
     var lastFrameSignature: [UInt8] = []
     var staticHeartbeat = StaticHeartbeat()
+    var lastCaptureUsedAX = false
     var continuousFailures = 0
+
+    var canWatchScreenContent: Bool {
+        screenCaptureAuthorized || (accessibilityTrusted && attachedPID != nil)
+    }
     var continuousNoticeShown = false
     private var settingsCancellable: AnyCancellable?
     /// OCR taken while no session is live. The composition root
@@ -256,7 +264,7 @@ final class PerceptionStore: ObservableObject {
         // via updatePermissionState(), never via this method.
         // (The previous mutual call recursed until the stack
         // overflowed on attach — SIGSEGV, 2026-12-24.)
-        if screenCaptureAuthorized {
+        if canWatchScreenContent {
             startContinuousWatchingIfNeeded()
         }
     }
@@ -350,6 +358,7 @@ final class PerceptionStore: ObservableObject {
     /// after switching" lag.
     func noteAppActivated() {
         lastPollAt = .distantPast
+        refreshPermissions()
     }
 
     /// Bind to the previewed window. Title enrichment: CGWindowList
@@ -366,7 +375,9 @@ final class PerceptionStore: ObservableObject {
         attachedSide = placement.side
         attachedWindowFrame = candidate.frame
         attachedWindowID = candidate.windowID
+        attachedPID = candidate.pid
         attachedOffSpace = false
+        lastCaptureUsedAX = false
         offSpaceSince = nil
         missingSince = nil
         frameGate.reset()
@@ -392,6 +403,10 @@ final class PerceptionStore: ObservableObject {
                 true, forKey: Self.askedScreenCaptureKey)
             _ = service.requestScreenCapture()
             updatePermissionState()
+        } else if !accessibilityTrusted && !promptedAccessibilityThisSession {
+            promptedAccessibilityThisSession = true
+            _ = service.requestAccessibility(prompt: true)
+            updatePermissionState()
         }
         watchingPaused = false
         latestScreenSummary = nil
@@ -410,11 +425,13 @@ final class PerceptionStore: ObservableObject {
         continuousNoticeShown = false
         if context.windowTitle.isEmpty {
             showNotice(l.t("attach.titleUnavailable"))
-        } else if !screenCaptureAuthorized {
+        } else if !canWatchScreenContent {
             // Ungranted (prompt refused or asked before): say
-            // so and degrade to listen-only. The menu shows
-            // the Settings + restart guidance.
+            // so and degrade to listen-only. The chip/menu carry
+            // 1-click authorization + Settings guidance.
             showNotice(l.t("attach.permissionNeeded"), duration: 10)
+        } else if !accessibilityTrusted {
+            showNotice(l.tf("attach.accessibilityMissing", context.sourceLabel), duration: 8)
         } else {
             showNotice(l.tf("attach.attached", context.sourceLabel))
         }
@@ -481,7 +498,9 @@ final class PerceptionStore: ObservableObject {
         attachedSide = .outside
         attachedWindowFrame = nil
         attachedWindowID = nil
+        attachedPID = nil
         attachedOffSpace = false
+        lastCaptureUsedAX = false
         offSpaceSince = nil
         missingSince = nil
         frameGate.reset()
@@ -690,5 +709,50 @@ final class PerceptionStore: ObservableObject {
             attached = updated
             onBindingChanged?(updated)
         }
+    }
+
+    func openAccessibilitySettings() {
+        service.openAccessibilitySettings()
+    }
+
+    /// Trigger the missing system permission prompt or open its System Settings pane.
+    func requestMissingPermission() {
+        updatePermissionState()
+        if !screenCaptureAuthorized {
+            UserDefaults.standard.set(true, forKey: Self.askedScreenCaptureKey)
+            let granted = service.requestScreenCapture()
+            updatePermissionState()
+            if !granted && !screenCaptureAuthorized {
+                service.openScreenCaptureSettings()
+            } else {
+                startContinuousWatchingIfNeeded()
+            }
+            return
+        }
+        if !accessibilityTrusted {
+            promptedAccessibilityThisSession = true
+            let trusted = service.requestAccessibility(prompt: true)
+            updatePermissionState()
+            if !trusted && !accessibilityTrusted {
+                service.openAccessibilitySettings()
+            } else {
+                startContinuousWatchingIfNeeded()
+            }
+        }
+    }
+
+    @MainActor
+    func fillDraftIntoAttachedWindow(_ text: String) async -> DraftFillOutcome {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .inputNotFound }
+        updatePermissionState()
+        guard accessibilityTrusted else {
+            return .needsAccessibilityPermission
+        }
+        guard let pid = attachedPID else {
+            return .windowNotFound
+        }
+        return await service.fillDraftIntoAttachedWindow(
+            text: trimmed, pid: pid, windowFrame: attachedWindowFrame)
     }
 }

@@ -112,6 +112,12 @@ extension IntelligenceStore {
         setReplySuggestion(nil, copiedText: nil)
     }
 
+    /// User is actively composing a reply in the attached window:
+    /// cancel pending sprout work so Resona never interrupts.
+    func noteUserTypingInAttachedWindow() {
+        cancelReplyWork()
+    }
+
     func replySproutSettingChanged() {
         if !settings.replySproutEnabled {
             replyWatchingInterrupted()
@@ -128,6 +134,10 @@ extension IntelligenceStore {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         setReplyCopiedText(text)
+    }
+
+    func markReplyFilled(_ text: String) {
+        setReplyFilledText(text)
     }
 
     private func startReplyGeneration() {

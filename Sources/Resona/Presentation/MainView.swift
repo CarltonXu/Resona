@@ -20,7 +20,7 @@ struct MainView: View {
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var library: LibraryStore
     @ObservedObject var setup: SetupStore
-    @Environment(\.openSettings) var openSettings
+    @Environment(\.openWindow) var openWindow
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var wasNarrowWindow: Bool?
     @State var speakerFilterKey: String?
@@ -275,7 +275,7 @@ struct MainView: View {
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     appState.settingsTab = "recording"
-                    openSettings()
+                    openWindow(id: "settings")
                 } label: {
                     Image(systemName: setup.hasMicrophoneDevice
                           ? "mic.fill" : "mic.slash.fill")
@@ -300,7 +300,7 @@ struct MainView: View {
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     appState.settingsTab = "ai"
-                    openSettings()
+                    openWindow(id: "settings")
                 } label: {
                     Image(systemName: "sparkles")
                         .font(.system(size: 12, weight: .semibold))
@@ -315,7 +315,9 @@ struct MainView: View {
                 .help(appState.translationStatus)
             }
             ToolbarItem(placement: .primaryAction) {
-                SettingsLink {
+                Button {
+                    openWindow(id: "settings")
+                } label: {
                     Image(systemName: "gearshape.fill")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Theme.accent)

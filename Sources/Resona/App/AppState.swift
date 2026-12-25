@@ -44,6 +44,14 @@ final class AppState: ObservableObject {
     /// closed (NSApp.windows alone finds nothing then — the
     /// "打开主窗口不生效" bug).
     var openMainWindowAction: (() -> Void)?
+    var openSettingsAction: (() -> Void)?
+
+    func openSettingsWindow(tab: String? = nil) {
+        if let tab {
+            settingsTab = tab
+        }
+        openSettingsAction?()
+    }
 
     // MARK: - Shared / presentation state
     /// Shared error banner: session, library and intelligence
@@ -261,6 +269,9 @@ final class AppState: ObservableObject {
         }
         perception.onWatchingInterrupted = { [weak self] in
             self?.intelligence.replyWatchingInterrupted()
+        }
+        perception.onUserTypingDetected = { [weak self] in
+            self?.intelligence.noteUserTypingInAttachedWindow()
         }
         intelligence.replyWatchingAllowed = { [weak self] in
             guard let self else { return false }
@@ -595,6 +606,23 @@ final class AppState: ObservableObject {
             // A different attached window starts a fresh
             // conversation; the old one's Q&A never carries.
             contextKey: perception.attached?.sourceLabel ?? "")
+    }
+
+    /// L2: Fill a drafted reply into the attached window's input box as an editable draft (never auto-sends).
+    @MainActor
+    func fillReplyIntoAttachedWindow(_ text: String) async -> DraftFillOutcome {
+        let outcome = await perception.fillDraftIntoAttachedWindow(text)
+        switch outcome {
+        case .filledAXValue, .filledPasteboard:
+            intelligence.markReplyFilled(text)
+            perception.showNotice(settings.l10n.t("reply.fillNoticeSent"), duration: 4)
+        case .needsAccessibilityPermission:
+            perception.showNotice(settings.l10n.t("reply.fillNeedsPermission"), duration: 6)
+            perception.openAccessibilitySettings()
+        case .inputNotFound, .windowNotFound:
+            perception.showNotice(settings.l10n.t("reply.fillInputNotFound"), duration: 5)
+        }
+        return outcome
     }
 
 
