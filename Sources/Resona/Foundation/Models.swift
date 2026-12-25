@@ -237,6 +237,7 @@ enum LibraryFilter: String, CaseIterable, Identifiable {
     case meeting
     case memo
     case imported
+    case screenWatch
 
     var id: String { rawValue }
 
@@ -246,6 +247,7 @@ enum LibraryFilter: String, CaseIterable, Identifiable {
         case .meeting: return l.t("library.meeting")
         case .memo: return l.t("library.memo")
         case .imported: return l.t("library.imported")
+        case .screenWatch: return l.t("library.screenWatch")
         }
     }
 
@@ -255,6 +257,7 @@ enum LibraryFilter: String, CaseIterable, Identifiable {
         case .meeting: return kind == .meeting
         case .memo: return kind == .memo
         case .imported: return kind == .imported
+        case .screenWatch: return kind == .screenWatch
         }
     }
 }

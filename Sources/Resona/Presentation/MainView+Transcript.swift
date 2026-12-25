@@ -47,6 +47,14 @@ extension MainView {
                 Text(l.tf("import.title", session.importMediaTitle))
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
+                if session.importQueueCount > 0 {
+                    Text("+\(session.importQueueCount)")
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Theme.accentTint, in: Capsule())
+                }
                 Spacer()
                 Text(session.importStatusText)
                     .font(.caption.monospacedDigit())
@@ -119,7 +127,20 @@ extension MainView {
                 }
                 .buttonStyle(SoftButtonStyle())
                 .controlSize(.small)
+            } else if !intelligence.isConfigured,
+                      error == l.t("error.aiNotConfigured") {
+                SettingsLink {
+                    Text(l.t("menu.settings"))
+                }
+                .buttonStyle(SoftButtonStyle())
+                .controlSize(.small)
             }
+            Button {
+                appState.lastError = nil
+            } label: {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.plain)
         }
         .foregroundStyle(Theme.recordRed)
         .padding(14)
@@ -262,13 +283,31 @@ extension MainView {
                 SmartMinutesView(
                     markdown: appState.displayedMinutesMarkdown)
             } else {
+                let speakers = VoiceprintTagPlanner.summarizeSpeakers(
+                    in: appState.displayedSegments,
+                    embeddingsBySegmentID: [:],
+                    profiles: appState.voiceprints.profiles,
+                    isChinese: settings.l10n.isChinese
+                )
+                let visibleSegments: [Segment] = {
+                    guard let filterKey = speakerFilterKey,
+                          speakers.contains(where: { $0.id == filterKey })
+                    else { return appState.displayedSegments }
+                    return appState.displayedSegments.filter {
+                        ($0.speakerID ?? "__track_\($0.track.rawValue)") == filterKey
+                    }
+                }()
+                if !speakers.isEmpty {
+                    speakerSummaryStrip(speakers: speakers)
+                    Divider().opacity(0.45)
+                }
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 6) {
-                            ForEach(appState.displayedSegments) { segment in
+                            ForEach(visibleSegments) { segment in
                                 SegmentRow(segment: segment).id(segment.id)
                             }
-                            if appState.displayedSegments.isEmpty {
+                            if visibleSegments.isEmpty {
                                 emptyState
                             }
                         }
@@ -343,5 +382,112 @@ extension MainView {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 44)
+    }
+
+    private func speakerSummaryStrip(speakers: [SpeakerSummary]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(speakers) { speaker in
+                    let repSegment = appState.displayedSegments.first { $0.id == speaker.firstSegmentID }
+                    let color = repSegment.map { Theme.speakerColor(for: $0) } ?? Theme.accent
+                    let isFiltered = speakerFilterKey == speaker.id
+                    HStack(spacing: 5) {
+                        Button {
+                            if let seg = repSegment {
+                                appState.taggingSegment = seg
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(color)
+                                    .frame(width: 6, height: 6)
+                                Text(speaker.displayName)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                if let role = speaker.role, !role.isEmpty {
+                                    Text("· \(role)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text("\(speaker.segmentCount)")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                        .help(l.t("voiceprint.tagTitle"))
+
+                        if speakers.count > 1 {
+                            Button {
+                                speakerFilterKey = isFiltered ? nil : speaker.id
+                            } label: {
+                                Image(systemName: isFiltered
+                                      ? "line.3.horizontal.decrease.circle.fill"
+                                      : "line.3.horizontal.decrease.circle")
+                                    .font(.caption2)
+                                    .foregroundStyle(isFiltered ? color : .secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .focusEffectDisabled()
+                            .help(l.t(isFiltered ? "transcript.clearFilter" : "transcript.filterSpeaker"))
+                        }
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(
+                        isFiltered ? color.opacity(0.14) : Theme.subtleFill,
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule().stroke(isFiltered ? color.opacity(0.45) : Theme.hairline, lineWidth: 1)
+                    )
+                    .contextMenu {
+                        if let seg = repSegment {
+                            Button {
+                                appState.taggingSegment = seg
+                            } label: {
+                                Label(l.t("voiceprint.tagTitle"), systemImage: "person.crop.circle.badge.plus")
+                            }
+                        }
+                        if speakers.count > 1 {
+                            Button {
+                                speakerFilterKey = isFiltered ? nil : speaker.id
+                            } label: {
+                                Label(
+                                    l.t(isFiltered ? "transcript.clearFilter" : "transcript.filterSpeaker"),
+                                    systemImage: "line.3.horizontal.decrease.circle"
+                                )
+                            }
+                            let others = speakers.filter { $0.id != speaker.id }
+                            if !others.isEmpty {
+                                Menu(l.t("voiceprint.mergeInto")) {
+                                    ForEach(others) { target in
+                                        Button(target.displayName) {
+                                            appState.mergeRecordingSpeaker(from: speaker, to: target)
+                                            if speakerFilterKey == speaker.id {
+                                                speakerFilterKey = target.id
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if speakerFilterKey != nil {
+                    Button(l.t("transcript.clearFilter")) {
+                        speakerFilterKey = nil
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Theme.accent)
+                    .padding(.horizontal, 6)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
     }
 }

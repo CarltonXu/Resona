@@ -16,6 +16,7 @@ struct SettingsRecordingPage: View {
     let navigate: SettingsNavigate
 
     @State private var advancedExpanded = false
+    @State private var editingProfile: SpeakerProfile?
 
     private var l: L10n { settings.l10n }
 
@@ -223,6 +224,12 @@ struct SettingsRecordingPage: View {
                        isOn: $settings.voiceprintEnabled)
                     .settingsAnchor("recording.voiceprintEnabled",
                                     highlightID: highlightID)
+                if settings.asrEngineMode == "python" {
+                    Label(l.t("voiceprint.pythonUnsupported"),
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
                 HStack {
                     if setup.isVoiceprintModelInstalled {
                         Label(l.t("voiceprint.installed"),
@@ -244,10 +251,18 @@ struct SettingsRecordingPage: View {
                         l.tf("voiceprint.profiles",
                              voiceprints.profiles.count)) {
                         ForEach(voiceprints.profiles) { profile in
-                            HStack {
+                            HStack(spacing: 8) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(profile.name)
-                                        .font(.callout.weight(.semibold))
+                                    HStack(spacing: 6) {
+                                        Text(profile.name)
+                                            .font(.callout.weight(.semibold))
+                                        Text(l.tf("voiceprint.sampleCount", profile.sampleCount))
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Theme.subtleFill, in: Capsule())
+                                    }
                                     if !profile.role.isEmpty
                                         || !profile.relationship.isEmpty {
                                         Text([profile.role,
@@ -259,9 +274,40 @@ struct SettingsRecordingPage: View {
                                     }
                                 }
                                 Spacer()
+                                Button {
+                                    editingProfile = profile
+                                } label: {
+                                    Image(systemName: "pencil")
+                                        .font(.caption)
+                                }
+                                .buttonStyle(.plain)
+                                .help(l.t("voiceprint.editProfile"))
+
+                                let mergeTargets = voiceprints.profiles.filter { $0.id != profile.id }
+                                if !mergeTargets.isEmpty {
+                                    Menu {
+                                        ForEach(mergeTargets) { target in
+                                            Button(target.name) {
+                                                appState.mergeVoiceprintProfiles(
+                                                    sourceID: profile.id,
+                                                    targetID: target.id
+                                                )
+                                            }
+                                        }
+                                    } label: {
+                                        Image(systemName: "arrow.triangle.merge")
+                                            .font(.caption)
+                                    }
+                                    .menuStyle(.borderlessButton)
+                                    .fixedSize()
+                                    .help(l.t("voiceprint.mergeInto"))
+                                }
+
                                 Button(role: .destructive) {
-                                    voiceprints.deleteProfile(
-                                        id: profile.id)
+                                    appState.deleteVoiceprintProfile(
+                                        id: profile.id,
+                                        clearCurrentSelection: true
+                                    )
                                 } label: {
                                     Image(systemName: "trash")
                                         .font(.caption)
@@ -273,6 +319,44 @@ struct SettingsRecordingPage: View {
                     }
                     .settingsAnchor("recording.voiceprintProfiles",
                                     highlightID: highlightID)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            appState.scanLibraryForVoiceprints()
+                        } label: {
+                            HStack(spacing: 6) {
+                                if appState.isScanningVoiceprintLibrary {
+                                    ProgressView().controlSize(.small)
+                                }
+                                Text(l.t("voiceprint.scanLibrary"))
+                            }
+                        }
+                        .disabled(appState.isScanningVoiceprintLibrary)
+
+                        if let scan = appState.voiceprintScanResult {
+                            if scan.matchedSegmentCount > 0 {
+                                Text(l.tf("voiceprint.scanFound",
+                                          scan.matchedRecordingCount,
+                                          scan.matchedSegmentCount))
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.accent)
+                                Button(l.t("voiceprint.scanApply")) {
+                                    appState.applyVoiceprintLibraryScan()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(Theme.accent)
+                                .controlSize(.small)
+                                Button(l.t("action.cancel")) {
+                                    appState.dismissVoiceprintScanResult()
+                                }
+                                .controlSize(.small)
+                            } else {
+                                Text(l.t("voiceprint.scanNone"))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                 }
             } header: {
                 SettingsSectionHeader(
@@ -314,5 +398,63 @@ struct SettingsRecordingPage: View {
         }
         .formStyle(.grouped)
         .onAppear { setup.refreshEngineReady() }
+        .sheet(item: $editingProfile) { profile in
+            VoiceprintProfileEditSheet(profile: profile, l: l) { name, role, relationship, notes in
+                appState.updateVoiceprintProfile(
+                    id: profile.id,
+                    name: name,
+                    role: role,
+                    relationship: relationship,
+                    notes: notes
+                )
+            }
+        }
+    }
+}
+
+private struct VoiceprintProfileEditSheet: View {
+    let profile: SpeakerProfile
+    let l: L10n
+    let onSave: (String, String, String, String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String = ""
+    @State private var role: String = ""
+    @State private var relationship: String = ""
+    @State private var notes: String = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(l.t("voiceprint.editProfile"))
+                .font(.title3.weight(.bold))
+            TextField(l.t("voiceprint.name"), text: $name)
+                .textFieldStyle(.roundedBorder)
+            TextField(l.t("voiceprint.role"), text: $role)
+                .textFieldStyle(.roundedBorder)
+            TextField(l.t("voiceprint.relationship"), text: $relationship)
+                .textFieldStyle(.roundedBorder)
+            TextField(l.t("voiceprint.notes"), text: $notes)
+                .textFieldStyle(.roundedBorder)
+            HStack {
+                Spacer()
+                Button(l.t("action.cancel")) { dismiss() }
+                    .buttonStyle(SoftButtonStyle())
+                Button(l.t("action.save")) {
+                    onSave(name, role, relationship, notes)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.accent)
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 400)
+        .onAppear {
+            name = profile.name
+            role = profile.role
+            relationship = profile.relationship
+            notes = profile.notes
+        }
     }
 }

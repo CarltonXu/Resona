@@ -61,6 +61,14 @@ final class AppState: ObservableObject {
     @Published var settingsTab: String = "general"
     @Published var taggingSegment: Segment?
     @Published var isRecordingHotKey: Bool = false
+    @Published var isScanningVoiceprintLibrary: Bool = false
+    @Published var voiceprintScanResult: VoiceprintLibraryScanResult?
+
+    struct VoiceprintLibraryScanResult: Equatable {
+        let matchedRecordingCount: Int
+        let matchedSegmentCount: Int
+        let updatesByRecordingID: [String: [UUID: SpeakerProfile]]
+    }
 
     private var hotKeyMonitor: Any?
     private let hotKey = HotKeyManager()
@@ -97,6 +105,13 @@ final class AppState: ObservableObject {
         bindVoice()
         settings.applyAppearance()
         store.pruneEmptyInterruptedRecordings()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let recovered = await self.session.recoverInterruptedRecordingsIfNeeded()
+            if recovered > 0 {
+                self.library.refresh()
+            }
+        }
         setup.onMicPermissionGranted = { [weak self] in
             guard let self else { return }
             if self.lastError == self.settings.l10n.t("error.micDenied") {
@@ -283,7 +298,7 @@ final class AppState: ObservableObject {
         session.onSessionFinished = { [weak self] recording, segments, directory, whisperQuestion, selectedIDAtStop in
             guard let self else { return }
             self.overlayExpanded = false
-            self.library.refresh()
+            self.library.upsertRecord(recording, segments: segments)
             // Land on the just-finished recording so insight
             // generation is one click away — unless the user
             // deliberately selected another one while finalization
@@ -305,7 +320,7 @@ final class AppState: ObservableObject {
         }
         session.onImportRecordingCreated = { [weak self] recording in
             guard let self else { return }
-            self.library.refresh()
+            self.library.upsertRecord(recording, segments: [])
             self.library.select(id: recording.id)
         }
         session.onImportSegments = { [weak self] recordingID, segments in
@@ -313,7 +328,7 @@ final class AppState: ObservableObject {
         }
         session.onImportFinished = { [weak self] recording, segments, directory in
             guard let self else { return }
-            self.library.refresh()
+            self.library.upsertRecord(recording, segments: segments)
             self.library.select(id: recording.id)
             self.intelligence.autoTitleAndSummarizeIfNeeded(
                 recording: recording, segments: segments, directory: directory,
@@ -321,10 +336,9 @@ final class AppState: ObservableObject {
         }
         session.onImportAborted = { [weak self] recordingID in
             guard let self else { return }
-            if let recordingID, self.library.selectedRecordingID == recordingID {
-                self.library.select(id: nil)
+            if let recordingID {
+                self.library.removeRecord(id: recordingID)
             }
-            self.library.refresh()
         }
     }
 
@@ -340,8 +354,6 @@ final class AppState: ObservableObject {
     // intelligence layer's llmScreenTexts gate). No big new
     // system — the library's list/detail/delete/search already
     // cover it.
-
-    private var lastDailyRefreshAt: Date = .distantPast
 
     /// Today's (or the latest) daily screen-watch recording.
     var dailyScreenRecord: Recording? {
@@ -387,12 +399,7 @@ final class AppState: ObservableObject {
                 kind: .screenWatch, title: title) else { return nil }
             recording = created.recording
             directory = created.directory
-            // Refresh at once on creation (once a day): the
-            // next entry finds today's record in the list
-            // instead of minting a second one while the
-            // throttled refresh is still pending.
-            lastDailyRefreshAt = Date()
-            library.refresh()
+            library.upsertRecord(created.recording, segments: [])
         }
         guard var record = recording else { return nil }
         let merged = OCRTextCleaner.merging(
@@ -423,16 +430,10 @@ final class AppState: ObservableObject {
         if record.sourceContext == nil {
             record.sourceContext = perception.attached
         }
-        try? store.save(recording: record, segments: [],
-                        in: directory)
+        try? store.saveMetadataOnly(recording: record, in: directory)
+        library.upsertRecord(record, segments: [], minutes: composed)
         if library.selectedRecordingID == record.id {
             library.applyMinutes(composed, for: record.id)
-        }
-        // Library list/index refresh is a full folder scan;
-        // throttle it — entries can land every ~10 s.
-        if Date().timeIntervalSince(lastDailyRefreshAt) >= 30 {
-            lastDailyRefreshAt = Date()
-            library.refresh()
         }
         return record.id
     }
@@ -597,37 +598,81 @@ final class AppState: ObservableObject {
     }
 
 
+    func speakerTagPreview(for segment: Segment, propagateSimilar: Bool) -> VoiceprintTagPlan {
+        let inLive = session.isActive && session.viewingLiveSession
+        let targetSegments = inLive ? session.segments : library.selectedSegments
+        let embeddings: [UUID: [Float]]
+        if inLive {
+            embeddings = session.currentSessionEmbeddings
+        } else if let rec = library.selectedRecording {
+            embeddings = voiceprints.loadRecordingEmbeddings(in: store.directory(for: rec))
+        } else {
+            embeddings = [:]
+        }
+        let enrolledIDs = Set(voiceprints.profiles.map(\.id))
+        return VoiceprintTagPlanner.plan(
+            for: segment,
+            in: targetSegments,
+            embeddingsBySegmentID: embeddings,
+            enrolledProfileIDs: enrolledIDs,
+            includeSimilarClusters: propagateSimilar
+        )
+    }
+
     func tagSpeaker(
         for segment: Segment,
         existingProfileID: String?,
         name: String,
         role: String,
         relationship: String,
-        notes: String
+        notes: String,
+        applyToCluster: Bool = true,
+        propagateSimilar: Bool = true
     ) {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty || existingProfileID != nil else { return }
 
-        let targetSpeakerID = segment.speakerID
         let inLive = session.isActive && session.viewingLiveSession
-        let targetSegments = inLive ? session.segments : library.selectedSegments
+        let rawRoleInput = role.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        var collectedEmbeddings: [[Float]] = []
-        if inLive {
-            let ids = targetSegments
-                .filter { (targetSpeakerID != nil && $0.speakerID == targetSpeakerID) || $0.id == segment.id }
-                .map(\.id)
-            collectedEmbeddings = session.embeddings(forSegmentIDs: ids)
-        } else if let rec = library.selectedRecording {
-            let saved = voiceprints.loadRecordingEmbeddings(in: store.directory(for: rec))
-            for seg in targetSegments where (targetSpeakerID != nil && seg.speakerID == targetSpeakerID) || seg.id == segment.id {
-                if let emb = saved[seg.id] {
-                    collectedEmbeddings.append(emb)
-                }
+        if !applyToCluster {
+            // Single-line override: keep global voiceprint profiles untouched
+            // and isolate this line from its old cluster ID.
+            let existingTarget = existingProfileID.flatMap { id in
+                voiceprints.profiles.first(where: { $0.id == id })
             }
+            let resolvedID = existingTarget?.id
+                ?? "single-\(segment.id.uuidString.prefix(8))"
+            let resolvedName = trimmedName.isEmpty ? (existingTarget?.name ?? "") : trimmedName
+            let rawRole = rawRoleInput.isEmpty ? (existingTarget?.role ?? "") : rawRoleInput
+            let roleVal = rawRole.isEmpty ? nil : rawRole
+            let singleSet: Set<UUID> = [segment.id]
+
+            if inLive {
+                session.applySpeakerTag(
+                    segmentIDs: singleSet,
+                    profileID: resolvedID,
+                    name: resolvedName,
+                    role: roleVal
+                )
+            } else if let rec = library.selectedRecording {
+                library.updateSelectedSegments(for: rec.id) { selected in
+                    for i in selected.indices where selected[i].id == segment.id {
+                        selected[i].speakerID = resolvedID
+                        selected[i].speakerName = resolvedName
+                        selected[i].speakerRole = roleVal
+                    }
+                }
+                try? store.saveSegmentsOnly(library.selectedSegments, in: store.directory(for: rec))
+            }
+            eventBus.publish(.speakerTagged(speakerID: resolvedID, name: resolvedName))
+            taggingSegment = nil
+            return
         }
 
-        let profile: SpeakerProfile
+        let plan = speakerTagPreview(for: segment, propagateSimilar: propagateSimilar)
+
+        let profile: SpeakerProfile?
         if let existingProfileID,
            let existing = voiceprints.profiles.first(where: { $0.id == existingProfileID }) {
             profile = voiceprints.upsertProfile(
@@ -636,7 +681,7 @@ final class AppState: ObservableObject {
                 role: role.isEmpty ? existing.role : role,
                 relationship: relationship.isEmpty ? existing.relationship : relationship,
                 notes: notes,
-                embeddings: collectedEmbeddings
+                embeddings: plan.collectedEmbeddings
             )
         } else {
             profile = voiceprints.upsertProfile(
@@ -644,27 +689,279 @@ final class AppState: ObservableObject {
                 role: role,
                 relationship: relationship,
                 notes: notes,
-                embeddings: collectedEmbeddings
+                embeddings: plan.collectedEmbeddings
             )
         }
 
-        let roleVal = profile.role.isEmpty ? nil : profile.role
+        let resolvedID = profile?.id ?? segment.speakerID ?? "local-\(segment.track.rawValue)-\(UUID().uuidString.prefix(6))"
+        let resolvedName = profile?.name ?? trimmedName
+        let rawRole = profile?.role ?? rawRoleInput
+        let roleVal = rawRole.isEmpty ? nil : rawRole
+
         if inLive {
-            session.applySpeakerTag(segmentID: segment.id, speakerID: targetSpeakerID,
-                                    profileID: profile.id, name: profile.name, role: roleVal)
+            session.applySpeakerTag(
+                segmentIDs: plan.matchedSegmentIDs,
+                profileID: resolvedID,
+                name: resolvedName,
+                role: roleVal
+            )
         } else if let rec = library.selectedRecording {
             library.updateSelectedSegments(for: rec.id) { selected in
-                for i in selected.indices where (targetSpeakerID != nil && selected[i].speakerID == targetSpeakerID) || selected[i].id == segment.id {
-                    selected[i].speakerID = profile.id
-                    selected[i].speakerName = profile.name
+                for i in selected.indices where plan.matchedSegmentIDs.contains(selected[i].id) {
+                    selected[i].speakerID = resolvedID
+                    selected[i].speakerName = resolvedName
                     selected[i].speakerRole = roleVal
                 }
             }
-            try? store.save(recording: rec, segments: library.selectedSegments, in: store.directory(for: rec))
+            try? store.saveSegmentsOnly(library.selectedSegments, in: store.directory(for: rec))
         }
 
-        eventBus.publish(.speakerTagged(speakerID: profile.id, name: profile.name))
+        eventBus.publish(.speakerTagged(speakerID: resolvedID, name: resolvedName))
         taggingSegment = nil
+    }
+
+    /// Merge two speakers directly from the transcript participants strip.
+    func mergeRecordingSpeaker(from source: SpeakerSummary, to target: SpeakerSummary) {
+        guard source.id != target.id else { return }
+        if source.isEnrolledProfile, target.isEnrolledProfile,
+           let srcID = source.speakerID, let dstID = target.speakerID {
+            mergeVoiceprintProfiles(sourceID: srcID, targetID: dstID)
+            return
+        }
+        let inLive = session.isActive && session.viewingLiveSession
+        let targetSegments = inLive ? session.segments : library.selectedSegments
+        let matchedIDs = Set(
+            targetSegments
+                .filter { ($0.speakerID ?? "__track_\($0.track.rawValue)") == source.id }
+                .map(\.id)
+        )
+        guard !matchedIDs.isEmpty else { return }
+
+        if target.isEnrolledProfile, let targetProfileID = target.speakerID {
+            let embeddings = inLive
+                ? session.currentSessionEmbeddings
+                : (library.selectedRecording.map {
+                    voiceprints.loadRecordingEmbeddings(in: store.directory(for: $0))
+                } ?? [:])
+            let collected = matchedIDs.compactMap { embeddings[$0] }
+            if let existing = voiceprints.profiles.first(where: { $0.id == targetProfileID }) {
+                _ = voiceprints.upsertProfile(
+                    existingID: existing.id,
+                    name: existing.name,
+                    role: existing.role,
+                    relationship: existing.relationship,
+                    notes: existing.notes,
+                    embeddings: collected
+                )
+            }
+        }
+
+        let resolvedID = target.speakerID ?? "local-\(target.track.rawValue)-\(UUID().uuidString.prefix(6))"
+        let roleVal = target.role?.isEmpty == false ? target.role : nil
+        if inLive {
+            session.applySpeakerTag(
+                segmentIDs: matchedIDs,
+                profileID: resolvedID,
+                name: target.displayName,
+                role: roleVal
+            )
+        } else if let rec = library.selectedRecording {
+            library.updateSelectedSegments(for: rec.id) { selected in
+                for i in selected.indices where matchedIDs.contains(selected[i].id) {
+                    selected[i].speakerID = resolvedID
+                    selected[i].speakerName = target.displayName
+                    selected[i].speakerRole = roleVal
+                }
+            }
+            try? store.saveSegmentsOnly(library.selectedSegments, in: store.directory(for: rec))
+        }
+    }
+
+    func updateVoiceprintProfile(
+        id: String,
+        name: String,
+        role: String,
+        relationship: String,
+        notes: String
+    ) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let updated = voiceprints.updateMetadata(
+                id: id,
+                name: trimmed,
+                role: role.trimmingCharacters(in: .whitespacesAndNewlines),
+                relationship: relationship.trimmingCharacters(in: .whitespacesAndNewlines),
+                notes: notes.trimmingCharacters(in: .whitespacesAndNewlines)
+              )
+        else { return }
+        let roleVal = updated.role.isEmpty ? nil : updated.role
+        session.syncSpeakerProfile(id: updated.id, name: updated.name, role: roleVal)
+        if let rec = library.selectedRecording {
+            var changed = false
+            library.updateSelectedSegments(for: rec.id) { selected in
+                for i in selected.indices where selected[i].speakerID == updated.id {
+                    selected[i].speakerName = updated.name
+                    selected[i].speakerRole = roleVal
+                    changed = true
+                }
+            }
+            if changed {
+                try? store.saveSegmentsOnly(library.selectedSegments, in: store.directory(for: rec))
+            }
+        }
+    }
+
+    func mergeVoiceprintProfiles(sourceID: String, targetID: String) {
+        guard let merged = voiceprints.mergeProfiles(sourceID: sourceID, targetID: targetID) else { return }
+        let roleVal = merged.role.isEmpty ? nil : merged.role
+        session.replaceSpeakerProfile(fromID: sourceID, toID: merged.id, name: merged.name, role: roleVal)
+        if let rec = library.selectedRecording {
+            var changed = false
+            library.updateSelectedSegments(for: rec.id) { selected in
+                for i in selected.indices where selected[i].speakerID == sourceID || selected[i].speakerID == merged.id {
+                    selected[i].speakerID = merged.id
+                    selected[i].speakerName = merged.name
+                    selected[i].speakerRole = roleVal
+                    changed = true
+                }
+            }
+            if changed {
+                try? store.saveSegmentsOnly(library.selectedSegments, in: store.directory(for: rec))
+            }
+        }
+    }
+
+    func deleteVoiceprintProfile(id: String, clearCurrentSelection: Bool) {
+        voiceprints.deleteProfile(id: id)
+        guard clearCurrentSelection else { return }
+        session.clearSpeakerProfile(id: id)
+        if let rec = library.selectedRecording {
+            var changed = false
+            library.updateSelectedSegments(for: rec.id) { selected in
+                for i in selected.indices where selected[i].speakerID == id {
+                    selected[i].speakerID = nil
+                    selected[i].speakerName = nil
+                    selected[i].speakerRole = nil
+                    changed = true
+                }
+            }
+            if changed {
+                try? store.saveSegmentsOnly(library.selectedSegments, in: store.directory(for: rec))
+            }
+        }
+    }
+
+    func updateSegmentText(
+        segmentID: UUID,
+        newText: String,
+        addToGlossaryPair: (wrong: String, right: String)? = nil
+    ) {
+        let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let pair = addToGlossaryPair {
+            ASRGlossary.addUserRule(wrong: pair.wrong, right: pair.right)
+        }
+        if session.isActive && session.viewingLiveSession {
+            session.updateSegmentText(id: segmentID, text: trimmed)
+        } else if let rec = library.selectedRecording {
+            var changed = false
+            library.updateSelectedSegments(for: rec.id) { selected in
+                if let idx = selected.firstIndex(where: { $0.id == segmentID }),
+                   selected[idx].text != trimmed {
+                    selected[idx].text = trimmed
+                    changed = true
+                }
+            }
+            if changed {
+                try? store.saveSegmentsOnly(library.selectedSegments, in: store.directory(for: rec))
+                library.upsertRecord(rec, segments: library.selectedSegments)
+            }
+        }
+    }
+
+    func scanLibraryForVoiceprints() {
+        guard !isScanningVoiceprintLibrary else { return }
+        let profiles = voiceprints.profiles.filter { !$0.centroid.isEmpty }
+        guard !profiles.isEmpty else {
+            voiceprintScanResult = VoiceprintLibraryScanResult(
+                matchedRecordingCount: 0, matchedSegmentCount: 0, updatesByRecordingID: [:]
+            )
+            return
+        }
+        isScanningVoiceprintLibrary = true
+        voiceprintScanResult = nil
+        let targets = library.recordings.filter { $0.kind == .meeting || $0.kind == .memo || $0.kind == .imported }
+        let store = self.store
+        let vpStore = self.voiceprints
+
+        Task { @MainActor [weak self] in
+            let scanData: [String: [UUID: SpeakerProfile]] = await Task.detached(priority: .utility) {
+                var results: [String: [UUID: SpeakerProfile]] = [:]
+                for rec in targets {
+                    let dir = store.directory(for: rec)
+                    let embs = vpStore.loadRecordingEmbeddings(in: dir)
+                    guard !embs.isEmpty else { continue }
+                    let segs = store.loadSegments(in: dir)
+                    let matched = VoiceprintLibraryScanner.scanRecording(
+                        segments: segs,
+                        embeddingsBySegmentID: embs,
+                        profiles: profiles
+                    )
+                    if !matched.isEmpty {
+                        results[rec.id] = matched
+                    }
+                }
+                return results
+            }.value
+
+            guard let self else { return }
+            let segCount = scanData.values.reduce(0) { $0 + $1.count }
+            self.voiceprintScanResult = VoiceprintLibraryScanResult(
+                matchedRecordingCount: scanData.count,
+                matchedSegmentCount: segCount,
+                updatesByRecordingID: scanData
+            )
+            self.isScanningVoiceprintLibrary = false
+        }
+    }
+
+    func applyVoiceprintLibraryScan() {
+        guard let result = voiceprintScanResult, !result.updatesByRecordingID.isEmpty else {
+            voiceprintScanResult = nil
+            return
+        }
+        let updates = result.updatesByRecordingID
+        let store = self.store
+        let selectedID = library.selectedRecordingID
+
+        for rec in library.recordings {
+            guard let matched = updates[rec.id] else { continue }
+            let dir = store.directory(for: rec)
+            var segments = (rec.id == selectedID && !library.isLoadingSelection)
+                ? library.selectedSegments
+                : store.loadSegments(in: dir)
+            var changed = false
+            for idx in segments.indices {
+                if let profile = matched[segments[idx].id] {
+                    segments[idx].speakerID = profile.id
+                    segments[idx].speakerName = profile.name
+                    segments[idx].speakerRole = profile.role.isEmpty ? nil : profile.role
+                    changed = true
+                }
+            }
+            if changed {
+                try? store.saveSegmentsOnly(segments, in: dir)
+                if rec.id == selectedID {
+                    library.updateSelectedSegments(for: rec.id) { $0 = segments }
+                }
+                library.upsertRecord(rec, segments: segments)
+            }
+        }
+        voiceprintScanResult = nil
+    }
+
+    func dismissVoiceprintScanResult() {
+        voiceprintScanResult = nil
     }
 
 

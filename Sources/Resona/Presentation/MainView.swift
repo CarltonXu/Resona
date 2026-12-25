@@ -22,6 +22,7 @@ struct MainView: View {
     @ObservedObject var setup: SetupStore
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var wasNarrowWindow: Bool?
+    @State var speakerFilterKey: String?
 
     var l: L10n { settings.l10n }
 
@@ -58,6 +59,12 @@ struct MainView: View {
         .navigationSplitViewStyle(.balanced)
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             session.handleDroppedMediaProviders(providers)
+        }
+        .onChange(of: library.selectedRecordingID) {
+            speakerFilterKey = nil
+        }
+        .onChange(of: session.isActive) {
+            speakerFilterKey = nil
         }
         .sheet(isPresented: $appState.showUpdateSheet) {
             UpdateSheetView(updater: appState.updater)
@@ -248,22 +255,6 @@ struct MainView: View {
                 UpdateToolbarBadge(updater: appState.updater, l: l) {
                     appState.showUpdateSheet = true
                 }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    session.chooseAndImportMedia()
-                } label: {
-                    Image(systemName: "square.and.arrow.down")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
-                        .frame(width: 26, height: 26, alignment: .center)
-                        .background(Theme.accentTint, in: Circle())
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-                .disabled(session.isActive || session.isFinalizing || session.isImportingMedia || !setup.engineReady)
-                .help(l.t("import.help"))
             }
             ToolbarItem(placement: .primaryAction) {
                 Image(systemName: setup.hasMicrophoneDevice

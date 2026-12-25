@@ -7,6 +7,9 @@ struct SegmentRow: View {
     @EnvironmentObject var library: LibraryStore
     let segment: Segment
 
+    @State private var isEditing = false
+    @State private var editDraft = ""
+
     private var l: L10n { settings.l10n }
     private var isActiveLine: Bool {
         library.activePlaybackSegmentID == segment.id
@@ -126,16 +129,64 @@ struct SegmentRow: View {
         )
         .contentShape(Rectangle())
         .onTapGesture {
-            guard !session.isActive, !segment.isPartial,
+            guard !isEditing, !session.isActive, !segment.isPartial,
                   library.playback.hasAudio else { return }
             library.playback.seek(to: segment.start)
             library.playback.play()
+        }
+        .contextMenu {
+            if !segment.isPartial {
+                Button {
+                    appState.copyText(segment.text)
+                } label: {
+                    Label(l.t("transcript.copyLine"), systemImage: "doc.on.doc")
+                }
+                Button {
+                    editDraft = segment.text
+                    isEditing = true
+                } label: {
+                    Label(l.t("transcript.editLine"), systemImage: "pencil")
+                }
+                Button {
+                    appState.taggingSegment = segment
+                } label: {
+                    Label(l.t("voiceprint.tagTitle"), systemImage: "person.crop.circle.badge.plus")
+                }
+                if !session.isActive && library.playback.hasAudio {
+                    Divider()
+                    Button {
+                        library.playback.seek(to: segment.start)
+                        library.playback.play()
+                    } label: {
+                        Label(l.t("transcript.playFromHere"), systemImage: "play.fill")
+                    }
+                }
+            }
         }
     }
 
     @ViewBuilder
     private var originalTextView: some View {
-        if segment.isPartial {
+        if isEditing {
+            SegmentInlineEditor(
+                originalText: segment.text,
+                draft: $editDraft,
+                saveTitle: l.t("action.save"),
+                cancelTitle: l.t("action.cancel"),
+                l: l,
+                onSave: { pair in
+                    appState.updateSegmentText(
+                        segmentID: segment.id,
+                        newText: editDraft,
+                        addToGlossaryPair: pair
+                    )
+                    isEditing = false
+                },
+                onCancel: {
+                    isEditing = false
+                }
+            )
+        } else if segment.isPartial {
             HStack(spacing: 4) {
                 Text(segment.text)
                     .font(.body.italic())
@@ -182,11 +233,61 @@ struct SegmentRow: View {
     }
 }
 
+/// Inline editor for fixing a misrecognized segment's text.
+private struct SegmentInlineEditor: View {
+    let originalText: String
+    @Binding var draft: String
+    let saveTitle: String
+    let cancelTitle: String
+    let l: L10n
+    let onSave: ((wrong: String, right: String)?) -> Void
+    let onCancel: () -> Void
+
+    @State private var rememberInGlossary = false
+
+    private var detectedPair: (wrong: String, right: String)? {
+        GlossaryDiffHelper.extractPair(original: originalText, edited: draft)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            TextField("", text: $draft, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .font(.body)
+            if let pair = detectedPair {
+                Toggle(isOn: $rememberInGlossary) {
+                    Text(l.tf("transcript.addToGlossary", pair.wrong, pair.right))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .toggleStyle(.checkbox)
+            }
+            HStack(spacing: 8) {
+                Button(saveTitle) {
+                    onSave(rememberInGlossary ? detectedPair : nil)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.accent)
+                .controlSize(.small)
+                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button(cancelTitle, action: onCancel)
+                    .buttonStyle(SoftButtonStyle())
+                    .controlSize(.small)
+            }
+        }
+    }
+}
+
 /// Only the single currently playing segment observes PlaybackController's
 /// 12.5 Hz clock, keeping CPU usage near zero for all other rows.
 private struct KaraokeTextLine: View {
     let text: String
     let segment: Segment
+
+    @State private var isEditing = false
+    @State private var editDraft = ""
     @ObservedObject var playback: PlaybackController
     let highlightColor: Color
     let textColor: NSColor

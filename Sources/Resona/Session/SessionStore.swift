@@ -61,6 +61,8 @@ final class SessionStore: ObservableObject {
     @Published var importProgress: Double = 0
     @Published var importMediaTitle: String = ""
     @Published var importStatusText: String = ""
+    @Published var importQueueCount: Int = 0
+    var pendingImportQueue: [URL] = []
     /// High-frequency levels & elapsed timer isolated from the store.
     let meter = LiveMeterState()
 
@@ -84,6 +86,11 @@ final class SessionStore: ObservableObject {
     /// command) from mic segments; nil drops the segment.
     /// Identity when voice is not wired.
     var wakeStripper: ((String) -> String?)?
+    /// Single-mic ownership hooks wired to PetVoiceStore: while live
+    /// capture owns the mic hardware, PetVoiceStore suspends its
+    /// standalone AVAudioEngine and ingests PCM16 + RMS from here.
+    var onMicCaptureActiveChanged: ((Bool) -> Void)?
+    var onMicPCM: ((Data, Double) -> Void)?
     // Media-import hooks into the library / intelligence stores.
     var onImportRecordingCreated: ((Recording) -> Void)?
     var onImportSegments: ((String, [Segment]) -> Void)?
@@ -103,8 +110,8 @@ final class SessionStore: ObservableObject {
 
     private var whisperBuffer: [String] = []
     private var whisperLatestPartial: String = ""
-    private var systemRecorder: SystemTapRecorder?
-    private var micRecorder: MicrophoneRecorder?
+    var systemRecorder: SystemTapRecorder?
+    var micRecorder: MicrophoneRecorder?
     private var asrEngine: ASREngine?
     private var converters: [Track: PCM16Converter] = [.system: PCM16Converter(), .mic: PCM16Converter()]
     /// Identity of the live (or finalizing) capture session. ASR callbacks
@@ -125,20 +132,20 @@ final class SessionStore: ObservableObject {
     private var sessionEmbeddings: [UUID: [Float]] = [:]
     // Mic device-change recovery (P1-6): what the session wanted,
     // which device the mic track is on, and how to rebuild it.
-    private var micDesired = false
-    private var systemDesired = false
-    private var activeMicDeviceID: String?
-    private var pcmHandler: PCMHandler?
-    private var micOutputURL: URL?
+    var micDesired = false
+    var systemDesired = false
+    var activeMicDeviceID: String?
+    var pcmHandler: PCMHandler?
+    var micOutputURL: URL?
     /// Recovery segment files (mic-part2.m4a, ...) merged into
     /// mic.m4a during stop-finalization.
-    private var micPartURLs: [URL] = []
-    private var deviceEventTask: Task<Void, Never>?
-    private var micRestartInFlight = false
-    private var deviceCancellables: Set<AnyCancellable> = []
+    var micPartURLs: [URL] = []
+    var deviceEventTask: Task<Void, Never>?
+    var micRestartInFlight = false
+    var deviceCancellables: Set<AnyCancellable> = []
     private var lastEchoNoticeAt: Date?
     private var echoNoticeTask: Task<Void, Never>?
-    private var defaultInputListener: AudioObjectPropertyListenerBlock?
+    var defaultInputListener: AudioObjectPropertyListenerBlock?
 
     init(settings: AppSettings, setup: SetupStore, store: RecordingStore,
          eventBus: ResonaEventBus, voiceprints: VoiceprintStore) {
@@ -164,8 +171,7 @@ final class SessionStore: ObservableObject {
               recording.sourceContext != source else { return }
         recording.sourceContext = source
         currentRecording = recording
-        try? store.save(recording: recording, segments: segments,
-                        in: directory)
+        try? store.saveMetadataOnly(recording: recording, in: directory)
     }
 
     func toggleWhisperCopilot() {
@@ -382,8 +388,9 @@ final class SessionStore: ObservableObject {
 
             let handler: PCMHandler = { [weak self] track, buffer in
                 guard let self else { return }
+                let rawRMS = Self.rawRMSLevel(buffer)
                 if self.levelThrottler.shouldReport(track) {
-                    let level = Self.rmsLevel(buffer)
+                    let level = min(rawRMS * 4.0, 1.0)
                     Task { @MainActor in
                         if track == .system {
                             self.meter.systemLevel = level
@@ -396,6 +403,11 @@ final class SessionStore: ObservableObject {
                       let pcm = converter.convert(buffer)
                 else { return }
                 engine.feed(track: track, pcm16: pcm)
+                if track == .mic, let onMicPCM = self.onMicPCM {
+                    Task { @MainActor in
+                        onMicPCM(pcm, rawRMS)
+                    }
+                }
             }
 
             converters = [.system: PCM16Converter(), .mic: PCM16Converter()]
@@ -408,6 +420,7 @@ final class SessionStore: ObservableObject {
             // Start microphone first so Bluetooth headsets settle into HFP
             // before SystemTapRecorder queries the active output format.
             if tracks.mic {
+                onMicCaptureActiveChanged?(true)
                 let micRecorder = MicrophoneRecorder(handler: handler)
                 try micRecorder.start(outputURL: micOutputURL!)
                 self.micRecorder = micRecorder
@@ -466,6 +479,9 @@ final class SessionStore: ObservableObject {
         systemRecorder?.stop()
         micRecorder = nil
         systemRecorder = nil
+        if micDesired {
+            onMicCaptureActiveChanged?(false)
+        }
         let engine = asrEngine
         asrEngine = nil
         let gate = callbackGate
@@ -576,6 +592,7 @@ final class SessionStore: ObservableObject {
     }
 
     private func cleanupAfterFailure() {
+        let hadMic = micDesired
         resetDeviceRecoveryState()
         micRecorder?.stop()
         systemRecorder?.stop()
@@ -583,174 +600,15 @@ final class SessionStore: ObservableObject {
         micRecorder = nil
         systemRecorder = nil
         asrEngine = nil
+        if hadMic {
+            onMicCaptureActiveChanged?(false)
+        }
         activeSessionID = nil
         if let dir = currentDirectory, segments.isEmpty {
             try? FileManager.default.removeItem(at: dir)
         }
         currentRecording = nil
         currentDirectory = nil
-    }
-
-
-    // MARK: - Mic device-change recovery (P1-6)
-
-    /// Watch for the mic hardware changing under a live session:
-    /// Core Audio default-input changes (headset unplugged,
-    /// Bluetooth mic switch), AVCaptureDevice connect/disconnect,
-    /// and AVAudioEngine reconfigurations. Events are debounced —
-    /// a Bluetooth switch fires several at once while the device
-    /// is still settling — then MicDeviceChangePolicy decides.
-    private func startDeviceMonitoring() {
-        guard micDesired, deviceCancellables.isEmpty else { return }
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultInputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            Task { @MainActor in self?.scheduleMicDeviceEvent(.defaultInputChanged) }
-        }
-        defaultInputListener = listener
-        AudioObjectAddPropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject), &address,
-            DispatchQueue.main, listener)
-        NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)
-            .sink { [weak self] _ in
-                Task { @MainActor in self?.scheduleMicDeviceEvent(.deviceConnected) }
-            }
-            .store(in: &deviceCancellables)
-        NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)
-            .sink { [weak self] _ in
-                Task { @MainActor in self?.scheduleMicDeviceEvent(.deviceDisconnected) }
-            }
-            .store(in: &deviceCancellables)
-        NotificationCenter.default.publisher(
-            for: .AVAudioEngineConfigurationChange)
-            .sink { [weak self] _ in
-                Task { @MainActor in self?.scheduleMicDeviceEvent(.engineConfigurationChanged) }
-            }
-            .store(in: &deviceCancellables)
-    }
-
-    private func stopDeviceMonitoring() {
-        if let listener = defaultInputListener {
-            var address = AudioObjectPropertyAddress(
-                mSelector: kAudioHardwarePropertyDefaultInputDevice,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            AudioObjectRemovePropertyListenerBlock(
-                AudioObjectID(kAudioObjectSystemObject), &address,
-                DispatchQueue.main, listener)
-            defaultInputListener = nil
-        }
-        deviceCancellables.removeAll()
-        deviceEventTask?.cancel()
-        deviceEventTask = nil
-    }
-
-    private func resetDeviceRecoveryState() {
-        stopDeviceMonitoring()
-        micDesired = false
-        systemDesired = false
-        activeMicDeviceID = nil
-        pcmHandler = nil
-        micOutputURL = nil
-        micPartURLs = []
-        micRestartInFlight = false
-        micTrackInterrupted = false
-        deviceNotice = nil
-    }
-
-    private func scheduleMicDeviceEvent(_ event: MicDeviceEvent) {
-        deviceEventTask?.cancel()
-        deviceEventTask = Task { @MainActor [weak self] in
-            // Let Bluetooth HFP / USB enumeration settle before
-            // reading the new default device.
-            try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled else { return }
-            self?.handleMicDeviceEvent(event)
-        }
-    }
-
-    private func handleMicDeviceEvent(_ event: MicDeviceEvent, attempt: Int = 0) {
-        let context = MicTrackContext(
-            state: state,
-            micDesired: micDesired,
-            micRunning: micRecorder != nil,
-            systemRunning: systemRecorder != nil,
-            activeDeviceID: activeMicDeviceID,
-            newDefaultDeviceID: MicrophoneRecorder.defaultInputDeviceUID(),
-            newDefaultAvailable: MicrophoneRecorder.hasValidDefaultInputDevice())
-        switch MicDeviceChangePolicy.decide(event: event, context: context) {
-        case .ignore:
-            break
-        case .markMicUnavailable:
-            micRecorder?.stop()
-            micRecorder = nil
-            activeMicDeviceID = nil
-            meter.micLevel = 0
-            micTrackInterrupted = true
-            deviceNotice = settings.l10n.t(context.systemRunning
-                ? "session.micDeviceLostSystem" : "session.micDeviceLost")
-        case .restartMicTrack:
-            restartMicTrack(attempt: attempt)
-        }
-    }
-
-    /// Rebuild the mic track on the current default device into a
-    /// new part file (merged into mic.m4a at finalize), so
-    /// already-recorded audio and the transcript survive. The
-    /// system track is untouched.
-    /// Failure is explicit (notice + interrupted flag) and retried
-    /// once after a settle delay, then on the next device event;
-    /// the session and its record are never discarded.
-    private func restartMicTrack(attempt: Int) {
-        guard !micRestartInFlight, let handler = pcmHandler,
-              let outputURL = micOutputURL else { return }
-        micRestartInFlight = true
-        micRecorder?.stop()
-        micRecorder = nil
-        let partURL = outputURL.deletingLastPathComponent()
-            .appendingPathComponent("mic-part\(micPartURLs.count + 2).m4a")
-        let recorder = MicrophoneRecorder(handler: handler)
-        do {
-            try recorder.start(outputURL: partURL)
-            micPartURLs.append(partURL)
-            recorder.isPaused = state == .paused
-            micRecorder = recorder
-            activeMicDeviceID = MicrophoneRecorder.defaultInputDeviceUID()
-            micRestartInFlight = false
-            micTrackInterrupted = false
-            deviceNotice = settings.l10n.t("session.micDeviceRecovered")
-        } catch {
-            micRestartInFlight = false
-            activeMicDeviceID = nil
-            meter.micLevel = 0
-            micTrackInterrupted = true
-            switch MicDeviceChangePolicy.outcome(
-                restartSucceeded: false, systemRunning: systemRecorder != nil) {
-            case .recovered:
-                break
-            case .micUnavailableSystemContinues:
-                deviceNotice = settings.l10n.t("session.micDeviceLostSystem")
-            case .micUnavailableNoTrack:
-                deviceNotice = settings.l10n.t("session.micDeviceLost")
-            }
-            if attempt == 0, isActive {
-                deviceEventTask?.cancel()
-                deviceEventTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .milliseconds(900))
-                    guard !Task.isCancelled, let self, self.isActive,
-                          self.micRecorder == nil else { return }
-                    self.handleMicDeviceEvent(.deviceConnected, attempt: 1)
-                }
-            }
-        }
-    }
-
-    func dismissDeviceNotice() {
-        deviceNotice = nil
     }
 
     private func appendPartial(_ segment: Segment, sessionID: UUID) {
@@ -992,28 +850,79 @@ final class SessionStore: ObservableObject {
         }
     }
 
+    /// Embeddings collected this session (read-only snapshot for tagging).
+    var currentSessionEmbeddings: [UUID: [Float]] {
+        sessionEmbeddings
+    }
+
     /// Embeddings collected this session for the given segments
     /// (speaker tagging reads them via the composition root).
     func embeddings(forSegmentIDs ids: [UUID]) -> [[Float]] {
         ids.compactMap { sessionEmbeddings[$0] }
     }
 
-    /// Apply a speaker identity to matching live segments.
+    /// Apply a speaker identity to an explicit set of live segments.
     /// Returns false when no live segment matched.
     @discardableResult
-    func applySpeakerTag(segmentID: UUID, speakerID: String?,
-                         profileID: String, name: String, role: String?) -> Bool {
+    func applySpeakerTag(
+        segmentIDs: Set<UUID>,
+        profileID: String?,
+        name: String,
+        role: String?
+    ) -> Bool {
         var matched = false
-        for i in segments.indices
-        where (speakerID != nil && segments[i].speakerID == speakerID)
-            || segments[i].id == segmentID {
-            segments[i].speakerID = profileID
+        for i in segments.indices where segmentIDs.contains(segments[i].id) {
+            if let profileID {
+                segments[i].speakerID = profileID
+            }
             segments[i].speakerName = name
             segments[i].speakerRole = role
             matched = true
         }
         if matched { schedulePersist() }
         return matched
+    }
+
+    /// Sync updated profile metadata onto matching live segments.
+    func syncSpeakerProfile(id: String, name: String, role: String?) {
+        var matched = false
+        for i in segments.indices where segments[i].speakerID == id {
+            segments[i].speakerName = name
+            segments[i].speakerRole = role
+            matched = true
+        }
+        if matched { schedulePersist() }
+    }
+
+    /// Reassign segments when two voiceprint profiles are merged.
+    func replaceSpeakerProfile(fromID: String, toID: String, name: String, role: String?) {
+        var matched = false
+        for i in segments.indices where segments[i].speakerID == fromID {
+            segments[i].speakerID = toID
+            segments[i].speakerName = name
+            segments[i].speakerRole = role
+            matched = true
+        }
+        if matched { schedulePersist() }
+    }
+
+    /// Clear speaker attribution on live segments when a profile is deleted with history clearing.
+    func clearSpeakerProfile(id: String) {
+        var matched = false
+        for i in segments.indices where segments[i].speakerID == id {
+            segments[i].speakerID = nil
+            segments[i].speakerName = nil
+            segments[i].speakerRole = nil
+            matched = true
+        }
+        if matched { schedulePersist() }
+    }
+
+    /// Update a live segment's text inline (user typo/term correction).
+    func updateSegmentText(id: UUID, text: String) {
+        guard let idx = segments.firstIndex(where: { $0.id == id }) else { return }
+        segments[idx].text = text
+        schedulePersist()
     }
 
     /// Debounce disk writes during live capture so long meetings do not
@@ -1030,7 +939,8 @@ final class SessionStore: ObservableObject {
 
     private func persist() {
         guard let recording = currentRecording, let directory = currentDirectory else { return }
-        try? store.save(recording: recording, segments: segments, in: directory)
+        try? store.save(recording: recording, segments: segments, in: directory,
+                        includeMarkdown: false)
     }
 
     private func systemLevelReset() {
@@ -1056,7 +966,7 @@ final class SessionStore: ObservableObject {
 
     // MARK: - Levels
 
-    private static func rmsLevel(_ buffer: AVAudioPCMBuffer) -> Double {
+    private static func rawRMSLevel(_ buffer: AVAudioPCMBuffer) -> Double {
         guard let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return 0 }
         let frames = Int(buffer.frameLength)
         var sum: Float = 0
@@ -1068,8 +978,7 @@ final class SessionStore: ObservableObject {
             }
         }
         let count = Float(max(frames / 16, 1) * channelCount)
-        let rms = sqrt(sum / count)
-        return min(Double(rms) * 4.0, 1.0)
+        return Double(sqrt(sum / count))
     }
 }
 

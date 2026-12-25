@@ -177,3 +177,46 @@ enum MicDeviceChangePolicy {
         return systemRunning ? .micUnavailableSystemContinues : .micUnavailableNoTrack
     }
 }
+
+/// Pure rules for recovering non-empty interrupted recordings on launch
+/// (process killed / crashed mid-session leaving `endedAt == nil` or
+/// unmerged `mic-part*.m4a` recovery slices).
+enum InterruptedRecordingRecoveryPolicy {
+    static func needsRecovery(recording: Recording, micPartFilenames: [String]) -> Bool {
+        guard recording.kind.isLiveCaptureKind else { return false }
+        return recording.endedAt == nil || !micPartFilenames.isEmpty
+    }
+
+    /// Sort `mic.m4a`, `mic-part2.m4a`, ..., `mic-part10.m4a` in chronological part order.
+    static func sortMicPartFilenames(_ names: [String]) -> [String] {
+        names.sorted { lhs, rhs in
+            partRank(lhs) < partRank(rhs)
+        }
+    }
+
+    private static func partRank(_ name: String) -> Int {
+        if name == "mic.m4a" { return 1 }
+        if name.hasPrefix("mic-part"), name.hasSuffix(".m4a") {
+            let digits = name.dropFirst("mic-part".count).dropLast(".m4a".count)
+            if let num = Int(digits) { return num }
+        }
+        return Int.max
+    }
+
+    static func recoveredEndDate(
+        startedAt: Date,
+        segments: [Segment],
+        audioDuration: TimeInterval?,
+        fallbackModDate: Date?
+    ) -> Date {
+        let maxSegEnd = segments.map(\.end).max() ?? 0
+        let span = max(maxSegEnd, audioDuration ?? 0)
+        if span > 0 {
+            return startedAt.addingTimeInterval(span)
+        }
+        if let fallbackModDate, fallbackModDate > startedAt {
+            return fallbackModDate
+        }
+        return startedAt.addingTimeInterval(1)
+    }
+}

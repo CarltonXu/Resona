@@ -90,7 +90,8 @@ final class InsightService {
         existingMarkdown: String = "",
         isFinal: Bool = true,
         source: AttachedWindowContext? = nil,
-        screenTexts: [ScreenTextEntry] = []
+        screenTexts: [ScreenTextEntry] = [],
+        onPartial: (@Sendable (String) -> Void)? = nil
     ) async throws -> String {
         let rawTranscript = Self.formatTranscript(segments)
         guard !rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -128,11 +129,29 @@ final class InsightService {
         } else {
             user += "\n\n最新逐字稿：\n\(transcript)"
         }
-        var reply = try await client.chat(system: system, user: user, temperature: 0.25)
-        reply = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        var reply: String
+        if let onPartial {
+            final class StreamBuffer: @unchecked Sendable {
+                var text = ""
+            }
+            let buf = StreamBuffer()
+            reply = try await client.chatStream(system: system, user: user, temperature: 0.25) { delta in
+                buf.text += delta
+                onPartial(Self.stripOuterMarkdownFence(buf.text, allowUnclosed: true))
+            }
+        } else {
+            reply = try await client.chat(system: system, user: user, temperature: 0.25)
+        }
+        return Self.stripOuterMarkdownFence(reply, allowUnclosed: false)
+    }
+
+    private static func stripOuterMarkdownFence(_ raw: String, allowUnclosed: Bool) -> String {
+        var reply = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if reply.hasPrefix("```markdown") {
             reply = String(reply.dropFirst("```markdown".count))
-            if reply.hasSuffix("```") { reply = String(reply.dropLast(3)) }
+            if !allowUnclosed && reply.hasSuffix("```") {
+                reply = String(reply.dropLast(3))
+            }
             reply = reply.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return reply
@@ -141,7 +160,8 @@ final class InsightService {
     /// Answer a question grounded in one recording's transcript.
     func ask(question: String, recording: Recording, segments: [Segment],
              source: AttachedWindowContext? = nil,
-             screenTexts: [ScreenTextEntry] = []) async throws -> String {
+             screenTexts: [ScreenTextEntry] = [],
+             onPartial: (@Sendable (String) -> Void)? = nil) async throws -> String {
         let transcript = Self.formatTranscript(segments)
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw CaptureError.message("insight.noTranscript")
@@ -157,6 +177,16 @@ final class InsightService {
             screenTexts: screenTexts, isChinese: true)
         if !context.isEmpty { user += "\n\n" + context }
         user += "\n\n逐字稿：\n\(transcript)\n\n问题：\(question)"
+        if let onPartial {
+            final class StreamBuffer: @unchecked Sendable {
+                var text = ""
+            }
+            let buf = StreamBuffer()
+            return try await client.chatStream(system: system, user: user, temperature: 0.2) { delta in
+                buf.text += delta
+                onPartial(buf.text)
+            }
+        }
         return try await client.chat(system: system, user: user, temperature: 0.2)
     }
 

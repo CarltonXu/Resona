@@ -13,8 +13,19 @@ struct SpeakerTagSheet: View {
     @State private var role: String = ""
     @State private var relationship: String = ""
     @State private var notes: String = ""
+    @State private var applyToWholeCluster: Bool = true
+    @State private var propagateSimilar: Bool = true
+    @State private var previewPlan: VoiceprintTagPlan?
 
     private var l: L10n { settings.l10n }
+
+    private var matchedCount: Int {
+        applyToWholeCluster ? (previewPlan?.matchedSegmentIDs.count ?? 1) : 1
+    }
+
+    private var hasEmbeddings: Bool {
+        !(previewPlan?.collectedEmbeddings.isEmpty ?? true)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -27,19 +38,34 @@ struct SpeakerTagSheet: View {
                 .lineLimit(2)
 
             if !voiceprints.profiles.isEmpty {
-                Picker(l.t("voiceprint.selectExisting"), selection: $selectedProfileID) {
-                    Text(l.t("voiceprint.orCreate")).tag("")
-                    ForEach(voiceprints.profiles) { p in
-                        let suffix = p.role.isEmpty ? "" : " (\(p.role))"
-                        Text("\(p.name)\(suffix)").tag(p.id)
+                HStack(spacing: 8) {
+                    Picker(l.t("voiceprint.selectExisting"), selection: $selectedProfileID) {
+                        Text(l.t("voiceprint.orCreate")).tag("")
+                        ForEach(voiceprints.profiles) { p in
+                            let suffix = p.role.isEmpty ? "" : " (\(p.role))"
+                            Text("\(p.name)\(suffix)").tag(p.id)
+                        }
                     }
-                }
-                .onChange(of: selectedProfileID) { _, newID in
-                    if let p = voiceprints.profiles.first(where: { $0.id == newID }) {
-                        name = p.name
-                        role = p.role
-                        relationship = p.relationship
-                        notes = p.notes
+                    .onChange(of: selectedProfileID) { _, newID in
+                        if let p = voiceprints.profiles.first(where: { $0.id == newID }) {
+                            name = p.name
+                            role = p.role
+                            relationship = p.relationship
+                            notes = p.notes
+                        }
+                    }
+                    if !selectedProfileID.isEmpty {
+                        Button(role: .destructive) {
+                            appState.deleteVoiceprintProfile(
+                                id: selectedProfileID,
+                                clearCurrentSelection: true
+                            )
+                            dismiss()
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                        .help(l.t("voiceprint.deleteProfile"))
                     }
                 }
             }
@@ -53,6 +79,50 @@ struct SpeakerTagSheet: View {
             TextField(l.t("voiceprint.notes"), text: $notes)
                 .textFieldStyle(.roundedBorder)
 
+            Picker("", selection: $applyToWholeCluster) {
+                Text(l.t("voiceprint.scopeCluster")).tag(true)
+                Text(l.t("voiceprint.scopeSingle")).tag(false)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            if applyToWholeCluster {
+                Toggle(l.t("voiceprint.propagateSimilar"), isOn: $propagateSimilar)
+                    .font(.callout)
+                    .onChange(of: propagateSimilar) { _, newValue in
+                        previewPlan = appState.speakerTagPreview(for: segment, propagateSimilar: newValue)
+                    }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                if !applyToWholeCluster {
+                    Label(l.t("voiceprint.singleLineHint"), systemImage: "text.line.first.and.arrowtriangle.forward")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if let plan = previewPlan {
+                    if plan.similarPropagatedCount > 0 {
+                        Label(
+                            l.tf("voiceprint.previewMatchSimilar", matchedCount, plan.similarPropagatedCount),
+                            systemImage: "waveform.and.person.filled"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(Theme.accent)
+                    } else {
+                        Label(
+                            l.tf("voiceprint.previewMatchCount", matchedCount),
+                            systemImage: "person.wave.2"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    if !hasEmbeddings && selectedProfileID.isEmpty {
+                        Label(l.t("voiceprint.noEmbeddingHint"), systemImage: "info.circle")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+
             HStack {
                 Spacer()
                 Button(l.t("action.cancel")) { dismiss() }
@@ -64,7 +134,9 @@ struct SpeakerTagSheet: View {
                         name: name,
                         role: role,
                         relationship: relationship,
-                        notes: notes
+                        notes: notes,
+                        applyToCluster: applyToWholeCluster,
+                        propagateSimilar: propagateSimilar
                     )
                 }
                 .buttonStyle(.borderedProminent)
@@ -73,6 +145,21 @@ struct SpeakerTagSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 420)
+        .frame(width: 450)
+        .onAppear {
+            if let sid = segment.speakerID,
+               let existing = voiceprints.profiles.first(where: { $0.id == sid }) {
+                selectedProfileID = existing.id
+                name = existing.name
+                role = existing.role
+                relationship = existing.relationship
+                notes = existing.notes
+            } else {
+                if let segRole = segment.speakerRole, !segRole.isEmpty {
+                    role = segRole
+                }
+            }
+            previewPlan = appState.speakerTagPreview(for: segment, propagateSimilar: propagateSimilar)
+        }
     }
 }

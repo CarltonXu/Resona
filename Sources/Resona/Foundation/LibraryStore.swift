@@ -467,6 +467,88 @@ final class LibraryStore: ObservableObject {
         renameDraft = recording.title
     }
 
+    /// Incrementally insert or update a single recording in memory and in the
+    /// search/history indexes, avoiding a full-disk scan of every folder.
+    func upsertRecord(
+        _ recording: Recording,
+        segments: [Segment]? = nil,
+        minutes: String? = nil,
+        insight: Insight? = nil
+    ) {
+        if let idx = recordings.firstIndex(where: { $0.id == recording.id }) {
+            recordings[idx] = recording
+        } else {
+            recordings.append(recording)
+            recordings.sort { $0.startedAt > $1.startedAt }
+        }
+        weeklyRecordingCount = LibraryGrouping.weeklyCount(
+            recordings, now: Date(), calendar: .current)
+
+        let directory = store.directory(for: recording)
+        let resolvedSegments = segments ?? (
+            recording.id == selectedRecordingID && !isLoadingSelection
+                ? selectedSegments : store.loadSegments(in: directory)
+        )
+        let segmentTexts = resolvedSegments.map(\.text)
+        searchIndex[recording.id] = LibrarySearch.IndexEntry(
+            title: recording.title,
+            segmentTexts: segmentTexts
+        )
+
+        let resolvedMinutes = minutes ?? (
+            recording.id == selectedRecordingID && !isLoadingSelection
+                ? selectedMinutesMarkdown : store.loadMinutesMarkdown(in: directory)
+        )
+        let transcriptText = segmentTexts.joined(separator: " ")
+        let historyMinutes = recording.kind == .screenWatch
+            ? ""
+            : settings.screenTextToLLMEnabled
+                ? resolvedMinutes
+                : MinutesSourceComposer.strippingManaged(from: resolvedMinutes)
+        let historyText = "\(recording.title)\n\(recording.summary ?? "")\n\(historyMinutes)\n\(transcriptText)"
+        historyIndex[recording.id] = HistoryIndexEntry(
+            title: recording.title,
+            entry: LibrarySearch.IndexEntry(text: LibrarySearch.normalize(historyText)),
+            snippetSource: !historyMinutes.isEmpty
+                ? historyMinutes
+                : (!(recording.summary ?? "").isEmpty ? recording.summary! : transcriptText)
+        )
+
+        if let insight {
+            var updatedSprouts = recentSprouts.filter { $0.recordingID != recording.id }
+            var fresh: [(recordingID: String, text: String, isTodo: Bool)] = []
+            for todo in insight.todos where fresh.count < 4 {
+                fresh.append((recording.id, todo, true))
+            }
+            for idea in insight.ideas where fresh.count < 4 {
+                fresh.append((recording.id, idea, false))
+            }
+            updatedSprouts = Array((fresh + updatedSprouts).prefix(4))
+            recentSprouts = updatedSprouts
+        }
+    }
+
+    /// Incrementally remove one recording from memory and indexes without rescanning disk.
+    func removeRecord(id: String) {
+        recordings.removeAll { $0.id == id }
+        searchIndex.removeValue(forKey: id)
+        historyIndex.removeValue(forKey: id)
+        recentSprouts.removeAll { $0.recordingID == id }
+        weeklyRecordingCount = LibraryGrouping.weeklyCount(
+            recordings, now: Date(), calendar: .current)
+        if selectedRecordingID == id {
+            playback.load(directory: nil, segments: [])
+            selectedRecordingID = nil
+            selectedSegments = []
+            selectedInsights = []
+            selectedInsightIndex = 0
+            selectedQAs = []
+            selectedMinutesMarkdown = ""
+            loadedRecordingID = nil
+            isLoadingSelection = false
+        }
+    }
+
     func commitRename() {
         guard let id = renamingRecordingID,
               var recording = recordings.first(where: { $0.id == id })
@@ -475,10 +557,8 @@ final class LibraryStore: ObservableObject {
         if !title.isEmpty {
             recording.title = title
             let directory = store.directory(for: recording)
-            try? store.save(recording: recording,
-                            segments: store.loadSegments(in: directory),
-                            in: directory)
-            refresh()
+            try? store.saveMetadataOnly(recording: recording, in: directory)
+            upsertRecord(recording)
         }
         renamingRecordingID = nil
     }
@@ -487,26 +567,18 @@ final class LibraryStore: ObservableObject {
         var updated = recording
         updated.isFavorite.toggle()
         let directory = store.directory(for: recording)
-        try? store.save(recording: updated,
-                        segments: store.loadSegments(in: directory),
-                        in: directory)
-        refresh()
+        try? store.saveMetadataOnly(recording: updated, in: directory)
+        upsertRecord(updated)
     }
 
     func delete(_ recording: Recording) {
         artifactCache.removeValue(forKey: recording.id)
         artifactCacheOrder.removeAll { $0 == recording.id }
-        if selectedRecordingID == recording.id {
-            playback.load(directory: nil, segments: [])
-            selectedRecordingID = nil
-            selectedSegments = []
-            selectedInsights = []
-            selectedInsightIndex = 0
-            selectedQAs = []
-        }
+        let deletedBytes = store.bytes(of: recording)
         try? store.delete(recording: recording)
         deletingRecording = nil
-        refresh()
+        removeRecord(id: recording.id)
+        storageBytes = max(0, storageBytes - deletedBytes)
     }
 
     // MARK: - Export (registry, blueprint §3.3)

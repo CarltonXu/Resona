@@ -61,16 +61,30 @@ final class RecordingStore {
         return (recording, directory)
     }
 
-    func save(recording: Recording, segments: [Segment], in directory: URL) throws {
+    func save(recording: Recording, segments: [Segment], in directory: URL,
+              includeMarkdown: Bool = true) throws {
         let encoder = Self.encoder()
         let base = metaBaseName(in: directory)
         try encoder.encode(recording)
             .write(to: directory.appendingPathComponent("\(base).json"), options: .atomic)
         try encoder.encode(segments)
             .write(to: directory.appendingPathComponent("segments.json"), options: .atomic)
-        try markdown(recording: recording, segments: segments)
-            .write(to: directory.appendingPathComponent("\(base).md"),
-                   atomically: true, encoding: .utf8)
+        if includeMarkdown {
+            try markdown(recording: recording, segments: segments)
+                .write(to: directory.appendingPathComponent("\(base).md"),
+                       atomically: true, encoding: .utf8)
+        }
+    }
+
+    func saveMetadataOnly(recording: Recording, in directory: URL) throws {
+        let base = metaBaseName(in: directory)
+        try Self.encoder().encode(recording)
+            .write(to: directory.appendingPathComponent("\(base).json"), options: .atomic)
+    }
+
+    func saveSegmentsOnly(_ segments: [Segment], in directory: URL) throws {
+        try Self.encoder().encode(segments)
+            .write(to: directory.appendingPathComponent("segments.json"), options: .atomic)
     }
 
     func saveInsight(_ insight: Insight, in directory: URL) throws {
@@ -250,6 +264,32 @@ final class RecordingStore {
                 try? fm.removeItem(at: dir)
             }
         }
+    }
+
+    /// Find non-empty live recordings left unfinished (`endedAt == nil`) or
+    /// carrying unmerged `mic-part*.m4a` files after a crash/force-quit.
+    func interruptedRecordingsNeedingRecovery() -> [(recording: Recording, directory: URL, micParts: [URL])] {
+        let fm = FileManager.default
+        var results: [(Recording, URL, [URL])] = []
+        for recording in list() where recording.kind.isLiveCaptureKind {
+            let dir = directory(for: recording)
+            let contents = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+            let partNames = contents.filter {
+                $0.hasPrefix("mic-part") && $0.hasSuffix(".m4a")
+            }
+            guard InterruptedRecordingRecoveryPolicy.needsRecovery(
+                recording: recording, micPartFilenames: partNames
+            ) else { continue }
+            var allMicNames = partNames
+            if contents.contains("mic.m4a") {
+                allMicNames.append("mic.m4a")
+            }
+            let sortedURLs = InterruptedRecordingRecoveryPolicy
+                .sortMicPartFilenames(allMicNames)
+                .map { dir.appendingPathComponent($0) }
+            results.append((recording, dir, sortedURLs))
+        }
+        return results
     }
 
     /// Total bytes of the library (both roots), for the storage readout.

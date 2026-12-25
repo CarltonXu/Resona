@@ -378,9 +378,42 @@ struct QACard: View {
                     .foregroundStyle(Theme.recordRed)
             }
 
-            if !library.selectedQAs.isEmpty {
+            if !library.selectedQAs.isEmpty || intelligence.streamingQAAnswer != nil {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
+                        if let streamingAnswer = intelligence.streamingQAAnswer,
+                           let streamingQ = intelligence.streamingQAQuestion {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "person.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Text(streamingQ)
+                                        .font(.callout.weight(.semibold))
+                                    Spacer()
+                                    ProgressView().controlSize(.mini)
+                                }
+                                HStack(alignment: .top, spacing: 8) {
+                                    Image(systemName: "quote.bubble.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.memoAccent)
+                                        .padding(.top, 2)
+                                    Text(streamingAnswer.isEmpty ? "…" : streamingAnswer)
+                                        .font(.callout)
+                                        .lineSpacing(3)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Theme.memoAccent.opacity(0.07),
+                                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(Theme.memoAccent.opacity(0.28), lineWidth: 1)
+                            )
+                        }
+
                         ForEach(library.selectedQAs) { entry in
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 6) {

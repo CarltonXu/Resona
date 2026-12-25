@@ -76,7 +76,7 @@ final class PerceptionStore: ObservableObject {
     /// Latest OCR frame in full (for "问问它" context; the
     /// summary above is only a menu one-liner). Transient.
     @Published private(set) var latestScreenEntry: ScreenTextEntry?
-    private var lastGrabText = ""
+    var lastGrabText = ""
     @Published private(set) var latestScreenTextAt: Date?
     /// Watch progress for the menu status line: frames read and
     /// material entries minted under this attachment, and when
@@ -111,7 +111,7 @@ final class PerceptionStore: ObservableObject {
     @Published private(set) var charGrabSample = ""
     /// The system prompt is asked once ever, on attach (Tako's
     /// rule); afterwards the menu carries the guidance.
-    private static let askedScreenCaptureKey =
+    static let askedScreenCaptureKey =
         "askedScreenCaptureOnAttach"
     @Published private(set) var accessibilityTrusted = false
 
@@ -130,9 +130,9 @@ final class PerceptionStore: ObservableObject {
     /// and rebuild its baseline (privacy copy: pause stops now).
     var onWatchingInterrupted: (() -> Void)?
 
-    private let settings: AppSettings
-    private let service = WindowAttachService()
-    private var attachedWindowID: UInt32?
+    let settings: AppSettings
+    let service = WindowAttachService()
+    var attachedWindowID: UInt32?
     private var alongRatio: Double = 0.5
     private var lastPreviewAt: Date = .distantPast
     private var lastPreviewPlacement: AttachPlacement?
@@ -148,24 +148,45 @@ final class PerceptionStore: ObservableObject {
     private var lastPresentAt: Date?
     private var offSpaceSince: Date?
     private var missingSince: Date?
-    private var noticeTask: Task<Void, Never>?
-    private var continuousTask: Task<Void, Never>?
-    private var continuousGate = ContinuousWatchGate()
-    private var lastContinuousCaptureAt: Date?
-    private var lastContinuousText = ""
+    var noticeTask: Task<Void, Never>?
+    var continuousTask: Task<Void, Never>?
+    var continuousGate = ContinuousWatchGate()
+    var lastContinuousCaptureAt: Date?
+    var lastContinuousText = ""
     /// Static-page economy: thumbnail signature of the last
     /// OCR'd frame + heartbeat backoff (FrameDiffPolicy /
     /// StaticHeartbeat in PerceptionCore).
-    private var lastFrameSignature: [UInt8] = []
-    private var staticHeartbeat = StaticHeartbeat()
-    private var continuousFailures = 0
-    private var continuousNoticeShown = false
+    var lastFrameSignature: [UInt8] = []
+    var staticHeartbeat = StaticHeartbeat()
+    var continuousFailures = 0
+    var continuousNoticeShown = false
     private var settingsCancellable: AnyCancellable?
     /// OCR taken while no session is live. The composition root
     /// persists each entry to the daily 所见 record at once, and
     /// also queues it here so attaching-then-recording still
     /// joins the imminent session's minutes (drained on begin).
-    private(set) var pendingScreenTexts: [ScreenTextEntry] = []
+    var pendingScreenTexts: [ScreenTextEntry] = []
+
+    func setOCRRunning(_ running: Bool) { isOCRRunning = running }
+    func setLastCaptureAttemptAt(_ date: Date?) { lastCaptureAttemptAt = date }
+    func recordSuccessfulFrame() {
+        framesReadThisAttach += 1
+        consecutiveCaptureFailures = 0
+    }
+    func incrementEntriesThisAttach() { entriesThisAttach += 1 }
+    func incrementCaptureFailures() { consecutiveCaptureFailures += 1 }
+    func setConsecutiveCaptureFailures(_ value: Int) { consecutiveCaptureFailures = value }
+    func setLatestScreenEntry(_ entry: ScreenTextEntry?) { latestScreenEntry = entry }
+    func setLatestSummary(_ summary: String, at date: Date) {
+        latestScreenSummary = summary
+        latestScreenTextAt = date
+    }
+    func setWatchingPaused(_ paused: Bool) { watchingPaused = paused }
+    func bumpCharGrab(sample: String) {
+        charGrabSample = sample
+        charGrabSeq += 1
+    }
+    func setNoticeText(_ text: String?) { notice = text }
 
     init(settings: AppSettings) {
         self.settings = settings
@@ -209,13 +230,13 @@ final class PerceptionStore: ObservableObject {
             + [Int(windowID)]
     }
 
-    private var l: L10n { settings.l10n }
+    var l: L10n { settings.l10n }
     var isAttached: Bool { attached != nil }
 
     /// Leaf permission read: updates published state only.
     /// Must never start watching or call anything that can
     /// call back into the store — see refreshPermissions().
-    private func updatePermissionState() {
+    func updatePermissionState() {
         let authorized = service.screenCaptureAuthorized
         if screenCaptureAuthorized != authorized {
             screenCaptureAuthorized = authorized
@@ -629,380 +650,6 @@ final class PerceptionStore: ObservableObject {
         if updated.windowTitle != current.windowTitle {
             attached = updated
             onBindingChanged?(updated)
-        }
-    }
-
-    // MARK: Manual one-frame OCR
-
-    /// "看一眼画面文字": capture the attached window once, OCR
-    /// locally, hand the cleaned entry to the composition root.
-    /// Permission denial degrades to listen-only with a visible
-    /// notice — recording is never blocked by the eye.
-    func captureScreenText() {
-        guard let context = attached, let windowID = attachedWindowID,
-              !isOCRRunning else { return }
-        // Suspended on another Space: say so instead of failing
-        // the capture as if the window had vanished.
-        guard !attachedOffSpace else {
-            showNotice(l.t("attach.offSpacePaused"))
-            return
-        }
-        updatePermissionState()
-        if !screenCaptureAuthorized {
-            // Explicit user trigger: always allowed to ask,
-            // and it counts as the once-ever ask.
-            UserDefaults.standard.set(
-                true, forKey: Self.askedScreenCaptureKey)
-            let granted = service.requestScreenCapture()
-            updatePermissionState()
-            guard granted && screenCaptureAuthorized else {
-                showNotice(l.t("attach.permissionNeeded"), duration: 10)
-                return
-            }
-            // Fresh grant: continuous watching may now start.
-            startContinuousWatchingIfNeeded()
-        }
-        isOCRRunning = true
-        lastCaptureAttemptAt = Date()
-        showNotice(l.t("attach.ocrRunning"), duration: 30)
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer { self.isOCRRunning = false }
-            do {
-                let lines = try await self.service
-                    .captureScreenTextLines(windowID: windowID)
-                // Binding moved (or Space switched away) while
-                // OCR ran: drop the frame.
-                guard self.isAttached,
-                      self.attachedWindowID == windowID,
-                      !self.watchingPaused,
-                      !self.attachedOffSpace else { return }
-                self.framesReadThisAttach += 1
-                self.consecutiveCaptureFailures = 0
-                let text = OCRTextCleaner.clean(lines: lines)
-                guard !text.isEmpty else {
-                    self.showNotice(self.l.t("attach.ocrEmpty"))
-                    return
-                }
-                self.noteSummary(of: text)
-                let entry = ScreenTextEntry(
-                    capturedAt: Date(), appName: context.appName,
-                    windowTitle: context.windowTitle, text: text)
-                self.latestScreenEntry = entry
-                let isNew = self.onScreenText?(entry, false)
-                    ?? self.queuePendingScreenText(entry)
-                if isNew {
-                    self.entriesThisAttach += 1
-                    self.emitCharGrab(text: text)
-                }
-                self.showNotice(isNew
-                    ? self.l.tf("attach.ocrDone", text.count)
-                    : self.l.t("attach.ocrDuplicate"))
-            } catch PerceptionServiceError.screenCaptureDenied {
-                self.updatePermissionState()
-                self.showNotice(self.l.t("attach.permissionNeeded"),
-                                duration: 10)
-            } catch {
-                self.consecutiveCaptureFailures += 1
-                self.showNotice(self.l.t("attach.ocrFailed"))
-            }
-        }
-    }
-
-    /// Latest-summary bookkeeping: the timestamp moves only
-    /// when the summary actually changes, so the menu's
-    /// "updated HH:mm" is the last *new* content time, not
-    /// the last poll of an unchanged screen.
-    private func noteSummary(of text: String) {
-        let summary = ContinuousWatchPolicy.summary(of: text)
-        guard summary != latestScreenSummary else { return }
-        latestScreenSummary = summary
-        latestScreenTextAt = Date()
-    }
-
-    /// Queue OCR taken outside a live session for the next one.
-    @discardableResult
-    func queuePendingScreenText(_ entry: ScreenTextEntry) -> Bool {
-        let merged = OCRTextCleaner.merging(entry, into: pendingScreenTexts)
-        pendingScreenTexts = OCRTextCleaner.capped(merged.entries)
-        return merged.changed
-    }
-
-    /// Composition root drains pending OCR into a new session.
-    func takePendingScreenTexts() -> [ScreenTextEntry] {
-        defer { pendingScreenTexts = [] }
-        return pendingScreenTexts
-    }
-
-    func openScreenCaptureSettings() {
-        service.openScreenCaptureSettings()
-    }
-
-    // MARK: Continuous watching (sustained perception)
-    //
-    // While attached + enabled + authorized + not paused, OCR
-    // the attached window every ContinuousWatchPolicy.interval.
-    // Only material changes mint entries (change detection in
-    // PerceptionCore); the summary chip updates on every frame
-    // that has text. Permission loss / repeated failure degrade
-    // to listen-only with one visible notice — recording and
-    // the attach binding are never blocked by the eye.
-
-    func pauseWatching() {
-        guard isAttached, !watchingPaused else { return }
-        watchingPaused = true
-        latestScreenEntry = nil
-        lastGrabText = ""
-        onWatchingInterrupted?()
-        showNotice(l.t("attach.watchingPaused"))
-    }
-
-    func resumeWatching() {
-        guard isAttached, watchingPaused else { return }
-        watchingPaused = false
-        // Baseline rebuild: changes accumulated while paused
-        // are history; the first frame back is not a trigger.
-        lastContinuousText = ""
-        lastFrameSignature = []
-        staticHeartbeat.reset()
-        onWatchingInterrupted?()
-        lastContinuousCaptureAt = nil
-        showNotice(l.t("attach.watchingResumed"))
-        stopContinuousWatching()
-        startContinuousWatchingIfNeeded()
-    }
-
-    func setContinuousWatchingEnabled(_ enabled: Bool) {
-        settings.continuousWatchingEnabled = enabled
-        continuousSettingChanged()
-        if enabled, isAttached, !screenCaptureAuthorized {
-            // Explicit user trigger from the menu: always
-            // allowed to ask, counts as the once-ever ask.
-            UserDefaults.standard.set(
-                true, forKey: Self.askedScreenCaptureKey)
-            let granted = service.requestScreenCapture()
-            updatePermissionState()
-            if granted && screenCaptureAuthorized {
-                startContinuousWatchingIfNeeded()
-            } else {
-                showNotice(l.t("attach.permissionNeeded"), duration: 10)
-            }
-        }
-    }
-
-    private func continuousSettingChanged() {
-        if settings.continuousWatchingEnabled {
-            lastContinuousText = ""
-            lastFrameSignature = []
-            staticHeartbeat.reset()
-            onWatchingInterrupted?()
-            startContinuousWatchingIfNeeded()
-        } else {
-            stopContinuousWatching()
-            onWatchingInterrupted?()
-        }
-    }
-
-    private func startContinuousWatchingIfNeeded() {
-        guard ContinuousWatchPolicy.shouldStart(
-            attached: isAttached,
-            enabled: settings.continuousWatchingEnabled,
-            alreadyRunning: continuousTask != nil)
-        else { return }
-        // Leaf read only — calling refreshPermissions() here
-        // recursed (refresh -> start -> refresh -> ...) until
-        // the stack overflowed on attach. Do not reintroduce.
-        updatePermissionState()
-        guard screenCaptureAuthorized else { return }
-        let generation = continuousGate.begin()
-        continuousTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(
-                for: .seconds(ContinuousWatchPolicy.initialDelay))
-            while !Task.isCancelled {
-                guard let self, self.isAttached,
-                      self.continuousGate.isCurrent(generation)
-                else { break }
-                await self.continuousCaptureOnce()
-                try? await Task.sleep(
-                    for: .seconds(ContinuousWatchPolicy.interval))
-            }
-            // Clear the handle only if no newer loop owns it.
-            if let self, self.continuousGate.isCurrent(generation) {
-                self.continuousTask = nil
-            }
-        }
-    }
-
-    private func stopContinuousWatching() {
-        continuousGate.invalidate()
-        continuousTask?.cancel()
-        continuousTask = nil
-    }
-
-    private func continuousCaptureOnce() async {
-        // A manual look-once owns the capture path this cycle;
-        // skip rather than run two SCK/Vision jobs at once.
-        guard !isOCRRunning,
-              let context = attached, let windowID = attachedWindowID,
-              ContinuousWatchPolicy.shouldCapture(
-                now: Date(), lastCaptureAt: lastContinuousCaptureAt,
-                attached: isAttached, paused: watchingPaused,
-                enabled: settings.continuousWatchingEnabled,
-                authorized: screenCaptureAuthorized,
-                offSpace: attachedOffSpace)
-        else { return }
-        lastContinuousCaptureAt = Date()
-        lastCaptureAttemptAt = Date()
-        do {
-            // Frame differencing first: capture is cheap,
-            // Vision is not. An unchanged thumbnail skips OCR
-            // until the static heartbeat confirming pass is
-            // due (10→20→40→60 s), so a static page no
-            // longer costs an OCR + store cycle every 10 s.
-            let frame = try await service.captureWindowFrame(
-                windowID: windowID, maxWidth: 1600)
-            guard isAttached, attachedWindowID == windowID,
-                  !watchingPaused, !attachedOffSpace else { return }
-            let signature = WindowAttachService
-                .frameSignature(of: frame)
-            let frameChanged = FrameDiffPolicy.isChanged(
-                previous: lastFrameSignature, next: signature)
-            if !frameChanged,
-               !staticHeartbeat.heartbeatDue(now: Date()) {
-                // Same page: refresh freshness only, so
-                // 问问它 context stays live without re-OCR.
-                if let entry = latestScreenEntry {
-                    latestScreenEntry = ScreenTextEntry(
-                        capturedAt: Date(),
-                        appName: entry.appName,
-                        windowTitle: entry.windowTitle,
-                        text: entry.text)
-                }
-                return
-            }
-            if frameChanged { staticHeartbeat.noteChange() }
-            let lines = try await service
-                .recognizeScreenText(in: frame)
-            lastFrameSignature = signature
-            staticHeartbeat.noteOCR(at: Date())
-            continuousFailures = 0
-            consecutiveCaptureFailures = 0
-            framesReadThisAttach += 1
-            // The binding may have moved (or the Space switched
-            // away) while OCR ran; a frame from a
-            // detached/rebound/suspended window is dropped,
-            // never attributed to the new binding.
-            guard isAttached, attachedWindowID == windowID,
-                  !watchingPaused, !attachedOffSpace else { return }
-            let text = OCRTextCleaner.clean(lines: lines)
-            guard !text.isEmpty else { return }
-            noteSummary(of: text)
-            latestScreenEntry = ScreenTextEntry(
-                capturedAt: Date(), appName: context.appName,
-                windowTitle: attached?.windowTitle
-                    ?? context.windowTitle,
-                text: text)
-            // Any visible change plucks characters home, not
-            // only material entries — the grab is how the user
-            // sees it reading (Carlton: effect was imperceptible).
-            if OCRTextCleaner.comparisonKey(text)
-                != OCRTextCleaner.comparisonKey(lastGrabText) {
-                emitCharGrab(text: text)
-            }
-            lastGrabText = text
-            guard ContinuousWatchPolicy.isMaterialChange(
-                previous: lastContinuousText, next: text)
-            else {
-                // Below the entry threshold, but new lines in a
-                // chat window are exactly the reply-sprout
-                // trigger: forward as candidate only.
-                if Self.hasAddedLines(
-                    previous: lastContinuousText, next: text) {
-                    lastContinuousText = text
-                    onReplyCandidateFrame?(ScreenTextEntry(
-                        capturedAt: Date(),
-                        appName: context.appName,
-                        windowTitle: attached?.windowTitle
-                            ?? context.windowTitle,
-                        text: text))
-                }
-                return
-            }
-            // Near-identical text (heartbeat confirming a
-            // static page, clock tick): refresh the
-            // timestamp only — identical content is never
-            // stored twice.
-            if OCRSimilarity.isNearDuplicate(
-                previous: lastContinuousText, next: text) {
-                lastContinuousText = text
-                return
-            }
-            lastContinuousText = text
-            let entry = ScreenTextEntry(
-                capturedAt: Date(), appName: context.appName,
-                windowTitle: attached?.windowTitle
-                    ?? context.windowTitle,
-                text: text)
-            let isNew = onScreenText?(entry, true)
-                ?? queuePendingScreenText(entry)
-            if isNew { entriesThisAttach += 1 }
-        } catch PerceptionServiceError.screenCaptureDenied {
-            // Stop first, then leaf-read state: a refresh here
-            // must not restart the loop we just degraded.
-            stopContinuousWatching()
-            updatePermissionState()
-            if !continuousNoticeShown {
-                continuousNoticeShown = true
-                showNotice(l.t("attach.permissionNeeded"), duration: 10)
-            }
-        } catch PerceptionServiceError.windowNotFound {
-            // Follow poll owns detach/suspend; just stop
-            // capturing. Switch-back restarts the loop
-            // (exitOffSpace); a real close detaches there too.
-            stopContinuousWatching()
-        } catch {
-            continuousFailures += 1
-            consecutiveCaptureFailures = continuousFailures
-            if continuousFailures
-                >= ContinuousWatchPolicy.maxConsecutiveFailures {
-                stopContinuousWatching()
-                if !continuousNoticeShown {
-                    continuousNoticeShown = true
-                    showNotice(l.t("attach.ocrFailed"), duration: 10)
-                }
-            }
-        }
-    }
-
-    private static func hasAddedLines(previous: String,
-                                      next: String) -> Bool {
-        guard !previous.isEmpty else { return false }
-        let prev = Set(previous.split(separator: "\n").map {
-            OCRTextCleaner.comparisonKey(String($0))
-        })
-        return next.split(separator: "\n").contains {
-            let key = OCRTextCleaner.comparisonKey(String($0))
-            return !key.isEmpty && !prev.contains(key)
-        }
-    }
-
-    /// Notify the pet to pluck a few of this frame's real
-    /// characters home. Called only on material change / new
-    /// manual text, so at most once per OCR frame.
-    private func emitCharGrab(text: String) {
-        charGrabSample = String(text.prefix(48))
-        charGrabSeq += 1
-    }
-
-    // MARK: Notice
-
-    private func showNotice(_ text: String, duration: Double = 6) {
-        notice = text
-        noticeTask?.cancel()
-        noticeTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(duration))
-            guard !Task.isCancelled else { return }
-            self?.notice = nil
         }
     }
 }

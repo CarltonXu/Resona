@@ -23,7 +23,7 @@ extension SessionStore {
     }
 
     func chooseAndImportMedia() {
-        guard SessionPolicy.canImport(state: state, isImportingMedia: isImportingMedia) else { return }
+        guard state == .idle else { return }
         setup.refreshEngineReady()
         guard setup.engineReady else {
             onError?(settings.l10n.t("error.engineNotReady"))
@@ -32,40 +32,72 @@ extension SessionStore {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
+        panel.allowsMultipleSelection = true
         panel.allowedContentTypes = Self.supportedImportContentTypes
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        importMedia(from: url)
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        enqueueMediaImports(panel.urls)
     }
 
     func handleDroppedMediaProviders(_ providers: [NSItemProvider]) -> Bool {
-        guard SessionPolicy.canImport(state: state, isImportingMedia: isImportingMedia) else { return false }
-        for provider in providers {
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { [weak self] item, _ in
-                    guard let data = item as? Data,
-                          let url = URL(dataRepresentation: data, relativeTo: nil)
-                    else { return }
-                    let ext = url.pathExtension.lowercased()
-                    guard Self.supportedImportExtensions.contains(ext) else { return }
-                    Task { @MainActor in
-                        self?.importMedia(from: url)
-                    }
-                }
-                return true
+        guard state == .idle else { return false }
+        let fileProviders = providers.filter {
+            $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+        }
+        guard !fileProviders.isEmpty else { return false }
+
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var urls: [URL] = []
+        for provider in fileProviders {
+            group.enter()
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                defer { group.leave() }
+                guard let data = item as? Data,
+                      let url = URL(dataRepresentation: data, relativeTo: nil)
+                else { return }
+                let ext = url.pathExtension.lowercased()
+                guard Self.supportedImportExtensions.contains(ext) else { return }
+                lock.lock()
+                urls.append(url)
+                lock.unlock()
             }
         }
-        return false
+        group.notify(queue: .main) { [weak self] in
+            guard let self, !urls.isEmpty else { return }
+            self.enqueueMediaImports(urls)
+        }
+        return true
     }
 
     func importMedia(from sourceURL: URL) {
-        guard SessionPolicy.canImport(state: state, isImportingMedia: isImportingMedia) else { return }
+        enqueueMediaImports([sourceURL])
+    }
+
+    func enqueueMediaImports(_ urls: [URL]) {
+        guard state == .idle else { return }
+        let valid = urls.filter { Self.supportedImportExtensions.contains($0.pathExtension.lowercased()) }
+        guard !valid.isEmpty else { return }
         setup.refreshEngineReady()
         guard setup.engineReady else {
             onError?(settings.l10n.t("error.engineNotReady"))
             return
         }
 
+        if isImportingMedia {
+            pendingImportQueue.append(contentsOf: valid)
+            importQueueCount = pendingImportQueue.count
+            return
+        }
+
+        let first = valid[0]
+        if valid.count > 1 {
+            pendingImportQueue.append(contentsOf: valid.dropFirst())
+        }
+        importQueueCount = pendingImportQueue.count
+        startSingleMediaImport(from: first)
+    }
+
+    private func startSingleMediaImport(from sourceURL: URL) {
         onError?(nil)
         isImportingMedia = true
         importProgress = 0
@@ -78,6 +110,8 @@ extension SessionStore {
     }
 
     func cancelMediaImport() {
+        pendingImportQueue.removeAll()
+        importQueueCount = 0
         importTask?.cancel()
         importTask = nil
     }
@@ -285,7 +319,14 @@ extension SessionStore {
             importProgress = 1
             importStatusText = ""
             importTask = nil
+            if !pendingImportQueue.isEmpty && state == .idle {
+                let nextURL = pendingImportQueue.removeFirst()
+                importQueueCount = pendingImportQueue.count
+                startSingleMediaImport(from: nextURL)
+            }
         } catch is CancellationError {
+            pendingImportQueue.removeAll()
+            importQueueCount = 0
             acceptsSegments = false
             if let engine {
                 // Fire-and-forget: a hung engine stop must not block

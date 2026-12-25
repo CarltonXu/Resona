@@ -568,3 +568,52 @@ enum CrossTrackEchoFilter {
         return now.timeIntervalSince(lastShownAt) >= noticeThrottleSeconds
     }
 }
+
+/// Extracts a concise `(wrong, right)` substitution pair when a user fixes a
+/// misrecognized term or proper noun inline in a transcript line.
+enum GlossaryDiffHelper {
+    static func extractPair(original: String, edited: String) -> (wrong: String, right: String)? {
+        let a = Array(original.trimmingCharacters(in: .whitespacesAndNewlines))
+        let b = Array(edited.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard a != b, !a.isEmpty, !b.isEmpty else { return nil }
+
+        var prefix = 0
+        let minCount = min(a.count, b.count)
+        while prefix < minCount && a[prefix] == b[prefix] {
+            prefix += 1
+        }
+
+        var suffix = 0
+        while suffix < (minCount - prefix)
+            && a[a.count - 1 - suffix] == b[b.count - 1 - suffix] {
+            suffix += 1
+        }
+
+        // Never cut inside a continuous ASCII alphanumeric token (e.g. keep "海珀BDR" -> "HyperBDR" whole).
+        while prefix > 0
+            && (isASCIIWord(a[prefix - 1]))
+            && (isASCIIWord(a[prefix]) || isASCIIWord(b[prefix])) {
+            prefix -= 1
+        }
+        while suffix > 0
+            && isASCIIWord(a[a.count - suffix])
+            && (isASCIIWord(a[a.count - suffix - 1]) || isASCIIWord(b[b.count - suffix - 1])) {
+            suffix -= 1
+        }
+
+        let wrong = String(a[prefix..<(a.count - suffix)])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let right = String(b[prefix..<(b.count - suffix)])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !wrong.isEmpty, !right.isEmpty, wrong != right,
+              wrong.count <= 24, right.count <= 32,
+              !wrong.contains("\t"), !right.contains("\t"),
+              !wrong.contains("\n"), !right.contains("\n")
+        else { return nil }
+        return (wrong, right)
+    }
+
+    private static func isASCIIWord(_ ch: Character) -> Bool {
+        ch.isASCII && (ch.isLetter || ch.isNumber || ch == "_" || ch == "-")
+    }
+}

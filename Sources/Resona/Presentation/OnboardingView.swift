@@ -706,6 +706,31 @@ struct OnboardingView: View {
             }
             .padding(18)
             .cardStyle()
+
+            VStack(alignment: .leading, spacing: 12) {
+                Label(l.t("onboard.privacyDefaultsTitle"), systemImage: "lock.shield.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+                Text(l.t("onboard.privacyDefaultsBody"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(2)
+
+                Toggle(l.t("onboard.optVoiceprint"), isOn: $settings.voiceprintEnabled)
+                    .font(.callout)
+                Toggle(l.t("onboard.optPetWake"), isOn: $settings.petWakeEnabled)
+                    .font(.callout)
+                Toggle(l.t("onboard.optContinuousWatch"), isOn: $settings.continuousWatchingEnabled)
+                    .font(.callout)
+                Toggle(l.t("onboard.optScreenToLLM"), isOn: $settings.screenTextToLLMEnabled)
+                    .font(.callout)
+                Toggle(l.t("onboard.optScout"), isOn: $settings.proactiveScoutEnabled)
+                    .font(.callout)
+                Toggle(l.t("onboard.optReplySprout"), isOn: $settings.replySproutEnabled)
+                    .font(.callout)
+            }
+            .padding(18)
+            .cardStyle()
         }
     }
 

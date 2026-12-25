@@ -1,0 +1,210 @@
+import AVFoundation
+import Combine
+import CoreAudio
+import Foundation
+
+// MARK: - Mic device-change recovery & interrupted-session recovery
+
+extension SessionStore {
+    /// Watch for the mic hardware changing under a live session:
+    /// Core Audio default-input changes (headset unplugged,
+    /// Bluetooth mic switch), AVCaptureDevice connect/disconnect,
+    /// and AVAudioEngine reconfigurations. Events are debounced —
+    /// a Bluetooth switch fires several at once while the device
+    /// is still settling — then MicDeviceChangePolicy decides.
+    func startDeviceMonitoring() {
+        guard micDesired, deviceCancellables.isEmpty else { return }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            Task { @MainActor in self?.scheduleMicDeviceEvent(.defaultInputChanged) }
+        }
+        defaultInputListener = listener
+        AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject), &address,
+            DispatchQueue.main, listener)
+        NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.scheduleMicDeviceEvent(.deviceConnected) }
+            }
+            .store(in: &deviceCancellables)
+        NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.scheduleMicDeviceEvent(.deviceDisconnected) }
+            }
+            .store(in: &deviceCancellables)
+        NotificationCenter.default.publisher(
+            for: .AVAudioEngineConfigurationChange)
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.scheduleMicDeviceEvent(.engineConfigurationChanged) }
+            }
+            .store(in: &deviceCancellables)
+    }
+
+    func stopDeviceMonitoring() {
+        if let listener = defaultInputListener {
+            var address = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject), &address,
+                DispatchQueue.main, listener)
+            defaultInputListener = nil
+        }
+        deviceCancellables.removeAll()
+        deviceEventTask?.cancel()
+        deviceEventTask = nil
+    }
+
+    func resetDeviceRecoveryState() {
+        stopDeviceMonitoring()
+        micDesired = false
+        systemDesired = false
+        activeMicDeviceID = nil
+        pcmHandler = nil
+        micOutputURL = nil
+        micPartURLs = []
+        micRestartInFlight = false
+        micTrackInterrupted = false
+        deviceNotice = nil
+    }
+
+    private func scheduleMicDeviceEvent(_ event: MicDeviceEvent) {
+        deviceEventTask?.cancel()
+        deviceEventTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            self?.handleMicDeviceEvent(event)
+        }
+    }
+
+    func handleMicDeviceEvent(_ event: MicDeviceEvent, attempt: Int = 0) {
+        let context = MicTrackContext(
+            state: state,
+            micDesired: micDesired,
+            micRunning: micRecorder != nil,
+            systemRunning: systemRecorder != nil,
+            activeDeviceID: activeMicDeviceID,
+            newDefaultDeviceID: MicrophoneRecorder.defaultInputDeviceUID(),
+            newDefaultAvailable: MicrophoneRecorder.hasValidDefaultInputDevice())
+        switch MicDeviceChangePolicy.decide(event: event, context: context) {
+        case .ignore:
+            break
+        case .markMicUnavailable:
+            micRecorder?.stop()
+            micRecorder = nil
+            activeMicDeviceID = nil
+            meter.micLevel = 0
+            micTrackInterrupted = true
+            deviceNotice = settings.l10n.t(context.systemRunning
+                ? "session.micDeviceLostSystem" : "session.micDeviceLost")
+        case .restartMicTrack:
+            restartMicTrack(attempt: attempt)
+        }
+    }
+
+    private func restartMicTrack(attempt: Int) {
+        guard !micRestartInFlight, let handler = pcmHandler,
+              let outputURL = micOutputURL else { return }
+        micRestartInFlight = true
+        micRecorder?.stop()
+        micRecorder = nil
+        let partURL = outputURL.deletingLastPathComponent()
+            .appendingPathComponent("mic-part\(micPartURLs.count + 2).m4a")
+        let recorder = MicrophoneRecorder(handler: handler)
+        do {
+            try recorder.start(outputURL: partURL)
+            micPartURLs.append(partURL)
+            recorder.isPaused = state == .paused
+            micRecorder = recorder
+            activeMicDeviceID = MicrophoneRecorder.defaultInputDeviceUID()
+            micRestartInFlight = false
+            micTrackInterrupted = false
+            deviceNotice = settings.l10n.t("session.micDeviceRecovered")
+        } catch {
+            micRestartInFlight = false
+            activeMicDeviceID = nil
+            meter.micLevel = 0
+            micTrackInterrupted = true
+            switch MicDeviceChangePolicy.outcome(
+                restartSucceeded: false, systemRunning: systemRecorder != nil) {
+            case .recovered:
+                break
+            case .micUnavailableSystemContinues:
+                deviceNotice = settings.l10n.t("session.micDeviceLostSystem")
+            case .micUnavailableNoTrack:
+                deviceNotice = settings.l10n.t("session.micDeviceLost")
+            }
+            if attempt == 0, isActive {
+                deviceEventTask?.cancel()
+                deviceEventTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(900))
+                    guard !Task.isCancelled, let self, self.isActive,
+                          self.micRecorder == nil else { return }
+                    self.handleMicDeviceEvent(.deviceConnected, attempt: 1)
+                }
+            }
+        }
+    }
+
+    func dismissDeviceNotice() {
+        deviceNotice = nil
+    }
+
+    /// Recover non-empty recordings interrupted by an unexpected crash/kill:
+    /// merges leftover `mic-part*.m4a` slices and backfills `endedAt`.
+    func recoverInterruptedRecordingsIfNeeded() async -> Int {
+        let store = self.store
+        return await Task.detached(priority: .utility) {
+            let candidates = store.interruptedRecordingsNeedingRecovery()
+            guard !candidates.isEmpty else { return 0 }
+            let fm = FileManager.default
+            var recoveredCount = 0
+            for (var recording, dir, micParts) in candidates {
+                let partFiles = micParts.filter { $0.lastPathComponent.hasPrefix("mic-part") }
+                if !partFiles.isEmpty {
+                    let micURL = dir.appendingPathComponent("mic.m4a")
+                    if micParts.count == 1, let sole = micParts.first {
+                        try? fm.moveItem(at: sole, to: micURL)
+                    } else if micParts.count > 1 {
+                        let mergedURL = dir.appendingPathComponent("mic-merged.m4a")
+                        do {
+                            try MicPartMerger.merge(parts: micParts, into: mergedURL)
+                            try? fm.removeItem(at: micURL)
+                            try fm.moveItem(at: mergedURL, to: micURL)
+                            for part in partFiles { try? fm.removeItem(at: part) }
+                        } catch {
+                            try? fm.removeItem(at: mergedURL)
+                        }
+                    }
+                }
+
+                if recording.endedAt == nil {
+                    let segments = store.loadSegments(in: dir)
+                    let audioDurations: [TimeInterval] = Track.allCases.compactMap { track in
+                        guard let url = RecordingStore.audioFileURL(for: track, in: dir),
+                              let file = try? AVAudioFile(forReading: url),
+                              file.processingFormat.sampleRate > 0 else { return nil }
+                        return Double(file.length) / file.processingFormat.sampleRate
+                    }
+                    let maxAudio = audioDurations.max()
+                    let modDate = (try? fm.attributesOfItem(atPath: dir.appendingPathComponent("segments.json").path))?[.modificationDate] as? Date
+                    recording.endedAt = InterruptedRecordingRecoveryPolicy.recoveredEndDate(
+                        startedAt: recording.startedAt,
+                        segments: segments,
+                        audioDuration: maxAudio,
+                        fallbackModDate: modDate
+                    )
+                    try? store.save(recording: recording, segments: segments, in: dir)
+                }
+                recoveredCount += 1
+            }
+            return recoveredCount
+        }.value
+    }
+}

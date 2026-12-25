@@ -1561,7 +1561,10 @@ do {
     check(LibraryFilter.imported.matches(.imported)
           && !LibraryFilter.imported.matches(.meeting)
           && !LibraryFilter.meeting.matches(.imported)
-          && LibraryFilter.all.matches(.imported),
+          && LibraryFilter.screenWatch.matches(.screenWatch)
+          && !LibraryFilter.screenWatch.matches(.meeting)
+          && LibraryFilter.all.matches(.imported)
+          && LibraryFilter.all.matches(.screenWatch),
           "kind: imported filter matches only imported (all still matches)")
     checkEqual(RecordingKind.imported.displayName(L10n(mode: "zh")), "导入",
                "kind: imported zh label")
@@ -4016,6 +4019,165 @@ do {
           && voiceIDs.contains(.wakeToggle)
           && voiceIDs.contains(.speechToggle),
           "voice: menu carries talk + both switches")
+}
+
+// MARK: - VoiceprintCore & InterruptedRecovery
+
+do {
+    let emptyProfile = SpeakerProfile(
+        id: "empty-1", name: "Ghost", role: "", relationship: "",
+        notes: "", centroid: [], sampleCount: 0
+    )
+    let aliceVec: [Float] = [1, 0, 0, 0]
+    let bobVec: [Float] = [0, 1, 0, 0]
+    let aliceProfile = SpeakerProfile(
+        id: "alice", name: "Alice", role: "PM", relationship: "",
+        notes: "Product lead", centroid: VoiceprintVector.l2Normalize(aliceVec), sampleCount: 3
+    )
+
+    check(VoiceprintPolicy.matchProfile(embedding: aliceVec, profiles: [emptyProfile]) == nil,
+          "voiceprint: empty-centroid profile never matches")
+    let hit = VoiceprintPolicy.matchProfile(embedding: [0.95, 0.1, 0, 0], profiles: [emptyProfile, aliceProfile])
+    checkEqual(hit?.profile.id, "alice", "voiceprint: matches closest valid profile")
+    check(VoiceprintPolicy.matchProfile(embedding: bobVec, profiles: [aliceProfile]) == nil,
+          "voiceprint: orthogonal speaker below threshold does not match")
+
+    // Weighted profile merge preserves sample-weighted centroid and combines metadata.
+    let p1 = SpeakerProfile(
+        id: "p1", name: "Alice", role: "", relationship: "Peer",
+        notes: "Note A", centroid: VoiceprintVector.l2Normalize([1, 0, 0, 0]), sampleCount: 3
+    )
+    let p2 = SpeakerProfile(
+        id: "p2", name: "Alice Backup", role: "Lead", relationship: "",
+        notes: "Note B", centroid: VoiceprintVector.l2Normalize([0, 1, 0, 0]), sampleCount: 1
+    )
+    let mergeResult = VoiceprintPolicy.mergeProfiles(sourceID: "p2", targetID: "p1", in: [p1, p2])
+    checkEqual(mergeResult.profiles.count, 1, "voiceprint: merge removes source profile")
+    checkEqual(mergeResult.merged?.sampleCount, 4, "voiceprint: merge sums sample counts")
+    checkEqual(mergeResult.merged?.role, "Lead", "voiceprint: merge backfills missing target role")
+    check(mergeResult.merged?.notes.contains("Note A") == true && mergeResult.merged?.notes.contains("Note B") == true,
+          "voiceprint: merge combines unique notes")
+    check((mergeResult.merged?.centroid[0] ?? 0) > (mergeResult.merged?.centroid[1] ?? 1),
+          "voiceprint: weighted merge tilts toward larger sample count")
+
+    // Tag planning: propagates exact speakerID + similar temporary cluster on same track,
+    // without stealing an already-enrolled distinct profile.
+    let s1 = Segment(track: .system, start: 0, end: 2, language: "zh", rawText: "hello", text: "hello",
+                     speakerID: "sys-1", speakerName: "说话人 A")
+    let s2 = Segment(track: .system, start: 2, end: 4, language: "zh", rawText: "world", text: "world",
+                     speakerID: "sys-2", speakerName: "说话人 B")
+    let s3 = Segment(track: .system, start: 4, end: 6, language: "zh", rawText: "other", text: "other",
+                     speakerID: "sys-3", speakerName: "说话人 C")
+    let s4 = Segment(track: .system, start: 6, end: 8, language: "zh", rawText: "enrolled", text: "enrolled",
+                     speakerID: "bob-id", speakerName: "Bob")
+    let embs: [UUID: [Float]] = [
+        s1.id: [0.98, 0.05, 0, 0],
+        s2.id: [0.95, 0.12, 0, 0], // similar to s1, split into sys-2
+        s3.id: [0, 0, 1, 0],       // different voice
+        s4.id: [0.99, 0.01, 0, 0], // already enrolled to bob-id
+    ]
+    let plan = VoiceprintTagPlanner.plan(
+        for: s1,
+        in: [s1, s2, s3, s4],
+        embeddingsBySegmentID: embs,
+        enrolledProfileIDs: ["bob-id"],
+        includeSimilarClusters: true
+    )
+    check(plan.matchedSegmentIDs.contains(s1.id) && plan.matchedSegmentIDs.contains(s2.id),
+          "voiceprint: tag planner propagates to similar cluster on same track")
+    check(!plan.matchedSegmentIDs.contains(s3.id),
+          "voiceprint: tag planner excludes dissimilar speaker")
+    check(!plan.matchedSegmentIDs.contains(s4.id),
+          "voiceprint: tag planner never steals distinct enrolled profile")
+    checkEqual(plan.similarPropagatedCount, 1,
+               "voiceprint: reports count of similar propagated segments")
+    checkEqual(plan.collectedEmbeddings.count, 2,
+               "voiceprint: collects deduplicated embeddings for matched segments")
+
+    // Speaker summary aggregates counts and ordering for the participants bar.
+    let summary = VoiceprintTagPlanner.summarizeSpeakers(
+        in: [s1, s2, s4,
+             Segment(track: .system, start: 9, end: 10, language: "zh", rawText: "bob2", text: "bob2",
+                     speakerID: "bob-id", speakerName: "Bob")],
+        embeddingsBySegmentID: embs,
+        profiles: [SpeakerProfile(id: "bob-id", name: "Bob", role: "Lead", relationship: "",
+                                  notes: "", centroid: [0, 1, 0, 0], sampleCount: 2)],
+        isChinese: true
+    )
+    checkEqual(summary.first?.speakerID, "bob-id", "voiceprint: summary sorts most active speaker first")
+    checkEqual(summary.first?.segmentCount, 2, "voiceprint: summary counts utterances per speaker")
+    check(summary.first?.isEnrolledProfile == true, "voiceprint: summary marks enrolled profiles")
+
+    // Cross-recording library scanner propagates matched profile across whole cluster
+    // while leaving already-enrolled profiles untouched.
+    let shortInSameCluster = Segment(track: .system, start: 10, end: 11, language: "zh", rawText: "嗯", text: "嗯",
+                                     speakerID: "sys-1", speakerName: "说话人 A")
+    let scanMatches = VoiceprintLibraryScanner.scanRecording(
+        segments: [s1, shortInSameCluster, s3, s4],
+        embeddingsBySegmentID: embs,
+        profiles: [aliceProfile,
+                   SpeakerProfile(id: "bob-id", name: "Bob", role: "Lead", relationship: "",
+                                  notes: "", centroid: [0, 1, 0, 0], sampleCount: 2)]
+    )
+    checkEqual(scanMatches[s1.id]?.id, "alice", "voiceprint: library scanner matches temp cluster to Alice")
+    checkEqual(scanMatches[shortInSameCluster.id]?.id, "alice", "voiceprint: library scanner propagates to cluster sibling without embedding")
+    check(scanMatches[s3.id] == nil, "voiceprint: library scanner skips dissimilar speaker")
+    check(scanMatches[s4.id] == nil, "voiceprint: library scanner preserves existing enrolled profile")
+
+    // Glossary diff extraction from inline transcript correction.
+    let pair1 = GlossaryDiffHelper.extractPair(
+        original: "今天我们讨论海珀BDR的部署方案",
+        edited: "今天我们讨论HyperBDR的部署方案"
+    )
+    checkEqual(pair1?.wrong, "海珀BDR", "glossary: extracts wrong term prefix/suffix diff")
+    checkEqual(pair1?.right, "HyperBDR", "glossary: extracts right term prefix/suffix diff")
+    check(GlossaryDiffHelper.extractPair(original: "完全一样", edited: "完全一样") == nil,
+          "glossary: identical text yields nil")
+    check(GlossaryDiffHelper.extractPair(original: "前缀不同但中间很长很长很长超过二十四个字符的错误片段对比测试文本", edited: "前缀不同但中间修改后") == nil,
+          "glossary: rejects overly long diff")
+
+    // Intra-session tracker separates tracks & clusters distinct voices.
+    let tracker = SessionSpeakerTracker()
+    var t1 = Segment(track: .system, start: 0, end: 2, language: "zh", rawText: "a", text: "a",
+                     tempEmbedding: [1, 0, 0, 0])
+    var t2 = Segment(track: .system, start: 2, end: 4, language: "zh", rawText: "b", text: "b",
+                     tempEmbedding: [0.95, 0.05, 0, 0])
+    var t3 = Segment(track: .system, start: 4, end: 6, language: "zh", rawText: "c", text: "c",
+                     tempEmbedding: [0, 1, 0, 0])
+    tracker.resolve(segment: &t1, profiles: [], isChinese: true)
+    tracker.resolve(segment: &t2, profiles: [], isChinese: true)
+    tracker.resolve(segment: &t3, profiles: [], isChinese: true)
+    checkEqual(t1.speakerID, "sys-1", "voiceprint: first unknown sys gets sys-1")
+    checkEqual(t2.speakerID, "sys-1", "voiceprint: similar voice joins sys-1")
+    checkEqual(t3.speakerID, "sys-2", "voiceprint: distinct voice gets sys-2")
+
+    // Interrupted recording recovery policy.
+    let sortedParts = InterruptedRecordingRecoveryPolicy.sortMicPartFilenames([
+        "mic-part10.m4a", "mic-part2.m4a", "mic.m4a", "mic-part3.m4a"
+    ])
+    checkEqual(sortedParts, ["mic.m4a", "mic-part2.m4a", "mic-part3.m4a", "mic-part10.m4a"],
+               "recovery: sorts mic parts numerically")
+
+    let unfinished = Recording(id: "r1", kind: .meeting, title: "M", startedAt: Date(timeIntervalSince1970: 1000),
+                               endedAt: nil, directoryName: "r1")
+    let finishedWithParts = Recording(id: "r2", kind: .meeting, title: "M2", startedAt: Date(timeIntervalSince1970: 1000),
+                                      endedAt: Date(timeIntervalSince1970: 1200), directoryName: "r2")
+    let screenWatch = Recording(id: "sw", kind: .screenWatch, title: "SW", startedAt: Date(timeIntervalSince1970: 1000),
+                                endedAt: nil, directoryName: "sw")
+    check(InterruptedRecordingRecoveryPolicy.needsRecovery(recording: unfinished, micPartFilenames: []),
+          "recovery: endedAt == nil live capture needs recovery")
+    check(InterruptedRecordingRecoveryPolicy.needsRecovery(recording: finishedWithParts, micPartFilenames: ["mic-part2.m4a"]),
+          "recovery: leftover mic parts trigger recovery even when endedAt set")
+    check(!InterruptedRecordingRecoveryPolicy.needsRecovery(recording: screenWatch, micPartFilenames: []),
+          "recovery: screenWatch never flagged as interrupted recording")
+    let endDate = InterruptedRecordingRecoveryPolicy.recoveredEndDate(
+        startedAt: Date(timeIntervalSince1970: 1000),
+        segments: [Segment(track: .mic, start: 1, end: 42.5, language: "en", rawText: "x", text: "x")],
+        audioDuration: 55.0,
+        fallbackModDate: nil
+    )
+    checkEqual(endDate, Date(timeIntervalSince1970: 1055),
+               "recovery: prefers max of audio duration and segment end")
 }
 
 // MARK: - Result

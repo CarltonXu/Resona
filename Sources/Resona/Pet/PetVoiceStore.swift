@@ -81,6 +81,9 @@ final class PetVoiceStore: ObservableObject {
 
     private let micEngine = AVAudioEngine()
     private var micRunning = false
+    /// True while SessionStore owns the microphone hardware tap and feeds
+    /// PCM16 + RMS here, avoiding two competing AVAudioEngine input taps.
+    private var externalMicActive = false
     private var converter = PCM16Converter()
 
     private var commandEngine: ASREngine?
@@ -456,8 +459,39 @@ final class PetVoiceStore: ObservableObject {
     /// status line must never claim "listening" on a dead
     /// engine (Carlton 2026-12-25: status said listening,
     /// wake never fired, nothing to diagnose from).
+    /// Hand microphone ownership over to/from SessionStore's live capture tap.
+    func setExternalMicActive(_ active: Bool) {
+        guard externalMicActive != active else { return }
+        externalMicActive = active
+        if active {
+            if micRunning {
+                micEngine.inputNode.removeTap(onBus: 0)
+                micEngine.stop()
+                micRunning = false
+            }
+            micIsRunning = true
+        } else {
+            micIsRunning = false
+            wakeLevel = 0
+            if settings.petWakeEnabled && status == .listening {
+                let ok = startMic()
+                if !ok { status = .micUnavailable }
+            }
+        }
+    }
+
+    /// Receive PCM16 + RMS from SessionStore's active mic tap while sharing hardware.
+    func ingestExternalMicPCM(_ pcm: Data, rms: Double) {
+        guard externalMicActive else { return }
+        handlePCM(pcm, rms: rms)
+    }
+
     @discardableResult
     private func startMic() -> Bool {
+        if externalMicActive {
+            micIsRunning = true
+            return true
+        }
         if micRunning { return true }
         guard MicrophoneRecorder.hasValidDefaultInputDevice()
         else { return false }

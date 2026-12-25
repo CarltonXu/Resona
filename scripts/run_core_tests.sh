@@ -20,6 +20,7 @@ swiftc -Onone \
   "$ROOT/Sources/Resona/Foundation/Models.swift" \
   "$ROOT/Sources/Resona/Presentation/L10n.swift" \
   "$ROOT/Sources/Resona/ASR/TranscriptHelper.swift" \
+  "$ROOT/Sources/Resona/ASR/VoiceprintCore.swift" \
   "$ROOT/Sources/Resona/Session/SessionLifecycle.swift" \
   "$ROOT/Sources/Resona/Session/SessionCore.swift" \
   "$ROOT/Sources/Resona/Foundation/UpdateCore.swift" \

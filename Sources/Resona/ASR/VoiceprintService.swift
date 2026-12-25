@@ -1,7 +1,7 @@
 import Foundation
 
 /// Persistent local voiceprint store (`~/Library/Application Support/Resona/voiceprints.json`)
-/// plus in-session online speaker clustering.
+/// plus per-recording embedding sidecars. Pure math & clustering live in `VoiceprintCore.swift`.
 @MainActor
 final class VoiceprintStore: ObservableObject {
     @Published private(set) var profiles: [SpeakerProfile] = []
@@ -31,20 +31,16 @@ final class VoiceprintStore: ObservableObject {
     }
 
     /// Find the closest enrolled speaker profile above the cosine similarity threshold.
-    func match(embedding: [Float], threshold: Float = 0.56) -> (profile: SpeakerProfile, score: Float)? {
-        let norm = Self.l2Normalize(embedding)
-        guard !norm.isEmpty else { return nil }
-        var best: (SpeakerProfile, Float)?
-        for profile in profiles where profile.centroid.count == norm.count {
-            let score = Self.cosineSimilarity(norm, profile.centroid)
-            if score >= threshold && (best == nil || score > best!.1) {
-                best = (profile, score)
-            }
-        }
-        return best
+    func match(
+        embedding: [Float],
+        threshold: Float = VoiceprintPolicy.profileMatchThreshold
+    ) -> (profile: SpeakerProfile, score: Float)? {
+        VoiceprintPolicy.matchProfile(embedding: embedding, profiles: profiles, threshold: threshold)
     }
 
     /// Enroll a new speaker or merge additional embeddings into an existing profile.
+    /// Returns `nil` when creating a new profile without any valid embeddings, so
+    /// empty-centroid profiles never pollute `voiceprints.json`.
     @discardableResult
     func upsertProfile(
         existingID: String? = nil,
@@ -53,8 +49,8 @@ final class VoiceprintStore: ObservableObject {
         relationship: String,
         notes: String = "",
         embeddings: [[Float]]
-    ) -> SpeakerProfile {
-        let normalizedList = embeddings.map(Self.l2Normalize).filter { !$0.isEmpty }
+    ) -> SpeakerProfile? {
+        let normalizedList = embeddings.map(VoiceprintVector.l2Normalize).filter { !$0.isEmpty }
         if let existingID, let idx = profiles.firstIndex(where: { $0.id == existingID }) {
             var p = profiles[idx]
             p.name = name
@@ -62,7 +58,7 @@ final class VoiceprintStore: ObservableObject {
             p.relationship = relationship
             if !notes.isEmpty { p.notes = notes }
             if !normalizedList.isEmpty {
-                p.centroid = Self.mergeCentroid(
+                p.centroid = VoiceprintVector.mergeCentroid(
                     existing: p.centroid,
                     existingCount: p.sampleCount,
                     newSamples: normalizedList
@@ -75,7 +71,8 @@ final class VoiceprintStore: ObservableObject {
             return p
         }
 
-        let centroid = Self.mergeCentroid(existing: [], existingCount: 0, newSamples: normalizedList)
+        guard !normalizedList.isEmpty else { return nil }
+        let centroid = VoiceprintVector.mergeCentroid(existing: [], existingCount: 0, newSamples: normalizedList)
         let profile = SpeakerProfile(
             name: name,
             role: role,
@@ -89,14 +86,32 @@ final class VoiceprintStore: ObservableObject {
         return profile
     }
 
-    func updateMetadata(id: String, name: String, role: String, relationship: String, notes: String) {
-        guard let idx = profiles.firstIndex(where: { $0.id == id }) else { return }
+    @discardableResult
+    func updateMetadata(
+        id: String,
+        name: String,
+        role: String,
+        relationship: String,
+        notes: String
+    ) -> SpeakerProfile? {
+        guard let idx = profiles.firstIndex(where: { $0.id == id }) else { return nil }
         profiles[idx].name = name
         profiles[idx].role = role
         profiles[idx].relationship = relationship
         profiles[idx].notes = notes
         profiles[idx].updatedAt = Date()
+        let updated = profiles[idx]
         save()
+        return updated
+    }
+
+    @discardableResult
+    func mergeProfiles(sourceID: String, targetID: String) -> SpeakerProfile? {
+        let result = VoiceprintPolicy.mergeProfiles(sourceID: sourceID, targetID: targetID, in: profiles)
+        guard let merged = result.merged else { return nil }
+        profiles = result.profiles
+        save()
+        return merged
     }
 
     func deleteProfile(id: String) {
@@ -113,7 +128,7 @@ final class VoiceprintStore: ObservableObject {
         try? data.write(to: directory.appendingPathComponent("voiceprints.json"), options: .atomic)
     }
 
-    func loadRecordingEmbeddings(in directory: URL) -> [UUID: [Float]] {
+    nonisolated func loadRecordingEmbeddings(in directory: URL) -> [UUID: [Float]] {
         let url = directory.appendingPathComponent("voiceprints.json")
         guard let data = try? Data(contentsOf: url),
               let raw = try? JSONDecoder().decode([String: [Float]].self, from: data)
@@ -125,21 +140,14 @@ final class VoiceprintStore: ObservableObject {
         return out
     }
 
-    // MARK: - Vector math
+    // MARK: - Vector math compatibility wrappers
 
     nonisolated static func l2Normalize(_ vec: [Float]) -> [Float] {
-        guard !vec.isEmpty else { return [] }
-        let sumSq = vec.reduce(Float(0)) { $0 + $1 * $1 }
-        let norm = sqrt(sumSq)
-        guard norm > 1e-6 else { return [] }
-        return vec.map { $0 / norm }
+        VoiceprintVector.l2Normalize(vec)
     }
 
     nonisolated static func cosineSimilarity(_ a: [Float], _ b: [Float]) -> Float {
-        guard a.count == b.count, !a.isEmpty else { return 0 }
-        var dot: Float = 0
-        for i in 0..<a.count { dot += a[i] * b[i] }
-        return dot
+        VoiceprintVector.cosineSimilarity(a, b)
     }
 
     nonisolated static func mergeCentroid(
@@ -147,87 +155,21 @@ final class VoiceprintStore: ObservableObject {
         existingCount: Int,
         newSamples: [[Float]]
     ) -> [Float] {
-        guard let dim = newSamples.first?.count ?? (existing.isEmpty ? nil : existing.count) else {
-            return existing
-        }
-        var acc = [Float](repeating: 0, count: dim)
-        if existing.count == dim && existingCount > 0 {
-            let w = Float(existingCount)
-            for i in 0..<dim { acc[i] += existing[i] * w }
-        }
-        for s in newSamples where s.count == dim {
-            for i in 0..<dim { acc[i] += s[i] }
-        }
-        return l2Normalize(acc)
+        VoiceprintVector.mergeCentroid(
+            existing: existing,
+            existingCount: existingCount,
+            newSamples: newSamples
+        )
     }
 }
 
-/// Online clustering for unknown speakers within a single session/import.
-@MainActor
-final class SessionSpeakerTracker {
-    private struct Cluster {
-        let id: String
-        let label: String
-        var centroid: [Float]
-        var count: Int
-    }
-
-    private var clusters: [Cluster] = []
-    private let labels = ["A", "B", "C", "D", "E", "F", "G", "H"]
-
-    func reset() {
-        clusters.removeAll()
-    }
-
-    /// Resolve a segment's speaker identity using enrolled profiles first,
-    /// then falling back to intra-session clustering (`spk-1`, `spk-2`, ...).
+extension SessionSpeakerTracker {
+    @MainActor
     func resolve(
         segment: inout Segment,
         store: VoiceprintStore,
         isChinese: Bool
     ) {
-        guard let rawEmb = segment.tempEmbedding, !rawEmb.isEmpty else { return }
-        let emb = VoiceprintStore.l2Normalize(rawEmb)
-        guard !emb.isEmpty else { return }
-
-        if let hit = store.match(embedding: emb) {
-            segment.speakerID = hit.profile.id
-            segment.speakerName = hit.profile.name
-            segment.speakerRole = hit.profile.role.isEmpty ? nil : hit.profile.role
-            return
-        }
-
-        // Intra-session clustering (separate clusters per track or shared).
-        let prefix = segment.track == .mic ? "mic" : "sys"
-        var bestIndex: Int?
-        var bestScore: Float = 0
-        for idx in clusters.indices where clusters[idx].id.hasPrefix(prefix) {
-            let score = VoiceprintStore.cosineSimilarity(emb, clusters[idx].centroid)
-            if score >= 0.54 && score > bestScore {
-                bestScore = score
-                bestIndex = idx
-            }
-        }
-
-        if let idx = bestIndex {
-            clusters[idx].centroid = VoiceprintStore.mergeCentroid(
-                existing: clusters[idx].centroid,
-                existingCount: clusters[idx].count,
-                newSamples: [emb]
-            )
-            clusters[idx].count += 1
-            segment.speakerID = clusters[idx].id
-            segment.speakerName = clusters[idx].label
-        } else {
-            let sameTrackCount = clusters.filter { $0.id.hasPrefix(prefix) }.count
-            let letter = sameTrackCount < labels.count ? labels[sameTrackCount] : "\(sameTrackCount + 1)"
-            let id = "\(prefix)-\(sameTrackCount + 1)"
-            let label = segment.track == .mic
-                ? (isChinese ? "我方 \(letter)" : "Me \(letter)")
-                : (isChinese ? "说话人 \(letter)" : "Speaker \(letter)")
-            clusters.append(Cluster(id: id, label: label, centroid: emb, count: 1))
-            segment.speakerID = id
-            segment.speakerName = label
-        }
+        resolve(segment: &segment, profiles: store.profiles, isChinese: isChinese)
     }
 }

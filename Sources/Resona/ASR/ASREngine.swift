@@ -95,18 +95,62 @@ enum ASREngineFactory {
 }
 
 /// ASR correction glossary (tab-separated), shared by both engines.
-/// The Python worker applies it in-process; the native engine applies
-/// it here so segment text is identical either way.
+/// Loads the bundled glossary plus user-taught corrections in
+/// `~/Library/Application Support/Resona/glossary-asr.tsv`.
 enum ASRGlossary {
-    static func load() -> [(String, String)] {
-        let path = (Bundle.main.resourcePath ?? "") + "/asr/glossary-asr.tsv"
-        guard let content = try? String(contentsOfFile: path, encoding: .utf8)
-        else { return [] }
-        return content.split(separator: "\n").compactMap { line in
+    static var userGlossaryURL: URL {
+        let support = FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask
+        ).first!
+        return support
+            .appendingPathComponent("Resona", isDirectory: true)
+            .appendingPathComponent("glossary-asr.tsv")
+    }
+
+    static func parse(_ content: String) -> [(String, String)] {
+        content.split(separator: "\n").compactMap { line in
             let parts = line.split(separator: "\t", maxSplits: 1)
             guard parts.count == 2, !line.hasPrefix("#") else { return nil }
-            return (String(parts[0]), String(parts[1]))
+            let wrong = String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let right = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !wrong.isEmpty, !right.isEmpty else { return nil }
+            return (wrong, right)
         }
+    }
+
+    static func load() -> [(String, String)] {
+        var merged: [(String, String)] = []
+        let bundlePath = (Bundle.main.resourcePath ?? "") + "/asr/glossary-asr.tsv"
+        if let content = try? String(contentsOfFile: bundlePath, encoding: .utf8) {
+            merged.append(contentsOf: parse(content))
+        }
+        if let userContent = try? String(contentsOf: userGlossaryURL, encoding: .utf8) {
+            for pair in parse(userContent) {
+                merged.removeAll { $0.0 == pair.0 }
+                merged.append(pair)
+            }
+        }
+        return merged
+    }
+
+    static func addUserRule(wrong: String, right: String) {
+        let cleanWrong = wrong.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRight = right.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanWrong.isEmpty, !cleanRight.isEmpty, cleanWrong != cleanRight else { return }
+
+        let url = userGlossaryURL
+        let dir = url.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        var pairs = parse(existing)
+        if pairs.contains(where: { $0.0 == cleanWrong && $0.1 == cleanRight }) {
+            return
+        }
+        pairs.removeAll { $0.0 == cleanWrong }
+        pairs.append((cleanWrong, cleanRight))
+        let body = pairs.map { "\($0.0)\t\($0.1)" }.joined(separator: "\n") + "\n"
+        try? body.write(to: url, atomically: true, encoding: .utf8)
     }
 
     static func apply(_ pairs: [(String, String)], to text: String) -> String {

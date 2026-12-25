@@ -38,6 +38,8 @@ extension MainView {
                     } label: {
                         Text(filter.displayName(l))
                             .font(.caption.weight(selected ? .semibold : .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                             .foregroundStyle(selected ? .primary : .secondary)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)

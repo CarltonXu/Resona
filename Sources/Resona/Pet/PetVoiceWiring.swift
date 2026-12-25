@@ -84,6 +84,14 @@ extension AppState {
         session.wakeStripper = { [weak self] text in
             self?.voice.stripTranscript(text) ?? text
         }
+        // Single-mic sharing: live capture owns the AVAudioEngine tap
+        // and forwards PCM16 + RMS to PetVoiceStore while active.
+        session.onMicCaptureActiveChanged = { [weak self] active in
+            self?.voice.setExternalMicActive(active)
+        }
+        session.onMicPCM = { [weak self] pcm, rms in
+            self?.voice.ingestExternalMicPCM(pcm, rms: rms)
+        }
         // Spoken 问问它 answers, bubble-synced by the store.
         intelligence.onPetChatAnswer = { [weak self] answer in
             self?.voice.speakAnswer(answer)
