@@ -64,14 +64,14 @@ struct SettingsAIPage: View {
 
                     if settings.translationProvider == "custom" {
                         SettingsRowDivider()
-                        SettingsControlRow(title: l.t("settings.apiProtocol")) {
-                            Picker("", selection: $settings.translationAPIProtocol) {
-                                Text("OpenAI").tag("openai")
-                                Text("Anthropic").tag("anthropic")
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
-                            .frame(width: 200)
+                        SettingsControlRow(
+                            title: l.t("settings.apiProtocol"),
+                            subtitle: l.t("settings.apiProtocolHint")
+                        ) {
+                            LLMProtocolCapsulePicker(
+                                selection: $settings.translationAPIProtocol,
+                                l: l
+                            )
                         }
                         .settingsAnchor("ai.apiProtocol", highlightID: highlightID)
                     }
@@ -88,7 +88,7 @@ struct SettingsAIPage: View {
                     SettingsInputField(
                         title: l.t("settings.baseURL"),
                         text: $settings.translationBaseURL,
-                        prompt: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                        prompt: "https://api.openai.com",
                         monospaced: true
                     )
                     .settingsAnchor("ai.baseURL", highlightID: highlightID)
@@ -263,3 +263,47 @@ struct SettingsAIPage: View {
             }
         }
     }
+
+/// Reusable capsule-style protocol selector (`OpenAI Chat` / `OpenAI Responses` / `Anthropic`)
+/// shared between AI settings and onboarding so 3 labels never overflow.
+struct LLMProtocolCapsulePicker: View {
+    @Binding var selection: String
+    let l: L10n
+
+    private var options: [(id: String, title: String)] {
+        [
+            ("openai", l.t("settings.protocolOpenAIChat")),
+            ("openai_responses", l.t("settings.protocolOpenAIResponses")),
+            ("anthropic", l.t("settings.protocolAnthropic")),
+        ]
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(options, id: \.id) { option in
+                let isSelected = selection == option.id
+                Button {
+                    selection = option.id
+                } label: {
+                    Text(option.title)
+                        .font(.caption.weight(isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? .white : .primary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(
+                            isSelected ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.subtleFill),
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule().stroke(
+                                isSelected ? Color.clear : Theme.hairline,
+                                lineWidth: 1
+                            )
+                        )
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+            }
+        }
+    }
+}

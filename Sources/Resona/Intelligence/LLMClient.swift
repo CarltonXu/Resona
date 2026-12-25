@@ -59,9 +59,20 @@ final class LLMClient: LLMChatClient {
         return max(1, Int(Date().timeIntervalSince(start) * 1000))
     }
 
-    /// One chat completion; supports both OpenAI-compatible and Anthropic
-    /// Messages endpoints.
+    var apiProtocol: LLMAPIProtocol { LLMAPIProtocol.from(settings.translationAPIProtocol) }
+
+    /// One chat completion; supports OpenAI Chat Completions, OpenAI Responses,
+    /// and Anthropic Messages endpoints.
     func chat(system: String, user: String, temperature: Double) async throws -> String {
+        if apiProtocol == .openaiResponses {
+            let turn = try await performResponses(
+                system: system,
+                messages: [.user(user)],
+                tools: [],
+                onDelta: nil
+            )
+            return turn.text
+        }
         let (request, isAnthropic) = try buildRequest(
             system: system, user: user, temperature: temperature, stream: false
         )
@@ -93,13 +104,22 @@ final class LLMClient: LLMChatClient {
         }
     }
 
-    /// Streaming SSE chat completion for OpenAI-compatible and Anthropic Messages endpoints.
+    /// Streaming SSE chat completion for OpenAI Chat, OpenAI Responses, and Anthropic Messages endpoints.
     func chatStream(
         system: String,
         user: String,
         temperature: Double,
         onDelta: @escaping @Sendable (String) -> Void
     ) async throws -> String {
+        if apiProtocol == .openaiResponses {
+            let turn = try await performResponses(
+                system: system,
+                messages: [.user(user)],
+                tools: [],
+                onDelta: onDelta
+            )
+            return turn.text
+        }
         let (request, isAnthropic) = try buildRequest(
             system: system, user: user, temperature: temperature, stream: true
         )
@@ -152,18 +172,28 @@ final class LLMClient: LLMChatClient {
         return accumulated.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Multi-turn tool-calling completion step for OpenAI-compatible and Anthropic Messages endpoints.
+    /// Multi-turn tool-calling completion step for OpenAI Chat, OpenAI Responses,
+    /// and Anthropic Messages endpoints.
     func chatWithTools(
         system: String,
         messages: [AgentChatMessage],
         tools: [AgentToolDefinition],
         temperature: Double = 0.2
     ) async throws -> AgentTurnResponse {
-        let base = settings.translationBaseURL
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        let isAnthropic = settings.translationAPIProtocol == "anthropic"
-        let endpoint = isAnthropic ? "/messages" : "/chat/completions"
-        guard let url = URL(string: base + endpoint) else {
+        let proto = apiProtocol
+        if proto == .openaiResponses {
+            return try await performResponses(
+                system: system,
+                messages: messages,
+                tools: tools,
+                onDelta: nil
+            )
+        }
+        let isAnthropic = proto == .anthropic
+        guard let url = LLMURLPolicy.endpointURL(
+            baseURL: settings.translationBaseURL,
+            apiProtocol: proto
+        ) else {
             throw CaptureError.message(settings.l10n.t("error.aiBadURL"))
         }
 
@@ -362,6 +392,155 @@ final class LLMClient: LLMChatClient {
         return payload
     }
 
+    // MARK: - OpenAI Responses API transport (SSE + JSON fallback)
+
+    private func performResponses(
+        system: String,
+        messages: [AgentChatMessage],
+        tools: [AgentToolDefinition],
+        onDelta: (@Sendable (String) -> Void)?
+    ) async throws -> AgentTurnResponse {
+        guard let url = LLMURLPolicy.endpointURL(
+            baseURL: settings.translationBaseURL,
+            apiProtocol: .openaiResponses
+        ) else {
+            throw CaptureError.message(settings.l10n.t("error.aiBadURL"))
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
+        request.timeoutInterval = 120
+        let key = settings.apiKey
+        if !key.isEmpty {
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
+        let payload = LLMResponsesCodec.buildPayload(
+            model: settings.translationModel,
+            system: system,
+            messages: messages,
+            tools: tools,
+            stream: true
+        )
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (bytes, response) = try await perform {
+            try await Self.session.bytes(for: request)
+        }
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            var errData = Data()
+            for try await byte in bytes {
+                errData.append(byte)
+                if errData.count >= 16_384 { break }
+            }
+            try validateHTTP(response: response, body: errData)
+        }
+
+        var sawSSE = false
+        var nonSSELines: [String] = []
+        var streamedText = ""
+        var completedTurn: AgentTurnResponse?
+        var pendingCalls: [String: (callID: String, name: String, args: String)] = [:]
+        var callOrder: [String] = []
+        var completedCallsByID: [String: AgentToolCall] = [:]
+
+        for try await rawLine in bytes.lines {
+            try Task.checkCancellation()
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            if line.hasPrefix("event:") {
+                sawSSE = true
+                continue
+            }
+            guard line.hasPrefix("data:") else {
+                if !sawSSE { nonSSELines.append(line) }
+                continue
+            }
+            sawSSE = true
+            let payloadStr = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            if payloadStr == "[DONE]" { break }
+            guard let d = payloadStr.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any]
+            else { continue }
+
+            let eventType = obj["type"] as? String ?? ""
+            if eventType == "error" || eventType == "response.failed" {
+                let errMsg = LLMErrorParser.extractMessage(statusCode: 400, data: d)
+                    ?? (obj["message"] as? String)
+                    ?? settings.l10n.t("error.aiParse")
+                throw CaptureError.message(errMsg)
+            }
+            if eventType == "response.output_text.delta",
+               let delta = obj["delta"] as? String, !delta.isEmpty {
+                streamedText += delta
+                onDelta?(delta)
+            } else if eventType == "response.output_item.added",
+                      let item = obj["item"] as? [String: Any],
+                      (item["type"] as? String) == "function_call",
+                      let itemID = item["id"] as? String {
+                let callID = (item["call_id"] as? String) ?? itemID
+                let name = (item["name"] as? String) ?? ""
+                let args = (item["arguments"] as? String) ?? ""
+                pendingCalls[itemID] = (callID: callID, name: name, args: args)
+                if !callOrder.contains(itemID) { callOrder.append(itemID) }
+            } else if eventType == "response.function_call_arguments.delta",
+                      let itemID = obj["item_id"] as? String,
+                      let delta = obj["delta"] as? String,
+                      var entry = pendingCalls[itemID] {
+                entry.args += delta
+                pendingCalls[itemID] = entry
+            } else if eventType == "response.function_call_arguments.done",
+                      let itemID = obj["item_id"] as? String,
+                      let fullArgs = obj["arguments"] as? String,
+                      var entry = pendingCalls[itemID] {
+                entry.args = fullArgs
+                pendingCalls[itemID] = entry
+            } else if eventType == "response.output_item.done",
+                      let item = obj["item"] as? [String: Any],
+                      (item["type"] as? String) == "function_call",
+                      let itemID = item["id"] as? String,
+                      let name = item["name"] as? String, !name.isEmpty {
+                let callID = (item["call_id"] as? String) ?? itemID
+                let args = (item["arguments"] as? String) ?? pendingCalls[itemID]?.args ?? "{}"
+                completedCallsByID[itemID] = AgentToolCall(id: callID, name: name, argumentsJSON: args)
+                if !callOrder.contains(itemID) { callOrder.append(itemID) }
+            } else if eventType == "response.completed" {
+                completedTurn = LLMResponsesCodec.parseResponseObject(obj)
+            }
+        }
+
+        if !sawSSE && !nonSSELines.isEmpty {
+            let joinedJSON = nonSSELines.joined(separator: "\n")
+            if let parsed = LLMResponsesCodec.parseResponse(data: Data(joinedJSON.utf8)) {
+                if !parsed.text.isEmpty { onDelta?(parsed.text) }
+                return parsed
+            }
+        }
+
+        var calls: [AgentToolCall] = []
+        for itemID in callOrder {
+            if let doneCall = completedCallsByID[itemID] {
+                calls.append(doneCall)
+            } else if let pending = pendingCalls[itemID], !pending.name.isEmpty {
+                calls.append(AgentToolCall(
+                    id: pending.callID,
+                    name: pending.name,
+                    argumentsJSON: pending.args.isEmpty ? "{}" : pending.args
+                ))
+            }
+        }
+        if calls.isEmpty, let fallbackCalls = completedTurn?.toolCalls {
+            calls = fallbackCalls
+        }
+
+        let finalText = streamedText.isEmpty ? (completedTurn?.text ?? "") : streamedText
+        let trimmed = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !calls.isEmpty else {
+            throw CaptureError.message(settings.l10n.t("error.aiParse"))
+        }
+        return AgentTurnResponse(text: trimmed, toolCalls: calls)
+    }
+
     // MARK: - Shared request & error helpers
 
     private func buildRequest(
@@ -370,11 +549,12 @@ final class LLMClient: LLMChatClient {
         temperature: Double,
         stream: Bool
     ) throws -> (request: URLRequest, isAnthropic: Bool) {
-        let base = settings.translationBaseURL
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        let isAnthropic = settings.translationAPIProtocol == "anthropic"
-        let endpoint = isAnthropic ? "/messages" : "/chat/completions"
-        guard let url = URL(string: base + endpoint) else {
+        let proto = apiProtocol
+        let isAnthropic = proto == .anthropic
+        guard let url = LLMURLPolicy.endpointURL(
+            baseURL: settings.translationBaseURL,
+            apiProtocol: proto
+        ) else {
             throw CaptureError.message(settings.l10n.t("error.aiBadURL"))
         }
 
@@ -446,12 +626,11 @@ final class LLMClient: LLMChatClient {
     }
 
     private func validateHTTP(response: URLResponse, body: Data) throws {
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-            if let errObj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-               let errDict = errObj["error"] as? [String: Any],
-               let msg = errDict["message"] as? String, !msg.isEmpty {
-                throw CaptureError.message("HTTP \(code): \(msg)")
+            if let detailed = LLMErrorParser.extractMessage(statusCode: code, data: body) {
+                throw CaptureError.message(detailed)
             }
             throw CaptureError.message(settings.l10n.tf("error.aiHTTP", code))
         }

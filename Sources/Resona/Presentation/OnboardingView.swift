@@ -726,12 +726,10 @@ struct OnboardingView: View {
                             Text(l.t("settings.apiProtocol"))
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
-                            Picker("", selection: $settings.translationAPIProtocol) {
-                                Text("OpenAI").tag("openai")
-                                Text("Anthropic").tag("anthropic")
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
+                            LLMProtocolCapsulePicker(
+                                selection: $settings.translationAPIProtocol,
+                                l: l
+                            )
                         }
                     }
 
@@ -739,7 +737,7 @@ struct OnboardingView: View {
                         Text(l.t("settings.baseURL"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
-                        TextField("https://api.openai.com/v1",
+                        TextField("https://api.openai.com",
                                   text: $settings.translationBaseURL)
                             .textFieldStyle(.roundedBorder)
                     }

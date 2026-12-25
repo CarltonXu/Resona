@@ -495,3 +495,214 @@ enum ExternalAgentCommandPolicy {
         return template + [prompt]
     }
 }
+
+// MARK: - LLM protocols, URL resolution & OpenAI Responses codec (Foundation-only)
+
+enum LLMAPIProtocol: String, Codable, CaseIterable, Equatable {
+    case openai
+    case openaiResponses = "openai_responses"
+    case anthropic
+
+    static func from(_ raw: String) -> LLMAPIProtocol {
+        LLMAPIProtocol(rawValue: raw) ?? .openai
+    }
+
+    var endpointSuffix: String {
+        switch self {
+        case .openai: return "/chat/completions"
+        case .openaiResponses: return "/responses"
+        case .anthropic: return "/messages"
+        }
+    }
+}
+
+enum LLMURLPolicy {
+    private static let knownEndpoints = [
+        "/chat/completions",
+        "/responses",
+        "/messages",
+    ]
+
+    /// Standardized Base URL resolution:
+    /// - Full endpoints pasted in (`/chat/completions`, `/responses`, `/messages`) are
+    ///   normalized to the selected protocol without duplicating leaves.
+    /// - Base URLs already ending in a versioned segment (`/v1`, `/v1beta`, `/v3`, `/v4`,
+    ///   `/openai`) append the endpoint leaf directly.
+    /// - Plain base URLs without a `/v1` segment (e.g. `https://agione.pro/hyperone/xapi/api`)
+    ///   automatically prepend `/v1` before `/responses`, `/chat/completions`, or `/messages`.
+    static func endpointURL(baseURL: String, apiProtocol: LLMAPIProtocol) -> URL? {
+        let trimmed = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ \n\t"))
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+        for suffix in knownEndpoints {
+            if lower.hasSuffix(suffix) {
+                let root = String(trimmed.dropLast(suffix.count))
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+                guard !root.isEmpty else { return nil }
+                return validatedURL(root + apiProtocol.endpointSuffix)
+            }
+        }
+        if hasVersionOrOpenAISuffix(trimmed) {
+            return validatedURL(trimmed + apiProtocol.endpointSuffix)
+        }
+        return validatedURL(trimmed + "/v1" + apiProtocol.endpointSuffix)
+    }
+
+    private static func hasVersionOrOpenAISuffix(_ baseURL: String) -> Bool {
+        guard let url = URL(string: baseURL),
+              let last = url.pathComponents.last(where: { !$0.isEmpty && $0 != "/" })?.lowercased()
+        else { return false }
+        if last == "openai" { return true }
+        return last.range(of: #"^v[0-9]+[a-z0-9_-]*$"#, options: .regularExpression) != nil
+    }
+
+    private static func validatedURL(_ raw: String) -> URL? {
+        guard let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              url.host != nil
+        else { return nil }
+        return url
+    }
+}
+
+enum LLMErrorParser {
+    static func extractMessage(statusCode: Int, data: Data) -> String? {
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let errDict = json["error"] as? [String: Any],
+               let msg = errDict["message"] as? String,
+               !msg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return "HTTP \(statusCode): \(msg.trimmingCharacters(in: .whitespacesAndNewlines))"
+            }
+            if let errStr = json["error"] as? String,
+               !errStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return "HTTP \(statusCode): \(errStr.trimmingCharacters(in: .whitespacesAndNewlines))"
+            }
+            for key in ["message", "detail", "msg"] {
+                if let msg = json[key] as? String,
+                   !msg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return "HTTP \(statusCode): \(msg.trimmingCharacters(in: .whitespacesAndNewlines))"
+                }
+            }
+        }
+        if let plain = String(data: data, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !plain.isEmpty {
+            return "HTTP \(statusCode): \(String(plain.prefix(240)))"
+        }
+        return nil
+    }
+}
+
+enum LLMResponsesCodec {
+    static func buildPayload(
+        model: String,
+        system: String,
+        messages: [AgentChatMessage],
+        tools: [AgentToolDefinition] = [],
+        stream: Bool = true
+    ) -> [String: Any] {
+        var inputItems: [[String: Any]] = []
+        for msg in messages {
+            switch msg.role {
+            case .user:
+                inputItems.append([
+                    "type": "message",
+                    "role": "user",
+                    "content": [
+                        ["type": "input_text", "text": msg.text]
+                    ],
+                ])
+            case .assistant:
+                if !msg.text.isEmpty {
+                    inputItems.append([
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [
+                            ["type": "output_text", "text": msg.text]
+                        ],
+                    ])
+                }
+                for tc in msg.toolCalls {
+                    inputItems.append([
+                        "type": "function_call",
+                        "call_id": tc.id,
+                        "name": tc.name,
+                        "arguments": tc.argumentsJSON,
+                    ])
+                }
+            case .tool:
+                if let res = msg.toolResult {
+                    inputItems.append([
+                        "type": "function_call_output",
+                        "call_id": res.toolCallID,
+                        "output": res.output,
+                    ])
+                }
+            }
+        }
+
+        var payload: [String: Any] = [
+            "model": model,
+            "input": inputItems,
+            "stream": stream,
+        ]
+        let cleanSystem = system.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanSystem.isEmpty {
+            payload["instructions"] = cleanSystem
+        }
+        if !tools.isEmpty {
+            payload["tools"] = tools.map { tool in
+                [
+                    "type": "function",
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.parametersSchema.mapValues(\.foundationValue),
+                ] as [String: Any]
+            }
+        }
+        return payload
+    }
+
+    static func parseResponse(data: Data) -> AgentTurnResponse? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return parseResponseObject(obj)
+    }
+
+    static func parseResponseObject(_ rawObject: [String: Any]) -> AgentTurnResponse? {
+        let obj = (rawObject["response"] as? [String: Any]) ?? rawObject
+        var texts: [String] = []
+        var calls: [AgentToolCall] = []
+
+        if let outputItems = obj["output"] as? [[String: Any]] {
+            for item in outputItems {
+                let kind = item["type"] as? String
+                if kind == "function_call",
+                   let name = item["name"] as? String, !name.isEmpty {
+                    let callID = (item["call_id"] as? String) ?? (item["id"] as? String) ?? UUID().uuidString
+                    let args = (item["arguments"] as? String) ?? "{}"
+                    calls.append(AgentToolCall(id: callID, name: name, argumentsJSON: args))
+                } else if kind == "message",
+                          let content = item["content"] as? [[String: Any]] {
+                    for part in content {
+                        if let t = part["text"] as? String, !t.isEmpty {
+                            texts.append(t)
+                        }
+                    }
+                }
+            }
+        }
+
+        if texts.isEmpty, let outputText = obj["output_text"] as? String, !outputText.isEmpty {
+            texts.append(outputText)
+        }
+
+        let joined = texts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        if joined.isEmpty && calls.isEmpty {
+            return nil
+        }
+        return AgentTurnResponse(text: joined, toolCalls: calls)
+    }
+}

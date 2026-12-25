@@ -4713,6 +4713,76 @@ do {
     )
     checkEqual(parsedHits.first?.title, "研发群", "agent: parses SkillScoutHitParser message payload")
     checkEqual(parsedHits.first?.snippet, "HyperBDR 3.2 今晚发版", "agent: extracts snippet from SkillScoutHitParser")
+
+    // MARK: - LLMURLPolicy, ErrorParser & OpenAI Responses Codec
+    checkEqual(
+        LLMURLPolicy.endpointURL(baseURL: "https://agione.pro/hyperone/xapi/api", apiProtocol: .openaiResponses)?.absoluteString,
+        "https://agione.pro/hyperone/xapi/api/v1/responses",
+        "llm: appends /v1/responses when base URL omits /v1"
+    )
+    checkEqual(
+        LLMURLPolicy.endpointURL(baseURL: "https://agione.pro/hyperone/xapi/api", apiProtocol: .openai)?.absoluteString,
+        "https://agione.pro/hyperone/xapi/api/v1/chat/completions",
+        "llm: appends /v1/chat/completions when base URL omits /v1"
+    )
+    checkEqual(
+        LLMURLPolicy.endpointURL(baseURL: "https://agione.pro/hyperone/xapi/api", apiProtocol: .anthropic)?.absoluteString,
+        "https://agione.pro/hyperone/xapi/api/v1/messages",
+        "llm: appends /v1/messages when base URL omits /v1"
+    )
+    checkEqual(
+        LLMURLPolicy.endpointURL(baseURL: "https://agione.pro/hyperone/xapi/api/v1", apiProtocol: .openaiResponses)?.absoluteString,
+        "https://agione.pro/hyperone/xapi/api/v1/responses",
+        "llm: builds /responses URL from /v1 base without doubling /v1"
+    )
+    checkEqual(
+        LLMURLPolicy.endpointURL(baseURL: "https://agione.pro/hyperone/xapi/api/v1/responses", apiProtocol: .openaiResponses)?.absoluteString,
+        "https://agione.pro/hyperone/xapi/api/v1/responses",
+        "llm: deduplicates pasted full /responses endpoint URL"
+    )
+    checkEqual(
+        LLMURLPolicy.endpointURL(baseURL: "https://agione.pro/hyperone/xapi/api/v1/responses", apiProtocol: .openai)?.absoluteString,
+        "https://agione.pro/hyperone/xapi/api/v1/chat/completions",
+        "llm: strips mismatched endpoint suffix when switching protocols"
+    )
+    checkEqual(
+        LLMURLPolicy.endpointURL(baseURL: "https://open.bigmodel.cn/api/paas/v4", apiProtocol: .openai)?.absoluteString,
+        "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+        "llm: preserves non-v1 version segment (/v4) without injecting /v1"
+    )
+    checkEqual(
+        LLMErrorParser.extractMessage(statusCode: 400, data: Data("{\"message\":\"Invalid request parameters.\"}".utf8)),
+        "HTTP 400: Invalid request parameters.",
+        "llm: extracts top-level gateway error message"
+    )
+    let respPayload = LLMResponsesCodec.buildPayload(
+        model: "openai/gpt-6.1-terra/9ee5e",
+        system: "Be concise.",
+        messages: [.user("Hello")],
+        stream: true
+    )
+    check((respPayload["instructions"] as? String) == "Be concise." && respPayload["temperature"] == nil,
+          "llm: Responses payload uses instructions and omits reasoning-incompatible temperature")
+    let respJSON = """
+    {
+      "output": [
+        {
+          "type": "message",
+          "role": "assistant",
+          "content": [{"type": "output_text", "text": "Hello back!"}]
+        },
+        {
+          "type": "function_call",
+          "call_id": "call_123",
+          "name": "load_skill",
+          "arguments": "{\\"skill_id\\":\\"chatshub-reader\\"}"
+        }
+      ]
+    }
+    """
+    let parsedResp = LLMResponsesCodec.parseResponse(data: Data(respJSON.utf8))
+    checkEqual(parsedResp?.text, "Hello back!", "llm: parses Responses output message text")
+    checkEqual(parsedResp?.toolCalls.first?.name, "load_skill", "llm: parses Responses function_call item")
 }
 
 // MARK: - Result

@@ -263,7 +263,7 @@ struct L10n {
         "settings.providerNone": "暂不使用 AI",
         "settings.providerQwen": "通义千问（DashScope）",
         "settings.providerOllama": "本地 Ollama",
-        "settings.providerCustom": "自定义（OpenAI 兼容）",
+        "settings.providerCustom": "自定义",
         "settings.interface": "接口",
         "settings.baseURL": "服务地址",
         "settings.model": "模型",
@@ -940,6 +940,10 @@ struct L10n {
         "voice.bargeInWakeOnly": "仅口令打断",
         "voice.bargeInHint": "戴耳机时可立即说话打断；外放时会自动校准扬声器回声基线，并通过短时压低音量核验是否为真人继续说话，避免自己打断自己。",
         "voice.continuousWakeOnlyHint": "正在回复 · 喊名字打断或播完继续听",
+        "settings.protocolOpenAIChat": "OpenAI Chat",
+        "settings.protocolOpenAIResponses": "OpenAI Responses",
+        "settings.protocolAnthropic": "Anthropic",
+        "settings.apiProtocolHint": "自动补全 /v1/chat/completions、/v1/responses 或 /v1/messages。",
         "agent.cancel": "取消",
     ]
 
@@ -1167,7 +1171,7 @@ struct L10n {
         "settings.providerNone": "No AI for now",
         "settings.providerQwen": "Qwen (DashScope)",
         "settings.providerOllama": "Local Ollama",
-        "settings.providerCustom": "Custom (OpenAI-compatible)",
+        "settings.providerCustom": "Custom",
         "settings.interface": "Endpoint",
         "settings.baseURL": "Base URL",
         "settings.model": "Model",
@@ -1844,6 +1848,10 @@ struct L10n {
         "voice.bargeInWakeOnly": "Wake Word Only",
         "voice.bargeInHint": "Headphones allow instant speech interruption; on speakers it calibrates room echo and runs a quick duck-and-verify probe to prevent self-interruption.",
         "voice.continuousWakeOnlyHint": "Speaking · say wake word or wait",
+        "settings.protocolOpenAIChat": "OpenAI Chat",
+        "settings.protocolOpenAIResponses": "OpenAI Responses",
+        "settings.protocolAnthropic": "Anthropic",
+        "settings.apiProtocolHint": "Appends /v1/chat/completions, /v1/responses, or /v1/messages automatically.",
         "agent.cancel": "Cancel",
     ]
 }
