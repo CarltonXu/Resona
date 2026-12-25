@@ -1,0 +1,257 @@
+import AppKit
+import Combine
+import QuartzCore
+import SwiftUI
+
+@MainActor
+extension OctopusPetController {
+    // MARK: Auxiliary panel (bubble / chip; menu is native NSMenu)
+
+    func makeAuxPanel(appState: AppState) {
+        let size = NSSize(width: auxSize.width, height: auxSize.height)
+        let panel = NSPanel(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.nonactivatingPanel, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        panel.isFloatingPanel = true
+        panel.hidesOnDeactivate = false
+        panel.canHide = false
+        panel.level = .floating
+        panel.collectionBehavior = Self.collectionBehavior(
+            joinsAllSpaces: true)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.isMovable = false
+        panel.minSize = size
+        panel.maxSize = size
+        let hosting = PetAuxHostingView(
+            rootView: PetAuxContainerView(
+                controller: self, settings: appState.settings,
+                perception: appState.perception,
+                voice: appState.voice)
+                .environmentObject(appState)
+                .environmentObject(appState.session)
+                .environmentObject(appState.settings)
+                .environmentObject(appState.intelligence))
+        // Same crash-avoidance contract as the pet panel: fixed
+        // size, no SwiftUI size negotiation, autoresizing only.
+        // Size changes happen only on chip/bubble transitions,
+        // to another fixed size from PetAuxContentSize.
+        hosting.sizingOptions = []
+        hosting.translatesAutoresizingMaskIntoConstraints = true
+        hosting.autoresizingMask = [.width, .height]
+        hosting.frame = NSRect(origin: .zero, size: size)
+        panel.contentView = hosting
+        auxPanel = panel
+    }
+
+    func makeBorderPanel() {
+        let panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
+            styleMask: [.nonactivatingPanel, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        panel.isFloatingPanel = true
+        panel.hidesOnDeactivate = false
+        panel.canHide = false
+        // Ordinary level, target's Space only: the border is
+        // ordered immediately above the attached window, never
+        // floated over everything (applyPanelLevels).
+        panel.level = .normal
+        panel.collectionBehavior = Self.collectionBehavior(
+            joinsAllSpaces: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.isMovable = false
+        panel.ignoresMouseEvents = true
+        let view = AttachBorderView(frame: panel.contentRect(
+            forFrameRect: panel.frame))
+        view.autoresizingMask = [.width, .height]
+        panel.contentView = view
+        borderPanel = panel
+        borderView = view
+    }
+
+    /// Decide what the aux panel shows, size it from the fixed
+    /// layout table, and place it fully on-screen without
+    /// covering the pet. Runs on the tick so it follows the pet
+    /// (drag preview, attached follow, screen changes).
+    func updateAuxPanel(appState: AppState, panel: NSPanel) {
+        // Suspended: leave the chip/bubble exactly as it was on
+        // the target's Space; switch-back re-places it.
+        guard !appState.perception.attachedOffSpace,
+              !appState.perception.followHeld,
+              let auxPanel else { return }
+        let perception = appState.perception
+        let kind: PetAuxKind
+        let contentSize: PetSize
+        if perception.previewLabel != nil {
+            kind = .chipPreview
+            contentSize = PetAuxContentSize.chip
+        } else if appState.voice.bubbleText != nil {
+            // Voice feedback / listening waveform outranks
+            // sprouts: it answers something the user just said.
+            kind = .voiceBubble
+            contentSize = PetAuxContentSize.bubble
+        } else if perception.notice != nil {
+            kind = .chipNotice
+            contentSize = PetAuxContentSize.chip
+        } else if let suggestion
+                    = appState.intelligence.replySuggestion,
+                  Date().timeIntervalSince(suggestion.createdAt)
+                    < ReplySproutPolicy.bubbleLifetime,
+                  !replyBubbleSuppressed(appState: appState) {
+            kind = .replyBubble
+            contentSize = PetAuxContentSize.replyBubble
+        } else if let latest = appState.intelligence.liveSprouts.first,
+                  dismissedSproutID != latest.id,
+                  !latest.isReplySprout,
+                  // The chat stream already shows this answer;
+                  // no duplicate bubble beside it.
+                  !appState.intelligence.petChatOpen {
+            kind = .bubble
+            contentSize = PetAuxContentSize.bubble
+        } else if perception.isAttached {
+            kind = .chipWatching
+            contentSize = PetAuxContentSize.chip
+        } else {
+            kind = .none
+            contentSize = PetAuxContentSize.chip
+        }
+        if auxKind != kind { auxKind = kind }
+        guard kind != .none else {
+            if auxPanel.isVisible { auxPanel.orderOut(nil) }
+            return
+        }
+        let sprite = spriteScreenFrame(panel: panel)
+        let screens = NSScreen.screens.map { $0.visibleFrame.petRect }
+        let placement = PetAuxGeometry.place(
+            contentSize: contentSize, sprite: sprite, screens: screens)
+        let size = CGSize(width: placement.frame.size.width,
+                          height: placement.frame.size.height)
+        if auxSize != size { auxSize = size }
+        if auxScrollable != placement.scrollable {
+            auxScrollable = placement.scrollable
+        }
+        let frame = NSRect(
+            x: placement.frame.origin.x, y: placement.frame.origin.y,
+            width: size.width, height: size.height)
+        if auxPanel.frame != frame {
+            auxPanel.minSize = size
+            auxPanel.maxSize = size
+            auxPanel.setFrame(frame, display: false)
+            auxPanel.contentView?.frame = NSRect(origin: .zero, size: size)
+        }
+        // Chips are read-only indicators: click-through. The
+        // bubble takes its own clicks (the hosting view rejects
+        // the transparent shadow ring).
+        let clickThrough = kind == .chipPreview || kind == .chipNotice
+            || kind == .chipWatching
+        if auxPanel.ignoresMouseEvents != clickThrough {
+            auxPanel.ignoresMouseEvents = clickThrough
+        }
+        if !auxPanel.isVisible {
+            if auxIsStacked(kind: kind,
+                            attached: perception.isAttached) {
+                // Into the attach stack, not over everything:
+                // order in provisionally, the stack keeper
+                // asserts exact adjacency this same tick.
+                auxPanel.orderFront(nil)
+                stackCheckForced = true
+            } else {
+                auxPanel.orderFrontRegardless()
+            }
+        }
+    }
+
+    /// Recording or quiet mode: the reply sprout is recorded
+    /// but never bubbles (Carlton's restraint rule).
+    private func replyBubbleSuppressed(appState: AppState) -> Bool {
+        appState.session.isActive || appState.session.isFinalizing
+            || PetActivityLevel.from(
+                rawValue: appState.settings.petActivityLevel)
+                == .quiet
+    }
+
+    func menuFlags(appState: AppState) -> PetMenuFlags {
+        PetMenuFlags(
+            isActive: appState.session.isActive,
+            isPaused: appState.session.isPaused,
+            isFinalizing: appState.session.isFinalizing,
+            whisperAvailable: appState.setup.hasMicrophoneDevice
+                && appState.intelligence.isConfigured,
+            whisperListening: appState.session.isWhisperListening,
+            hasMicrophone: appState.setup.hasMicrophoneDevice,
+            canImport: appState.setup.engineReady
+                && !appState.session.isImportingMedia,
+            attached: appState.perception.isAttached,
+            permissionNeeded: !appState.perception.screenCaptureAuthorized,
+            continuousWatching: appState.perception.continuousWatchingEnabled,
+            watchingPaused: appState.perception.watchingPaused,
+            ocrRunning: appState.perception.isOCRRunning,
+            canViewScreenRecord: appState.hasScreenRecordToView,
+            replySprout: appState.settings.replySproutEnabled,
+            // Openable even while an answer is running — the
+            // stream shows the thinking row; send disables.
+            askPetAvailable: appState.intelligence.isConfigured,
+            outfitChoice: PetOutfitChoice.from(
+                rawValue: appState.settings.petOutfitChoice),
+            activityLevel: PetActivityLevel.from(
+                rawValue: appState.settings.petActivityLevel),
+            wakeEnabled: appState.settings.petWakeEnabled,
+            speechEnabled: appState.settings.petSpeechEnabled)
+    }
+
+    /// Flowing border on the attached window's four edges.
+    /// Click-through, below the pet, gone on detach/hide.
+    func updateBorderPanel(appState: AppState) {
+        // Suspended: border waits on the target's Space with
+        // its frozen frame; never order it in here.
+        // Held by the frame gate (Mission Control /
+        // transition): the border frame is already the stable
+        // one; never move or order it in against a thumbnail.
+        guard !appState.perception.attachedOffSpace,
+              !appState.perception.followHeld,
+              let borderPanel, let borderView else { return }
+        guard appState.perception.isAttached,
+              let windowFrame = appState.perception.attachedWindowFrame
+        else {
+            // Peel hold: ink runs back to the grip (0.32 s)
+            // before the panel goes (Tako peel).
+            if Date() >= borderPeelUntil,
+               borderPanel.isVisible {
+                borderPanel.orderOut(nil)
+            }
+            return
+        }
+        let perception = appState.perception
+        borderView.setMode(
+            perception.watchingPaused
+                || !perception.screenCaptureAuthorized ? .paused
+            : perception.isOCRRunning
+                || appState.session.isRecording ? .active
+            : .watching)
+        // 16 pt margin: ink band swell/drips live outside
+        // the window edge (Tako Enchant margin).
+        let frame = NSRect(
+            x: windowFrame.origin.x - 16, y: windowFrame.origin.y - 16,
+            width: windowFrame.size.width + 32,
+            height: windowFrame.size.height + 32)
+        if borderPanel.frame != frame {
+            // Same-frame follow: exact frame, implicit layer
+            // animations disabled (Tako's Enchant.sync), so the
+            // border never trails or eases after the window.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            borderPanel.setFrame(frame, display: false)
+            borderView.frame = NSRect(origin: .zero, size: frame.size)
+            CATransaction.commit()
+        }
+        if !borderPanel.isVisible {
+            borderPanel.orderFront(nil)
+            borderView.refreshAnimation()
+            stackCheckForced = true
+        }
+    }
+}

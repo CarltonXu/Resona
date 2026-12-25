@@ -1,0 +1,555 @@
+import SwiftUI
+
+/// Side-by-side right inspector panel hosting AI Insight and Recording Q&A
+/// at full vertical height alongside the transcript.
+struct AIInspectorPanel: View {
+    @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
+    @EnvironmentObject var settings: AppSettings
+
+    private var l: L10n { settings.l10n }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                HStack(spacing: 4) {
+                    tabPill(
+                        title: l.t("insight.title"),
+                        icon: "sparkles",
+                        color: Theme.accent,
+                        active: appState.insightExpanded
+                    ) {
+                        appState.insightExpanded = true
+                        appState.qaExpanded = false
+                    }
+                    tabPill(
+                        title: l.t("qa.title"),
+                        icon: "questionmark.bubble.fill",
+                        color: Theme.memoAccent,
+                        active: !appState.insightExpanded && appState.qaExpanded
+                    ) {
+                        appState.insightExpanded = false
+                        appState.qaExpanded = true
+                    }
+                }
+                .padding(3)
+                .background(Theme.subtleFill,
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(Theme.hairline, lineWidth: 1)
+                )
+
+                Spacer()
+
+                Button {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        appState.insightExpanded = false
+                        appState.qaExpanded = false
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 26, height: 26)
+                        .background(Theme.subtleFill, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            Divider().opacity(0.6)
+
+            if appState.insightExpanded {
+                InsightCard()
+            } else {
+                QACard()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .cardStyle()
+    }
+
+    private func tabPill(
+        title: String,
+        icon: String,
+        color: Color,
+        active: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.caption.weight(active ? .semibold : .medium))
+                .foregroundStyle(active ? color : .secondary)
+                .lineLimit(1)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(
+                    active ? Theme.surface : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                )
+                .shadow(color: active ? .black.opacity(0.06) : .clear, radius: 2, y: 1)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+    }
+}
+
+/// Insight ("发芽") content inside the right AI inspector panel.
+struct InsightCard: View {
+    @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
+    @EnvironmentObject var settings: AppSettings
+    @EnvironmentObject var intelligence: IntelligenceStore
+    @EnvironmentObject var library: LibraryStore
+
+    private var l: L10n { settings.l10n }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(Theme.accentTint)
+                            .frame(width: 30, height: 30)
+                        Image(systemName: "sparkles")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(l.t("insight.title"))
+                            .font(.subheadline.weight(.semibold))
+                        if let insight = library.selectedInsight {
+                            Text(l.tf("insight.generatedBy", insight.model))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    if library.selectedInsights.count > 1 {
+                        HStack(spacing: 4) {
+                            Button {
+                                library.selectedInsightIndex = min(
+                                    library.selectedInsights.count - 1,
+                                    library.selectedInsightIndex + 1
+                                )
+                            } label: {
+                                Image(systemName: "chevron.left")
+                                    .font(.caption2.weight(.semibold))
+                                    .frame(width: 20, height: 20)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .focusEffectDisabled()
+                            .disabled(library.selectedInsightIndex >= library.selectedInsights.count - 1)
+
+                            Text("\(library.selectedInsights.count - library.selectedInsightIndex)/\(library.selectedInsights.count)")
+                                .font(.caption2.monospacedDigit().weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .fixedSize()
+
+                            Button {
+                                library.selectedInsightIndex = max(0, library.selectedInsightIndex - 1)
+                            } label: {
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .frame(width: 20, height: 20)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .focusEffectDisabled()
+                            .disabled(library.selectedInsightIndex <= 0)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Theme.subtleFill, in: Capsule())
+                        .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
+                        .fixedSize()
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    if intelligence.state(for: .insight).isRunning {
+                        ProgressView().controlSize(.small)
+                    } else if library.selectedInsight == nil {
+                        Button {
+                            intelligence.generateInsight()
+                        } label: {
+                            Label(l.t("insight.generate"), systemImage: "wand.and.stars")
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(PrimaryPillButtonStyle())
+                        .focusEffectDisabled()
+                        .fixedSize()
+                    } else {
+                        Button {
+                            intelligence.generateInsight()
+                        } label: {
+                            Label(l.t("insight.regenerate"), systemImage: "arrow.clockwise")
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .focusEffectDisabled()
+                        .fixedSize()
+                    }
+
+                    if let insight = library.selectedInsight, !insight.todos.isEmpty {
+                        Button {
+                            intelligence.copyTodos()
+                        } label: {
+                            Label(l.t("action.copyTodos"), systemImage: "checklist")
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .focusEffectDisabled()
+                        .fixedSize()
+                    }
+                    Spacer()
+                }
+            }
+
+            Divider().opacity(0.55).padding(.vertical, 12)
+            ScrollView {
+                insightBody
+            }
+            .frame(maxHeight: .infinity)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private var insightBody: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let insight = library.selectedInsight {
+                Text(insight.summary)
+                    .font(.body)
+                    .lineSpacing(4)
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.subtleFill,
+                                in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+                if !insight.tags.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(insight.tags, id: \.self) { tag in
+                                Text("# \(tag)")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(Theme.accent)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(Theme.accentTint, in: Capsule())
+                                    .overlay(Capsule().stroke(Theme.accentBorder, lineWidth: 0.8))
+                            }
+                        }
+                    }
+                }
+
+                if !insight.todos.isEmpty || !insight.ideas.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if !insight.todos.isEmpty {
+                            insightList(title: l.t("insight.todos"), items: insight.todos,
+                                        systemImage: "checklist", itemIcon: "checkmark.square",
+                                        iconColor: Theme.accent)
+                        }
+                        if !insight.ideas.isEmpty {
+                            insightList(title: l.t("insight.ideas"), items: insight.ideas,
+                                        systemImage: "lightbulb.fill", itemIcon: "sparkle",
+                                        iconColor: .orange)
+                        }
+                    }
+                }
+            } else if intelligence.isConfigured {
+                HStack(spacing: 10) {
+                    Image(systemName: "wand.and.stars.inverse")
+                        .foregroundStyle(Theme.accent)
+                    Text(l.t("insight.prompt"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: "info.circle")
+                        .foregroundStyle(.secondary)
+                    Text(l.t("insight.notConfigured"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let error = intelligence.state(for: .insight).errorMessage {
+                Text(error).font(.callout).foregroundStyle(Theme.recordRed)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func insightList(
+        title: String,
+        items: [String],
+        systemImage: String,
+        itemIcon: String,
+        iconColor: Color
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(iconColor)
+            ForEach(items, id: \.self) { item in
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: itemIcon)
+                        .font(.caption)
+                        .foregroundStyle(iconColor)
+                        .padding(.top, 3)
+                    Text(item)
+                        .font(.callout)
+                        .lineSpacing(2)
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(iconColor.opacity(0.06),
+                    in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(iconColor.opacity(0.16), lineWidth: 1)
+        )
+    }
+}
+
+/// Dedicated Q&A card for asking questions grounded in the selected recording.
+struct QACard: View {
+    @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
+    @EnvironmentObject var settings: AppSettings
+    @EnvironmentObject var intelligence: IntelligenceStore
+    @EnvironmentObject var library: LibraryStore
+
+    private var l: L10n { settings.l10n }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles")
+                        .font(.caption)
+                        .foregroundStyle(Theme.memoAccent)
+                    TextField(l.t("qa.placeholder"), text: $intelligence.qaQuestion)
+                        .textFieldStyle(.plain)
+                        .onSubmit { intelligence.askQuestion() }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Theme.subtleFill,
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(Theme.hairline, lineWidth: 1)
+                )
+
+                if intelligence.state(for: .questionAnswer).isRunning {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button {
+                        intelligence.askQuestion()
+                    } label: {
+                        Image(systemName: "paperplane.fill")
+                            .font(.callout.weight(.semibold))
+                    }
+                    .buttonStyle(PrimaryPillButtonStyle(
+                        tint: LinearGradient(
+                            colors: [Theme.memoAccent, Theme.accent],
+                            startPoint: .topLeading, endPoint: .bottomTrailing
+                        )
+                    ))
+                    .help(l.t("qa.ask"))
+                }
+            }
+
+            if let err = intelligence.state(for: .questionAnswer).errorMessage {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(Theme.recordRed)
+            }
+
+            if !library.selectedQAs.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(library.selectedQAs) { entry in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "person.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    Text(entry.question)
+                                        .font(.callout.weight(.semibold))
+                                    Spacer()
+                                    Button {
+                                        appState.copyText(entry.answer)
+                                    } label: {
+                                        Image(systemName: "doc.on.doc")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(l.t("qa.copyAnswer"))
+                                }
+                                HStack(alignment: .top, spacing: 8) {
+                                    Image(systemName: "quote.bubble.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.memoAccent)
+                                        .padding(.top, 2)
+                                    Text(entry.answer)
+                                        .font(.callout)
+                                        .lineSpacing(3)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Theme.memoAccent.opacity(0.07),
+                                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(Theme.memoAccent.opacity(0.20), lineWidth: 1)
+                            )
+                        }
+                    }
+                }
+                .frame(maxHeight: .infinity)
+            } else {
+                Spacer()
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+
+struct LiveSproutPanel: View {
+    @EnvironmentObject var appState: AppState
+    @EnvironmentObject var session: SessionStore
+    @EnvironmentObject var settings: AppSettings
+    @EnvironmentObject var intelligence: IntelligenceStore
+
+    private var l: L10n { settings.l10n }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "leaf.fill")
+                    .foregroundStyle(.green)
+                Text(l.t("copilot.sproutsTitle"))
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if intelligence.state(for: .copilot).isRunning {
+                    ProgressView().controlSize(.small)
+                }
+            }
+
+            if intelligence.state(for: .copilot).isRunning {
+                Text(l.t("copilot.thinking"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let notice = intelligence.scoutFailureNotice {
+                Label(notice, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(intelligence.liveSprouts)) { item in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Image(systemName: item.isCopilotAnswer ? "sparkles" : "lightbulb.fill")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(item.isCopilotAnswer ? Theme.accent : .orange)
+                                Text(item.title)
+                                    .font(.callout.weight(.semibold))
+                                    .lineLimit(2)
+                            }
+                            RichMarkdownView(markdown: item.answer)
+
+                            if let failureNote = item.failureNote {
+                                Label(failureNote, systemImage: "exclamationmark.triangle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                            }
+
+                            if !item.sources.isEmpty {
+                                FlowLayoutSources(hits: item.sources)
+                            }
+                        }
+                        .padding(11)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+            }
+
+            HStack(spacing: 6) {
+                TextField(l.t("copilot.askPlaceholder"), text: $intelligence.copilotInput)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        let q = intelligence.copilotInput
+                        intelligence.copilotInput = ""
+                        appState.askCopilot(q)
+                    }
+                Button {
+                    let q = intelligence.copilotInput
+                    intelligence.copilotInput = ""
+                    appState.askCopilot(q)
+                } label: {
+                    Image(systemName: "paperplane.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.accent)
+                .disabled(intelligence.copilotInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || intelligence.state(for: .copilot).isRunning)
+            }
+        }
+        .padding(14)
+        .modifier(CardBackground())
+    }
+}
+
+private struct FlowLayoutSources: View {
+    let hits: [SourceHit]
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(hits) { hit in
+                    Button {
+                        if let url = hit.url {
+                            NSWorkspace.shared.open(url)
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(hit.sourceName)
+                                .font(.caption2.weight(.semibold))
+                            Text("· \(hit.title)")
+                                .font(.caption2)
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Theme.accentTint, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(hit.url == nil)
+                }
+            }
+        }
+    }
+}
