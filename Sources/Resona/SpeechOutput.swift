@@ -3,23 +3,38 @@ import Foundation
 
 /// Spoken replies (platform layer of the pet voice domain).
 ///
-/// System TTS only (AVSpeechSynthesizer): no network, no
-/// bundled voice model. PetVoiceStore decides *whether* to
-/// speak (SpeechPolicy: toggle, never into a live recording);
-/// this class only speaks, interrupts, and reports finishing.
-/// A new utterance always interrupts the current one — the
-/// pet never talks over itself, and wake/click interrupt via
-/// `interrupt()` from the store.
+/// Provider routing (Carlton 2026-12-25): system voice by
+/// default; the user may plug in an OpenAI-compatible TTS
+/// endpoint or a local sherpa-onnx VITS model (TTSService).
+/// Any non-system failure — unconfigured, network error,
+/// missing model/library — falls back to the system voice
+/// for that utterance, so the pet never goes mute.
+///
+/// PetVoiceStore decides *whether* to speak (SpeechPolicy:
+/// toggle, never into a live recording); this class only
+/// speaks, interrupts, and reports finishing. A new utterance
+/// always interrupts the current one — the pet never talks
+/// over itself, and wake/click interrupt via `interrupt()`.
 @MainActor
 final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
+    private let player = AudioDataPlayer()
+    private let sherpa = SherpaTTSEngine()
+    private let settings: AppSettings
     private(set) var isSpeaking = false
     /// Fired on the main actor when speech ends or is cut.
     var onFinished: (() -> Void)?
+    /// Bumped on every speak/interrupt so a slow remote
+    /// synthesis cannot start talking after being superseded.
+    private var generation = 0
 
-    override init() {
+    init(settings: AppSettings) {
+        self.settings = settings
         super.init()
         synthesizer.delegate = self
+        player.onFinished = { [weak self] in
+            self?.finish()
+        }
     }
 
     func speak(_ text: String, isChinese: Bool) {
@@ -27,7 +42,59 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
             in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         interrupt()
-        let utterance = AVSpeechUtterance(string: trimmed)
+        generation += 1
+        let gen = generation
+        isSpeaking = true
+        switch TTSProvider.from(settings.ttsProvider) {
+        case .system:
+            speakSystem(trimmed, isChinese: isChinese)
+        case .openai:
+            guard let config = TTSPolicy.remoteConfig(
+                reuseLLM: settings.ttsReuseLLMConfig,
+                ttsBaseURL: settings.ttsBaseURL,
+                ttsAPIKey: settings.ttsAPIKeyInput,
+                llmBaseURL: settings.translationBaseURL,
+                llmAPIKey: settings.apiKey,
+                model: settings.ttsModel,
+                voice: settings.ttsVoice)
+            else {
+                speakSystem(trimmed, isChinese: isChinese)
+                return
+            }
+            Task { @MainActor [weak self] in
+                let data = await RemoteTTSEngine.synthesize(
+                    text: trimmed, baseURL: config.baseURL,
+                    apiKey: config.apiKey, model: config.model,
+                    voice: config.voice)
+                guard let self, gen == self.generation
+                else { return }
+                if let data, self.player.play(data) {
+                    return
+                }
+                self.speakSystem(trimmed, isChinese: isChinese)
+            }
+        case .sherpa:
+            let dir = settings.ttsSherpaModelDir
+                .trimmingCharacters(in: .whitespaces)
+            guard !dir.isEmpty else {
+                speakSystem(trimmed, isChinese: isChinese)
+                return
+            }
+            Task { @MainActor [weak self] in
+                let data = await self?.sherpa.synthesize(
+                    text: trimmed, modelDir: dir)
+                guard let self, gen == self.generation
+                else { return }
+                if let data, self.player.play(data) {
+                    return
+                }
+                self.speakSystem(trimmed, isChinese: isChinese)
+            }
+        }
+    }
+
+    private func speakSystem(_ text: String, isChinese: Bool) {
+        let utterance = AVSpeechUtterance(string: text)
         utterance.voice = Self.voice(isChinese: isChinese)
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
         isSpeaking = true
@@ -35,12 +102,17 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     func interrupt() {
-        guard synthesizer.isSpeaking else {
-            isSpeaking = false
-            return
+        generation += 1
+        player.stop()
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .immediate)
         }
-        synthesizer.stopSpeaking(at: .immediate)
         isSpeaking = false
+    }
+
+    private func finish() {
+        isSpeaking = false
+        onFinished?()
     }
 
     /// Prefer a zh-CN voice for Chinese replies (the pet's
@@ -63,19 +135,13 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
         _ synthesizer: AVSpeechSynthesizer,
         didFinish utterance: AVSpeechUtterance
     ) {
-        Task { @MainActor in
-            self.isSpeaking = false
-            self.onFinished?()
-        }
+        Task { @MainActor in self.finish() }
     }
 
     nonisolated func speechSynthesizer(
         _ synthesizer: AVSpeechSynthesizer,
         didCancel utterance: AVSpeechUtterance
     ) {
-        Task { @MainActor in
-            self.isSpeaking = false
-            self.onFinished?()
-        }
+        Task { @MainActor in self.finish() }
     }
 }

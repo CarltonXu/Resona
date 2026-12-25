@@ -80,11 +80,40 @@ ResonaKWS *resona_kws_create(const char *lib_dir, const char *encoder,
 
 // Feed PCM16 mono 16 kHz. Returns 1 exactly once per trigger
 // (the stream is reset internally so the next wake phrase is
-// detected independently), else 0.
+// detected independently), else 0. On a trigger, the decoded
+// token string and phrase duration (last-first token
+// timestamp, seconds) are written to the optional out params
+// for diagnosis — upstream exposes no trigger score.
 int32_t resona_kws_feed(ResonaKWS *kws, const int16_t *pcm,
-                        int32_t num_samples);
+                        int32_t num_samples, char *tokens_buf,
+                        int32_t tokens_buf_len,
+                        float *duration_seconds);
 
 void resona_kws_destroy(ResonaKWS *kws);
+
+// MARK: - Local TTS (sherpa-onnx VITS, optional provider)
+//
+// Same dlopen contract. The model folder is user-supplied
+// (a sherpa-onnx VITS package: *.onnx + tokens.txt, optional
+// lexicon.txt); nothing is downloaded by this shim. Failure
+// at any point returns NULL/0 and the caller falls back to
+// the system voice.
+
+typedef struct ResonaTTS ResonaTTS;
+
+ResonaTTS *resona_tts_create(const char *lib_dir, const char *model,
+                             const char *tokens, const char *lexicon,
+                             char *err, int32_t err_len);
+
+// Generate mono float samples in [-1, 1]. On success returns 1
+// and hands ownership of *out_samples (malloc'ed copy) to the
+// caller; free with free(). *out_sample_rate receives the
+// model rate (e.g. 22050).
+int32_t resona_tts_generate(ResonaTTS *tts, const char *text,
+                            float **out_samples, int32_t *out_count,
+                            int32_t *out_sample_rate);
+
+void resona_tts_destroy(ResonaTTS *tts);
 
 #ifdef __cplusplus
 }

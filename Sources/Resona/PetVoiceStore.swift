@@ -47,6 +47,11 @@ enum PetVoiceStatus: Equatable {
     case unsupportedName
     case nameTooShort
     case micDenied
+    /// Permission granted but the mic engine would not start
+    /// (no input device / device busy). Distinct from denied
+    /// so the status line can say what to actually fix —
+    /// previously this read as "listening" while deaf.
+    case micUnavailable
 }
 
 @MainActor
@@ -57,11 +62,21 @@ final class PetVoiceStore: ObservableObject {
     @Published private(set) var level: Double = 0
     @Published private(set) var isSpeaking = false
     @Published private(set) var isCommandListening = false
+    /// Wake diagnostics for the settings test row: live mic
+    /// level while wake-listening, frames actually received,
+    /// and spotted hits. A status of .listening with zero
+    /// frames is exactly the silent-deaf failure Carlton hit.
+    @Published private(set) var wakeLevel: Double = 0
+    @Published private(set) var wakeHitCount = 0
+    @Published private(set) var lastWakeHitAt: Date?
+    @Published private(set) var micFramesReceived = 0
+    @Published private(set) var micIsRunning = false
+    @Published private(set) var lastWakeHit: WakeHit?
 
     private let settings: AppSettings
     private var actions: PetVoiceActions?
     private let wakeService = WakeWordService()
-    private let speech = SpeechOutput()
+    private let speech: SpeechOutput
     private var machine = VoiceInteractionMachine()
 
     private let micEngine = AVAudioEngine()
@@ -86,8 +101,12 @@ final class PetVoiceStore: ObservableObject {
 
     init(settings: AppSettings) {
         self.settings = settings
-        wakeService.onWake = { [weak self] in
-            Task { @MainActor in self?.wakeDetected() }
+        self.speech = SpeechOutput(settings: settings)
+        wakeService.onWake = { [weak self] tokens, duration in
+            Task { @MainActor in
+                self?.wakeDetected(tokens: tokens,
+                                   duration: duration)
+            }
         }
         speech.onFinished = { [weak self] in
             self?.isSpeaking = false
@@ -169,8 +188,7 @@ final class PetVoiceStore: ObservableObject {
         if builtFor?.name == name, builtFor?.dir == dir,
            wakeService.isRunning {
             machine.enable()
-            status = .listening
-            startMic()
+            status = startMic() ? .listening : .micUnavailable
             startTicking()
             return
         }
@@ -179,8 +197,7 @@ final class PetVoiceStore: ObservableObject {
             try wakeService.start(modelDir: dir, name: name)
             builtFor = (name, dir)
             machine.enable()
-            status = .listening
-            startMic()
+            status = startMic() ? .listening : .micUnavailable
             startTicking()
             if renamed {
                 showFeedback(settings.l10n.tf(
@@ -204,6 +221,12 @@ final class PetVoiceStore: ObservableObject {
         }
     }
 
+    /// Settings "recheck" / wake-test entry: re-run the full
+    /// reconciliation (permission, model, mic) on demand.
+    func recheckWake() {
+        applySettings()
+    }
+
     private func ensureWakeModelThrottled() {
         guard Date().timeIntervalSince(lastEnsureAt) > 60
         else { return }
@@ -213,7 +236,13 @@ final class PetVoiceStore: ObservableObject {
 
     // MARK: - Voice input (wake / click / menu / chat mic)
 
-    private func wakeDetected() {
+    private func wakeDetected(tokens: String = "",
+                              duration: Double = 0) {
+        wakeHitCount += 1
+        lastWakeHitAt = Date()
+        lastWakeHit = WakeHit(
+            tokens: tokens, durationSeconds: duration,
+            peakLevel: wakePeakLevel, at: Date())
         let now = Date().timeIntervalSince1970
         guard machine.wakeDetected(now: now) else { return }
         beginCommandWindow()
@@ -423,14 +452,19 @@ final class PetVoiceStore: ObservableObject {
 
     // MARK: - Microphone
 
-    private func startMic() {
-        guard !micRunning,
-              MicrophoneRecorder.hasValidDefaultInputDevice()
-        else { return }
+    /// Returns whether the mic is actually capturing. The
+    /// status line must never claim "listening" on a dead
+    /// engine (Carlton 2026-12-25: status said listening,
+    /// wake never fired, nothing to diagnose from).
+    @discardableResult
+    private func startMic() -> Bool {
+        if micRunning { return true }
+        guard MicrophoneRecorder.hasValidDefaultInputDevice()
+        else { return false }
         let input = micEngine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0
-        else { return }
+        else { return false }
         converter = PCM16Converter()
         input.installTap(onBus: 0, bufferSize: 4096,
                          format: format) { [weak self] buffer, _ in
@@ -444,10 +478,42 @@ final class PetVoiceStore: ObservableObject {
         do {
             try micEngine.start()
             micRunning = true
+            micIsRunning = true
+            observeMicConfigChange()
+            return true
         } catch {
             input.removeTap(onBus: 0)
-            if status == .listening { status = .micDenied }
+            if status == .listening { status = .micUnavailable }
+            return false
         }
+    }
+
+    /// Headset plug/unplug or default-device switch stops
+    /// AVAudioEngine silently; without this the pet stayed
+    /// "listening" on a dead engine until relaunch.
+    private var micConfigObserver: NSObjectProtocol?
+    private func observeMicConfigChange() {
+        guard micConfigObserver == nil else { return }
+        micConfigObserver = NotificationCenter.default
+            .addObserver(
+                forName: .AVAudioEngineConfigurationChange,
+                object: micEngine, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.micRunning else { return }
+                    self.micEngine.inputNode.removeTap(onBus: 0)
+                    self.micEngine.stop()
+                    self.micRunning = false
+                    self.micIsRunning = false
+                    let ok = self.startMic()
+                    if self.settings.petWakeEnabled,
+                       self.status == .listening
+                        || self.status == .micUnavailable {
+                        self.status = ok ? .listening
+                                         : .micUnavailable
+                    }
+                }
+            }
     }
 
     private func stopMicIfIdle() {
@@ -457,21 +523,78 @@ final class PetVoiceStore: ObservableObject {
         micEngine.inputNode.removeTap(onBus: 0)
         micEngine.stop()
         micRunning = false
+        micIsRunning = false
         level = 0
+        wakeLevel = 0
     }
 
+    private var framesSincePublish = 0
     private func handlePCM(_ pcm: Data, rms: Double) {
+        // Publish diagnostics at ~2 Hz, not per audio buffer.
+        framesSincePublish += 1
+        if framesSincePublish >= 6 {
+            micFramesReceived += framesSincePublish
+            framesSincePublish = 0
+        }
         switch machine.state {
         case .wakeListening:
-            wakeService.feed(pcm16: pcm)
+            wakeLevel = min(1, rms * 6)
+            wakePeakLevel = max(wakePeakLevel * 0.98, wakeLevel)
+            feedWake(pcm, rms: rms)
         case .commandListening:
             level = min(1, rms * 6)
             commandEngine?.feed(track: .mic, pcm16: pcm)
         case .off, .cooldown:
-            break // consumed and dropped; nothing is stored
+            wakeLevel = 0 // consumed and dropped; nothing stored
         }
     }
 
+    private var wakeGate = WakeVADGate()
+    private var gainSmoother = WakeGainSmoother()
+    private var preRoll: [(pcm: Data, rms: Double, at: Date)] = []
+    private var wakePeakLevel: Double = 0
+
+    /// Wake-path preprocessing: VAD gate with pre-roll (the
+    /// first syllable is never clipped, silence never reaches
+    /// the spotter), smoothed AGC, DC removal. Command ASR
+    /// keeps the raw stream — only spotting is conditioned.
+    private func feedWake(_ pcm: Data, rms: Double) {
+        let now = Date()
+        if wakeGate.shouldFeed(
+            rms: rms, now: now.timeIntervalSince1970) {
+            for frame in preRoll {
+                wakeService.feed(pcm16: conditioned(
+                    frame.pcm, rms: frame.rms))
+            }
+            preRoll.removeAll()
+            wakeService.feed(pcm16: conditioned(pcm, rms: rms))
+        } else {
+            preRoll.append((pcm, rms, now))
+            let cutoff = now.addingTimeInterval(
+                -WakeVADGate.preRollSeconds)
+            preRoll.removeAll { $0.at < cutoff }
+        }
+    }
+
+    private func conditioned(_ pcm: Data, rms: Double) -> Data {
+        let gain = gainSmoother.next(rms: rms)
+        let samples = pcm.withUnsafeBytes {
+            Array($0.bindMemory(to: Int16.self))
+        }
+        guard !samples.isEmpty else { return pcm }
+        // DC removal: cheap mics carry a DC offset that
+        // wastes fbank dynamic range.
+        let mean = Double(samples.reduce(0) { $0 + Int($1) })
+            / Double(samples.count)
+        let centered = samples.map {
+            Int16(clamping: Int((Double($0) - mean).rounded()))
+        }
+        let scaled = WakeGainPolicy.scaled(centered, gain: gain)
+        return scaled.withUnsafeBytes { Data($0) }
+    }
+
+    /// Lift quiet-mic frames toward the level the KWS model
+    /// expects (WakeGainPolicy); loud frames pass through.
     private static func rms(_ buffer: AVAudioPCMBuffer) -> Double {
         guard let channel = buffer.floatChannelData?[0],
               buffer.frameLength > 0 else { return 0 }

@@ -153,6 +153,11 @@ final class PerceptionStore: ObservableObject {
     private var continuousGate = ContinuousWatchGate()
     private var lastContinuousCaptureAt: Date?
     private var lastContinuousText = ""
+    /// Static-page economy: thumbnail signature of the last
+    /// OCR'd frame + heartbeat backoff (FrameDiffPolicy /
+    /// StaticHeartbeat in PerceptionCore).
+    private var lastFrameSignature: [UInt8] = []
+    private var staticHeartbeat = StaticHeartbeat()
     private var continuousFailures = 0
     private var continuousNoticeShown = false
     private var settingsCancellable: AnyCancellable?
@@ -377,6 +382,8 @@ final class PerceptionStore: ObservableObject {
         lastCaptureAttemptAt = nil
         consecutiveCaptureFailures = 0
         lastContinuousText = ""
+        lastFrameSignature = []
+        staticHeartbeat.reset()
         lastContinuousCaptureAt = nil
         continuousFailures = 0
         continuousNoticeShown = false
@@ -407,6 +414,8 @@ final class PerceptionStore: ObservableObject {
         lastCaptureAttemptAt = nil
         consecutiveCaptureFailures = 0
         lastContinuousText = ""
+        lastFrameSignature = []
+        staticHeartbeat.reset()
         attached = nil
         attachedEdge = nil
         attachedSide = .outside
@@ -567,6 +576,8 @@ final class PerceptionStore: ObservableObject {
         offSpaceSince = now
         missingSince = nil
         lastContinuousText = ""
+        lastFrameSignature = []
+        staticHeartbeat.reset()
         onWatchingInterrupted?()
     }
 
@@ -579,6 +590,8 @@ final class PerceptionStore: ObservableObject {
         attachedOffSpace = false
         offSpaceSince = nil
         lastContinuousText = ""
+        lastFrameSignature = []
+        staticHeartbeat.reset()
         lastContinuousCaptureAt = nil
         onWatchingInterrupted?()
         startContinuousWatchingIfNeeded()
@@ -750,6 +763,8 @@ final class PerceptionStore: ObservableObject {
         // Baseline rebuild: changes accumulated while paused
         // are history; the first frame back is not a trigger.
         lastContinuousText = ""
+        lastFrameSignature = []
+        staticHeartbeat.reset()
         onWatchingInterrupted?()
         lastContinuousCaptureAt = nil
         showNotice(l.t("attach.watchingResumed"))
@@ -778,6 +793,8 @@ final class PerceptionStore: ObservableObject {
     private func continuousSettingChanged() {
         if settings.continuousWatchingEnabled {
             lastContinuousText = ""
+            lastFrameSignature = []
+            staticHeartbeat.reset()
             onWatchingInterrupted?()
             startContinuousWatchingIfNeeded()
         } else {
@@ -837,8 +854,37 @@ final class PerceptionStore: ObservableObject {
         lastContinuousCaptureAt = Date()
         lastCaptureAttemptAt = Date()
         do {
-            let lines = try await service.captureScreenTextLines(
+            // Frame differencing first: capture is cheap,
+            // Vision is not. An unchanged thumbnail skips OCR
+            // until the static heartbeat confirming pass is
+            // due (10→20→40→60 s), so a static page no
+            // longer costs an OCR + store cycle every 10 s.
+            let frame = try await service.captureWindowFrame(
                 windowID: windowID, maxWidth: 1600)
+            guard isAttached, attachedWindowID == windowID,
+                  !watchingPaused, !attachedOffSpace else { return }
+            let signature = WindowAttachService
+                .frameSignature(of: frame)
+            let frameChanged = FrameDiffPolicy.isChanged(
+                previous: lastFrameSignature, next: signature)
+            if !frameChanged,
+               !staticHeartbeat.heartbeatDue(now: Date()) {
+                // Same page: refresh freshness only, so
+                // 问问它 context stays live without re-OCR.
+                if let entry = latestScreenEntry {
+                    latestScreenEntry = ScreenTextEntry(
+                        capturedAt: Date(),
+                        appName: entry.appName,
+                        windowTitle: entry.windowTitle,
+                        text: entry.text)
+                }
+                return
+            }
+            if frameChanged { staticHeartbeat.noteChange() }
+            let lines = try await service
+                .recognizeScreenText(in: frame)
+            lastFrameSignature = signature
+            staticHeartbeat.noteOCR(at: Date())
             continuousFailures = 0
             consecutiveCaptureFailures = 0
             framesReadThisAttach += 1
@@ -880,6 +926,15 @@ final class PerceptionStore: ObservableObject {
                             ?? context.windowTitle,
                         text: text))
                 }
+                return
+            }
+            // Near-identical text (heartbeat confirming a
+            // static page, clock tick): refresh the
+            // timestamp only — identical content is never
+            // stored twice.
+            if OCRSimilarity.isNearDuplicate(
+                previous: lastContinuousText, next: text) {
+                lastContinuousText = text
                 return
             }
             lastContinuousText = text

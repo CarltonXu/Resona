@@ -3893,6 +3893,121 @@ do {
             .hasPrefix("https://gh-proxy.com/https://github.com/"),
           "voice: wake asset uses mirror logic")
 
+    // Wake tuning + gain (2026-12-25 real-device: normal
+    // volume never woke at score 2.0 / threshold 0.25).
+    check(WakeTuning.keywordsThreshold < 0.25
+          && WakeTuning.keywordsScore > 2.0,
+          "voice: wake tuning loosened for normal volume")
+    checkEqual(WakeGainPolicy.gain(rms: 0.001), 1,
+               "voice: silence is not boosted")
+    check(WakeGainPolicy.gain(rms: 0.02) > 3.9
+          && WakeGainPolicy.gain(rms: 0.02) < 4.1,
+          "voice: quiet speech lifted to target RMS")
+    checkEqual(WakeGainPolicy.gain(rms: 0.5), 1,
+               "voice: loud speech passes through")
+    checkEqual(WakeGainPolicy.gain(rms: 0.005),
+               WakeGainPolicy.maxGain,
+               "voice: gain capped")
+    checkEqual(WakeGainPolicy.scaled([1000, -30000], gain: 4),
+               [4000, -32768],
+               "voice: gain scaling clamps to Int16")
+
+    // Wake VAD gate + smoothed gain.
+    var gate = WakeVADGate()
+    check(!gate.shouldFeed(rms: 0.001, now: 0),
+          "voice: silence not fed to spotter")
+    check(gate.shouldFeed(rms: 0.02, now: 1),
+          "voice: speech onset opens gate")
+    check(gate.shouldFeed(rms: 0.001, now: 1.4),
+          "voice: hangover keeps phrase tail")
+    check(!gate.shouldFeed(rms: 0.001, now: 2),
+          "voice: gate closes after hangover")
+    var smoother = WakeGainSmoother()
+    let firstGain = smoother.next(rms: 0.02)
+    check(firstGain > 2 && firstGain < 4,
+          "voice: gain attacks fast but not instantly")
+    _ = smoother.next(rms: 0.02)
+    let settled = smoother.next(rms: 0.02)
+    check(settled > firstGain && settled <= 4.01,
+          "voice: gain settles at target without overshoot")
+
+    // TTS provider policy: reuse vs dedicated, endpoint
+    // shapes, defaults, fallback-to-system inputs.
+    let reused = TTSPolicy.remoteConfig(
+        reuseLLM: true, ttsBaseURL: "", ttsAPIKey: "",
+        llmBaseURL: "https://api.example.com/v1/",
+        llmAPIKey: "k", model: "", voice: "")
+    check(reused?.baseURL == "https://api.example.com/v1"
+          && reused?.apiKey == "k"
+          && reused?.model == TTSPolicy.defaultModel
+          && reused?.voice == TTSPolicy.defaultVoice,
+          "tts: reuse LLM config with model/voice defaults")
+    check(TTSPolicy.remoteConfig(
+        reuseLLM: false, ttsBaseURL: "  ", ttsAPIKey: "k",
+        llmBaseURL: "https://api.example.com/v1",
+        llmAPIKey: "k", model: "m", voice: "v") == nil,
+          "tts: unconfigured dedicated endpoint falls back")
+    checkEqual(TTSPolicy.speechEndpoint(
+        baseURL: "https://api.openai.com/v1"),
+        "https://api.openai.com/v1/audio/speech",
+        "tts: endpoint appended to /v1 base")
+    checkEqual(TTSPolicy.speechEndpoint(
+        baseURL: "https://x.example/audio/speech/"),
+        "https://x.example/audio/speech",
+        "tts: full endpoint pasted whole is kept")
+    checkEqual(TTSProvider.from("bogus"), .system,
+               "tts: unknown provider falls back to system")
+
+    // Static-page OCR economy: frame diff, heartbeat
+    // backoff, similarity dedup, quantified over 10 minutes.
+    let blank = [UInt8](repeating: 200, count: 48 * 27)
+    var cursorBlink = blank
+    cursorBlink[100] = 0
+    cursorBlink[101] = 0
+    check(!FrameDiffPolicy.isChanged(
+        previous: blank, next: cursorBlink),
+        "ocr: cursor blink is not a page change")
+    var newLine = blank
+    for i in (48 * 10)..<(48 * 12) { newLine[i] = 40 }
+    check(FrameDiffPolicy.isChanged(
+        previous: blank, next: newLine),
+        "ocr: new text rows are a page change")
+    check(FrameDiffPolicy.isChanged(previous: [], next: blank),
+          "ocr: missing signature never suppresses OCR")
+
+    // Simulate a static page polled every 10 s for 600 s:
+    // before = OCR every poll (60); after = first OCR plus
+    // heartbeat confirmations on the 10/20/40/60 ladder.
+    var heartbeat = StaticHeartbeat()
+    var ocrCount = 0
+    var t = Date(timeIntervalSince1970: 0)
+    heartbeat.noteOCR(at: t)
+    ocrCount += 1
+    for step in 1...60 {
+        t = Date(timeIntervalSince1970: Double(step * 10))
+        if heartbeat.heartbeatDue(now: t) {
+            ocrCount += 1
+            heartbeat.noteOCR(at: t)
+        }
+    }
+    check(ocrCount <= 14,
+          "ocr: static 10min OCR count \(ocrCount) vs 60 before")
+    heartbeat.noteChange()
+    checkEqual(heartbeat.currentInterval, 10,
+               "ocr: change resets heartbeat to base cadence")
+
+    let pageA = (1...20).map { "第\($0)行内容" }
+        .joined(separator: "\n")
+    let pageClock = pageA + "\n12:03"
+    check(OCRSimilarity.isNearDuplicate(
+        previous: pageA, next: pageClock),
+        "ocr: clock tick is a near-duplicate, not stored")
+    let pageB = (21...40).map { "第\($0)行内容" }
+        .joined(separator: "\n")
+    check(!OCRSimilarity.isNearDuplicate(
+        previous: pageA, next: pageB),
+        "ocr: new page is not a near-duplicate")
+
     // Menu voice group present with checked switches.
     let voiceIDs = PetNativeMenu.entries(flags: PetMenuFlags(
         wakeEnabled: true, speechEnabled: false))

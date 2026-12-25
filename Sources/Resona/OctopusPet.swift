@@ -548,6 +548,23 @@ final class OctopusPetController: NSObject, ObservableObject,
         }
     }
 
+    /// Global mouse-down while attached, on the main thread
+    /// (see the monitor installation): wake the stack keeper
+    /// synchronously in the event beat.
+    @objc private func globalMouseDownOnMain() {
+        guard let appState, appState.perception.isAttached
+        else { return }
+        let now = Date()
+        stackBusyUntil = now.addingTimeInterval(
+            AttachFollowPolicy.stackBusyTail)
+        attachBusyUntil = now.addingTimeInterval(
+            AttachFollowPolicy.busyTail)
+        stackCheckForced = true
+        updateAttachStack(appState: appState, now: now)
+        ensureStackDisplayLink()
+        ensureTickRate()
+    }
+
     /// Start the per-frame stack keeper while a press or its
     /// tail may reorder the attached stack (Tako's
     /// keepStacked cadence). The link is created from the pet
@@ -572,35 +589,39 @@ final class OctopusPetController: NSObject, ObservableObject,
         // before the frame composites: re-ordering here is
         // what keeps the click-raised target from ever
         // showing above the pet for a frame.
-        MainActor.assumeIsolated {
-            guard let appState, appState.perception.isAttached
-            else {
-                link.invalidate()
-                if stackDisplayLink === link {
-                    stackDisplayLink = nil
-                }
-                return
+        // No MainActor.assumeIsolated: v0.14.10 crashed in
+        // swift_task_isMainExecutor (EXC_BAD_ACCESS 0x1e)
+        // from the tick timer's assumeIsolated closure. This
+        // @objc entry on the @MainActor controller, invoked
+        // by the runloop on the main thread, needs no
+        // executor assertion at all.
+        guard let appState, appState.perception.isAttached
+        else {
+            link.invalidate()
+            if stackDisplayLink === link {
+                stackDisplayLink = nil
             }
-            let now = Date()
-            let pressed = NSEvent.pressedMouseButtons != 0
-            if pressed != wasPressed {
-                wasPressed = pressed
-                stackBusyUntil = now.addingTimeInterval(
-                    AttachFollowPolicy.stackBusyTail)
-                // The tick keys its own press-change handling
-                // off wasPressed; seeing the change here first
-                // must not starve the follow cadence.
-                attachBusyUntil = now.addingTimeInterval(
-                    AttachFollowPolicy.busyTail)
-                ensureTickRate()
-            }
-            stackCheckForced = true
-            updateAttachStack(appState: appState, now: now)
-            if !pressed, now >= stackBusyUntil {
-                link.invalidate()
-                if stackDisplayLink === link {
-                    stackDisplayLink = nil
-                }
+            return
+        }
+        let now = Date()
+        let pressed = NSEvent.pressedMouseButtons != 0
+        if pressed != wasPressed {
+            wasPressed = pressed
+            stackBusyUntil = now.addingTimeInterval(
+                AttachFollowPolicy.stackBusyTail)
+            // The tick keys its own press-change handling
+            // off wasPressed; seeing the change here first
+            // must not starve the follow cadence.
+            attachBusyUntil = now.addingTimeInterval(
+                AttachFollowPolicy.busyTail)
+            ensureTickRate()
+        }
+        stackCheckForced = true
+        updateAttachStack(appState: appState, now: now)
+        if !pressed, now >= stackBusyUntil {
+            link.invalidate()
+            if stackDisplayLink === link {
+                stackDisplayLink = nil
             }
         }
     }
@@ -720,22 +741,17 @@ final class OctopusPetController: NSObject, ObservableObject,
             globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(
                 matching: [.leftMouseDown, .rightMouseDown]
             ) { [weak self] _ in
-                guard Thread.isMainThread else { return }
-                MainActor.assumeIsolated {
-                    guard let self, let appState = self.appState,
-                          appState.perception.isAttached
-                    else { return }
-                    let now = Date()
-                    self.stackBusyUntil = now.addingTimeInterval(
-                        AttachFollowPolicy.stackBusyTail)
-                    self.attachBusyUntil = now.addingTimeInterval(
-                        AttachFollowPolicy.busyTail)
-                    self.stackCheckForced = true
-                    self.updateAttachStack(appState: appState,
-                                           now: now)
-                    self.ensureStackDisplayLink()
-                    self.ensureTickRate()
-                }
+                // Synchronous in the event beat, without
+                // MainActor.assumeIsolated (v0.14.10 crash in
+                // swift_task_isMainExecutor): global monitors
+                // deliver on the main runloop, and
+                // performSelector(onMainThread:waitUntilDone:)
+                // runs inline when already on the main thread.
+                guard Thread.isMainThread, let self else { return }
+                self.performSelector(
+                    onMainThread: #selector(
+                        OctopusPetController.globalMouseDownOnMain),
+                    with: nil, waitUntilDone: true)
             }
         }
         // App activation (Cmd-Tab, clicking another window,
@@ -1183,12 +1199,23 @@ final class OctopusPetController: NSObject, ObservableObject,
         tickTimer?.invalidate()
         // Synchronous in the timer beat (main runloop): a Task
         // hop here deferred every follow/stack step past the
-        // frame it was meant to land in.
-        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
-        }
+        // frame it was meant to land in. Selector-based, not
+        // a closure + MainActor.assumeIsolated: that pair
+        // crashed v0.14.10 on the main thread
+        // (EXC_BAD_ACCESS 0x1e in swift_task_isMainExecutor,
+        // reached from this very closure). The timer retains
+        // its target, so the controller also cannot dealloc
+        // under a live tick; stopTicking() invalidates it.
+        let timer = Timer(
+            timeInterval: interval, target: self,
+            selector: #selector(tickTimerFired(_:)),
+            userInfo: nil, repeats: true)
         RunLoop.main.add(timer, forMode: .common)
         tickTimer = timer
+    }
+
+    @objc private func tickTimerFired(_ timer: Timer) {
+        tick()
     }
 
     private func tick() {
@@ -3277,6 +3304,28 @@ private struct PetChatContainerView: View {
                     .lineLimit(2)
             }
             Spacer(minLength: 0)
+            // Spoken-reply switch, synced with Settings
+            // (settings.petSpeechEnabled): off = text only.
+            // Turning it off mid-answer interrupts speech via
+            // the settings sink in PetVoiceWiring.
+            Button {
+                settings.petSpeechEnabled.toggle()
+            } label: {
+                Image(systemName: settings.petSpeechEnabled
+                      ? "speaker.wave.2.fill"
+                      : "speaker.slash.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(settings.petSpeechEnabled
+                                     ? pal.accentText
+                                     : pal.secondaryText)
+                    .frame(width: 26, height: 26)
+                    .background(pal.chipFill, in: Circle())
+                    .overlay(Circle().stroke(pal.divider,
+                                             lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .help(l.t(settings.petSpeechEnabled
+                      ? "askPet.speechOn" : "askPet.speechOff"))
             if !intelligence.petChatMessages.isEmpty {
                 Button {
                     intelligence.clearPetChat()
