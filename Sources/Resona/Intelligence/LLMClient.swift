@@ -152,6 +152,216 @@ final class LLMClient: LLMChatClient {
         return accumulated.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Multi-turn tool-calling completion step for OpenAI-compatible and Anthropic Messages endpoints.
+    func chatWithTools(
+        system: String,
+        messages: [AgentChatMessage],
+        tools: [AgentToolDefinition],
+        temperature: Double = 0.2
+    ) async throws -> AgentTurnResponse {
+        let base = settings.translationBaseURL
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let isAnthropic = settings.translationAPIProtocol == "anthropic"
+        let endpoint = isAnthropic ? "/messages" : "/chat/completions"
+        guard let url = URL(string: base + endpoint) else {
+            throw CaptureError.message(settings.l10n.t("error.aiBadURL"))
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 120
+        let key = settings.apiKey
+
+        let payload: [String: Any]
+        if isAnthropic {
+            if !key.isEmpty { request.setValue(key, forHTTPHeaderField: "x-api-key") }
+            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            payload = buildAnthropicToolPayload(
+                system: system, messages: messages, tools: tools, temperature: temperature
+            )
+        } else {
+            if !key.isEmpty { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+            payload = buildOpenAIToolPayload(
+                system: system, messages: messages, tools: tools, temperature: temperature
+            )
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, response) = try await perform {
+            try await Self.session.data(for: request)
+        }
+        try validateHTTP(response: response, body: data)
+
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw CaptureError.message(settings.l10n.t("error.aiParse"))
+        }
+
+        if isAnthropic {
+            guard let content = object["content"] as? [[String: Any]] else {
+                throw CaptureError.message(settings.l10n.t("error.aiParse"))
+            }
+            var textParts: [String] = []
+            var calls: [AgentToolCall] = []
+            for block in content {
+                let type = block["type"] as? String
+                if type == "text", let t = block["text"] as? String {
+                    textParts.append(t)
+                } else if type == "tool_use",
+                          let id = block["id"] as? String,
+                          let name = block["name"] as? String {
+                    let inputObj = block["input"] as? [String: Any] ?? [:]
+                    let argsData = try? JSONSerialization.data(withJSONObject: inputObj)
+                    let argsStr = argsData.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                    calls.append(AgentToolCall(id: id, name: name, argumentsJSON: argsStr))
+                }
+            }
+            return AgentTurnResponse(
+                text: textParts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines),
+                toolCalls: calls
+            )
+        } else {
+            guard let choices = object["choices"] as? [[String: Any]],
+                  let message = choices.first?["message"] as? [String: Any]
+            else {
+                throw CaptureError.message(settings.l10n.t("error.aiParse"))
+            }
+            let text = (message["content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawCalls = message["tool_calls"] as? [[String: Any]] ?? []
+            let calls: [AgentToolCall] = rawCalls.compactMap { item in
+                guard let id = item["id"] as? String,
+                      let fn = item["function"] as? [String: Any],
+                      let name = fn["name"] as? String
+                else { return nil }
+                let args = (fn["arguments"] as? String) ?? "{}"
+                return AgentToolCall(id: id, name: name, argumentsJSON: args)
+            }
+            return AgentTurnResponse(text: text, toolCalls: calls)
+        }
+    }
+
+    private func buildOpenAIToolPayload(
+        system: String,
+        messages: [AgentChatMessage],
+        tools: [AgentToolDefinition],
+        temperature: Double
+    ) -> [String: Any] {
+        var encodedMsgs: [[String: Any]] = [
+            ["role": "system", "content": system]
+        ]
+        for msg in messages {
+            switch msg.role {
+            case .user:
+                encodedMsgs.append(["role": "user", "content": msg.text])
+            case .assistant:
+                var item: [String: Any] = ["role": "assistant"]
+                if !msg.text.isEmpty || msg.toolCalls.isEmpty {
+                    item["content"] = msg.text
+                }
+                if !msg.toolCalls.isEmpty {
+                    item["tool_calls"] = msg.toolCalls.map { tc in
+                        [
+                            "id": tc.id,
+                            "type": "function",
+                            "function": [
+                                "name": tc.name,
+                                "arguments": tc.argumentsJSON,
+                            ],
+                        ] as [String: Any]
+                    }
+                }
+                encodedMsgs.append(item)
+            case .tool:
+                if let res = msg.toolResult {
+                    encodedMsgs.append([
+                        "role": "tool",
+                        "tool_call_id": res.toolCallID,
+                        "content": res.output,
+                    ])
+                }
+            }
+        }
+        var payload: [String: Any] = [
+            "model": settings.translationModel,
+            "messages": encodedMsgs,
+            "temperature": temperature,
+        ]
+        if !tools.isEmpty {
+            payload["tools"] = tools.map { tool in
+                [
+                    "type": "function",
+                    "function": [
+                        "name": tool.name,
+                        "description": tool.description,
+                        "parameters": tool.parametersSchema.mapValues(\.foundationValue),
+                    ] as [String: Any],
+                ] as [String: Any]
+            }
+        }
+        return payload
+    }
+
+    private func buildAnthropicToolPayload(
+        system: String,
+        messages: [AgentChatMessage],
+        tools: [AgentToolDefinition],
+        temperature: Double
+    ) -> [String: Any] {
+        var encodedMsgs: [[String: Any]] = []
+        for msg in messages {
+            switch msg.role {
+            case .user:
+                encodedMsgs.append(["role": "user", "content": msg.text])
+            case .assistant:
+                var blocks: [[String: Any]] = []
+                if !msg.text.isEmpty {
+                    blocks.append(["type": "text", "text": msg.text])
+                }
+                for tc in msg.toolCalls {
+                    let inputDict = (try? JSONSerialization.jsonObject(
+                        with: Data(tc.argumentsJSON.utf8)
+                    ) as? [String: Any]) ?? [:]
+                    blocks.append([
+                        "type": "tool_use",
+                        "id": tc.id,
+                        "name": tc.name,
+                        "input": inputDict,
+                    ])
+                }
+                encodedMsgs.append(["role": "assistant", "content": blocks])
+            case .tool:
+                if let res = msg.toolResult {
+                    encodedMsgs.append([
+                        "role": "user",
+                        "content": [[
+                            "type": "tool_result",
+                            "tool_use_id": res.toolCallID,
+                            "content": res.output,
+                            "is_error": res.isError,
+                        ] as [String: Any]],
+                    ])
+                }
+            }
+        }
+        var payload: [String: Any] = [
+            "model": settings.translationModel,
+            "max_tokens": 4096,
+            "system": system,
+            "messages": encodedMsgs,
+            "temperature": temperature,
+        ]
+        if !tools.isEmpty {
+            payload["tools"] = tools.map { tool in
+                [
+                    "name": tool.name,
+                    "description": tool.description,
+                    "input_schema": tool.parametersSchema.mapValues(\.foundationValue),
+                ] as [String: Any]
+            }
+        }
+        return payload
+    }
+
     // MARK: - Shared request & error helpers
 
     private func buildRequest(

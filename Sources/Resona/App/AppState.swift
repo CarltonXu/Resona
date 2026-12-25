@@ -1115,6 +1115,7 @@ final class AppState: ObservableObject {
             store.updateBaseDirectory(targetRoot)
             voiceprints.reload(fromBaseDirectory: targetRoot)
             library.resetForDirectorySwitch()
+            intelligence.agentHub.reloadAll()
             lastError = nil
         } catch {
             lastError = "\(error)"

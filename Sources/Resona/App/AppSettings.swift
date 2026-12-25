@@ -316,6 +316,10 @@ final class AppSettings: ObservableObject {
     @Published var customConnectorURL: String {
         didSet { UserDefaults.standard.set(customConnectorURL, forKey: "customConnectorURL") }
     }
+    /// Agent execution backend for Copilot / Ask Pet: "builtIn" | "externalAgent".
+    @Published var agentExecutionMode: String {
+        didSet { UserDefaults.standard.set(agentExecutionMode, forKey: "agentExecutionMode") }
+    }
     @Published var notionToken: String = "" {
         didSet { saveSecret(notionToken, account: "notion-token") }
     }
@@ -446,6 +450,7 @@ final class AppSettings: ObservableObject {
         customConnectorName = (storedConnectorName == nil || storedConnectorName == "MCP / Agent")
             ? "自定义 HTTP 接口" : storedConnectorName!
         customConnectorURL = defaults.string(forKey: "customConnectorURL") ?? ""
+        agentExecutionMode = defaults.string(forKey: "agentExecutionMode") ?? AgentExecutionMode.builtIn.rawValue
         notionToken = loadSecret(account: "notion-token")
         feishuAppSecret = loadSecret(account: "feishu-app-secret")
         customConnectorToken = loadSecret(account: "custom-connector-token")
@@ -641,9 +646,23 @@ final class AppSettings: ObservableObject {
     }
 
     private func loadSecret(account: String) -> String {
+        AppKeychain.load(account: account)
+    }
+
+    private func saveSecret(_ value: String, account: String) {
+        AppKeychain.save(value, account: account)
+    }
+}
+
+/// Shared Keychain accessor for Resona secrets (LLM keys, connector tokens,
+/// Skills bearer tokens / CLI secrets, MCP server auth, external gateway token).
+enum AppKeychain {
+    static let service = "com.carlton.resona"
+
+    static func load(account: String) -> String {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
+            kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
@@ -657,10 +676,10 @@ final class AppSettings: ObservableObject {
         return value
     }
 
-    private func saveSecret(_ value: String, account: String) {
+    static func save(_ value: String, account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
+            kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
         SecItemDelete(query as CFDictionary)
@@ -668,5 +687,14 @@ final class AppSettings: ObservableObject {
         var attributes = query
         attributes[kSecValueData as String] = data
         SecItemAdd(attributes as CFDictionary, nil)
+    }
+
+    static func delete(account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
     }
 }

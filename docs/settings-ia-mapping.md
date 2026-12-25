@@ -68,6 +68,10 @@
 | 50 | `ai.autoMinutes` | ai | ai | `settings.aiAutomation` | `settings.autoMinutes` | `$settings.autoMinutesOnStop` | 视配置 |
 | 51 | `ai.scout` | connectors | ai | `settings.scoutSection` | `connectors.proactiveScout` | `$settings.proactiveScoutEnabled` | 视配置(逐字稿发LLM) |
 | 52 | `ai.replySprout` | general(桌宠区) | ai | `settings.scoutSection` | `settings.replySprout` | `$settings.replySproutEnabled` | 视配置(画面文字总闸约束) |
+| 108 | `connectors.agentMode` | 新增 | connectors | `agent.modeSection` | `agent.modeTitle` | `$settings.agentExecutionMode` | 视配置 |
+| 109 | `connectors.externalAgent` | 新增 | connectors | `agent.externalSection` | `agent.externalTitle` | `agentHub.externalRunner.config` | 本地(或配置网关) |
+| 110 | `connectors.skills` | 新增 | connectors | `agent.skillsSection` | `agent.skillsTitle` | `agentHub.skillService.skills` | 视配置(白名单) |
+| 111 | `connectors.mcp` | 新增 | connectors | `agent.mcpSection` | `agent.mcpTitle` | `agentHub.mcpService.servers` | 视配置(stdio/HTTP) |
 | 53 | `connectors.historySource` | connectors | connectors | `settings.localSourceSection` | `connectors.historySource` | `$settings.historySourceEnabled` | 本地(本机索引) |
 | 54 | `connectors.notionEnabled` | connectors | connectors | `connectors.notionSection` | `connectors.notionEnable` | `$settings.notionEnabled` | 联网(检索关键词) |
 | 55 | `connectors.notionToken` | connectors | connectors | `connectors.notionSection` | `connectors.notionToken` | `$settings.notionToken (钥匙串)` | 联网 |

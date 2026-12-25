@@ -4531,6 +4531,135 @@ do {
     var ttsJobPhase = SetupPhase.idle
     check(ttsJobPhase.begin(.sherpaTTS("meloZhEn")), "setup: Sherpa TTS download job starts cleanly")
     check(ttsJobPhase.succeed(.sherpaTTS("meloZhEn")), "setup: Sherpa TTS download job completes cleanly")
+
+    // MARK: - Intelligent Hub Core (AgentCore: Skill bootstrapper, origin guard, CLI allowlist, external args)
+    let chPrompt = """
+    为 其他 Agent 安装或更新 chatshub-reader v2.8.0。不查找开发目录或 .app，不配置 MCP。
+    CHATSHUB_API_BASE_URL=http://127.0.0.1:6132
+    ChatsHub 主服务实际监听：0.0.0.0:6132
+    保留已有 CHATSHUB_API_TOKEN
+    1. GET http://127.0.0.1:6132/health 确认 service 为 chatshub、skill.name、skill.version
+    2. 调用 GET http://127.0.0.1:6132/api/v2/status 和 GET http://127.0.0.1:6132/api/v2/skill/chatshub-reader
+    """
+    let parsedCH = SkillPromptInstallParser.parse(chPrompt)
+    checkEqual(parsedCH?.baseURL, "http://127.0.0.1:6132", "agent: parses ChatsHub base URL skipping 0.0.0.0 bind notice")
+    checkEqual(parsedCH?.serviceName, "chatshub", "agent: parses ChatsHub service name")
+    checkEqual(parsedCH?.skillName, "chatshub-reader", "agent: parses skill name")
+    checkEqual(parsedCH?.version, "2.8.0", "agent: parses skill version")
+    checkEqual(parsedCH?.statusPath, "/api/v2/status", "agent: parses status path")
+    checkEqual(parsedCH?.skillPath, "/api/v2/skill/chatshub-reader", "agent: parses skill path")
+    checkEqual(parsedCH?.tokenEnvName, "CHATSHUB_API_TOKEN", "agent: parses token env name")
+
+    checkEqual(
+        SkillSecurityPolicy.sha256Hex(utf8String: "abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "agent: computes standard UTF-8 SHA-256 hex digest"
+    )
+    check(
+        SkillSecurityPolicy.resolveBoundHTTPURL(
+            baseURL: "http://127.0.0.1:6132",
+            pathOrQuery: "/api/v2/messages?q=hello",
+            allowedPrefixes: ["/api/v2"]
+        )?.absoluteString == "http://127.0.0.1:6132/api/v2/messages?q=hello",
+        "agent: resolves relative path under allowed origin & prefix"
+    )
+    check(
+        SkillSecurityPolicy.resolveBoundHTTPURL(
+            baseURL: "http://127.0.0.1:6132",
+            pathOrQuery: "http://127.0.0.1:9999/api/v2/messages",
+            allowedPrefixes: ["/api/v2"]
+        ) == nil,
+        "agent: blocks port/origin mismatch on full URL"
+    )
+    check(
+        SkillSecurityPolicy.resolveBoundHTTPURL(
+            baseURL: "http://127.0.0.1:6132",
+            pathOrQuery: "/admin/tokens",
+            allowedPrefixes: ["/api/v2"]
+        ) == nil,
+        "agent: blocks path outside allowedPrefixes"
+    )
+    check(
+        SkillSecurityPolicy.isCLIArgsAllowed(args: ["msg", "search", "--query", "上线"], allowedPrefixes: ["msg list", "msg search"]),
+        "agent: permits allowlisted CLI subcommand args"
+    )
+    check(
+        !SkillSecurityPolicy.isCLIArgsAllowed(args: ["msg", "search;rm -rf /"], allowedPrefixes: ["msg search"]),
+        "agent: rejects shell metacharacters in CLI args"
+    )
+    check(
+        !SkillSecurityPolicy.isCLIArgsAllowed(args: ["msg", "delete", "123"], allowedPrefixes: ["msg list", "msg search"]),
+        "agent: rejects non-allowlisted CLI subcommand"
+    )
+    let sampleManifest = SkillManifest(
+        id: "chatshub-reader", name: "chatshub-reader", version: "2.8.0",
+        mode: .http, enabled: true, summary: "Search local chats across adapters",
+        contentHash: "abc", installedAt: retNow,
+        serviceName: "chatshub", baseURL: "http://127.0.0.1:6132"
+    )
+    let catalogSummary = SkillPromptCatalog.summaryBlock(skills: [sampleManifest], isChinese: true)
+    check(catalogSummary.contains("chatshub-reader") && catalogSummary.contains("load_skill"),
+          "agent: formats progressive-disclosure catalog summary")
+    checkEqual(
+        ExternalAgentCommandPolicy.resolvedArgs(template: ["--ask", "{prompt}"], prompt: "Summarize today"),
+        ["--ask", "Summarize today"],
+        "agent: substitutes {prompt} placeholder safely"
+    )
+
+    // Backward-compatible decoding of SkillManifest without scoutQueryPath & Scout URL interpolation
+    let legacySkillJSON = """
+    {
+      "id": "legacy-skill",
+      "name": "legacy-skill",
+      "version": "1.0.0",
+      "mode": "http",
+      "enabled": true,
+      "summary": "Legacy",
+      "contentHash": "abc",
+      "installedAt": 1700000000,
+      "baseURL": "http://127.0.0.1:6132",
+      "allowedPathPrefixes": ["/api/v2"],
+      "allowAutoScout": true
+    }
+    """
+    let decodedLegacy = try? JSONDecoder().decode(SkillManifest.self, from: Data(legacySkillJSON.utf8))
+    check(decodedLegacy?.id == "legacy-skill" && decodedLegacy?.scoutQueryPath == "",
+          "agent: decodes legacy SkillManifest JSON without scoutQueryPath")
+
+    let scoutURL = SkillSecurityPolicy.resolveScoutQueryURL(
+        baseURL: "http://127.0.0.1:6132",
+        template: "/api/v2/messages?q={query}",
+        allowedPrefixes: ["/api/v2"],
+        query: "HyperBDR & 报销#1"
+    )
+    check(scoutURL?.absoluteString.hasPrefix("http://127.0.0.1:6132/api/v2/messages?q=") == true
+          && !(scoutURL?.absoluteString.contains("#1") ?? true),
+          "agent: safely encodes Scout query template inside bound origin & prefix")
+
+    check(
+        SkillSecurityPolicy.resolveScoutQueryURL(
+            baseURL: "http://127.0.0.1:6132",
+            template: "https://evil.example/api/v2/search?q={query}",
+            allowedPrefixes: ["/api/v2"],
+            query: "test"
+        ) == nil,
+        "agent: blocks external origin in Scout query template"
+    )
+
+    let scoutHitsJSON = """
+    {
+      "messages": [
+        {"title": "研发群", "text": "HyperBDR 3.2 今晚发版", "url": "http://127.0.0.1:6132/msg/1"}
+      ]
+    }
+    """
+    let parsedHits = SkillScoutHitParser.parse(
+        data: Data(scoutHitsJSON.utf8),
+        fallbackTitle: "ChatsHub",
+        limit: 3
+    )
+    checkEqual(parsedHits.first?.title, "研发群", "agent: parses SkillScoutHitParser message payload")
+    checkEqual(parsedHits.first?.snippet, "HyperBDR 3.2 今晚发版", "agent: extracts snippet from SkillScoutHitParser")
 }
 
 // MARK: - Result

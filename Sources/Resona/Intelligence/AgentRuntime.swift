@@ -1,0 +1,468 @@
+import Foundation
+
+/// Shared @MainActor hub owning Skills (`SkillService`), MCP servers (`MCPClientService`),
+/// and External Local Agent runners (`ExternalAgentRunner`), plus live tool-call status
+/// for Copilot / Pet Chat indicators.
+@MainActor
+final class AgentHubStore: ObservableObject {
+    let skillService: SkillService
+    let mcpService: MCPClientService
+    let externalRunner: ExternalAgentRunner
+
+    /// Human-readable status while an agent step executes (e.g. "正在读取 chatshub-reader…").
+    @Published var activeToolStatus: String?
+
+    init() {
+        self.skillService = SkillService()
+        self.mcpService = MCPClientService()
+        self.externalRunner = ExternalAgentRunner()
+    }
+
+    func reloadAll() {
+        skillService.reload()
+        mcpService.closeAllSessions()
+        mcpService.reload()
+        externalRunner.refreshDetectedBinaries()
+    }
+}
+
+enum AgentToolsUnsupportedError: Error {
+    case unsupported(Error)
+}
+
+/// Native Swift tool-calling ReAct runtime (Architecture #1) combining
+/// progressive-disclosure Skills, bounded HTTP/CLI executors, local history search,
+/// legacy connectors (Notion/Feishu/HTTP), and MCP tools.
+enum AgentRuntime {
+    @MainActor
+    static func answer(
+        question: String,
+        recentSegments: [Segment],
+        recordingID: String?,
+        screenContext: String,
+        history: [(question: String, answer: String)],
+        client: LLMClient,
+        settings: AppSettings,
+        library: LibraryStore,
+        searchConnectors: @escaping (String, String?, Int) async -> ConnectorSearchReport<SourceHit>,
+        hub: AgentHubStore,
+        transcriptSegmentLimit: Int = 15,
+        extraGuidance: String = ""
+    ) async throws -> String {
+        let isChinese = settings.l10n.isChinese
+        defer { hub.activeToolStatus = nil }
+
+        // Ensure enabled MCP servers have discovered tools before constructing tool definitions.
+        let uncachedMCP = hub.mcpService.servers.filter {
+            $0.enabled && hub.mcpService.toolsByServer[$0.id] == nil
+        }
+        if !uncachedMCP.isEmpty {
+            hub.activeToolStatus = isChinese ? "正在发现 MCP 工具…" : "Discovering MCP tools…"
+            for srv in uncachedMCP {
+                _ = try? await hub.mcpService.refreshTools(for: srv.id)
+            }
+        }
+
+        let enabledSkills = hub.skillService.skills.filter(\.enabled)
+        let mcpTools = hub.mcpService.allEnabledTools
+
+        var tools: [AgentToolDefinition] = []
+        var mcpLookup: [String: MCPToolInfo] = [:]
+
+        if settings.historySourceEnabled {
+            tools.append(AgentToolDefinition(
+                name: "search_resona_history",
+                description: "Search past meetings, memos, voice notes, and summaries stored locally in Resona.",
+                parametersSchema: [
+                    "type": .string("object"),
+                    "properties": .object([
+                        "query": .object(["type": .string("string"), "description": .string("Short keyword query")]),
+                        "limit": .object(["type": .string("integer"), "description": .string("Max results (1-8)")]),
+                    ]),
+                    "required": .array([.string("query")]),
+                ]
+            ))
+        }
+
+        if settings.activeExternalConnectorCount > 0 {
+            tools.append(AgentToolDefinition(
+                name: "search_connectors",
+                description: "Search enabled knowledge connectors (Notion, Feishu, or Custom HTTP connector).",
+                parametersSchema: [
+                    "type": .string("object"),
+                    "properties": .object([
+                        "query": .object(["type": .string("string"), "description": .string("Search query keywords")]),
+                    ]),
+                    "required": .array([.string("query")]),
+                ]
+            ))
+        }
+
+        if !enabledSkills.isEmpty {
+            tools.append(AgentToolDefinition(
+                name: "load_skill",
+                description: "Load the full SKILL.md manual and API instructions for an installed skill before invoking skill_http_request or skill_cli_exec.",
+                parametersSchema: [
+                    "type": .string("object"),
+                    "properties": .object([
+                        "skill_id": .object(["type": .string("string"), "description": .string("Skill ID or name from catalog")]),
+                    ]),
+                    "required": .array([.string("skill_id")]),
+                ]
+            ))
+        }
+
+        if enabledSkills.contains(where: { $0.mode == .http }) {
+            tools.append(AgentToolDefinition(
+                name: "skill_http_request",
+                description: "Execute an authenticated HTTP GET or POST call strictly against the bound origin and allowed path prefixes of an installed HTTP skill.",
+                parametersSchema: [
+                    "type": .string("object"),
+                    "properties": .object([
+                        "skill_id": .object(["type": .string("string"), "description": .string("Target HTTP skill ID")]),
+                        "method": .object(["type": .string("string"), "description": .string("GET or POST")]),
+                        "path": .object(["type": .string("string"), "description": .string("Relative path and query string, e.g. /api/v2/messages?q=xxx")]),
+                        "json_body": .object(["type": .string("string"), "description": .string("Optional JSON string body for POST")]),
+                    ]),
+                    "required": .array([.string("skill_id"), .string("path")]),
+                ]
+            ))
+        }
+
+        if enabledSkills.contains(where: { $0.mode == .cli }) {
+            tools.append(AgentToolDefinition(
+                name: "skill_cli_exec",
+                description: "Execute an allowlisted read-only subcommand for an installed CLI skill (no shell, passes arguments directly).",
+                parametersSchema: [
+                    "type": .string("object"),
+                    "properties": .object([
+                        "skill_id": .object(["type": .string("string"), "description": .string("Target CLI skill ID")]),
+                        "args": .object([
+                            "type": .string("array"),
+                            "items": .object(["type": .string("string")]),
+                            "description": .string("Argument array, e.g. [\"msg\", \"search\", \"--query\", \"上线\"]"),
+                        ]),
+                    ]),
+                    "required": .array([.string("skill_id"), .string("args")]),
+                ]
+            ))
+        }
+
+        for (index, mcpTool) in mcpTools.enumerated() {
+            let safeName = sanitizeToolName("mcp_\(index)_\(mcpTool.serverID)_\(mcpTool.name)")
+            mcpLookup[safeName] = mcpTool
+            let desc = mcpTool.description.isEmpty
+                ? "MCP tool '\(mcpTool.name)' from \(mcpTool.serverName)"
+                : "[\(mcpTool.serverName)] \(mcpTool.description)"
+            tools.append(AgentToolDefinition(
+                name: safeName,
+                description: desc,
+                parametersSchema: mcpTool.inputSchema
+            ))
+        }
+
+        let catalogBlock = SkillPromptCatalog.summaryBlock(skills: enabledSkills, isChinese: isChinese)
+        let systemPrompt = buildSystemPrompt(catalogBlock: catalogBlock, extraGuidance: extraGuidance, isChinese: isChinese)
+
+        var userParts: [String] = []
+        if !recentSegments.isEmpty {
+            let slice = transcriptSegmentLimit > 0
+                ? Array(recentSegments.suffix(transcriptSegmentLimit))
+                : recentSegments
+            let rawExcerpt = InsightService.formatTranscript(slice)
+            let excerpt = MinutesPlanner.cap(rawExcerpt, budget: 12_000)
+            userParts.append((isChinese ? "相关录音逐字稿：\n" : "Recording transcript:\n") + excerpt)
+        }
+        if !screenContext.isEmpty {
+            userParts.append(screenContext)
+        }
+        if !history.isEmpty {
+            let prior = history.suffix(4).map { "Q: \($0.question)\nA: \($0.answer)" }.joined(separator: "\n\n")
+            userParts.append((isChinese ? "此前对话上下文：\n" : "Previous turns:\n") + prior)
+        }
+        userParts.append((isChinese ? "当前问题/指令：" : "User question/request: ") + question)
+
+        var conversation: [AgentChatMessage] = [
+            .user(userParts.joined(separator: "\n\n"))
+        ]
+
+        for step in 0..<SkillSecurityPolicy.maxAgentSteps {
+            hub.activeToolStatus = step == 0
+                ? (isChinese ? "正在分析并规划工具调用…" : "Planning tools…")
+                : (isChinese ? "正在综合工具结果（第 \(step + 1) 步）…" : "Synthesizing step \(step + 1)…")
+
+            let turn: AgentTurnResponse
+            do {
+                turn = try await client.chatWithTools(
+                    system: systemPrompt,
+                    messages: conversation,
+                    tools: tools,
+                    temperature: 0.25
+                )
+            } catch {
+                if step == 0 && isToolsUnsupportedError(error) {
+                    throw AgentToolsUnsupportedError.unsupported(error)
+                }
+                throw error
+            }
+
+            if turn.toolCalls.isEmpty {
+                let text = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                return text.isEmpty ? (isChinese ? "（模型未返回有效文本）" : "(Empty response)") : text
+            }
+
+            conversation.append(.assistant(turn.text, toolCalls: turn.toolCalls))
+
+            for call in turn.toolCalls {
+                let result = await executeToolCall(
+                    call: call,
+                    recordingID: recordingID,
+                    library: library,
+                    searchConnectors: searchConnectors,
+                    mcpLookup: mcpLookup,
+                    hub: hub,
+                    isChinese: isChinese
+                )
+                conversation.append(.tool(result))
+            }
+        }
+
+        // Max tool steps reached: force one final answer synthesis with tools disabled.
+        hub.activeToolStatus = isChinese ? "正在整理最终结论…" : "Finalizing answer…"
+        let finalTurn = try await client.chatWithTools(
+            system: systemPrompt,
+            messages: conversation + [.user(isChinese
+                ? "已达到单次调用上限，请基于以上已获取的信息直接给出完整回答。"
+                : "Tool step limit reached. Please provide the best final answer based on gathered information.")],
+            tools: [],
+            temperature: 0.25
+        )
+        return finalTurn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    @MainActor
+    private static func executeToolCall(
+        call: AgentToolCall,
+        recordingID: String?,
+        library: LibraryStore,
+        searchConnectors: @escaping (String, String?, Int) async -> ConnectorSearchReport<SourceHit>,
+        mcpLookup: [String: MCPToolInfo],
+        hub: AgentHubStore,
+        isChinese: Bool
+    ) async -> AgentToolResult {
+        let args = parseArgs(call.argumentsJSON)
+
+        switch call.name {
+        case "search_resona_history":
+            let query = (args["query"] as? String) ?? ""
+            let limit = max(1, min(8, (args["limit"] as? Int) ?? 4))
+            hub.activeToolStatus = isChinese ? "正在检索本地录音历史…" : "Searching local history…"
+            let hits = library.historyHits(query: query, excludeRecordingID: recordingID, limit: limit)
+            let formatted = hits.isEmpty
+                ? "No matching local recordings found for '\(query)'."
+                : hits.map { "[\($0.title)]: \($0.snippet)" }.joined(separator: "\n")
+            return AgentToolResult(toolCallID: call.id, name: call.name, output: formatted, isError: false)
+
+        case "search_connectors":
+            let query = (args["query"] as? String) ?? ""
+            hub.activeToolStatus = isChinese ? "正在检索内置连接器…" : "Searching connectors…"
+            let report = await searchConnectors(query, recordingID, 4)
+            let hits = report.hits
+            let formatted = hits.isEmpty
+                ? "No hits from connectors for '\(query)'."
+                : hits.map { "[\($0.sourceName)] \($0.title): \($0.snippet)" }.joined(separator: "\n")
+            return AgentToolResult(toolCallID: call.id, name: call.name, output: formatted, isError: false)
+
+        case "load_skill":
+            let skillID = (args["skill_id"] as? String) ?? ""
+            hub.activeToolStatus = isChinese ? "正在读取 Skill 说明：\(skillID)…" : "Loading skill \(skillID)…"
+            if let loaded = hub.skillService.loadSkillMarkdown(idOrName: skillID) {
+                let output = """
+                Skill: \(loaded.manifest.name) (id: \(loaded.manifest.id), version: \(loaded.manifest.version), mode: \(loaded.manifest.mode.rawValue))
+                \(loaded.manifest.mode == .http ? "Base URL: \(loaded.manifest.baseURL)\nAllowed path prefixes: \(loaded.manifest.allowedPathPrefixes.joined(separator: ", "))" : "Executable: \(loaded.manifest.executablePath)\nAllowed prefixes: \(loaded.manifest.allowedCommandPrefixes.joined(separator: ", "))")
+
+                --- SKILL.md ---
+                \(SkillSecurityPolicy.truncatedOutput(loaded.markdown, limit: 8_000))
+                """
+                return AgentToolResult(toolCallID: call.id, name: call.name, output: output, isError: false)
+            }
+            return AgentToolResult(toolCallID: call.id, name: call.name, output: "Skill '\(skillID)' not found.", isError: true)
+
+        case "skill_http_request":
+            let skillID = (args["skill_id"] as? String) ?? ""
+            let method = ((args["method"] as? String) ?? "GET").uppercased()
+            let path = (args["path"] as? String) ?? ""
+            let jsonBody = args["json_body"] as? String
+            hub.activeToolStatus = isChinese ? "正在调用 \(skillID) 接口…" : "Calling \(skillID)…"
+            do {
+                let out = try await hub.skillService.executeHTTP(
+                    skillID: skillID,
+                    method: method,
+                    pathOrQuery: path,
+                    jsonBody: jsonBody
+                )
+                return AgentToolResult(toolCallID: call.id, name: call.name, output: out, isError: false)
+            } catch {
+                return AgentToolResult(toolCallID: call.id, name: call.name, output: "Error: \(error.localizedDescription)", isError: true)
+            }
+
+        case "skill_cli_exec":
+            let skillID = (args["skill_id"] as? String) ?? ""
+            let cliArgs = (args["args"] as? [String]) ?? []
+            hub.activeToolStatus = isChinese ? "正在执行 \(skillID) CLI…" : "Running \(skillID) CLI…"
+            do {
+                let out = try await hub.skillService.executeCLI(skillID: skillID, args: cliArgs)
+                return AgentToolResult(toolCallID: call.id, name: call.name, output: out, isError: false)
+            } catch {
+                return AgentToolResult(toolCallID: call.id, name: call.name, output: "Error: \(error.localizedDescription)", isError: true)
+            }
+
+        default:
+            if let mcpInfo = mcpLookup[call.name] {
+                hub.activeToolStatus = isChinese
+                    ? "正在调用 MCP [\(mcpInfo.serverName)] · \(mcpInfo.name)…"
+                    : "Calling MCP \(mcpInfo.serverName) · \(mcpInfo.name)…"
+                do {
+                    let out = try await hub.mcpService.callTool(
+                        serverID: mcpInfo.serverID,
+                        toolName: mcpInfo.name,
+                        arguments: args
+                    )
+                    return AgentToolResult(toolCallID: call.id, name: call.name, output: out, isError: false)
+                } catch {
+                    return AgentToolResult(toolCallID: call.id, name: call.name, output: "MCP Error: \(error.localizedDescription)", isError: true)
+                }
+            }
+            return AgentToolResult(toolCallID: call.id, name: call.name, output: "Unknown tool: \(call.name)", isError: true)
+        }
+    }
+
+    /// Lightweight single-turn read-only GET lookup used by `ProactiveScoutTentacle`
+    /// when an HTTP skill enables `allowAutoScout` without a fixed `scoutQueryPath`.
+    @MainActor
+    static func scoutLookupHTTP(
+        skill: SkillManifest,
+        markdown: String,
+        query: String,
+        limit: Int,
+        client: LLMClient,
+        skillService: SkillService
+    ) async -> SourceSearchOutcome<SourceHit> {
+        let getTool = AgentToolDefinition(
+            name: "skill_http_get",
+            description: "Run one strictly read-only GET query against \(skill.baseURL) within prefixes \(skill.allowedPathPrefixes.joined(separator: ", ")).",
+            parametersSchema: [
+                "type": .string("object"),
+                "properties": .object([
+                    "path": .object(["type": .string("string"), "description": .string("Relative GET path + query string")]),
+                ]),
+                "required": .array([.string("path")]),
+            ]
+        )
+        let system = """
+        You are picking ONE read-only GET endpoint path to search "\(skill.name)" for keywords.
+        If the documentation lists an HTTP GET search/query endpoint, call `skill_http_get(path)`.
+        If no suitable read-only search endpoint exists, return plain text "NONE" without calling tools.
+        --- SKILL.md ---
+        \(SkillSecurityPolicy.truncatedOutput(markdown, limit: 4_500))
+        """
+        let turn: AgentTurnResponse
+        do {
+            turn = try await client.chatWithTools(
+                system: system,
+                messages: [.user("Search query keywords: \(query)")],
+                tools: [getTool],
+                temperature: 0.1
+            )
+        } catch {
+            return .failed(.network(error.localizedDescription))
+        }
+        guard let call = turn.toolCalls.first(where: { $0.name == "skill_http_get" }) else {
+            return .empty
+        }
+        let args = parseArgs(call.argumentsJSON)
+        guard let path = args["path"] as? String, !path.trimmingCharacters(in: .whitespaces).isEmpty else {
+            return .empty
+        }
+        do {
+            let (data, response) = try await skillService.executeHTTPData(skillID: skill.id, pathOrQuery: path)
+            guard (200..<300).contains(response.statusCode) else {
+                return .failed(.http(response.statusCode))
+            }
+            let parsed = SkillScoutHitParser.parse(data: data, fallbackTitle: skill.name, limit: limit)
+            if !parsed.isEmpty {
+                return .hits(parsed.map {
+                    SourceHit(sourceName: skill.name, title: $0.title, snippet: $0.snippet, url: $0.url)
+                })
+            }
+            let rawText = (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if rawText.isEmpty || rawText == "[]" || rawText == "{}" {
+                return .empty
+            }
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let total = obj["total"] as? Int, total == 0 {
+                return .empty
+            }
+            return .hits([
+                SourceHit(
+                    sourceName: skill.name,
+                    title: "\(skill.name): \(query)",
+                    snippet: SkillSecurityPolicy.truncatedOutput(rawText, limit: 900),
+                    url: nil
+                )
+            ])
+        } catch SkillServiceError.httpStatus(let code, _) {
+            return .failed(.http(code))
+        } catch {
+            return .failed(.network(error.localizedDescription))
+        }
+    }
+
+    private static func buildSystemPrompt(catalogBlock: String, extraGuidance: String, isChinese: Bool) -> String {
+        var lines: [String] = []
+        if isChinese {
+            lines.append("""
+            你是 Resona 桌面智能中枢。你可以使用内置的历史检索、外部连接器、已安装的 Skills 以及 MCP 工具来查询准确事实后再回答用户。
+            规则：
+            1. 如需调用某个 Skill（如 chatshub-reader、飞书等），先调用 `load_skill` 阅读其接口路径、参数说明，再调用 `skill_http_request` 或 `skill_cli_exec`。
+            2. 严禁虚构不存在的记录或凭空猜测；工具返回错误时如实告知用户原因（例如未鉴权或无结果）。
+            3. 如用户在询问“怎么回复某条消息”，站在用户视角给出可直接复制的回复草稿，并明确说明你只做建议、不会替用户发送。
+            4. 使用结构清晰、重点突出的 Markdown 回答。
+            """)
+        } else {
+            lines.append("""
+            You are Resona's intelligent desktop hub. You may invoke local history search, connectors, installed Skills, and MCP tools to gather accurate facts before answering.
+            Rules:
+            1. Before calling a Skill's executor (`skill_http_request` or `skill_cli_exec`), inspect its endpoints/flags via `load_skill`.
+            2. Never fabricate facts or pretend an action was sent externally. Report auth/tool errors honestly.
+            3. Respond in concise, well-structured Markdown.
+            """)
+        }
+        if !catalogBlock.isEmpty {
+            lines.append(catalogBlock)
+        }
+        if !extraGuidance.isEmpty {
+            lines.append(extraGuidance)
+        }
+        return lines.joined(separator: "\n\n")
+    }
+
+    private static func parseArgs(_ rawJSON: String) -> [String: Any] {
+        guard let data = rawJSON.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return [:] }
+        return dict
+    }
+
+    private static func sanitizeToolName(_ raw: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))
+        let cleaned = raw.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
+        return String(String(cleaned).prefix(64))
+    }
+
+    private static func isToolsUnsupportedError(_ error: Error) -> Bool {
+        let text = "\(error)".lowercased()
+        return text.contains("400") || text.contains("404") || text.contains("422")
+            || text.contains("tools") || text.contains("tool_use")
+    }
+}

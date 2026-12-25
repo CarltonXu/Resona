@@ -39,7 +39,7 @@ extension IntelligenceStore {
         guard !state(for: .questionAnswer).isRunning else { return }
         let question = qaQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
-        guard isConfigured else {
+        guard canRunCopilotWithCurrentMode else {
             transition(.questionAnswer, .start)
             transition(.questionAnswer, .fail(settings.l10n.t("qa.notConfigured")))
             return
@@ -48,21 +48,12 @@ extension IntelligenceStore {
         transition(.questionAnswer, .start)
         streamingQAQuestion = question
         streamingQAAnswer = ""
-        let model = llmModelNameForQA
 
         let candidates: [(recording: Recording, segments: [Segment], insight: Insight?, minutes: String)] =
             library.recordings.prefix(80).map { rec in
                 let snap = library.snapshot(for: rec)
                 return (snap.recording, snap.segments, snap.insight, snap.minutesMarkdown)
             }
-
-        let chunks = LibrarySearchScorer.selectEvidence(question: question, candidates: candidates)
-        guard !chunks.isEmpty else {
-            streamingQAQuestion = nil
-            streamingQAAnswer = nil
-            transition(.questionAnswer, .fail(settings.l10n.t("qa.libraryEmpty")))
-            return
-        }
 
         final class QAThrottle: @unchecked Sendable {
             var lastPaintAt = Date.distantPast
@@ -80,16 +71,16 @@ extension IntelligenceStore {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let answer = try await self.insightService.askAcrossLibrary(
+                let result = try await self.executeAgentLibraryQA(
                     question: question,
-                    chunks: chunks,
+                    candidates: candidates,
                     onPartial: onPartialHandler
                 )
                 let entry = QAEntry(
                     question: question,
-                    answer: answer,
+                    answer: result.answer,
                     createdAt: Date(),
-                    model: model
+                    model: result.modelLabel
                 )
                 self.libraryQAs.insert(entry, at: 0)
                 self.saveLibraryQAs(self.libraryQAs)
@@ -97,16 +88,15 @@ extension IntelligenceStore {
                 self.streamingQAQuestion = nil
                 self.streamingQAAnswer = nil
                 self.transition(.questionAnswer, .succeed)
+            } catch LibraryQAEmptyError.noLocalEvidence {
+                self.streamingQAQuestion = nil
+                self.streamingQAAnswer = nil
+                self.transition(.questionAnswer, .fail(self.settings.l10n.t("qa.libraryEmpty")))
             } catch {
                 self.streamingQAQuestion = nil
                 self.streamingQAAnswer = nil
                 self.transition(.questionAnswer, .fail("\(error)"))
             }
         }
-    }
-
-    private var llmModelNameForQA: String {
-        let model = settings.translationModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        return model.isEmpty ? "LLM" : model
     }
 }

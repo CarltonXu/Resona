@@ -31,6 +31,7 @@ swiftc -Onone \
   "$ROOT/Sources/Resona/Intelligence/IntelligenceCore.swift" \
   "$ROOT/Sources/Resona/Intelligence/MinutesEnhancementCore.swift" \
   "$ROOT/Sources/Resona/Intelligence/LibraryQACore.swift" \
+  "$ROOT/Sources/Resona/Intelligence/AgentCore.swift" \
   "$ROOT/Sources/Resona/Presentation/PresentationCore.swift" \
   "$ROOT/Sources/Resona/Pet/PetPhysicsCore.swift" \
   "$ROOT/Sources/Resona/Pet/PetGooCore.swift" \

@@ -77,8 +77,10 @@ final class IntelligenceStore: ObservableObject {
     private let llm: LLMClient
     private let translationService: TranslationService
     let insightService: InsightService
+    let agentHub = AgentHubStore()
     private let connectors = ConnectorRegistry()
     private var scout: ProactiveScoutTentacle?
+    var scoutForAgent: ProactiveScoutTentacle? { scout }
 
     /// Composition-root hooks.
     var onError: ((String) -> Void)?
@@ -179,7 +181,8 @@ final class IntelligenceStore: ObservableObject {
             search: { [weak self] query, recordingID, limit in
                 guard let self else { return ConnectorSearchReport() }
                 return await self.searchConnectors(
-                    query: query, currentRecordingID: recordingID, perSourceLimit: limit)
+                    query: query, currentRecordingID: recordingID,
+                    perSourceLimit: limit, includeAutoScoutSkills: true)
             },
             makeClient: { [weak self] in
                 // Fresh client so current provider/key settings apply.
@@ -199,6 +202,7 @@ final class IntelligenceStore: ObservableObject {
 
     var isConfigured: Bool { llm.isConfigured }
     var modelName: String { llm.modelName }
+    var currentModelName: String { llm.modelName }
 
     // MARK: - Task state helpers
 
@@ -316,7 +320,7 @@ final class IntelligenceStore: ObservableObject {
               !state(for: .questionAnswer).isRunning else { return }
         let question = qaQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
-        guard isConfigured else {
+        guard canRunCopilotWithCurrentMode else {
             transition(.questionAnswer, .start)
             transition(.questionAnswer, .fail(settings.l10n.t("qa.notConfigured")))
             return
@@ -325,7 +329,6 @@ final class IntelligenceStore: ObservableObject {
         streamingQAQuestion = question
         streamingQAAnswer = ""
         let snapshot = library.snapshot(for: recording)
-        let model = llm.modelName
         let screenTexts = llmScreenTexts(directory: snapshot.directory)
         final class QAThrottle: @unchecked Sendable {
             var lastPaintAt = Date.distantPast
@@ -343,14 +346,16 @@ final class IntelligenceStore: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let answer = try await self.insightService.ask(
-                    question: question, recording: snapshot.recording,
+                let result = try await self.executeAgentRecordingQA(
+                    question: question,
+                    recording: snapshot.recording,
                     segments: snapshot.segments,
                     screenTexts: screenTexts,
-                    onPartial: onPartialHandler)
+                    onPartial: onPartialHandler
+                )
                 let entry = QAEntry(
-                    question: question, answer: answer,
-                    createdAt: Date(), model: model)
+                    question: question, answer: result.answer,
+                    createdAt: Date(), model: result.modelLabel)
                 var updated = self.store.loadQAs(in: snapshot.directory)
                 updated.insert(entry, at: 0)
                 try? self.store.saveQAs(updated, in: snapshot.directory)
@@ -663,7 +668,7 @@ final class IntelligenceStore: ObservableObject {
     ) {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !state(for: .copilot).isRunning else { return }
-        guard isConfigured else {
+        guard canRunCopilotWithCurrentMode else {
             let message = settings.l10n.t("error.aiNotConfigured")
             if let onFailure { onFailure(message) }
             else { onError?(message) }
@@ -672,16 +677,6 @@ final class IntelligenceStore: ObservableObject {
         transition(.copilot, .start)
         Task { @MainActor [weak self] in
             guard let self else { return }
-            guard let scout = self.scout else {
-                // Never leave Copilot stuck in .running (the
-                // chat send button would stay dead forever).
-                let message = self.settings.l10n.t(
-                    "error.aiNotConfigured")
-                if let onFailure { onFailure(message) }
-                else { self.onError?(message) }
-                self.transition(.copilot, .fail(message))
-                return
-            }
             do {
                 // "问问它": the latest attached-window frame,
                 // only through the screen-text-to-LLM gate.
@@ -699,12 +694,14 @@ final class IntelligenceStore: ObservableObject {
                             : ""
                     } ?? "")
                     : nil
-                let item = try await scout.answerCopilot(
-                    question: trimmed, recentSegments: contextSegments,
+                let item = try await self.executeAgentCopilot(
+                    question: trimmed,
+                    recentSegments: contextSegments,
                     recordingID: recordingID,
                     screenContextOverride: override,
                     history: history,
-                    onPartial: onPartial)
+                    onPartial: onPartial
+                )
                 self.receiveSprout(item, recordingID: recordingID)
                 onAnswer?(item)
                 self.transition(.copilot, .succeed)
@@ -785,7 +782,8 @@ final class IntelligenceStore: ObservableObject {
     // MARK: - Connectors
 
     func searchConnectors(
-        query: String, currentRecordingID: String?, perSourceLimit: Int
+        query: String, currentRecordingID: String?, perSourceLimit: Int,
+        includeAutoScoutSkills: Bool = false
     ) async -> ConnectorSearchReport<SourceHit> {
         let library = self.library
         let context = ConnectorContext(
@@ -794,9 +792,15 @@ final class IntelligenceStore: ObservableObject {
                     query: query, excludeRecordingID: excludeID, limit: limit)
             },
             currentRecordingID: currentRecordingID)
-        return await connectors.searchAll(
+        var report = await connectors.searchAll(
             query: query, settings: settings, context: context,
             perSourceLimit: perSourceLimit)
+        if includeAutoScoutSkills {
+            let skillReport = await searchAutoScoutSkills(query: query, perSourceLimit: perSourceLimit)
+            report.hits.append(contentsOf: skillReport.hits)
+            report.failures.append(contentsOf: skillReport.failures)
+        }
+        return report
     }
 
     /// Localized one-line summary of failed sources, nil when all

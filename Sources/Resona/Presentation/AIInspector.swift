@@ -367,6 +367,27 @@ struct QACard: View {
                 }
                 .buttonStyle(.plain)
                 Spacer()
+                Button {
+                    let isExt = settings.agentExecutionMode == AgentExecutionMode.externalAgent.rawValue
+                    settings.agentExecutionMode = isExt
+                        ? AgentExecutionMode.builtIn.rawValue
+                        : AgentExecutionMode.externalAgent.rawValue
+                } label: {
+                    let isExt = settings.agentExecutionMode == AgentExecutionMode.externalAgent.rawValue
+                    HStack(spacing: 4) {
+                        Image(systemName: isExt ? "terminal.fill" : "cpu.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(l.t(isExt ? "agent.pillExternal" : "agent.pillBuiltIn"))
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(isExt ? Color.orange : Theme.memoAccent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Theme.subtleFill, in: Capsule())
+                    .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help(l.t("agent.pillHelp"))
             }
 
             HStack(spacing: 8) {
@@ -435,7 +456,7 @@ struct QACard: View {
                                         .foregroundStyle(Theme.memoAccent)
                                         .padding(.top, 2)
                                     if streamingAnswer.isEmpty {
-                                        Text("…")
+                                        Text(intelligence.agentHub.activeToolStatus ?? "…")
                                             .font(.callout)
                                             .foregroundStyle(.secondary)
                                     } else {
@@ -530,7 +551,7 @@ struct LiveSproutPanel: View {
             }
 
             if intelligence.state(for: .copilot).isRunning {
-                Text(l.t("copilot.thinking"))
+                Text(intelligence.agentHub.activeToolStatus ?? l.t("copilot.thinking"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

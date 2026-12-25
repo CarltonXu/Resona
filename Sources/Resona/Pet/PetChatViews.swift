@@ -208,6 +208,28 @@ struct PetChatContainerView: View {
                     .lineLimit(2)
             }
             Spacer(minLength: 0)
+            // Compact execution backend switcher (Built-in Hub vs External Local Agent)
+            Button {
+                let isExt = settings.agentExecutionMode == AgentExecutionMode.externalAgent.rawValue
+                settings.agentExecutionMode = isExt
+                    ? AgentExecutionMode.builtIn.rawValue
+                    : AgentExecutionMode.externalAgent.rawValue
+            } label: {
+                let isExt = settings.agentExecutionMode == AgentExecutionMode.externalAgent.rawValue
+                HStack(spacing: 4) {
+                    Image(systemName: isExt ? "terminal.fill" : "cpu.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(l.t(isExt ? "agent.pillExternal" : "agent.pillBuiltIn"))
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+                .foregroundStyle(isExt ? Color.orange : pal.accentText)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(pal.chipFill, in: Capsule())
+                .overlay(Capsule().stroke(pal.divider, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .help(l.t("agent.pillHelp"))
             // Spoken-reply switch, synced with Settings
             // (settings.petSpeechEnabled): off = text only.
             // Turning it off mid-answer interrupts speech via
@@ -297,7 +319,7 @@ struct PetChatContainerView: View {
                         HStack(spacing: 6) {
                             ProgressView()
                                 .controlSize(.small)
-                            Text(l.t("askPet.thinking"))
+                            Text(intelligence.agentHub.activeToolStatus ?? l.t("askPet.thinking"))
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(pal.secondaryText)
                             Spacer(minLength: 0)

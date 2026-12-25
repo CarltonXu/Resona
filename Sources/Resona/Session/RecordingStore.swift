@@ -476,6 +476,14 @@ enum DataStoragePaths {
         root.appendingPathComponent("glossary-asr.tsv")
     }
 
+    static func skillsURL(root: URL = currentRootURL) -> URL {
+        root.appendingPathComponent("skills", isDirectory: true)
+    }
+
+    static func agentConfigURL(root: URL = currentRootURL) -> URL {
+        root.appendingPathComponent("agent", isDirectory: true)
+    }
+
     static func inspectUserContent(at root: URL) -> (recordingCount: Int, totalBytes: Int64) {
         let tempStore = RecordingStore(
             rootURL: recordingsURL(root: root),
@@ -484,7 +492,7 @@ enum DataStoragePaths {
         return (tempStore.list().count, tempStore.totalBytes())
     }
 
-    /// Copies user content (`recordings/`, `meetings/`, `digests/`,
+    /// Copies user content (`recordings/`, `meetings/`, `digests/`, `skills/`, `agent/`,
     /// `voiceprints.json`, `glossary-asr.tsv`) from `sourceRoot` to `targetRoot`
     /// without overwriting existing items in `targetRoot`.
     @discardableResult
@@ -496,7 +504,7 @@ enum DataStoragePaths {
         try fm.createDirectory(at: dst, withIntermediateDirectories: true)
         var copiedItems = 0
 
-        for subdir in ["recordings", "meetings", "digests"] {
+        for subdir in ["recordings", "meetings", "digests", "skills", "agent"] {
             let srcSub = src.appendingPathComponent(subdir, isDirectory: true)
             guard fm.fileExists(atPath: srcSub.path) else { continue }
             let dstSub = dst.appendingPathComponent(subdir, isDirectory: true)
