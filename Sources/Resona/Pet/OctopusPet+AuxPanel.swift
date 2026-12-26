@@ -9,7 +9,7 @@ extension OctopusPetController {
 
     func makeAuxPanel(appState: AppState) {
         let size = NSSize(width: auxSize.width, height: auxSize.height)
-        let panel = NSPanel(
+        let panel = PetUnconstrainedPanel(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.nonactivatingPanel, .fullSizeContentView],
             backing: .buffered, defer: false)
@@ -47,7 +47,7 @@ extension OctopusPetController {
     }
 
     func makeBorderPanel() {
-        let panel = NSPanel(
+        let panel = PetUnconstrainedPanel(
             contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
             styleMask: [.nonactivatingPanel, .fullSizeContentView],
             backing: .buffered, defer: false)
@@ -246,11 +246,19 @@ extension OctopusPetController {
                 || appState.session.isRecording ? .active
             : .watching)
         // 16 pt margin: ink band swell/drips live outside
-        // the window edge (Tako Enchant margin).
-        let frame = NSRect(
-            x: windowFrame.origin.x - 16, y: windowFrame.origin.y - 16,
-            width: windowFrame.size.width + 32,
-            height: windowFrame.size.height + 32)
+        // the window edge (Tako Enchant margin). When welded
+        // chat is open beside an attached window, union both
+        // frames into one perimeter (Tako Enchant.outline).
+        var outlineRect = NSRect(
+            x: windowFrame.origin.x,
+            y: windowFrame.origin.y,
+            width: windowFrame.size.width,
+            height: windowFrame.size.height
+        )
+        if chatOpen, let chatPanel, chatPanel.isVisible, chatUserOffset == nil {
+            outlineRect = outlineRect.union(chatPanel.frame)
+        }
+        let frame = outlineRect.insetBy(dx: -16, dy: -16)
         if borderPanel.frame != frame {
             // Same-frame follow: exact frame, implicit layer
             // animations disabled (Tako's Enchant.sync), so the

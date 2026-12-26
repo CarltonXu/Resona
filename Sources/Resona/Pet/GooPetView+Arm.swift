@@ -16,7 +16,7 @@ extension GooPetView {
     }
 
     private func armGoal() -> PetPoint? {
-        if mood.isGuilty || isSleeping || mood.isPuddle { return nil }
+        if state.isChatSeated || mood.isGuilty || isSleeping || mood.isPuddle { return nil }
         if let scene = mood.scene {
             switch scene {
             case .highFive:

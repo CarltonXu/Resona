@@ -42,6 +42,7 @@ struct GooPetState: Equatable {
     var isPatting = false
     var hasUpdate = false
     var isWatching = false
+    var isChatSeated = false
     var attachedEdge: AttachEdge? = nil
     /// Inside/outside perch: flips strand/face direction when
     /// the pet perches inside a screen-edge window.
@@ -226,6 +227,7 @@ final class GooPetView: NSView {
     var highFiveTouched = false
     // Event edge detection.
     private var wasWatching = false
+    private var wasChatSeated = false
     private var wasPreview = false
     private var wasDropTargeted = false
     private var wasSprout = false
@@ -478,6 +480,11 @@ final class GooPetView: NSView {
                                 randoms: randoms(3))
                 skin?.kickAll(strength: 120, phase: Double.random(in: 0...6.28))
             }
+        }
+        if newState.isChatSeated != wasChatSeated {
+            wasChatSeated = newState.isChatSeated
+            localPop = max(localPop, 0.55)
+            skin?.kickAll(strength: 42, phase: Double.random(in: 0...6.28))
         }
         let previewing = newState.previewEdge != nil && !newState.isWatching
         if previewing && !wasPreview {
@@ -732,7 +739,7 @@ final class GooPetView: NSView {
             isRecording: state.isRecording,
             isHovered: state.isHovered,
             isDropTargeted: state.isDropTargeted,
-            isAttached: state.isWatching,
+            isAttached: state.isWatching && !state.isChatSeated,
             strandsMoving: !strands.isSettled || !particles.isEmpty,
             moodActive: mood.isHappy || mood.isDizzy || mood.isGuilty
                 || mood.isOops || mood.isPuddle || mood.isYawning

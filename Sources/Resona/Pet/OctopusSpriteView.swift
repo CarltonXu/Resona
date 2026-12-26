@@ -15,6 +15,7 @@ struct OctopusSpriteView: View {
     let isDropTargeted: Bool
     let hasUpdate: Bool
     var isWatching: Bool = false
+    var isChatSeated: Bool = false
     var attachedEdge: AttachEdge? = nil
     @ObservedObject var controller: OctopusPetController
     @ObservedObject var perception: PerceptionStore
@@ -36,6 +37,7 @@ struct OctopusSpriteView: View {
             isPatting: motion.isPatting,
             hasUpdate: hasUpdate,
             isWatching: isWatching,
+            isChatSeated: isChatSeated,
             attachedEdge: attachedEdge,
             attachedSide: perception.attachedSide,
             previewEdge: perception.previewEdge,

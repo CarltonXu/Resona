@@ -27,7 +27,7 @@ extension OctopusPetController {
     func show(appState: AppState) {
         self.appState = appState
         if panel == nil {
-            let panel = NSPanel(
+            let panel = PetUnconstrainedPanel(
                 contentRect: NSRect(x: 0, y: 0,
                                     width: Self.panelWidth, height: Self.panelHeight),
                 styleMask: [.nonactivatingPanel, .fullSizeContentView],

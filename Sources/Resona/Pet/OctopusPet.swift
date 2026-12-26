@@ -100,6 +100,7 @@ final class OctopusPetController: NSObject, ObservableObject,
     /// the top-left corner seat of the chat header bar and scales smoothly to fit.
     @Published var petChatSeated = false
     @Published var chatCardRevealed = false
+    var reopenChatAfterDropOnWindow = false
     var chatSeatVelocity: PetPoint = .zero
     var attachedChatWidth: Double = PetDesktopChatPlacement.attachedPreferredWidth
     var desktopChatOrigin: PetPoint?

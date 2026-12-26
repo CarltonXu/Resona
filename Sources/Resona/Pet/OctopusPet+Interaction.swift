@@ -53,7 +53,13 @@ extension OctopusPetController {
 
     func beginDrag() {
         peekActive = false
-        petChatSeated = false
+        if petChatSeated {
+            petChatSeated = false
+            reopenChatAfterDropOnWindow = true
+            closeChat()
+        } else {
+            reopenChatAfterDropOnWindow = false
+        }
         latchFrom = nil; latchTo = nil; latchStart = nil
         splatUntil = nil
         standingPlatform = nil
@@ -213,6 +219,7 @@ extension OctopusPetController {
                                     y: panel.frame.origin.y)
         if speed > 520 {
             // Thrown away from the window = detach (explicit).
+            reopenChatAfterDropOnWindow = false
             appState?.perception.detach(reason: .draggedAway)
             appState?.perception.clearPreview()
             let capped = PetPoint(
@@ -260,10 +267,20 @@ extension OctopusPetController {
             appState.perception.attach(placement: snap.placement,
                                        candidate: snap.candidate)
             saveCurrentOrigin()
+            if reopenChatAfterDropOnWindow {
+                reopenChatAfterDropOnWindow = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self, weak appState] in
+                    guard let self, let appState,
+                          appState.perception.isAttached,
+                          !self.chatOpen else { return }
+                    self.openChat(appState: appState)
+                }
+            }
         } else {
             // Gentle placement away from any edge: free state
             // (detaching first if it was bound), clamped so
             // dragging off-screen never loses the pet.
+            reopenChatAfterDropOnWindow = false
             appState?.perception.detach(reason: .draggedAway)
             appState?.perception.clearPreview()
             var clamped = clampedOrigin(intendedOrigin)

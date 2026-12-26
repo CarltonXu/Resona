@@ -39,6 +39,7 @@ extension OctopusPetController {
                 chatPanel.order(.above, relativeTo: Int(winID))
             }
             chatPanel.makeKeyAndOrderFront(nil)
+            updateBorderPanel(appState: appState)
             ensurePetAboveChatPanel()
             stackCheckForced = true
         } else {
@@ -126,12 +127,16 @@ extension OctopusPetController {
                 physics.position = PetPoint(x: edgeOrigin.x, y: edgeOrigin.y)
             }
             applyPanelLevels(appState: appState)
+            updateBorderPanel(appState: appState)
             stackCheckForced = true
         }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
             guard let self, !self.chatOpen else { return }
             self.chatPanel?.orderOut(nil)
+            if let appState = self.appState {
+                self.updateBorderPanel(appState: appState)
+            }
         }
     }
 
@@ -233,43 +238,29 @@ extension OctopusPetController {
         attachedChatWidth = next
         applyMakeRoomForAttached(appState: appState)
         positionAttachedChatPanel(appState: appState, chatPanel: chatPanel)
+        updateBorderPanel(appState: appState)
         ensurePetAboveChatPanel()
     }
 
     func handleAttachChangedWhileChatOpen(appState: AppState) {
-        guard chatOpen, let chatPanel, let panel else { return }
+        guard chatOpen else { return }
+        if !appState.perception.isAttached {
+            // Target window closed or detached while open -> close side drawer cleanly (Tako Windows.swift).
+            closeChat()
+            return
+        }
+        guard let chatPanel, let panel else { return }
         let contextKey = appState.perception.attached?.sourceLabel ?? ""
         appState.intelligence.syncPetChatContext(contextKey)
         chatUserOffset = nil
 
-        if appState.perception.isAttached {
-            petChatSeated = true
-            configureChatPanelMask(chatPanel, attached: true)
-            applyMakeRoomForAttached(appState: appState)
-            applyPanelLevels(appState: appState)
-            positionAttachedChatPanel(appState: appState, chatPanel: chatPanel)
-            stackCheckForced = true
-        } else {
-            makeRoom.moveBack()
-            petChatSeated = true
-            configureChatPanelMask(chatPanel, attached: false)
-            let visibleScreens = NSScreen.screens.map { $0.visibleFrame.petRect }
-            let cardRect = PetDesktopChatPlacement.desktopFrame(
-                nearPetPanelOrigin: panel.frame.petRect.origin,
-                size: desktopChatSize,
-                rememberedOrigin: desktopChatOrigin,
-                screens: visibleScreens
-            )
-            isProgrammaticChatMove = true
-            chatPanel.setFrame(
-                NSRect(x: cardRect.origin.x, y: cardRect.origin.y,
-                       width: cardRect.size.width, height: cardRect.size.height),
-                display: true
-            )
-            isProgrammaticChatMove = false
-            saveDesktopChatGeometry(chatPanel)
-            applyPanelLevels(appState: appState)
-        }
+        petChatSeated = true
+        configureChatPanelMask(chatPanel, attached: true)
+        applyMakeRoomForAttached(appState: appState)
+        applyPanelLevels(appState: appState)
+        positionAttachedChatPanel(appState: appState, chatPanel: chatPanel)
+        updateBorderPanel(appState: appState)
+        stackCheckForced = true
         let seat = seatOriginForChatPanel(chatPanel)
         latchFrom = panel.frame.origin
         latchTo = seat
@@ -327,9 +318,11 @@ extension OctopusPetController {
 
     private func configureChatPanelMask(_ chatPanel: NSPanel, attached: Bool) {
         if attached {
+            chatPanel.styleMask.remove(.resizable)
             chatPanel.minSize = NSSize(width: CGFloat(PetDesktopChatPlacement.attachedMinWidth), height: 200)
             chatPanel.maxSize = NSSize(width: CGFloat(PetDesktopChatPlacement.maxSize.width), height: 4000)
         } else {
+            chatPanel.styleMask.insert(.resizable)
             chatPanel.minSize = NSSize(
                 width: CGFloat(PetDesktopChatPlacement.minSize.width),
                 height: CGFloat(PetDesktopChatPlacement.minSize.height)

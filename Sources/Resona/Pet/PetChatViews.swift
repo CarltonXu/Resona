@@ -31,79 +31,76 @@ final class PetChatPanel: NSPanel {
     }
 }
 
-/// Clean macOS adaptive paper palette (Tako `side.html` inspired):
-/// crisp paper card fused cleanly to adjacent app windows in attached mode
-/// and a full rounded desktop panel when detached.
+/// Border/pet/aux floating panel subclass (`Tako SideWindow` / `BorderWindow` parity):
+/// bypasses macOS menu-bar/screen-edge clamping so the pet seated at the top of
+/// an edge-hugging window stays flush in its header seat instead of sliding down
+/// into the content stream.
+final class PetUnconstrainedPanel: NSPanel {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+}
+
+/// Clean macOS adaptive paper palette (Tako `side.html` 1:1):
+/// crisp `#FBFBFA` / `#1B1C20` paper surface fused cleanly to adjacent windows
+/// in attached mode and a rounded desktop card when floating.
 private struct PetChatPalette {
-    let cardTop: Color
-    let cardBottom: Color
+    let paper: Color
     let primaryText: Color
     let secondaryText: Color
     let placeholder: Color
-    let assistantBubble: Color
-    let assistantBorder: Color
+    let userBubble: Color
+    let userText: Color
     let inputFill: Color
     let inputBorder: Color
     let divider: Color
     let chipFill: Color
-    let chipText: Color
     let accentText: Color
     let cardBorder: Color
+    let sendFill: Color
+    let sendFg: Color
     let disabledFill: Color
+    let disabledFg: Color
+    let gripFill: Color
 
     init(_ scheme: ColorScheme) {
         if scheme == .dark {
-            cardTop = Color(red: 0.11, green: 0.115, blue: 0.135)
-            cardBottom = Color(red: 0.10, green: 0.105, blue: 0.125)
-            primaryText = Color(white: 0.94)
-            secondaryText = Color(white: 0.65)
-            placeholder = Color(white: 0.50)
-            assistantBubble = Color(red: 0.155, green: 0.16, blue: 0.19)
-            assistantBorder = Color.white.opacity(0.08)
-            inputFill = Color(red: 0.145, green: 0.15, blue: 0.18)
-            inputBorder = Color.white.opacity(0.14)
-            divider = Color.white.opacity(0.10)
-            chipFill = Color(red: 0.17, green: 0.175, blue: 0.21)
-            chipText = Color(red: 0.65, green: 0.85, blue: 1.0)
-            accentText = Color(red: 0.55, green: 0.82, blue: 1.0)
+            paper = Color(red: 0.106, green: 0.110, blue: 0.125)
+            primaryText = Color(white: 0.93)
+            secondaryText = Color(white: 0.60)
+            placeholder = Color(white: 0.46)
+            userBubble = Color(red: 0.21, green: 0.22, blue: 0.265)
+            userText = .white
+            inputFill = Color(red: 0.145, green: 0.15, blue: 0.175)
+            inputBorder = Color.white.opacity(0.13)
+            divider = Color.white.opacity(0.09)
+            chipFill = Color.white.opacity(0.065)
+            accentText = Color(red: 0.56, green: 0.80, blue: 1.0)
             cardBorder = Color.white.opacity(0.12)
-            disabledFill = Color(white: 0.30)
+            sendFill = Color(white: 0.92)
+            sendFg = Color(red: 0.10, green: 0.105, blue: 0.12)
+            disabledFill = Color.white.opacity(0.12)
+            disabledFg = Color.white.opacity(0.34)
+            gripFill = Color.white.opacity(0.20)
         } else {
-            cardTop = Color(red: 0.985, green: 0.985, blue: 0.98)
-            cardBottom = Color(red: 0.975, green: 0.975, blue: 0.97)
-            primaryText = Color(red: 0.086, green: 0.086, blue: 0.09)
-            secondaryText = Color(red: 0.46, green: 0.46, blue: 0.48)
-            placeholder = Color(red: 0.56, green: 0.56, blue: 0.59)
-            assistantBubble = Color(red: 0.945, green: 0.945, blue: 0.937)
-            assistantBorder = Color(red: 0.89, green: 0.89, blue: 0.88)
+            paper = Color(red: 0.984, green: 0.984, blue: 0.980)
+            primaryText = Color(red: 0.086, green: 0.086, blue: 0.094)
+            secondaryText = Color(red: 0.44, green: 0.44, blue: 0.47)
+            placeholder = Color(red: 0.58, green: 0.58, blue: 0.61)
+            userBubble = Color(red: 0.11, green: 0.115, blue: 0.135)
+            userText = .white
             inputFill = .white
-            inputBorder = Color(red: 0.86, green: 0.86, blue: 0.85)
-            divider = Color(red: 0.90, green: 0.90, blue: 0.89)
-            chipFill = Color(red: 0.945, green: 0.945, blue: 0.937)
-            chipText = Color(red: 0.24, green: 0.20, blue: 0.78)
+            inputBorder = Color.black.opacity(0.11)
+            divider = Color.black.opacity(0.08)
+            chipFill = Color.black.opacity(0.045)
             accentText = Color(red: 0.24, green: 0.20, blue: 0.78)
-            cardBorder = Color(red: 0.86, green: 0.86, blue: 0.85)
-            disabledFill = Color(red: 0.78, green: 0.78, blue: 0.80)
+            cardBorder = Color.black.opacity(0.12)
+            sendFill = Color(red: 0.11, green: 0.115, blue: 0.135)
+            sendFg = .white
+            disabledFill = Color.black.opacity(0.12)
+            disabledFg = Color.black.opacity(0.32)
+            gripFill = Color.black.opacity(0.16)
         }
-    }
-
-    /// Indigo -> blue user bubble; white text stays readable
-    /// across the whole gradient. Cyan lives in accents.
-    var userGradient: LinearGradient {
-        LinearGradient(
-            colors: [Color(red: 0.31, green: 0.27, blue: 0.90),
-                     Color(red: 0.15, green: 0.39, blue: 0.92)],
-            startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
-    var brandGradient: LinearGradient {
-        LinearGradient(
-            colors: [Color(red: 0.36, green: 0.32, blue: 0.95),
-                     Color(red: 0.05, green: 0.65, blue: 0.80)],
-            startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
-    var cardGradient: LinearGradient {
-        LinearGradient(colors: [cardTop, cardBottom],
-                       startPoint: .top, endPoint: .bottom)
     }
 }
 
@@ -175,18 +172,23 @@ struct PetChatContainerView: View {
                     Rectangle().fill(pal.divider).frame(height: 1)
                     continuousVoiceBanner
                 }
-                Rectangle().fill(pal.divider).frame(height: 1)
                 inputBar
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(pal.cardGradient)
+            .background(pal.paper)
             .clipShape(cardShape)
             .overlay(cardShape.stroke(pal.cardBorder, lineWidth: 1))
 
             if perception.isAttached {
-                PetChatRightEdgeGrip(controller: controller)
-                    .frame(width: 8)
-                    .frame(maxHeight: .infinity)
+                ZStack {
+                    PetChatRightEdgeGrip(controller: controller)
+                    Capsule(style: .continuous)
+                        .fill(pal.gripFill)
+                        .frame(width: 3, height: 36)
+                        .allowsHitTesting(false)
+                }
+                .frame(width: 10)
+                .frame(maxHeight: .infinity)
             }
         }
         .scaleEffect(
@@ -198,16 +200,18 @@ struct PetChatContainerView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .center, spacing: 6) {
+        let isExt = settings.agentExecutionMode == AgentExecutionMode.externalAgent.rawValue
+        return HStack(alignment: .center, spacing: 4) {
             if controller.petChatSeated {
-                // Leading slot reserved strictly for the live corner-seated octopus (`Tako 54pt`).
-                Spacer().frame(width: CGFloat(PetDesktopChatPlacement.headerLeadingReserve - 12))
+                // Leading slot reserved strictly for the live corner-seated octopus (`Tako 58pt`).
+                Spacer().frame(width: CGFloat(PetDesktopChatPlacement.headerLeadingReserve - 10))
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(perception.attached?.sourceLabel ?? l.tf("askPet.title", voice.petName))
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(pal.primaryText)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 HStack(spacing: 4) {
                     Circle()
                         .fill(contextLive
@@ -218,116 +222,137 @@ struct PetChatContainerView: View {
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(pal.secondaryText)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
             }
-            Spacer(minLength: 0)
-            // Compact execution backend switcher (Built-in Hub vs External Local Agent)
-            Button {
-                let isExt = settings.agentExecutionMode == AgentExecutionMode.externalAgent.rawValue
-                settings.agentExecutionMode = isExt
-                    ? AgentExecutionMode.builtIn.rawValue
-                    : AgentExecutionMode.externalAgent.rawValue
+            .frame(minWidth: 40, maxWidth: .infinity, alignment: .leading)
+
+            // Fixed 26x26 flat square icon controls (`Tako side.html .ib`) — never compress when narrow.
+            Menu {
+                Button {
+                    settings.agentExecutionMode = AgentExecutionMode.builtIn.rawValue
+                } label: {
+                    if !isExt {
+                        Label(l.t("agent.pillBuiltIn"), systemImage: "checkmark")
+                    } else {
+                        Text(l.t("agent.pillBuiltIn"))
+                    }
+                }
+                Button {
+                    settings.agentExecutionMode = AgentExecutionMode.externalAgent.rawValue
+                } label: {
+                    if isExt {
+                        Label(l.t("agent.pillExternal"), systemImage: "checkmark")
+                    } else {
+                        Text(l.t("agent.pillExternal"))
+                    }
+                }
             } label: {
-                let isExt = settings.agentExecutionMode == AgentExecutionMode.externalAgent.rawValue
-                HStack(spacing: 4) {
-                    Image(systemName: isExt ? "terminal.fill" : "cpu.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(l.t(isExt ? "agent.pillExternal" : "agent.pillBuiltIn"))
-                        .font(.system(size: 10.5, weight: .semibold))
-                }
-                .foregroundStyle(isExt ? Color.orange : pal.accentText)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(pal.chipFill, in: Capsule())
-                .overlay(Capsule().stroke(pal.divider, lineWidth: 1))
+                headerIconBox(
+                    systemImage: isExt ? "terminal" : "cpu",
+                    tint: isExt ? .orange : pal.secondaryText,
+                    active: isExt
+                )
             }
-            .buttonStyle(.plain)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
             .help(l.t("agent.pillHelp"))
-            // Spoken-reply switch, synced with Settings
-            // (settings.petSpeechEnabled): off = text only.
-            // Turning it off mid-answer interrupts speech via
-            // the settings sink in PetVoiceWiring.
+
             Button {
                 settings.petSpeechEnabled.toggle()
             } label: {
-                Image(systemName: settings.petSpeechEnabled
-                      ? "speaker.wave.2.fill"
-                      : "speaker.slash.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(settings.petSpeechEnabled
-                                     ? pal.accentText
-                                     : pal.secondaryText)
-                    .frame(width: 26, height: 26)
-                    .background(pal.chipFill, in: Circle())
-                    .overlay(Circle().stroke(pal.divider,
-                                             lineWidth: 1))
+                headerIconBox(
+                    systemImage: settings.petSpeechEnabled
+                        ? "speaker.wave.2" : "speaker.slash",
+                    tint: settings.petSpeechEnabled ? pal.accentText : pal.secondaryText,
+                    active: false
+                )
             }
             .buttonStyle(.plain)
+            .fixedSize()
             .help(l.t(settings.petSpeechEnabled
                       ? "askPet.speechOn" : "askPet.speechOff"))
+
             if !controller.petChatSeated {
                 Button {
                     controller.recallPetToChatSeat()
                 } label: {
-                    Image(systemName: "arrow.down.to.line.compact")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(pal.accentText)
-                        .frame(width: 24, height: 24)
-                        .background(pal.chipFill, in: Circle())
-                        .overlay(Circle().stroke(pal.divider,
-                                                 lineWidth: 1))
+                    headerIconBox(
+                        systemImage: "arrow.down.to.line.compact",
+                        tint: pal.accentText,
+                        active: false
+                    )
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
                 .help(l.t("askPet.recallPet"))
             }
+
             if perception.isAttached && controller.chatUserOffset != nil {
                 Button {
                     controller.resetChatOffset()
                 } label: {
-                    Image(systemName: "pin.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(pal.accentText)
-                        .frame(width: 26, height: 26)
-                        .background(pal.chipFill, in: Circle())
-                        .overlay(Circle().stroke(pal.divider,
-                                                 lineWidth: 1))
+                    headerIconBox(
+                        systemImage: "pin.fill",
+                        tint: pal.accentText,
+                        active: false
+                    )
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
                 .help(l.t("askPet.snapBack"))
             }
+
             if !intelligence.petChatMessages.isEmpty {
                 Button {
                     intelligence.clearPetChat()
                     copiedID = nil
                 } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(pal.secondaryText)
-                        .frame(width: 26, height: 26)
-                        .background(pal.chipFill, in: Circle())
-                        .overlay(Circle().stroke(pal.divider,
-                                                 lineWidth: 1))
+                    headerIconBox(
+                        systemImage: "trash",
+                        tint: pal.secondaryText,
+                        active: false
+                    )
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
                 .help(l.t("askPet.clear"))
             }
+
             Button {
                 controller.closeChat()
             } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(pal.secondaryText)
-                    .frame(width: 26, height: 26)
-                    .background(pal.chipFill, in: Circle())
-                    .overlay(Circle().stroke(pal.divider,
-                                             lineWidth: 1))
+                headerIconBox(
+                    systemImage: "xmark",
+                    tint: pal.secondaryText,
+                    active: false,
+                    weight: .bold
+                )
             }
             .buttonStyle(.plain)
+            .fixedSize()
             .help(l.t("askPet.close"))
         }
         .padding(.horizontal, 10)
         .frame(height: CGFloat(PetDesktopChatPlacement.headerBarHeight))
         .background(PetChatHeaderDragArea(controller: controller))
+    }
+
+    private func headerIconBox(
+        systemImage: String,
+        tint: Color,
+        active: Bool,
+        weight: Font.Weight = .medium
+    ) -> some View {
+        Image(systemName: systemImage)
+            .font(.system(size: 12, weight: weight))
+            .foregroundStyle(tint)
+            .frame(width: 26, height: 26)
+            .background(
+                active ? Color.orange.opacity(0.12) : pal.chipFill,
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
     }
 
     private var messageStream: some View {
@@ -392,21 +417,16 @@ struct PetChatContainerView: View {
 
     private var emptyState: some View {
         VStack(spacing: 10) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 44, height: 44)
-                .background(pal.brandGradient, in: Circle())
             Text(l.t("askPet.emptyTitle"))
-                .font(.callout.weight(.semibold))
-                .foregroundStyle(pal.primaryText)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(pal.secondaryText)
             HStack(spacing: 6) {
                 exampleChip(l.t("askPet.example1"))
                 exampleChip(l.t("askPet.example2"))
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 72)
+        .padding(.top, 78)
     }
 
     private func exampleChip(_ text: String) -> some View {
@@ -415,13 +435,12 @@ struct PetChatContainerView: View {
             controller.focusChatInput()
         } label: {
             Text(text)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(pal.chipText)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(pal.secondaryText)
                 .padding(.horizontal, 11)
                 .padding(.vertical, 6)
                 .background(pal.chipFill, in: Capsule())
-                .overlay(Capsule()
-                    .stroke(pal.inputBorder, lineWidth: 1))
+                .overlay(Capsule().stroke(pal.divider, lineWidth: 1))
         }
         .buttonStyle(.plain)
     }
@@ -431,127 +450,110 @@ struct PetChatContainerView: View {
         switch message.role {
         case .user:
             HStack {
-                Spacer(minLength: 36)
+                Spacer(minLength: 42)
                 Text(message.text)
-                    .font(.callout)
+                    .font(.system(size: 13))
                     .lineSpacing(2)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(pal.userText)
                     .textSelection(.enabled)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(pal.userGradient,
-                                in: RoundedRectangle(
-                                    cornerRadius: 16,
-                                    style: .continuous))
-                    .shadow(color: Color(red: 0.31, green: 0.27,
-                                         blue: 0.90).opacity(0.30),
-                            radius: 6, y: 2)
-            }
-        case .assistant, .error:
-            HStack(alignment: .top, spacing: 6) {
-                Image(systemName: message.role == .error
-                      ? "exclamationmark.triangle.fill"
-                      : "sparkles")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 22, height: 22)
                     .background(
-                        message.role == .error
-                            ? AnyShapeStyle(Color.orange)
-                            : AnyShapeStyle(pal.brandGradient),
-                        in: Circle())
-                VStack(alignment: .leading, spacing: 3) {
-                    Group {
-                        if message.role == .error {
-                            Text(message.text)
-                                .font(.callout)
-                                .lineSpacing(2)
-                                .foregroundStyle(pal.primaryText)
-                                .textSelection(.enabled)
-                        } else {
-                            RichMarkdownView(
-                                markdown: message.text,
-                                style: .compact(
-                                    primaryText: pal.primaryText,
-                                    secondaryText: pal.secondaryText,
-                                    accent: pal.accentText,
-                                    surfaceTint: pal.primaryText.opacity(0.06),
-                                    hairline: pal.divider
-                                )
-                            )
-                        }
+                        pal.userBubble,
+                        in: UnevenRoundedRectangle(
+                            topLeadingRadius: 12,
+                            bottomLeadingRadius: 12,
+                            bottomTrailingRadius: 3,
+                            topTrailingRadius: 12,
+                            style: .continuous
+                        )
+                    )
+            }
+        case .error:
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.orange)
+                    .padding(.top, 2)
+                Text(message.text)
+                    .font(.system(size: 13))
+                    .lineSpacing(2)
+                    .foregroundStyle(pal.primaryText)
+                    .textSelection(.enabled)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(Color.orange.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.orange.opacity(0.35), lineWidth: 1))
+        case .assistant:
+            VStack(alignment: .leading, spacing: 6) {
+                RichMarkdownView(
+                    markdown: message.text,
+                    style: .compact(
+                        primaryText: pal.primaryText,
+                        secondaryText: pal.secondaryText,
+                        accent: pal.accentText,
+                        surfaceTint: pal.chipFill,
+                        hairline: pal.divider
+                    )
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                let isReadingThis = voice.isSpeaking && voice.speakingMessageID == message.id
+                HStack(spacing: 14) {
+                    Button {
+                        copy(message)
+                    } label: {
+                        Label(
+                            copiedID == message.id
+                                ? l.t("reply.copied")
+                                : l.t("reply.copy"),
+                            systemImage: copiedID == message.id
+                                ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(copiedID == message.id ? pal.accentText : pal.secondaryText)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                        .background(
-                            message.role == .error
-                                ? Color.orange.opacity(0.16)
-                                : pal.assistantBubble,
-                            in: RoundedRectangle(
-                                cornerRadius: 16,
-                                style: .continuous))
-                        .overlay(RoundedRectangle(
-                            cornerRadius: 16, style: .continuous)
-                            .stroke(message.role == .error
-                                    ? Color.orange.opacity(0.55)
-                                    : pal.assistantBorder,
-                                    lineWidth: 1))
-                    if message.role == .assistant {
-                        let isReadingThis = voice.isSpeaking && voice.speakingMessageID == message.id
-                        HStack(spacing: 12) {
-                            Button {
-                                copy(message)
-                            } label: {
-                                Label(
-                                    copiedID == message.id
-                                        ? l.t("reply.copied")
-                                        : l.t("reply.copy"),
-                                    systemImage: copiedID == message.id
-                                        ? "checkmark" : "doc.on.doc")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(pal.accentText)
-                            }
-                            .buttonStyle(.plain)
+                    .buttonStyle(.plain)
 
-                            Button {
-                                voice.toggleSpeakMessage(id: message.id, text: message.text)
-                            } label: {
-                                Label(
-                                    l.t(isReadingThis ? "askPet.stopReading" : "askPet.readAloud"),
-                                    systemImage: isReadingThis
-                                        ? "stop.circle.fill" : "speaker.wave.2")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(isReadingThis ? Color.orange : pal.accentText)
-                            }
-                            .buttonStyle(.plain)
+                    Button {
+                        voice.toggleSpeakMessage(id: message.id, text: message.text)
+                    } label: {
+                        Label(
+                            l.t(isReadingThis ? "askPet.stopReading" : "askPet.readAloud"),
+                            systemImage: isReadingThis
+                                ? "stop.circle.fill" : "speaker.wave.2")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(isReadingThis ? Color.orange : pal.secondaryText)
+                    }
+                    .buttonStyle(.plain)
 
-                            if perception.isAttached {
-                                Button {
-                                    Task {
-                                        let outcome = await appState
-                                            .fillReplyIntoAttachedWindow(message.text)
-                                        if outcome.succeeded {
-                                            filledID = message.id
-                                        }
-                                    }
-                                } label: {
-                                    Label(
-                                        filledID == message.id
-                                            ? l.t("reply.filled")
-                                            : l.t("reply.fillInput"),
-                                        systemImage: filledID == message.id
-                                            ? "checkmark" : "square.and.pencil")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(pal.accentText)
+                    if perception.isAttached {
+                        Button {
+                            Task {
+                                let outcome = await appState
+                                    .fillReplyIntoAttachedWindow(message.text)
+                                if outcome.succeeded {
+                                    filledID = message.id
                                 }
-                                .buttonStyle(.plain)
                             }
+                        } label: {
+                            Label(
+                                filledID == message.id
+                                    ? l.t("reply.filled")
+                                    : l.t("reply.fillInput"),
+                                systemImage: filledID == message.id
+                                    ? "checkmark" : "square.and.pencil")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(filledID == message.id ? pal.accentText : pal.secondaryText)
                         }
-                        .padding(.leading, 4)
+                        .buttonStyle(.plain)
                     }
                 }
-                Spacer(minLength: 24)
             }
+            .padding(.vertical, 2)
         }
     }
 
@@ -627,11 +629,11 @@ struct PetChatContainerView: View {
     }
 
     private var inputBar: some View {
-        HStack(alignment: .bottom, spacing: 8) {
+        VStack(spacing: 4) {
             ZStack(alignment: .topLeading) {
                 if draft.isEmpty {
                     Text(l.t("askPet.placeholder"))
-                        .font(.callout)
+                        .font(.system(size: 13))
                         .foregroundStyle(pal.placeholder)
                         .lineLimit(2)
                         .padding(.leading, 5)
@@ -643,76 +645,71 @@ struct PetChatContainerView: View {
                     focusSeq: controller.chatFocusSeq,
                     onSend: send,
                     onEscape: { controller.closeChat() })
-                    .frame(height: 40)
+                    .frame(height: 44)
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7)
-            .background(pal.inputFill,
-                        in: RoundedRectangle(cornerRadius: 14,
-                                             style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14,
-                                      style: .continuous)
-                .stroke(pal.inputBorder, lineWidth: 1.5))
-            Button {
-                if voice.isCommandListening {
-                    voice.cancelVoiceInput()
-                } else {
-                    voice.beginVoiceInput()
+            HStack(spacing: 4) {
+                Button {
+                    if voice.isCommandListening {
+                        voice.cancelVoiceInput()
+                    } else {
+                        voice.beginVoiceInput()
+                    }
+                } label: {
+                    Image(systemName: voice.isCommandListening
+                          ? "waveform" : "mic.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(voice.isCommandListening
+                                         ? Color.red : pal.secondaryText)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            voice.isCommandListening ? Color.red.opacity(0.10) : pal.chipFill,
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
-            } label: {
-                Image(systemName: voice.isCommandListening
-                      ? "waveform" : "mic.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(voice.isCommandListening
-                                     ? Color.red : pal.accentText)
-                    .frame(width: 34, height: 34)
-                    .background(pal.chipFill, in: Circle())
-                    .overlay(Circle()
-                        .stroke(pal.inputBorder, lineWidth: 1))
+                .buttonStyle(.plain)
+                .help(l.tf("voice.talk", voice.petName))
+
+                Button {
+                    voice.toggleContinuousVoiceMode()
+                } label: {
+                    Image(systemName: voice.continuousVoiceMode
+                          ? "waveform.circle.fill" : "waveform.circle")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(voice.continuousVoiceMode
+                                         ? pal.accentText : pal.secondaryText)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            voice.continuousVoiceMode ? pal.accentText.opacity(0.12) : pal.chipFill,
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help(l.t("voice.continuousToggle"))
+
+                Spacer(minLength: 0)
+
+                Button(action: send) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(canSend ? pal.sendFg : pal.disabledFg)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            canSend ? pal.sendFill : pal.disabledFill,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .help(l.t("askPet.send"))
             }
-            .buttonStyle(.plain)
-            .help(l.tf("voice.talk", voice.petName))
-            Button {
-                voice.toggleContinuousVoiceMode()
-            } label: {
-                Image(systemName: voice.continuousVoiceMode
-                      ? "waveform.circle.fill" : "waveform.circle")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(voice.continuousVoiceMode
-                                     ? .white : pal.accentText)
-                    .frame(width: 34, height: 34)
-                    .background(
-                        voice.continuousVoiceMode
-                            ? AnyShapeStyle(pal.brandGradient)
-                            : AnyShapeStyle(pal.chipFill),
-                        in: Circle())
-                    .overlay(Circle()
-                        .stroke(pal.inputBorder, lineWidth: voice.continuousVoiceMode ? 0 : 1))
-            }
-            .buttonStyle(.plain)
-            .help(l.t("voice.continuousToggle"))
-            Button(action: send) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(
-                        canSend
-                            ? AnyShapeStyle(pal.brandGradient)
-                            : AnyShapeStyle(pal.disabledFill),
-                        in: Circle())
-                    .shadow(color: canSend
-                            ? Color(red: 0.36, green: 0.32,
-                                    blue: 0.95).opacity(0.35)
-                            : .clear,
-                            radius: 6, y: 2)
-            }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .help(l.t("askPet.send"))
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 9)
+        .padding(.top, 8)
+        .padding(.bottom, 7)
+        .background(pal.inputFill,
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .stroke(pal.inputBorder, lineWidth: 1))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+        .padding(.top, 6)
     }
 
     private func send() {

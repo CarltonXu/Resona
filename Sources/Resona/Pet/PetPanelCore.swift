@@ -591,11 +591,11 @@ struct PetChatMessage: Identifiable, Equatable, Codable {
 // MARK: - Tako-parity desktop & attached side chat geometry (PanelPlace / Windows.placeSide)
 
 enum PetDesktopChatPlacement {
-    static let defaultSize = PetSize(width: 380, height: 520)
-    static let minSize = PetSize(width: 280, height: 260)
-    static let maxSize = PetSize(width: 680, height: 920)
+    static let defaultSize = PetSize(width: 480, height: 560)
+    static let minSize = PetSize(width: 300, height: 340)
+    static let maxSize = PetSize(width: 720, height: 920)
     static let attachedMinWidth: Double = 280
-    static let attachedPreferredWidth: Double = 380
+    static let attachedPreferredWidth: Double = 420
     static let attachedGap: Double = 0
     static let headerBarHeight: Double = 52
     static let headerLeadingReserve: Double = 58

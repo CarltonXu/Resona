@@ -36,8 +36,10 @@ extension GooPetView {
         let free = state.activityLively && behaviourIsResting
             && !state.isRecording && !state.isMenuOpen
             && !state.isHovered && !state.isDropTargeted
-            && !state.isWatching && !state.isThinking && !state.isWhispering
+            && !state.isWatching && !state.isChatSeated
+            && !state.isThinking && !state.isWhispering
         let attached = state.activityLively && state.isWatching
+            && !state.isChatSeated
             && !state.isRecording && !state.isMenuOpen && !isDragged
         if let act = mood.tick(
             dt: dt,
@@ -81,7 +83,9 @@ extension GooPetView {
         // Head turn: side-on to the held window, a little toward
         // the crawl direction, facing out otherwise.
         let turnGoal: Double
-        if state.isWatching, let edge = state.attachedEdge {
+        if state.isChatSeated {
+            turnGoal = 0
+        } else if state.isWatching, let edge = state.attachedEdge {
             turnGoal = contentDirection(edge).x * PetFaceTurn.sideTurn
         } else if isCrawling {
             turnGoal = crawlDirection * 0.25
@@ -190,7 +194,7 @@ extension GooPetView {
     /// Lean bulge toward the cursor; shy of leaning while grabbed,
     /// sleeping, recording (the swell speaks instead) or attached.
     private func leanVector() -> PetPoint {
-        if isDragged || isSleeping || state.isWatching
+        if isDragged || isSleeping || state.isWatching || state.isChatSeated
             || state.isRecording || mood.isPuddle {
             leanCurrent = petMix(leanCurrent,
                                  PetPoint(x: state.isWhispering ? -0.16 : 0,
@@ -234,7 +238,7 @@ extension GooPetView {
             let to = armTip - center
             if to.length > 2 { return to.unit }
         }
-        if state.isWatching && state.isRecording, let edge = state.attachedEdge {
+        if state.isWatching && state.isRecording && !state.isChatSeated, let edge = state.attachedEdge {
             // Reading the window it holds, scanning a little.
             let dir = contentDirection(edge)
             return dir + dir.normal * (sin(clock * 2) * 0.4)

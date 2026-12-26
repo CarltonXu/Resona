@@ -84,7 +84,7 @@ extension GooPetView {
     // MARK: - Legs and arm
 
     private var hasLegs: Bool {
-        !state.isWatching && !isSleeping && !mood.isPuddle
+        !state.isWatching && !state.isChatSeated && !isSleeping && !mood.isPuddle
     }
 
     /// One of the four legs: hip, knee, foot, curled tip (Tako).
@@ -266,7 +266,7 @@ extension GooPetView {
     }
 
     func strandPath(_ i: Int) -> CGPath? {
-        guard strands.reach[i] > 0.02 else { return nil }
+        guard !state.isChatSeated, strands.reach[i] > 0.02 else { return nil }
         // The middle strand becomes the arm while it is reaching
         // into the window it holds.
         if state.isWatching, i == 1, armOut > 3 { return nil }

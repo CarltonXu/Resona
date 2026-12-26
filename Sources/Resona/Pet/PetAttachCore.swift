@@ -124,7 +124,7 @@ struct MovedWindowRecord: Codable, Equatable {
 
 enum PetMakeRoomPlanner {
     static let minimumSharedTargetWidth: Double = 420
-    static let defaultPreferredChatWidth: Double = 380
+    static let defaultPreferredChatWidth: Double = 420
     static let defaultMinChatWidth: Double = 280
     static let defaultGap: Double = 0
 
