@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 /// The one HTTP client for every LLM feature (translation, insight, and
 /// whatever sprouts next). Talks to any OpenAI-compatible chat endpoint
@@ -36,8 +37,15 @@ extension LLMChatClient {
     }
 }
 
+enum LLMTier: Sendable {
+    case primary
+    case fast
+}
+
 final class LLMClient: LLMChatClient {
+    private static let logger = Logger(subsystem: "com.carlton.resona", category: "LLM")
     private let settings: AppSettings
+    private let tier: LLMTier
     private let modelOverride: String?
     private let reasoningEffortOverride: String?
     private static let session: URLSession = {
@@ -49,29 +57,41 @@ final class LLMClient: LLMChatClient {
 
     init(
         settings: AppSettings,
+        tier: LLMTier = .primary,
         modelOverride: String? = nil,
         reasoningEffortOverride: String? = nil
     ) {
         self.settings = settings
+        self.tier = tier
         let trimmedModel = modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.modelOverride = (trimmedModel?.isEmpty == false) ? trimmedModel : nil
         self.reasoningEffortOverride = reasoningEffortOverride
     }
 
-    /// Lightweight client targeting the optional Fast Task Model (`translationFastModel`)
+    /// Lightweight client targeting the live Fast Task Model (`translationFastModel`)
     /// with `"low"` Responses reasoning effort for high-frequency tasks (translation,
-    /// reply sprout, proactive scout).
+    /// reply sprout, proactive scout, title/summary). Reads settings dynamically so
+    /// edits in Settings apply immediately without restarting.
     static func fastTask(settings: AppSettings) -> LLMClient {
-        let fast = settings.translationFastModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        return LLMClient(
+        LLMClient(
             settings: settings,
-            modelOverride: fast.isEmpty ? nil : fast,
+            tier: .fast,
             reasoningEffortOverride: "low"
         )
     }
 
     var isConfigured: Bool { settings.translationConfigured }
-    var modelName: String { modelOverride ?? settings.translationModel }
+    var modelName: String {
+        if let modelOverride { return modelOverride }
+        if tier == .fast {
+            let fast = settings.translationFastModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !fast.isEmpty { return fast }
+        }
+        return settings.translationModel
+    }
+    private var effectiveTimeout: TimeInterval {
+        tier == .fast ? 35 : 120
+    }
     private var effectiveReasoningEffort: String? {
         guard apiProtocol == .openaiResponses else { return nil }
         return reasoningEffortOverride ?? settings.responsesReasoningEffort
@@ -86,47 +106,66 @@ final class LLMClient: LLMChatClient {
 
     var apiProtocol: LLMAPIProtocol { LLMAPIProtocol.from(settings.translationAPIProtocol) }
 
-    /// One chat completion; supports OpenAI Chat Completions, OpenAI Responses,
-    /// and Anthropic Messages endpoints.
+    /// One chat completion with bounded retry for transient 429/5xx/network hiccups.
     func chat(system: String, user: String, temperature: Double) async throws -> String {
-        if apiProtocol == .openaiResponses {
-            let turn = try await performResponses(
-                system: system,
-                messages: [.user(user)],
-                tools: [],
-                onDelta: nil
-            )
-            return turn.text
-        }
-        let (request, isAnthropic) = try buildRequest(
-            system: system, user: user, temperature: temperature, stream: false
-        )
+        let startedAt = Date()
+        let maxAttempts = 3
+        for attempt in 0..<maxAttempts {
+            do {
+                if apiProtocol == .openaiResponses {
+                    let turn = try await performResponses(
+                        system: system,
+                        messages: [.user(user)],
+                        tools: [],
+                        onDelta: nil
+                    )
+                    logSuccess(kind: "responses", startedAt: startedAt, usage: nil)
+                    return turn.text
+                }
+                let (request, isAnthropic) = try buildRequest(
+                    system: system, user: user, temperature: temperature, stream: false
+                )
 
-        let (data, response) = try await perform {
-            try await Self.session.data(for: request)
-        }
-        try validateHTTP(response: response, body: data)
+                let (data, response) = try await perform {
+                    try await Self.session.data(for: request)
+                }
+                try validateHTTP(response: response, body: data)
 
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw CaptureError.message(settings.l10n.t("error.aiParse"))
-        }
+                guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw CaptureError.message(settings.l10n.t("error.aiParse"))
+                }
+                logSuccess(kind: isAnthropic ? "anthropic" : "chat", startedAt: startedAt, usage: object["usage"] as? [String: Any])
 
-        if isAnthropic {
-            guard let content = object["content"] as? [[String: Any]],
-                  let text = content.first(where: { ($0["type"] as? String) == "text" })?["text"] as? String
-            else {
-                throw CaptureError.message(settings.l10n.t("error.aiParse"))
+                if isAnthropic {
+                    guard let content = object["content"] as? [[String: Any]],
+                          let text = content.first(where: { ($0["type"] as? String) == "text" })?["text"] as? String
+                    else {
+                        throw CaptureError.message(settings.l10n.t("error.aiParse"))
+                    }
+                    return text.trimmingCharacters(in: .whitespacesAndNewlines)
+                } else {
+                    guard let choices = object["choices"] as? [[String: Any]],
+                          let message = choices.first?["message"] as? [String: Any],
+                          let content = message["content"] as? String
+                    else {
+                        throw CaptureError.message(settings.l10n.t("error.aiParse"))
+                    }
+                    return content.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                let isLast = attempt == maxAttempts - 1
+                guard !isLast, Self.isTransientError(error) else {
+                    Self.logger.error("LLM chat failed (\(self.modelName)): \(error.localizedDescription)")
+                    throw error
+                }
+                let baseDelay = 0.6 * pow(2.0, Double(attempt))
+                let jitter = Double.random(in: 0...0.25)
+                try await Task.sleep(for: .seconds(baseDelay + jitter))
             }
-            return text.trimmingCharacters(in: .whitespacesAndNewlines)
-        } else {
-            guard let choices = object["choices"] as? [[String: Any]],
-                  let message = choices.first?["message"] as? [String: Any],
-                  let content = message["content"] as? String
-            else {
-                throw CaptureError.message(settings.l10n.t("error.aiParse"))
-            }
-            return content.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        throw CaptureError.message(settings.l10n.t("error.aiParse"))
     }
 
     /// Streaming SSE chat completion for OpenAI Chat, OpenAI Responses, and Anthropic Messages endpoints.
@@ -136,6 +175,7 @@ final class LLMClient: LLMChatClient {
         temperature: Double,
         onDelta: @escaping @Sendable (String) -> Void
     ) async throws -> String {
+        let startedAt = Date()
         if apiProtocol == .openaiResponses {
             let turn = try await performResponses(
                 system: system,
@@ -143,6 +183,7 @@ final class LLMClient: LLMChatClient {
                 tools: [],
                 onDelta: onDelta
             )
+            logSuccess(kind: "responses-stream", startedAt: startedAt, usage: nil)
             return turn.text
         }
         let (request, isAnthropic) = try buildRequest(
@@ -153,7 +194,7 @@ final class LLMClient: LLMChatClient {
             try await Self.session.bytes(for: request)
         }
 
-        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             var errData = Data()
             for try await byte in bytes {
                 errData.append(byte)
@@ -162,16 +203,31 @@ final class LLMClient: LLMChatClient {
             try validateHTTP(response: response, body: errData)
         }
 
+        var sawSSE = false
+        var nonSSELines: [String] = []
         var accumulated = ""
-        for try await line in bytes.lines {
+        for try await rawLine in bytes.lines {
             try Task.checkCancellation()
-            let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmedLine.hasPrefix("data:") else { continue }
+            let trimmedLine = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedLine.isEmpty else { continue }
+            if trimmedLine.hasPrefix("event:") {
+                sawSSE = true
+                continue
+            }
+            guard trimmedLine.hasPrefix("data:") else {
+                if !sawSSE { nonSSELines.append(trimmedLine) }
+                continue
+            }
+            sawSSE = true
             let payloadStr = trimmedLine.dropFirst(5).trimmingCharacters(in: .whitespaces)
             if payloadStr == "[DONE]" { break }
             guard let payloadData = payloadStr.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: payloadData) as? [String: Any]
             else { continue }
+
+            if let errMsg = Self.extractStreamError(object: obj, data: payloadData) {
+                throw CaptureError.message(errMsg)
+            }
 
             if isAnthropic {
                 let type = obj["type"] as? String
@@ -194,7 +250,27 @@ final class LLMClient: LLMChatClient {
                 }
             }
         }
-        return accumulated.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !sawSSE && !nonSSELines.isEmpty {
+            let joined = nonSSELines.joined(separator: "\n")
+            if let data = joined.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let errMsg = LLMErrorParser.extractMessage(statusCode: 400, data: data) {
+                    throw CaptureError.message(errMsg)
+                }
+                let parsed = try parseToolCompletionJSON(object: obj, isAnthropic: isAnthropic)
+                if !parsed.text.isEmpty {
+                    onDelta(parsed.text)
+                    logSuccess(kind: "stream-json-fallback", startedAt: startedAt, usage: obj["usage"] as? [String: Any])
+                    return parsed.text
+                }
+            }
+        }
+        let finalTrimmed = accumulated.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !finalTrimmed.isEmpty else {
+            throw CaptureError.message(settings.l10n.t("error.aiParse"))
+        }
+        logSuccess(kind: isAnthropic ? "anthropic-stream" : "chat-stream", startedAt: startedAt, usage: nil)
+        return finalTrimmed
     }
 
     /// Multi-turn tool-calling completion step for OpenAI Chat, OpenAI Responses,
@@ -230,7 +306,7 @@ final class LLMClient: LLMChatClient {
         if wantsStream {
             request.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
         }
-        request.timeoutInterval = 120
+        request.timeoutInterval = effectiveTimeout
         let key = settings.apiKey
 
         var payload: [String: Any]
@@ -421,7 +497,7 @@ final class LLMClient: LLMChatClient {
         }
         var payload: [String: Any] = [
             "model": modelName,
-            "max_tokens": 4096,
+            "max_tokens": 8192,
             "system": system,
             "messages": encodedMsgs,
             "temperature": temperature,
@@ -479,6 +555,10 @@ final class LLMClient: LLMChatClient {
             guard let d = payloadStr.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any]
             else { continue }
+
+            if let errMsg = Self.extractStreamError(object: obj, data: d) {
+                throw CaptureError.message(errMsg)
+            }
 
             if isAnthropic {
                 let type = obj["type"] as? String ?? ""
@@ -600,7 +680,7 @@ final class LLMClient: LLMChatClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
-        request.timeoutInterval = 120
+        request.timeoutInterval = effectiveTimeout
         let key = settings.apiKey
         if !key.isEmpty {
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
@@ -765,7 +845,7 @@ final class LLMClient: LLMChatClient {
             request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
             payload = [
                 "model": modelName,
-                "max_tokens": 4096,
+                "max_tokens": 8192,
                 "system": system,
                 "messages": [
                     ["role": "user", "content": user],
@@ -790,15 +870,19 @@ final class LLMClient: LLMChatClient {
         }
 
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        request.timeoutInterval = 120
+        request.timeoutInterval = effectiveTimeout
         return (request, isAnthropic)
     }
 
     private func perform<T>(_ work: () async throws -> T) async throws -> T {
         do {
             return try await work()
+        } catch let err as CancellationError {
+            throw err
         } catch let err as URLError {
             switch err.code {
+            case .cancelled:
+                throw CancellationError()
             case .timedOut:
                 throw CaptureError.message(settings.l10n.t("error.aiTimeout"))
             case .secureConnectionFailed, .serverCertificateUntrusted,
@@ -813,6 +897,40 @@ final class LLMClient: LLMChatClient {
             }
         } catch {
             throw CaptureError.message(error.localizedDescription)
+        }
+    }
+
+    private static func isTransientError(_ error: Error) -> Bool {
+        let desc = "\(error)".lowercased()
+        return desc.contains("http 429")
+            || desc.contains("http 502")
+            || desc.contains("http 503")
+            || desc.contains("http 504")
+            || desc.contains("rate limit")
+            || desc.contains("timeout")
+            || desc.contains("超时")
+    }
+
+    private static func extractStreamError(object: [String: Any], data: Data) -> String? {
+        if let err = object["error"] as? [String: Any] {
+            return (err["message"] as? String)
+                ?? LLMErrorParser.extractMessage(statusCode: 400, data: data)
+        }
+        if (object["type"] as? String) == "error" {
+            return LLMErrorParser.extractMessage(statusCode: 400, data: data)
+                ?? (object["message"] as? String)
+        }
+        return nil
+    }
+
+    private func logSuccess(kind: String, startedAt: Date, usage: [String: Any]?) {
+        let ms = Int((Date().timeIntervalSince(startedAt) * 1000).rounded())
+        let promptTokens = (usage?["prompt_tokens"] as? Int) ?? (usage?["input_tokens"] as? Int) ?? 0
+        let completionTokens = (usage?["completion_tokens"] as? Int) ?? (usage?["output_tokens"] as? Int) ?? 0
+        if promptTokens > 0 || completionTokens > 0 {
+            Self.logger.info("LLM \(kind) model=\(self.modelName) latency=\(ms)ms in=\(promptTokens) out=\(completionTokens)")
+        } else {
+            Self.logger.debug("LLM \(kind) model=\(self.modelName) latency=\(ms)ms")
         }
     }
 

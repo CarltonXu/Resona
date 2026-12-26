@@ -52,13 +52,15 @@ extension OctopusPetController {
     }
 
     func beginDrag() {
+        isDragging = true
+        isMenuOpen = false
+        clearConfirmStop()
         peekActive = false
+        reopenChatAfterDropOnWindow = false
         if petChatSeated {
+            // Keep the chat window open while dragging; attached chat stays until
+            // actual detach, and desktop chat stays reachable via Dock Pet.
             petChatSeated = false
-            reopenChatAfterDropOnWindow = true
-            closeChat()
-        } else {
-            reopenChatAfterDropOnWindow = false
         }
         latchFrom = nil; latchTo = nil; latchStart = nil
         splatUntil = nil
@@ -96,9 +98,6 @@ extension OctopusPetController {
         }
         machine.beginDrag()
         motion.behaviour = machine.state
-        isDragging = true
-        isMenuOpen = false
-        clearConfirmStop()
         dragVelocity = .zero
         ensureTickRate()
     }
@@ -243,6 +242,11 @@ extension OctopusPetController {
             physics.isResting = true
             machine.landed()
             saveCurrentOrigin()
+            if chatOpen {
+                recallPetToChatSeat()
+            } else {
+                scheduleReopenChatAfterDropIfNeeded(appState: appState)
+            }
         } else if let appState,
                   let snap = appState.perception.previewSnap(
                       spriteFrame: spriteScreenFrame(panel: panel,
@@ -267,14 +271,10 @@ extension OctopusPetController {
             appState.perception.attach(placement: snap.placement,
                                        candidate: snap.candidate)
             saveCurrentOrigin()
-            if reopenChatAfterDropOnWindow {
-                reopenChatAfterDropOnWindow = false
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self, weak appState] in
-                    guard let self, let appState,
-                          appState.perception.isAttached,
-                          !self.chatOpen else { return }
-                    self.openChat(appState: appState)
-                }
+            if chatOpen {
+                handleAttachChangedWhileChatOpen(appState: appState)
+            } else {
+                scheduleReopenChatAfterDropIfNeeded(appState: appState)
             }
         } else {
             // Gentle placement away from any edge: free state
@@ -341,5 +341,16 @@ extension OctopusPetController {
         machine.react()
         motion.behaviour = machine.state
         ensureTickRate()
+    }
+
+    private func scheduleReopenChatAfterDropIfNeeded(appState: AppState) {
+        guard reopenChatAfterDropOnWindow else { return }
+        reopenChatAfterDropOnWindow = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self, weak appState] in
+            guard let self, let appState,
+                  appState.perception.isAttached,
+                  !self.chatOpen else { return }
+            self.openChat(appState: appState)
+        }
     }
 }

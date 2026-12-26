@@ -14,7 +14,12 @@ final class NativeASREngine: ASREngine {
 
     private var handle: OpaquePointer?
     private let queue = DispatchQueue(label: "resona.asr.native")
-    private var glossary: [(String, String)] = []
+    private var compiledGlossary = FuzzyGlossaryMatcher.compile([])
+    private let enableVoiceprint: Bool
+
+    init(enableVoiceprint: Bool = true) {
+        self.enableVoiceprint = enableVoiceprint
+    }
 
     func start(settings: AppSettings) throws {
         guard let libDir = NativeASRLibrary.directory else {
@@ -24,7 +29,7 @@ final class NativeASREngine: ASREngine {
               FileManager.default.fileExists(atPath: settings.vadModelPath) else {
             throw CaptureError.message(settings.l10n.t("engine.setupFirst"))
         }
-        glossary = ASRGlossary.load()
+        compiledGlossary = FuzzyGlossaryMatcher.compile(ASRGlossary.load())
 
         let threads = Int32(min(2, max(1, ProcessInfo.processInfo.activeProcessorCount / 4)))
         var err = [CChar](repeating: 0, count: 512)
@@ -78,7 +83,7 @@ final class NativeASREngine: ASREngine {
             throw CaptureError.message(
                 "原生 ASR 初始化失败：\(String(cString: err))")
         }
-        if settings.voiceprintEnabled,
+        if enableVoiceprint && settings.voiceprintEnabled,
            !settings.speakerModelPath.isEmpty,
            FileManager.default.fileExists(atPath: settings.speakerModelPath) {
             _ = settings.speakerModelPath.withCString { spkPtr in
@@ -142,7 +147,7 @@ final class NativeASREngine: ASREngine {
                 end: (end * 1000).rounded() / 1000,
                 language: language,
                 rawText: trimmed,
-                text: ASRGlossary.apply(glossary, to: trimmed),
+                text: FuzzyGlossaryMatcher.apply(compiledGlossary, to: trimmed),
                 isPartial: segment.is_partial != 0,
                 tempEmbedding: embedding
             )

@@ -95,9 +95,10 @@ enum LibrarySearch {
         text.lowercased()
     }
 
-    /// Index text for one recording: title + transcript, normalized.
-    static func indexText(title: String, segmentTexts: [String]) -> String {
-        normalize(title + " " + segmentTexts.joined(separator: " "))
+    /// Index text for one recording: title + transcript + optional metadata/minutes/insight.
+    static func indexText(title: String, segmentTexts: [String], extraText: String = "") -> String {
+        let base = title + " " + segmentTexts.joined(separator: " ")
+        return extraText.isEmpty ? normalize(base) : normalize(base + " " + extraText)
     }
 
     /// All terms must match the normalized index text. An empty term
@@ -112,8 +113,8 @@ enum LibrarySearch {
     struct IndexEntry {
         let text: String
         let characters: [Character]
-        init(title: String, segmentTexts: [String]) {
-            text = indexText(title: title, segmentTexts: segmentTexts)
+        init(title: String, segmentTexts: [String], extraText: String = "") {
+            text = indexText(title: title, segmentTexts: segmentTexts, extraText: extraText)
             characters = Array(text)
         }
         init(text: String) {
@@ -277,42 +278,56 @@ enum LibraryGrouping {
 // MARK: - Markdown export primitive
 
 enum LibraryMarkdown {
-    /// The Markdown document for a recording — byte-for-byte the output
-    /// `RecordingStore.markdown` produced before the slice (it now
-    /// delegates here). Track labels use the Chinese table, as before:
-    /// the on-disk recording.md is a stable artifact, not UI chrome.
+    /// The Markdown document for a recording — preserves `RecordingStore.markdown`
+    /// output when optional `minutesMarkdown` is empty, while supporting Smart Minutes,
+    /// enrolled speaker names, and localized headings when requested.
     static func document(
         recording: Recording,
         segments: [Segment],
-        insight: Insight? = nil
+        insight: Insight? = nil,
+        minutesMarkdown: String = "",
+        isChinese: Bool = true
     ) -> String {
+        let l = L10n(mode: isChinese ? "zh" : "en")
         var lines: [String] = ["# \(recording.title)", ""]
         if let source = recording.sourceContext,
            let header = MinutesSourceComposer.headerLine(
-               source: source, isChinese: true) {
+               source: source, isChinese: isChinese) {
             lines.append(header)
             lines.append("")
         }
+        let bodyMinutes = MinutesSourceComposer.strippingManaged(from: minutesMarkdown)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !bodyMinutes.isEmpty {
+            lines.append(isChinese ? "## 智能纪要" : "## Smart Minutes")
+            lines.append("")
+            lines.append(bodyMinutes)
+            lines.append("")
+        }
         if let insight {
-            lines.append("## AI 洞察")
+            lines.append(isChinese ? "## AI 洞察" : "## AI Insight")
             lines.append("")
             lines.append(insight.summary)
             lines.append("")
             if !insight.todos.isEmpty {
-                lines.append("### 待办")
+                lines.append(isChinese ? "### 待办" : "### Action Items")
                 lines.append(contentsOf: insight.todos.map { "- [ ] \($0)" })
                 lines.append("")
             }
             if !insight.ideas.isEmpty {
-                lines.append("### 关键想法")
+                lines.append(isChinese ? "### 关键想法" : "### Key Ideas")
                 lines.append(contentsOf: insight.ideas.map { "- \($0)" })
                 lines.append("")
             }
-            lines.append("## 逐字稿")
+        }
+        if insight != nil || !bodyMinutes.isEmpty {
+            lines.append(isChinese ? "## 逐字稿" : "## Transcript")
             lines.append("")
         }
         for segment in segments.sorted(by: { $0.start < $1.start }) {
-            lines.append("**[\(segment.timeLabel)] \(segment.track.displayName(L10n(mode: "zh")))** \(segment.text)")
+            let speaker = (segment.speakerName?.isEmpty == false ? segment.speakerName : nil)
+                ?? segment.track.displayName(l)
+            lines.append("**[\(segment.timeLabel)] \(speaker)** \(segment.text)")
             if let translation = segment.translation, !translation.isEmpty {
                 lines.append("> \(translation)")
             }

@@ -83,6 +83,28 @@ extension View {
     }
 }
 
+/// Unified translation target language picker shared across main window and overlay.
+struct TranslationTargetPicker: View {
+    @EnvironmentObject private var settings: AppSettings
+    @Binding var language: String
+
+    var body: some View {
+        Picker("", selection: $language) {
+            Text(settings.l10n.t("lang.auto")).tag("auto")
+            Text("简体中文").tag("zh")
+            Text("English").tag("en")
+            Text("日本語").tag("ja")
+            Text("한국어").tag("ko")
+            Text("Español").tag("es")
+            Text("ภาษาไทย").tag("th")
+            Text("Français").tag("fr")
+            Text("Deutsch").tag("de")
+        }
+        .labelsHidden()
+        .controlSize(.small)
+    }
+}
+
 /// Native macOS frosted glass backdrop for floating panels.
 struct VisualEffectBlur: NSViewRepresentable {
     var material: NSVisualEffectView.Material = .hudWindow

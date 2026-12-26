@@ -278,10 +278,12 @@ struct PlaybackBar: View {
                                       systemImage: target.systemImage ?? "square.and.arrow.up")
                             }
                         }
-                        Menu(l.t("action.exportAudio")) {
-                            ForEach(ExportRegistry.audioMenu) { target in
-                                Button(l.t(target.titleKey)) {
-                                    library.export(target, recording: recording)
+                        if recording.kind != .screenWatch {
+                            Menu(l.t("action.exportAudio")) {
+                                ForEach(ExportRegistry.audioMenu) { target in
+                                    Button(l.t(target.titleKey)) {
+                                        library.export(target, recording: recording)
+                                    }
                                 }
                             }
                         }
@@ -291,7 +293,7 @@ struct PlaybackBar: View {
                                       systemImage: target.systemImage ?? "doc.on.doc")
                             }
                         }
-                        if player.hasAudio {
+                        if recording.kind != .screenWatch && player.hasAudio {
                             Divider()
                             Button {
                                 if library.selectedSegments.isEmpty {
@@ -335,10 +337,11 @@ struct PlaybackBar: View {
                 }
             }
 
-            Divider().opacity(0.55)
+            if recording.kind != .screenWatch {
+                Divider().opacity(0.55)
 
-            // Row 2: Media Transport + Scrubber + Track Selector
-            HStack(spacing: 14) {
+                // Row 2: Media Transport + Scrubber + Track Selector
+                HStack(spacing: 14) {
                 HStack(spacing: 8) {
                     Button { player.skip(by: -10) } label: {
                         Image(systemName: "gobackward.10")
@@ -449,6 +452,7 @@ struct PlaybackBar: View {
                     }
                 }
             }
+            }
         }
         .padding(18)
         .cardStyle()
@@ -493,7 +497,7 @@ struct PlaybackBar: View {
                 .focusEffectDisabled()
                 .disabled(!available)
                 .opacity(available ? 1.0 : 0.32)
-                .help(available ? item.2 : "\(item.2)（无音频）")
+                .help(available ? item.2 : l.tf("playback.trackUnavailable", item.2))
             }
         }
         .padding(3)

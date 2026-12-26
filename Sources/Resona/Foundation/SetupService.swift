@@ -64,7 +64,10 @@ final class SetupStore: ObservableObject {
         // Same gate as before the slice: completed onboarding (the
         // persisted flag) never re-shows the wizard on launch.
         showOnboarding = !settings.hasCompletedOnboarding
+        systemAudioAuthorized = UserDefaults.standard.bool(forKey: Self.systemAudioPreflightKey)
     }
+
+    private static let systemAudioPreflightKey = "systemAudioAuthorizedVerified"
 
     var engineRoot: URL {
         let support = FileManager.default.urls(
@@ -132,7 +135,7 @@ final class SetupStore: ObservableObject {
     func requestSystemAudioPermission() {
         systemAudioCheckError = nil
         let tmpURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("resona-perm-probe.wav")
+            .appendingPathComponent("resona-perm-probe.m4a")
         let probe = SystemTapRecorder { _, _ in }
         do {
             try probe.start(outputURL: tmpURL)
@@ -141,11 +144,13 @@ final class SetupStore: ObservableObject {
                 probe.stop()
                 try? FileManager.default.removeItem(at: tmpURL)
                 self.systemAudioAuthorized = true
+                UserDefaults.standard.set(true, forKey: Self.systemAudioPreflightKey)
             }
         } catch {
             probe.stop()
             try? FileManager.default.removeItem(at: tmpURL)
             systemAudioAuthorized = false
+            UserDefaults.standard.set(false, forKey: Self.systemAudioPreflightKey)
             systemAudioCheckError = "\(error)"
         }
     }

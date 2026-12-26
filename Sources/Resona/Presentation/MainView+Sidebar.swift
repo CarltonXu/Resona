@@ -258,6 +258,15 @@ extension MainView {
 
                     if intelligence.state(for: .digest).isRunning {
                         ProgressView().controlSize(.small)
+                        Button {
+                            intelligence.cancelTask(.digest)
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.caption2.weight(.bold))
+                        }
+                        .buttonStyle(SoftButtonStyle(destructive: true))
+                        .controlSize(.small)
+                        .help(l.t("askPet.stopReading"))
                     }
                 }
                 if let status = intelligence.digestStatus {

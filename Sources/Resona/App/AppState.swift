@@ -72,6 +72,30 @@ final class AppState: ObservableObject {
     @Published var isScanningVoiceprintLibrary: Bool = false
     @Published var voiceprintScanResult: VoiceprintLibraryScanResult?
     @Published var detectedMeetingApp: String?
+    @Published var liveCopilotOpen: Bool = false
+    @Published var copilotDismissedSproutCount: Int = 0
+    @Published var speakerActionNotice: String?
+
+    var isLiveCopilotVisible: Bool {
+        liveCopilotOpen
+            || intelligence.state(for: .copilot).isRunning
+            || intelligence.liveSprouts.count > copilotDismissedSproutCount
+            || intelligence.scoutFailureNotice != nil
+    }
+
+    func toggleLiveCopilotPanel() {
+        if isLiveCopilotVisible {
+            closeLiveCopilotPanel()
+        } else {
+            liveCopilotOpen = true
+        }
+    }
+
+    func closeLiveCopilotPanel() {
+        liveCopilotOpen = false
+        copilotDismissedSproutCount = intelligence.liveSprouts.count
+        intelligence.scoutFailureNotice = nil
+    }
 
     struct VoiceprintLibraryScanResult: Equatable {
         let matchedRecordingCount: Int
@@ -114,9 +138,12 @@ final class AppState: ObservableObject {
         wireCrossDomainHooks()
         bindVoice()
         settings.applyAppearance()
-        store.pruneEmptyInterruptedRecordings()
         Task { @MainActor [weak self] in
             guard let self else { return }
+            let store = self.store
+            await Task.detached(priority: .utility) {
+                store.pruneEmptyInterruptedRecordings()
+            }.value
             let recovered = await self.session.recoverInterruptedRecordingsIfNeeded()
             if recovered > 0 {
                 self.library.refresh()
@@ -225,6 +252,8 @@ final class AppState: ObservableObject {
         }
         session.onSessionBegan = { [weak self] in
             guard let self else { return }
+            self.liveCopilotOpen = false
+            self.copilotDismissedSproutCount = 0
             self.intelligence.beginSession()
             // OCR taken just before starting (attached, then record)
             // joins this session instead of being dropped.
@@ -363,6 +392,10 @@ final class AppState: ObservableObject {
             guard let self else { return }
             self.library.upsertRecord(recording, segments: segments)
             self.library.select(id: recording.id)
+            if self.library.selectedRecordingID == recording.id {
+                self.library.updateSelectedSegments(for: recording.id) { $0 = segments }
+                self.library.reloadSelectedPlayback()
+            }
             self.intelligence.autoTitleAndSummarizeIfNeeded(
                 recording: recording, segments: segments, directory: directory,
                 live: false)
@@ -377,6 +410,9 @@ final class AppState: ObservableObject {
             guard let self else { return }
             self.library.upsertRecord(recording, segments: segments)
             self.library.updateSelectedSegments(for: recording.id) { $0 = segments }
+            if self.library.selectedRecordingID == recording.id {
+                self.library.reloadSelectedPlayback()
+            }
         }
     }
 
@@ -411,6 +447,20 @@ final class AppState: ObservableObject {
             : dailyScreenRecord != nil
     }
 
+    private static let dailyDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    private static let dailyTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
     /// Returns the daily record's id (reply-sprout records
     /// persist there), nil when creation failed.
     @discardableResult
@@ -427,12 +477,9 @@ final class AppState: ObservableObject {
         if let existing = recording {
             directory = store.directory(for: existing)
         } else {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.dateFormat = "yyyy-MM-dd"
             let title = settings.l10n.tf(
                 "attach.dailyTitle",
-                formatter.string(from: entry.capturedAt))
+                Self.dailyDateFormatter.string(from: entry.capturedAt))
             guard let created = try? store.create(
                 kind: .screenWatch, title: title) else { return nil }
             recording = created.recording
@@ -440,40 +487,41 @@ final class AppState: ObservableObject {
             library.upsertRecord(created.recording, segments: [])
         }
         guard var record = recording else { return nil }
-        let merged = OCRTextCleaner.merging(
-            entry, into: store.loadScreenTexts(in: directory))
-        // merged.entries is already deduped (disk list was saved
-        // deduped; merging maintains it) — re-deduping the whole
-        // daily record per OCR entry was part of the freeze.
-        let all = ScreenWatchDailyPolicy.cappedDaily(merged.entries)
-        try? store.saveScreenTexts(all, in: directory)
-        // The 画面文字 section is the readable face of the
-        // record; any LLM minutes body the user generated on it
-        // is preserved by the composer's strip/re-apply.
-        let existingMinutes = store.loadMinutesMarkdown(in: directory)
-        let composed = MinutesSourceComposer.applying(
-            source: nil, screenTexts: all, to: existingMinutes,
-            isChinese: settings.l10n.isChinese)
-        try? store.saveMinutesMarkdown(composed, in: directory)
-        // endedAt is always set: this is a finished-for-now
-        // daily record, never an interrupted capture (the
-        // launch prune must never eat it).
-        record.endedAt = entry.capturedAt
-        let timeFormatter = DateFormatter()
-        timeFormatter.locale = Locale(identifier: "en_US_POSIX")
-        timeFormatter.dateFormat = "HH:mm"
-        record.summary = settings.l10n.tf(
-            "attach.dailySummary", all.count,
-            timeFormatter.string(from: entry.capturedAt))
-        if record.sourceContext == nil {
-            record.sourceContext = perception.attached
+        let attachedSource = perception.attached
+        let isChinese = settings.l10n.isChinese
+        let dailySummaryFormat = settings.l10n.t("attach.dailySummary")
+        let entryTimeLabel = Self.dailyTimeFormatter.string(from: entry.capturedAt)
+        let store = self.store
+        let recordID = record.id
+        Task.detached(priority: .utility) { [weak self] in
+            let merged = OCRTextCleaner.merging(
+                entry, into: store.loadScreenTexts(in: directory))
+            guard merged.changed else { return }
+            let all = ScreenWatchDailyPolicy.cappedDaily(merged.entries)
+            try? store.saveScreenTexts(all, in: directory)
+            let existingMinutes = store.loadMinutesMarkdown(in: directory)
+            let composed = MinutesSourceComposer.applying(
+                source: nil, screenTexts: all, to: existingMinutes,
+                isChinese: isChinese)
+            try? store.saveMinutesMarkdown(composed, in: directory)
+            record.endedAt = entry.capturedAt
+            record.summary = String(
+                format: dailySummaryFormat,
+                all.count,
+                entryTimeLabel)
+            if record.sourceContext == nil {
+                record.sourceContext = attachedSource
+            }
+            try? store.saveMetadataOnly(recording: record, in: directory)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.library.upsertRecord(record, segments: [], minutes: composed)
+                if self.library.selectedRecordingID == recordID {
+                    self.library.applyMinutes(composed, for: recordID)
+                }
+            }
         }
-        try? store.saveMetadataOnly(recording: record, in: directory)
-        library.upsertRecord(record, segments: [], minutes: composed)
-        if library.selectedRecordingID == record.id {
-            library.applyMinutes(composed, for: record.id)
-        }
-        return record.id
+        return recordID
     }
 
     /// 查看所见记录: recording -> live minutes (its 画面文字
@@ -773,6 +821,30 @@ final class AppState: ObservableObject {
 
         eventBus.publish(.speakerTagged(speakerID: resolvedID, name: resolvedName))
         taggingSegment = nil
+
+        if profile != nil {
+            let store = self.store
+            let otherRecordings = library.recordings.filter {
+                $0.id != library.selectedRecordingID && $0.kind != .screenWatch
+            }
+            Task.detached(priority: .utility) {
+                for rec in otherRecordings {
+                    let dir = store.directory(for: rec)
+                    var segs = store.loadSegments(in: dir)
+                    var touched = false
+                    for i in segs.indices where segs[i].speakerID == resolvedID {
+                        if segs[i].speakerName != resolvedName || segs[i].speakerRole != roleVal {
+                            segs[i].speakerName = resolvedName
+                            segs[i].speakerRole = roleVal
+                            touched = true
+                        }
+                    }
+                    if touched {
+                        try? store.saveSegmentsOnly(segs, in: dir)
+                    }
+                }
+            }
+        }
     }
 
     /// Merge one or more speakers into `target` from the transcript participants UI.
@@ -1089,8 +1161,10 @@ final class AppState: ObservableObject {
         DataStoragePaths.inspectUserContent(at: currentDataDirectoryURL)
     }
 
+    @Published var isMigratingStorage: Bool = false
+
     func applyDataDirectoryChange(to rawPath: String, mode: DataDirectoryChangeMode) {
-        guard !session.isActive, !session.isFinalizing, !session.isImportingMedia else {
+        guard !session.isActive, !session.isFinalizing, !session.isImportingMedia, !isMigratingStorage else {
             lastError = settings.l10n.t("storage.busyError")
             return
         }
@@ -1102,23 +1176,31 @@ final class AppState: ObservableObject {
             return
         }
 
-        do {
-            if mode == .migrateAndSwitch {
-                _ = try DataStoragePaths.migrateUserData(from: sourceRoot, to: targetRoot)
-            } else {
-                try FileManager.default.createDirectory(at: targetRoot, withIntermediateDirectories: true)
+        isMigratingStorage = true
+        lastError = nil
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    if mode == .migrateAndSwitch {
+                        _ = try DataStoragePaths.migrateUserData(from: sourceRoot, to: targetRoot)
+                    } else {
+                        try FileManager.default.createDirectory(at: targetRoot, withIntermediateDirectories: true)
+                    }
+                }.value
+                let defaultStd = DataStoragePaths.defaultRootURL.standardizedFileURL
+                self.settings.dataDirectoryPath = targetRoot.standardizedFileURL == defaultStd
+                    ? ""
+                    : targetRoot.path
+                self.store.updateBaseDirectory(targetRoot)
+                self.voiceprints.reload(fromBaseDirectory: targetRoot)
+                self.library.resetForDirectorySwitch()
+                self.intelligence.reloadForStorageSwitch(
+                    currentPetChatContextKey: OctopusPetController.chatContextKey(appState: self))
+            } catch {
+                self.lastError = "\(error)"
             }
-            let defaultStd = DataStoragePaths.defaultRootURL.standardizedFileURL
-            settings.dataDirectoryPath = targetRoot.standardizedFileURL == defaultStd
-                ? ""
-                : targetRoot.path
-            store.updateBaseDirectory(targetRoot)
-            voiceprints.reload(fromBaseDirectory: targetRoot)
-            library.resetForDirectorySwitch()
-            intelligence.agentHub.reloadAll()
-            lastError = nil
-        } catch {
-            lastError = "\(error)"
+            self.isMigratingStorage = false
         }
     }
 

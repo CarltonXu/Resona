@@ -40,6 +40,7 @@ final class IntelligenceStore: ObservableObject {
     /// starts a fresh conversation.
     @Published private(set) var petChatMessages: [PetChatMessage] = []
     @Published var streamingPetChatAnswer: String?
+    @Published var streamingCopilotAnswer: String?
     private var petChatContextKey: String?
     private var petChatHistories: [String: [PetChatMessage]] = [:]
     private var loadedPetChatHistoryURL: URL?
@@ -67,8 +68,7 @@ final class IntelligenceStore: ObservableObject {
     @Published var aiTestRunning: Bool = false
     @Published var aiTestSuccess: Bool?
     @Published var aiTestMessage: String = ""
-    @Published var connectorTestMessage: String = ""
-    @Published var connectorTestSuccess: Bool?
+    @Published var connectorTestResults: [String: (ok: Bool, message: String)] = [:]
     @Published var qaScopeAll: Bool = false
     @Published var libraryQAs: [QAEntry] = []
 
@@ -79,7 +79,9 @@ final class IntelligenceStore: ObservableObject {
     private let llm: LLMClient
     private let translationService: TranslationService
     let insightService: InsightService
+    let fastInsightService: InsightService
     let agentHub = AgentHubStore()
+    var activeTaskHandles: [String: Task<Void, Never>] = [:]
     private let connectors = ConnectorRegistry()
     private var scout: ProactiveScoutTentacle?
     var scoutForAgent: ProactiveScoutTentacle? { scout }
@@ -174,6 +176,7 @@ final class IntelligenceStore: ObservableObject {
         self.llm = LLMClient(settings: settings)
         self.translationService = TranslationService(client: LLMClient.fastTask(settings: settings))
         self.insightService = InsightService(client: llm)
+        self.fastInsightService = InsightService(client: LLMClient.fastTask(settings: settings))
         let scout = ProactiveScoutTentacle(context: ScoutContext(
             isEnabled: { [weak self] in self?.settings.proactiveScoutEnabled ?? false },
             isConfigured: { [weak self] in self?.isConfigured ?? false },
@@ -216,6 +219,39 @@ final class IntelligenceStore: ObservableObject {
         taskStates[task.id] = state(for: task).applying(event)
     }
 
+    /// Track an AI background task by descriptor id so any running insight/QA/
+    /// minutes/digest/copilot/petChat/translation job can be cancelled cleanly.
+    func launchTrackedTask(
+        _ task: AITaskDescriptor,
+        operation: @escaping @MainActor () async -> Void
+    ) {
+        activeTaskHandles[task.id]?.cancel()
+        let handle = Task { @MainActor [weak self] in
+            await operation()
+            self?.activeTaskHandles.removeValue(forKey: task.id)
+        }
+        activeTaskHandles[task.id] = handle
+    }
+
+    /// Cancel an active AI task and restore its UI state back to idle.
+    func cancelTask(_ task: AITaskDescriptor) {
+        activeTaskHandles.removeValue(forKey: task.id)?.cancel()
+        if task == .minutes {
+            minutesChain?.cancel()
+            minutesChain = nil
+        } else if task == .questionAnswer {
+            streamingQAQuestion = nil
+            streamingQAAnswer = nil
+        } else if task == .petChat {
+            streamingPetChatAnswer = nil
+        } else if task == .copilot {
+            streamingCopilotAnswer = nil
+        }
+        if state(for: task).isRunning {
+            transition(task, .reset)
+        }
+    }
+
     /// Clear per-selection task errors when the library selection
     /// moves (composition root forwards the library callback).
     func selectionChanged() {
@@ -236,6 +272,9 @@ final class IntelligenceStore: ObservableObject {
     func beginSession() {
         sessionGeneration += 1
         scout?.cancelAnalysis()
+        cancelTask(.minutes)
+        cancelTask(.copilot)
+        streamingCopilotAnswer = nil
         liveSprouts.removeAll()
         replySuggestion = nil
         replyCopiedText = nil
@@ -267,7 +306,7 @@ final class IntelligenceStore: ObservableObject {
         }
         transition(.insight, .start)
         let snapshot = library.snapshot(for: recording)
-        Task { @MainActor [weak self] in
+        launchTrackedTask(.insight) { [weak self] in
             guard let self else { return }
             do {
                 let insight = try await self.insightService.generate(
@@ -302,6 +341,8 @@ final class IntelligenceStore: ObservableObject {
                                               insight: insight)
                 }
                 self.transition(.insight, .succeed)
+            } catch is CancellationError {
+                self.transition(.insight, .reset)
             } catch {
                 self.transition(.insight, .fail("\(error)"))
             }
@@ -332,20 +373,15 @@ final class IntelligenceStore: ObservableObject {
         streamingQAAnswer = ""
         let snapshot = library.snapshot(for: recording)
         let screenTexts = llmScreenTexts(directory: snapshot.directory)
-        final class QAThrottle: @unchecked Sendable {
-            var lastPaintAt = Date.distantPast
-        }
-        let throttle = QAThrottle()
+        let throttle = PartialStreamThrottle(interval: 0.08)
         let onPartialHandler: @Sendable (String) -> Void = { [weak self] partial in
-            let now = Date()
-            guard now.timeIntervalSince(throttle.lastPaintAt) >= 0.08 else { return }
-            throttle.lastPaintAt = now
+            guard throttle.shouldEmit(partial) else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.library.selectedRecordingID == recording.id else { return }
                 self.streamingQAAnswer = partial
             }
         }
-        Task { @MainActor [weak self] in
+        launchTrackedTask(.questionAnswer) { [weak self] in
             guard let self else { return }
             do {
                 let result = try await self.executeAgentRecordingQA(
@@ -368,6 +404,10 @@ final class IntelligenceStore: ObservableObject {
                 self.streamingQAQuestion = nil
                 self.streamingQAAnswer = nil
                 self.transition(.questionAnswer, .succeed)
+            } catch is CancellationError {
+                self.streamingQAQuestion = nil
+                self.streamingQAAnswer = nil
+                self.transition(.questionAnswer, .reset)
             } catch {
                 self.streamingQAQuestion = nil
                 self.streamingQAAnswer = nil
@@ -458,16 +498,12 @@ final class IntelligenceStore: ObservableObject {
         let start = weekly
             ? calendar.date(byAdding: .day, value: -7, to: Date())!
             : calendar.startOfDay(for: Date())
-        let entries = library.recordings
+        let store = self.store
+        let candidateMeta = library.recordings
             .filter { $0.startedAt >= start && $0.kind != .screenWatch }
             .sorted { $0.startedAt < $1.startedAt }
-            .map { recording in
-                let snapshot = library.snapshot(for: recording)
-                return (recording: recording,
-                        segments: snapshot.segments,
-                        insight: snapshot.insight)
-            }
-        guard !entries.isEmpty else {
+            .map { (recording: $0, directory: store.directory(for: $0)) }
+        guard !candidateMeta.isEmpty else {
             digestStatus = settings.l10n.t("digest.empty")
             return
         }
@@ -479,9 +515,17 @@ final class IntelligenceStore: ObservableObject {
         let label = weekly
             ? "\(formatter.string(from: start)) ~ \(formatter.string(from: Date()))"
             : formatter.string(from: Date())
-        Task { @MainActor [weak self] in
+        launchTrackedTask(.digest) { [weak self] in
             guard let self else { return }
             do {
+                let entries = await Task.detached(priority: .userInitiated) {
+                    candidateMeta.map { item in
+                        (recording: item.recording,
+                         segments: store.loadSegments(in: item.directory),
+                         insight: store.loadInsight(in: item.directory))
+                    }
+                }.value
+                try Task.checkCancellation()
                 let body = try await self.insightService.digest(
                     periodLabel: label, entries: entries)
                 let dir = DataStoragePaths.digestsURL()
@@ -496,6 +540,10 @@ final class IntelligenceStore: ObservableObject {
                 )
                 NSWorkspace.shared.activateFileViewerSelecting([url])
                 self.transition(.digest, .succeed)
+            } catch is CancellationError {
+                self.digestSavedURL = nil
+                self.digestStatus = nil
+                self.transition(.digest, .reset)
             } catch {
                 self.digestSavedURL = nil
                 self.digestStatus = "\(error)"
@@ -536,11 +584,11 @@ final class IntelligenceStore: ObservableObject {
             if wantTitle || wantSummary {
                 let result: (title: String?, summary: String?)?
                 do {
-                    result = try await self.insightService.summarizeTitleAndDescription(
+                    result = try await self.fastInsightService.summarizeTitleAndDescription(
                         recording: recording, segments: segments)
                 } catch {
                     result = nil
-                    self.noteScoutFailure("\(error)")
+                    self.onError?("\(error)")
                 }
                 if let result {
                     var updated = self.library.recordings.first { $0.id == recording.id }
@@ -575,6 +623,15 @@ final class IntelligenceStore: ObservableObject {
     func askCopilot(question: String, contextSegments: [Segment],
                     recordingID: String?,
                     attachedScreenEntry: ScreenTextEntry? = nil) {
+        streamingCopilotAnswer = ""
+        let throttle = PartialStreamThrottle(interval: 0.08)
+        let onPartialHandler: @Sendable (String) -> Void = { [weak self] partial in
+            guard throttle.shouldEmit(partial) else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.state(for: .copilot).isRunning else { return }
+                self.streamingCopilotAnswer = partial.isEmpty ? "" : partial
+            }
+        }
         runCopilot(question: question,
                    contextSegments: contextSegments,
                    recordingID: recordingID,
@@ -584,7 +641,13 @@ final class IntelligenceStore: ObservableObject {
                    // only the pet-chat path is explicit-only.
                    explicitScreenContext: attachedScreenEntry != nil,
                    history: [],
-                   onAnswer: nil, onFailure: nil)
+                   onPartial: onPartialHandler,
+                   onAnswer: { [weak self] _ in
+                       self?.streamingCopilotAnswer = nil
+                   },
+                   onFailure: { [weak self] _ in
+                       self?.streamingCopilotAnswer = nil
+                   })
     }
 
     /// "问问它" chat turn: appends to the pet chat stream,
@@ -613,7 +676,7 @@ final class IntelligenceStore: ObservableObject {
         let trimmed = question.trimmingCharacters(
             in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
-              !state(for: .copilot).isRunning else { return false }
+              !state(for: .petChat).isRunning else { return false }
         syncPetChatContext(contextKey)
         streamingPetChatAnswer = ""
         let screenHistoryAllowed = contextKey.isEmpty
@@ -626,20 +689,16 @@ final class IntelligenceStore: ObservableObject {
             petChatMessages + [PetChatMessage(role: .user,
                                               text: trimmed)])
         savePetChatHistory(for: contextKey, messages: petChatMessages)
-        final class ChatThrottle: @unchecked Sendable {
-            var lastPaintAt = Date.distantPast
-        }
-        let throttle = ChatThrottle()
+        let throttle = PartialStreamThrottle(interval: 0.08)
         let onPartialHandler: @Sendable (String) -> Void = { [weak self] partial in
-            let now = Date()
-            if !partial.isEmpty && now.timeIntervalSince(throttle.lastPaintAt) < 0.08 { return }
-            throttle.lastPaintAt = now
+            guard throttle.shouldEmit(partial) else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.petChatContextKey == contextKey else { return }
                 self.streamingPetChatAnswer = partial.isEmpty ? "" : partial
             }
         }
-        runCopilot(question: trimmed,
+        runCopilot(task: .petChat,
+                   question: trimmed,
                    contextSegments: contextSegments,
                    recordingID: recordingID,
                    attachedScreenEntry: attachedScreenEntry,
@@ -667,6 +726,16 @@ final class IntelligenceStore: ObservableObject {
                        self.onPetChatFailed?(message)
                    })
         return true
+    }
+
+    func reloadForStorageSwitch(currentPetChatContextKey: String) {
+        loadLibraryQAs()
+        loadedPetChatHistoryURL = nil
+        petChatHistories = [:]
+        petChatContextKey = nil
+        petChatMessages = []
+        syncPetChatContext(currentPetChatContextKey)
+        agentHub.reloadAll()
     }
 
     func clearPetChat() {
@@ -732,6 +801,7 @@ final class IntelligenceStore: ObservableObject {
     }
 
     private func runCopilot(
+        task: AITaskDescriptor = .copilot,
         question: String, contextSegments: [Segment],
         recordingID: String?,
         attachedScreenEntry: ScreenTextEntry?,
@@ -742,23 +812,17 @@ final class IntelligenceStore: ObservableObject {
         onFailure: ((String) -> Void)?
     ) {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !state(for: .copilot).isRunning else { return }
+        guard !trimmed.isEmpty, !state(for: task).isRunning else { return }
         guard canRunCopilotWithCurrentMode else {
             let message = settings.l10n.t("error.aiNotConfigured")
             if let onFailure { onFailure(message) }
             else { onError?(message) }
             return
         }
-        transition(.copilot, .start)
-        Task { @MainActor [weak self] in
+        transition(task, .start)
+        launchTrackedTask(task) { [weak self] in
             guard let self else { return }
             do {
-                // "问问它": the latest attached-window frame,
-                // only through the screen-text-to-LLM gate.
-                // Explicit context (possibly empty): the ask-pet
-                // path must never fall back to accumulated
-                // session screen texts — paused / gate-off /
-                // no fresh frame means no screen text is sent.
                 let override: String? = explicitScreenContext
                     ? (attachedScreenEntry.map { entry in
                         self.settings.screenTextToLLMEnabled
@@ -779,11 +843,18 @@ final class IntelligenceStore: ObservableObject {
                 )
                 self.receiveSprout(item, recordingID: recordingID)
                 onAnswer?(item)
-                self.transition(.copilot, .succeed)
+                self.transition(task, .succeed)
+            } catch is CancellationError {
+                if task == .petChat {
+                    self.streamingPetChatAnswer = nil
+                } else if task == .copilot {
+                    self.streamingCopilotAnswer = nil
+                }
+                self.transition(task, .reset)
             } catch {
                 if let onFailure { onFailure("\(error)") }
                 else { self.onError?("\(error)") }
-                self.transition(.copilot, .fail("\(error)"))
+                self.transition(task, .fail("\(error)"))
             }
         }
     }
@@ -858,7 +929,8 @@ final class IntelligenceStore: ObservableObject {
 
     func searchConnectors(
         query: String, currentRecordingID: String?, perSourceLimit: Int,
-        includeAutoScoutSkills: Bool = false
+        includeAutoScoutSkills: Bool = false,
+        excluding: Set<String> = []
     ) async -> ConnectorSearchReport<SourceHit> {
         let library = self.library
         let context = ConnectorContext(
@@ -867,13 +939,16 @@ final class IntelligenceStore: ObservableObject {
                     query: query, excludeRecordingID: excludeID, limit: limit)
             },
             currentRecordingID: currentRecordingID)
-        var report = await connectors.searchAll(
+        async let baseReport = connectors.searchAll(
             query: query, settings: settings, context: context,
-            perSourceLimit: perSourceLimit)
-        if includeAutoScoutSkills {
-            let skillReport = await searchAutoScoutSkills(query: query, perSourceLimit: perSourceLimit)
-            report.hits.append(contentsOf: skillReport.hits)
-            report.failures.append(contentsOf: skillReport.failures)
+            perSourceLimit: perSourceLimit, excluding: excluding)
+        async let skillReport: ConnectorSearchReport<SourceHit>? = includeAutoScoutSkills
+            ? searchAutoScoutSkills(query: query, perSourceLimit: perSourceLimit)
+            : nil
+        var report = await baseReport
+        if let sr = await skillReport {
+            report.hits.append(contentsOf: sr.hits)
+            report.failures.append(contentsOf: sr.failures)
         }
         return report
     }
@@ -906,8 +981,7 @@ final class IntelligenceStore: ObservableObject {
         let settings = self.settings
         Task { @MainActor [weak self] in
             let (ok, msg) = await test(settings)
-            self?.connectorTestSuccess = ok
-            self?.connectorTestMessage = msg
+            self?.connectorTestResults[id] = (ok, msg)
         }
     }
 
@@ -923,13 +997,30 @@ final class IntelligenceStore: ObservableObject {
         aiTestSuccess = nil
         aiTestMessage = ""
         let client = LLMClient(settings: settings)
+        let fastModel = settings.translationFastModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let primaryModel = settings.translationModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fastClient: LLMClient? = (!fastModel.isEmpty && fastModel != primaryModel)
+            ? LLMClient.fastTask(settings: settings)
+            : nil
         aiTestRunning = true
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
                 let ms = try await client.testConnection()
+                var msg = self.settings.l10n.tf("ai.testSuccess", ms)
+                if let fastClient {
+                    do {
+                        let fastMs = try await fastClient.testConnection()
+                        msg += " · Fast(\(fastModel)) \(fastMs) ms"
+                    } catch {
+                        self.aiTestSuccess = false
+                        self.aiTestMessage = "\(msg) · Fast(\(fastModel)): \(error)"
+                        self.aiTestRunning = false
+                        return
+                    }
+                }
                 self.aiTestSuccess = true
-                self.aiTestMessage = self.settings.l10n.tf("ai.testSuccess", ms)
+                self.aiTestMessage = msg
             } catch {
                 self.aiTestSuccess = false
                 self.aiTestMessage = "\(error)"
@@ -1009,7 +1100,11 @@ final class IntelligenceStore: ObservableObject {
         guard !state(for: .batchTranslation).isRunning,
               let recording = library.selectedRecording else { return }
         let service = TranslationService(client: LLMClient.fastTask(settings: settings))
-        guard service.isConfigured else { return }
+        guard service.isConfigured else {
+            transition(.batchTranslation, .start)
+            transition(.batchTranslation, .fail(settings.l10n.t("error.aiNotConfigured")))
+            return
+        }
         let snapshot = library.snapshot(for: recording)
         let pending = snapshot.segments.filter {
             ($0.translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1024,56 +1119,86 @@ final class IntelligenceStore: ObservableObject {
         let allSegments = snapshot.segments
         let targetLang = settings.translationTargetLanguage
         let directory = snapshot.directory
-        Task { @MainActor [weak self] in
+        let indexByID = Dictionary(
+            uniqueKeysWithValues: allSegments.enumerated().map { ($0.element.id, $0.offset) })
+        let batchSize = 6
+        let batches: [[Segment]] = stride(from: 0, to: pending.count, by: batchSize).map {
+            Array(pending[$0..<min($0 + batchSize, pending.count)])
+        }
+
+        launchTrackedTask(.batchTranslation) { [weak self] in
             guard let self else { return }
             var completed = 0
             var failures = 0
+            var updatedSegments = allSegments
             let total = Double(pending.count)
-            await withTaskGroup(of: (UUID, String?).self) { group in
-                var iterator = pending.makeIterator()
-                var inFlight = 0
+
+            await withTaskGroup(of: [(UUID, String?)].self) { group in
+                var iterator = batches.makeIterator()
                 func addNext() {
-                    guard let segment = iterator.next() else { return }
-                    inFlight += 1
-                    let index = allSegments.firstIndex { $0.id == segment.id } ?? 0
-                    let context = Array(allSegments[max(0, index - 3)..<index])
+                    guard !Task.isCancelled, let batch = iterator.next() else { return }
+                    let firstIdx = indexByID[batch[0].id] ?? 0
+                    let context = Array(allSegments[max(0, firstIdx - 3)..<firstIdx])
                     group.addTask {
-                        let translated = try? await service.translate(
-                            segment, context: context, targetLanguage: targetLang)
-                        return (segment.id, translated)
+                        if let translated = try? await service.translateBatch(
+                            batch, context: context, targetLanguage: targetLang),
+                           translated.count == batch.count {
+                            return zip(batch, translated).map { ($0.id, $1) }
+                        }
+                        return batch.map { ($0.id, nil) }
                     }
                 }
-                for _ in 0..<min(3, pending.count) { addNext() }
-                for await (segmentID, translated) in group {
-                    inFlight -= 1
-                    completed += 1
-                    self.batchTranslateProgress = Double(completed) / total
-                    if translated?.trimmingCharacters(
-                        in: .whitespacesAndNewlines).isEmpty != false {
-                        failures += 1
+                for _ in 0..<min(2, batches.count) { addNext() }
+                for await batchResults in group {
+                    var nonEmpty: [UUID: String] = [:]
+                    for (segmentID, translated) in batchResults {
+                        completed += 1
+                        let clean = translated?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        if clean.isEmpty {
+                            failures += 1
+                        } else {
+                            nonEmpty[segmentID] = clean
+                            if let idx = indexByID[segmentID] {
+                                updatedSegments[idx].translation = clean
+                            }
+                        }
                     }
-                    if let translated,
-                       !translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.batchTranslateProgress = Double(completed) / total
+                    if !nonEmpty.isEmpty {
                         self.library.updateSelectedSegments(for: recording.id) { selected in
-                            if let idx = selected.firstIndex(where: { $0.id == segmentID }) {
-                                selected[idx].translation = translated
+                            for idx in selected.indices {
+                                if let text = nonEmpty[selected[idx].id] {
+                                    selected[idx].translation = text
+                                }
                             }
                         }
                     }
                     addNext()
                 }
             }
-            if self.library.selectedRecordingID == recording.id {
-                // Save against the freshest recording value so a
-                // rename/summary during the batch is not reverted.
-                let fresh = self.library.selectedRecording ?? recording
-                do {
-                    try self.store.save(
-                        recording: fresh,
-                        segments: self.library.selectedSegments, in: directory)
-                } catch {
-                    self.onError?("\(error)")
-                }
+
+            // Persist translated segments back to disk even if user navigated away.
+            let fresh = (self.library.selectedRecordingID == recording.id
+                ? self.library.selectedRecording
+                : nil)
+                ?? self.store.loadRecording(in: directory)
+                ?? recording
+            let finalSegments: [Segment]
+            if self.library.selectedRecordingID == recording.id,
+               self.library.selectedSegments.count == updatedSegments.count {
+                finalSegments = self.library.selectedSegments
+            } else {
+                finalSegments = updatedSegments
+            }
+            do {
+                try self.store.save(recording: fresh, segments: finalSegments, in: directory)
+            } catch {
+                self.onError?("\(error)")
+            }
+
+            if Task.isCancelled {
+                self.transition(.batchTranslation, .reset)
+                return
             }
             if failures > 0 {
                 self.onError?(self.settings.l10n.tf(
@@ -1081,5 +1206,29 @@ final class IntelligenceStore: ObservableObject {
             }
             self.transition(.batchTranslation, .succeed)
         }
+    }
+}
+
+/// Thread-safe streaming throttle shared by Q&A, Minutes, Library Q&A and Pet Chat.
+final class PartialStreamThrottle: @unchecked Sendable {
+    private let lock = NSLock()
+    private let interval: TimeInterval
+    private var lastPaintAt = Date.distantPast
+
+    init(interval: TimeInterval = 0.08) {
+        self.interval = interval
+    }
+
+    func shouldEmit(_ partial: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if partial.isEmpty {
+            lastPaintAt = Date()
+            return true
+        }
+        let now = Date()
+        guard now.timeIntervalSince(lastPaintAt) >= interval else { return false }
+        lastPaintAt = now
+        return true
     }
 }

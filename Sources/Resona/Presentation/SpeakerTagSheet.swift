@@ -16,6 +16,7 @@ struct SpeakerTagSheet: View {
     @State private var applyToWholeCluster: Bool = true
     @State private var propagateSimilar: Bool = true
     @State private var previewPlan: VoiceprintTagPlan?
+    @State private var confirmDeleteProfile = false
 
     private var l: L10n { settings.l10n }
 
@@ -56,11 +57,7 @@ struct SpeakerTagSheet: View {
                     }
                     if !selectedProfileID.isEmpty {
                         Button(role: .destructive) {
-                            appState.deleteVoiceprintProfile(
-                                id: selectedProfileID,
-                                clearCurrentSelection: true
-                            )
-                            dismiss()
+                            confirmDeleteProfile = true
                         } label: {
                             Image(systemName: "trash")
                         }
@@ -68,6 +65,16 @@ struct SpeakerTagSheet: View {
                         .help(l.t("voiceprint.deleteProfile"))
                     }
                 }
+                Text(selectedProfileID.isEmpty
+                     ? l.t("voiceprint.modeCreate")
+                     : l.tf("voiceprint.modeUpdate",
+                            voiceprints.profiles.first { $0.id == selectedProfileID }?.name ?? ""))
+                    .font(.caption2)
+                    .foregroundStyle(selectedProfileID.isEmpty ? Color.secondary : Theme.accent)
+            } else {
+                Text(l.t("voiceprint.modeCreate"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
 
             TextField(l.t("voiceprint.name"), text: $name)
@@ -160,6 +167,22 @@ struct SpeakerTagSheet: View {
                 }
             }
             previewPlan = appState.speakerTagPreview(for: segment, propagateSimilar: propagateSimilar)
+        }
+        .confirmationDialog(
+            l.t("voiceprint.deleteConfirmTitle"),
+            isPresented: $confirmDeleteProfile,
+            titleVisibility: .visible
+        ) {
+            Button(l.t("action.delete"), role: .destructive) {
+                appState.deleteVoiceprintProfile(
+                    id: selectedProfileID,
+                    clearCurrentSelection: true
+                )
+                dismiss()
+            }
+            Button(l.t("action.cancel"), role: .cancel) {}
+        } message: {
+            Text(l.t("voiceprint.deleteConfirmBody"))
         }
     }
 }

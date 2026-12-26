@@ -278,63 +278,305 @@ extension GooPetView {
                     clock * 5 + Double(index) * 1.7))
             }
         }
-        // Asleep: snow falls round it and settles on the hat;
-        // the entrance throws a puff of stars and snow.
-        let particles = CGMutablePath()
-        if isSleeping {
-            for i in 0..<22 {
-                let seed = Double(i) * 37.7
-                let x = c.x + sin(seed) * r * 1.5
-                let fall = (clock * (9 + Double(i % 5) * 2)
-                            + seed * 3)
-                    .truncatingRemainder(dividingBy: r * 3.4)
-                let y = domeY + r * 1.5 - fall
-                particles.addPath(ellipse(
-                    PetPoint(x: x + sin(clock + seed) * 3, y: y),
-                    1.6, 1.6))
-            }
-            // Settled cap along brim and pom.
-            for i in 0...7 {
-                let f = Double(i) / 7 - 0.5
-                particles.addPath(ellipse(
-                    PetPoint(x: baseX + f * r * 1.6 * squeeze,
-                             y: hatY + r * (0.26 - abs(f) * 0.14)),
-                    r * 0.13, r * 0.07))
-            }
-            particles.addPath(ellipse(
-                tip + PetPoint(x: 0, y: r * 0.18),
-                r * 0.14, r * 0.08))
-            particleLayer.fillColor = outfitColor(0.99, 1, 1, 0.95)
-            particleLayer.path = particles
-        } else if elapsed < 1.4 {
-            // Star/snow puff from the pom as the hat lands.
-            let u = petClamp((elapsed - 0.4) / 0.9, 0, 1)
-            if u > 0 {
-                for i in 0..<12 {
-                    let a = Double(i) / 12 * 2 * .pi
-                    let dist = u * r * (0.7 + Double(i % 3) * 0.25)
-                    let p = tip + PetPoint(
-                        x: cos(a) * dist,
-                        y: sin(a) * dist - u * u * r * 0.4)
-                    let s = r * 0.09 * (1 - u * 0.6)
-                    particles.move(to: pt(p + PetPoint(x: 0, y: s)))
-                    particles.addLine(to: pt(p + PetPoint(
-                        x: s * 0.3, y: s * 0.3)))
-                    particles.addLine(to: pt(p + PetPoint(x: s, y: 0)))
-                    particles.addLine(to: pt(p + PetPoint(
-                        x: s * 0.3, y: -s * 0.3)))
-                    particles.addLine(to: pt(p + PetPoint(x: 0, y: -s)))
-                    particles.addLine(to: pt(p + PetPoint(
-                        x: -s * 0.3, y: -s * 0.3)))
-                    particles.addLine(to: pt(p + PetPoint(x: -s, y: 0)))
-                    particles.addLine(to: pt(p + PetPoint(
-                        x: -s * 0.3, y: s * 0.3)))
-                    particles.closeSubpath()
-                }
-                particleLayer.fillColor = outfitColor(
-                    1, 0.92, 0.60, 0.95 * (1 - u))
-                particleLayer.path = particles
-            }
+        // Falling snow + settled snowCap + celebration burst,
+        // ported directly from Tako's Christmas.swift (`Yule`):
+        // dual-sprite Core Animation CAEmitterLayers (`soft`
+        // radial flakes + rotating 6-armed `crystal` flakes,
+        // edged in soft blue-grey shadow), 30s slow accumulation
+        // along brim / outer cone spine / pompom (`santaSnowCap`),
+        // wake-up shake-off snow burst, and celebratory stars/confetti.
+        santaPomAt = tip
+        configureSantaCellsIfNeeded(radius: r)
+
+        let cap = CGMutablePath()
+        for i in 0...7 {
+            let f = Double(i) / 7 - 0.5
+            let a = f * 1.6
+            cap.addPath(ellipse(
+                PetPoint(x: baseX + f * r * 1.60 * squeeze,
+                         y: hatY + r * (0.26 - abs(f) * 0.15)),
+                r * (0.11 - 0.03 * abs(a)), r * 0.075))
         }
+        for i in 0...6 {
+            let t = 0.30 + Double(i) * 0.09
+            let (p, w) = spine(t)
+            let (q, _) = spine(min(1, t + 0.02))
+            let d = (q - p).unit
+            let cand = PetPoint(x: d.y, y: -d.x)
+            let topN = cand.y >= 0 ? cand : cand * -1
+            cap.addPath(ellipse(
+                p + topN * (w + r * 0.01),
+                r * (0.10 - 0.008 * Double(i)), r * 0.07))
+        }
+        cap.addPath(ellipse(
+            tip + PetPoint(x: 0, y: r * 0.17),
+            r * 0.13, r * 0.07))
+        santaSnowCap.shadowRadius = max(0.5, r * 0.03)
+        santaSnowCap.path = cap
+
+        let spawnY = min(Double(bounds.height) - 4, domeY + r * 1.55)
+        santaSnow.emitterPosition = pt(PetPoint(x: center.x, y: spawnY))
+        santaSnow.emitterSize = CGSize(width: r * 3.4, height: 1)
+
+        if isSleeping != santaAsleep {
+            updateSantaSleepState(asleep: isSleeping)
+        }
+
+        let happyNow = mood.isHappy && !mood.isDizzy
+        if happyNow && !santaWasHappy && !state.isHovered
+            && !isSleeping && clock - santaBurstAt > 1.0 {
+            fireSantaBurst(at: tip, snowOnly: false, size: 1.0)
+        }
+        santaWasHappy = happyNow
+    }
+
+    // MARK: - Tako Yule Emitters & Sprites
+
+    func setupSantaEffects() {
+        santaSnowCap.fillColor = outfitColor(0.99, 1, 1, 1)
+        santaSnowCap.shadowColor = outfitColor(0.55, 0.65, 0.85, 1)
+        santaSnowCap.shadowOpacity = 0.6
+        santaSnowCap.shadowOffset = .zero
+        santaSnowCap.opacity = 0
+
+        for emitter in [santaSnow, santaBurst] {
+            emitter.birthRate = 0
+            emitter.renderMode = .unordered
+            // Soft blue-grey edge so white snow stays legible
+            // over bright or white windows.
+            emitter.shadowColor = outfitColor(0.20, 0.30, 0.50, 1)
+            emitter.shadowOpacity = 0.45
+            emitter.shadowRadius = 1.2
+            emitter.shadowOffset = .zero
+        }
+        santaSnow.emitterShape = .line
+        santaBurst.emitterShape = .point
+    }
+
+    func clearSantaEffects() {
+        santaSnowCap.removeAllAnimations()
+        santaSnowCap.path = nil
+        santaSnowCap.opacity = 0
+        santaSnow.birthRate = 0
+        santaBurst.birthRate = 0
+        santaAsleep = false
+        santaWasHappy = false
+    }
+
+    private func updateSantaSleepState(asleep: Bool) {
+        santaAsleep = asleep
+        let reduceMotion = NSWorkspace.shared
+            .accessibilityDisplayShouldReduceMotion
+        if asleep {
+            santaSnow.beginTime = CACurrentMediaTime()
+            santaSnow.birthRate = reduceMotion ? 0 : 1
+            let settle = CABasicAnimation(keyPath: "opacity")
+            settle.fromValue = 0
+            settle.toValue = 1
+            settle.duration = 30
+            settle.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            santaSnowCap.opacity = 1
+            santaSnowCap.add(settle, forKey: "settle")
+        } else {
+            santaSnow.birthRate = 0
+            let lying = santaSnowCap.presentation()?.opacity
+                ?? santaSnowCap.opacity
+            santaSnowCap.removeAnimation(forKey: "settle")
+            santaSnowCap.opacity = 0
+            guard lying > 0.12 else { return }
+            let off = CABasicAnimation(keyPath: "opacity")
+            off.fromValue = lying
+            off.toValue = 0
+            off.duration = 0.25
+            santaSnowCap.add(off, forKey: "off")
+            santaShakeAt = clock
+            let from = santaPomAt.map { petMix($0, center, 0.5) }
+                ?? (center + PetPoint(x: 0, y: radius * 0.7))
+            fireSantaBurst(at: from, snowOnly: true,
+                           size: Double(lying))
+        }
+    }
+
+    func triggerSantaCelebrateBurst(size: Double = 1.0) {
+        guard clock - santaBurstAt > 1.0 else { return }
+        let at = santaPomAt ?? (center + PetPoint(
+            x: -radius * 0.6, y: radius * 1.3))
+        fireSantaBurst(at: at, snowOnly: false, size: size)
+    }
+
+    private func fireSantaBurst(at point: PetPoint,
+                                snowOnly: Bool,
+                                size: Double = 1.0) {
+        guard !NSWorkspace.shared
+            .accessibilityDisplayShouldReduceMotion else { return }
+        configureSantaCellsIfNeeded(radius: radius)
+        let s = Float(size)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        santaBurst.emitterPosition = pt(point)
+        for name in ["gold", "white", "red", "green"] {
+            santaBurst.setValue(snowOnly ? Float(0) : Float(70) * s,
+                                forKeyPath: "emitterCells.\(name).birthRate")
+        }
+        santaBurst.setValue(Float(snowOnly ? 140 : 45) * s,
+                            forKeyPath: "emitterCells.flake.birthRate")
+        santaBurst.seed = UInt32.random(in: 0...UInt32.max)
+        santaBurst.beginTime = CACurrentMediaTime()
+        santaBurst.birthRate = 1
+        CATransaction.commit()
+        santaBurstAt = clock
+        santaBurstToken += 1
+        let token = santaBurstToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { [weak self] in
+            guard let self, self.santaBurstToken == token else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.santaBurst.birthRate = 0
+            CATransaction.commit()
+        }
+    }
+
+    private func configureSantaCellsIfNeeded(radius r: Double) {
+        guard abs(santaCellsForRadius - r) > 0.5 else { return }
+        santaCellsForRadius = r
+
+        func makeCell(_ name: String, _ image: CGImage?,
+                      width: CGFloat, color: NSColor) -> CAEmitterCell {
+            let cell = CAEmitterCell()
+            cell.name = name
+            cell.contents = image
+            cell.contentsScale = 2
+            cell.scale = width / CGFloat((image?.width ?? 32) / 2)
+            cell.scaleRange = cell.scale * 0.3
+            cell.color = color.cgColor
+            return cell
+        }
+
+        // Gentle sleeping snowfall: mostly soft feathered radial
+        // flakes plus sparse rotating 6-armed crystals.
+        let fall = makeCell("soft", SantaSprites.soft,
+                            width: r * 0.16,
+                            color: NSColor(white: 1, alpha: 0.95))
+        let crystal = makeCell("crystal", SantaSprites.flake,
+                               width: r * 0.26,
+                               color: NSColor(white: 1, alpha: 0.95))
+        for (cell, rate) in [(fall, Float(2.6)), (crystal, Float(0.9))] {
+            cell.birthRate = rate
+            cell.lifetime = 3.4
+            cell.velocity = r * 0.95
+            cell.velocityRange = r * 0.3
+            cell.emissionLongitude = -.pi / 2
+            cell.emissionRange = 0.35
+            cell.xAcceleration = r * 0.08
+            cell.spin = 0.5
+            cell.spinRange = 1.4
+            cell.alphaRange = 0.15
+            cell.alphaSpeed = -0.27
+        }
+        santaSnow.emitterCells = [fall, crystal]
+
+        // Pompom burst: gold/white stars, crystals, red/green specks.
+        let specs: [(String, CGImage?, CGFloat, NSColor)] = [
+            ("gold", SantaSprites.star, r * 0.30, SantaSprites.gold),
+            ("white", SantaSprites.star, r * 0.22, .white),
+            ("flake", SantaSprites.flake, r * 0.30, .white),
+            ("red", SantaSprites.soft, r * 0.16, SantaSprites.red),
+            ("green", SantaSprites.soft, r * 0.16, SantaSprites.green),
+        ]
+        santaBurst.emitterCells = specs.map { name, img, width, color in
+            let cell = makeCell(name, img, width: width, color: color)
+            cell.birthRate = 0
+            cell.lifetime = 1.1
+            cell.lifetimeRange = 0.35
+            cell.velocity = r * 3.4
+            cell.velocityRange = r * 1.2
+            cell.emissionLongitude = .pi / 2
+            cell.emissionRange = 1.25
+            cell.yAcceleration = -r * 7.5
+            cell.spin = 2.5
+            cell.spinRange = 5
+            cell.alphaSpeed = -0.80
+            return cell
+        }
+    }
+}
+
+private enum SantaSprites {
+    static let red = NSColor(srgbRed: 1, green: 0.30, blue: 0.28, alpha: 1)
+    static let green = NSColor(srgbRed: 0.27, green: 0.88, blue: 0.47, alpha: 1)
+    static let gold = NSColor(srgbRed: 1, green: 0.77, blue: 0.20, alpha: 1)
+
+    static func picture(_ side: Int,
+                        _ draw: (CGContext, CGFloat) -> Void) -> CGImage? {
+        guard let ctx = CGContext(
+            data: nil, width: side, height: side,
+            bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        draw(ctx, CGFloat(side))
+        return ctx.makeImage()
+    }
+
+    /// Six-armed branching crystal snowflake (48x48 @2x).
+    static let flake: CGImage? = picture(48) { g, s in
+        g.translateBy(x: s / 2, y: s / 2)
+        g.setStrokeColor(NSColor.white.cgColor)
+        g.setLineCap(.round)
+        g.setLineWidth(s * 0.075)
+        for k in 0..<6 {
+            g.saveGState()
+            g.rotate(by: CGFloat(k) * .pi / 3)
+            g.move(to: .zero)
+            g.addLine(to: CGPoint(x: 0, y: s * 0.44))
+            for (at, length) in [(0.22, 0.12), (0.33, 0.08)]
+                as [(CGFloat, CGFloat)] {
+                g.move(to: CGPoint(x: 0, y: s * at))
+                g.addLine(to: CGPoint(x: -s * length, y: s * (at + length)))
+                g.move(to: CGPoint(x: 0, y: s * at))
+                g.addLine(to: CGPoint(x: s * length, y: s * (at + length)))
+            }
+            g.strokePath()
+            g.restoreGState()
+        }
+        g.setFillColor(NSColor.white.cgColor)
+        g.fillEllipse(in: CGRect(x: -s * 0.08, y: -s * 0.08,
+                                 width: s * 0.16, height: s * 0.16))
+    }
+
+    /// Feathered radial snow speck (32x32 @2x).
+    static let soft: CGImage? = picture(32) { g, s in
+        let colors = [
+            NSColor(white: 1, alpha: 1).cgColor,
+            NSColor(white: 1, alpha: 0.85).cgColor,
+            NSColor(white: 1, alpha: 0).cgColor,
+        ] as CFArray
+        let gradient = CGGradient(
+            colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
+            colors: colors, locations: [0, 0.45, 1])!
+        let center = CGPoint(x: s / 2, y: s / 2)
+        g.drawRadialGradient(gradient,
+                             startCenter: center, startRadius: 0,
+                             endCenter: center, endRadius: s / 2,
+                             options: [])
+    }
+
+    /// Plump five-pointed celebration star (48x48 @2x).
+    static let star: CGImage? = picture(48) { g, s in
+        let p = CGMutablePath()
+        for k in 0..<10 {
+            let a = CGFloat(k) * .pi / 5 + .pi / 2
+            let d = (k % 2 == 0 ? 0.47 : 0.21) * s
+            let q = CGPoint(x: s / 2 + cos(a) * d,
+                            y: s / 2 + sin(a) * d)
+            if k == 0 { p.move(to: q) } else { p.addLine(to: q) }
+        }
+        p.closeSubpath()
+        g.addPath(p)
+        g.setFillColor(NSColor.white.cgColor)
+        g.setStrokeColor(NSColor.white.cgColor)
+        g.setLineWidth(s * 0.06)
+        g.setLineJoin(.round)
+        g.drawPath(using: .fillStroke)
     }
 }

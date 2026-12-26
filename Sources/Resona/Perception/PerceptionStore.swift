@@ -491,6 +491,7 @@ final class PerceptionStore: ObservableObject {
 
     func detach(reason: DetachReason) {
         guard attached != nil else { return }
+        let detachedPID = attachedPID
         stopContinuousWatching()
         watchingPaused = false
         latestScreenSummary = nil
@@ -510,6 +511,9 @@ final class PerceptionStore: ObservableObject {
         attachedWindowFrame = nil
         attachedWindowID = nil
         attachedPID = nil
+        if let detachedPID {
+            service.releaseManualAccessibility(pid: detachedPID)
+        }
         attachedOffSpace = false
         lastCaptureSource = .none
         lastCaptureUsedAX = false

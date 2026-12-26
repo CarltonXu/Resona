@@ -325,11 +325,13 @@ enum SetupReadiness {
         nativeLibraryAvailable: Bool,
         pythonAvailable: Bool
     ) -> Bool {
-        let modelsReady = vadReady
-            && (modelFamily == "whisper" ? whisperReady : senseVoiceReady)
-        // Native engine needs only the models; Python fallback also
-        // needs its interpreter.
-        let runtimeReady = nativeLibraryAvailable || pythonAvailable
+        let isWhisper = modelFamily == "whisper"
+        let modelsReady = vadReady && (isWhisper ? whisperReady : senseVoiceReady)
+        // Whisper models run exclusively on the native sherpa-onnx engine;
+        // Python worker supports SenseVoice only.
+        let runtimeReady = isWhisper
+            ? nativeLibraryAvailable
+            : (nativeLibraryAvailable || pythonAvailable)
         return modelsReady && runtimeReady
     }
 }

@@ -60,9 +60,11 @@ class TrackPipeline:
         self.glossary = glossary
         config = sherpa_onnx.VadModelConfig()
         config.silero_vad.model = str(vad_model)
-        config.silero_vad.min_silence_duration = 0.45
-        config.silero_vad.min_speech_duration = 0.2
-        config.silero_vad.max_speech_duration = 15.0
+        # Match native resona_asr.c thresholds per track cleanly
+        config.silero_vad.threshold = 0.35 if name == "system" else 0.55
+        config.silero_vad.min_silence_duration = 0.28
+        config.silero_vad.min_speech_duration = 0.2 if name == "system" else 0.3
+        config.silero_vad.max_speech_duration = 7.0
         config.sample_rate = 16000
         self.vad = sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=120)
         self.pending = np.zeros(0, dtype=np.float32)
@@ -176,6 +178,7 @@ def main() -> int:
     parser.add_argument("--model-dir", type=Path, required=True)
     parser.add_argument("--vad-model", type=Path, required=True)
     parser.add_argument("--glossary", type=Path, default=None)
+    parser.add_argument("--user-glossary", type=Path, default=None)
     parser.add_argument("--threads", type=int, default=4)
     args = parser.parse_args()
 
@@ -201,6 +204,10 @@ def main() -> int:
         use_itn=True,
     )
     glossary = load_glossary(args.glossary)
+    if args.user_glossary:
+        user_pairs = load_glossary(args.user_glossary)
+        user_keys = {src for src, _ in user_pairs}
+        glossary = [p for p in glossary if p[0] not in user_keys] + user_pairs
     pipelines = {
         track_id: TrackPipeline(name, args.vad_model, recognizer, glossary)
         for track_id, name in TRACK_NAMES.items()

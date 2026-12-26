@@ -341,29 +341,49 @@ extension PerceptionStore {
         guard ContinuousWatchPolicy.isMaterialChange(
             previous: lastContinuousText, next: text)
         else {
-            if allowReplySprout,
-               Self.hasAddedLines(
-                previous: lastContinuousText, next: text) {
-                lastContinuousText = text
-                onReplyCandidateFrame?(ScreenTextEntry(
+            let addedText = Self.addedSubstantiveText(
+                previous: lastContinuousText, next: text)
+            if !addedText.isEmpty {
+                let incEntry = ScreenTextEntry(
                     capturedAt: Date(),
                     appName: context.appName,
                     windowTitle: title,
-                    text: text))
+                    text: addedText)
+                lastContinuousText = text
+                let isNew = onScreenText?(incEntry, allowReplySprout)
+                    ?? queuePendingScreenText(incEntry)
+                if isNew { incrementEntriesThisAttach() }
+                if allowReplySprout {
+                    onReplyCandidateFrame?(ScreenTextEntry(
+                        capturedAt: Date(),
+                        appName: context.appName,
+                        windowTitle: title,
+                        text: text))
+                }
             }
             return
         }
         if OCRSimilarity.isNearDuplicate(
             previous: lastContinuousText, next: text) {
-            if allowReplySprout,
-               Self.hasAddedLines(
-                previous: lastContinuousText, next: text) {
-                lastContinuousText = text
-                onReplyCandidateFrame?(ScreenTextEntry(
+            let addedText = Self.addedSubstantiveText(
+                previous: lastContinuousText, next: text)
+            if !addedText.isEmpty {
+                let incEntry = ScreenTextEntry(
                     capturedAt: Date(),
                     appName: context.appName,
                     windowTitle: title,
-                    text: text))
+                    text: addedText)
+                lastContinuousText = text
+                let isNew = onScreenText?(incEntry, allowReplySprout)
+                    ?? queuePendingScreenText(incEntry)
+                if isNew { incrementEntriesThisAttach() }
+                if allowReplySprout {
+                    onReplyCandidateFrame?(ScreenTextEntry(
+                        capturedAt: Date(),
+                        appName: context.appName,
+                        windowTitle: title,
+                        text: text))
+                }
             } else {
                 lastContinuousText = text
             }
@@ -378,16 +398,19 @@ extension PerceptionStore {
         if isNew { incrementEntriesThisAttach() }
     }
 
-    private static func hasAddedLines(previous: String,
-                                      next: String) -> Bool {
-        guard !previous.isEmpty else { return false }
+    private static func addedSubstantiveText(previous: String,
+                                             next: String) -> String {
+        guard !previous.isEmpty else { return "" }
         let prev = Set(previous.split(separator: "\n").map {
             OCRTextCleaner.comparisonKey(String($0))
         })
-        return next.split(separator: "\n").contains {
-            let key = OCRTextCleaner.comparisonKey(String($0))
-            return !key.isEmpty && !prev.contains(key)
-        }
+        let added = next.split(separator: "\n")
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { line in
+                let key = OCRTextCleaner.comparisonKey(line)
+                return key.count >= 4 && !prev.contains(key)
+            }
+        return added.joined(separator: "\n")
     }
 
     func emitCharGrab(text: String) {

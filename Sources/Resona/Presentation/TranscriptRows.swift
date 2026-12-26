@@ -277,6 +277,7 @@ private struct SegmentInlineEditor: View {
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.accent)
                 .controlSize(.small)
+                .keyboardShortcut(.return, modifiers: .command)
                 .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 Button(cancelTitle, action: onCancel)
@@ -284,6 +285,7 @@ private struct SegmentInlineEditor: View {
                     .controlSize(.small)
             }
         }
+        .onExitCommand { onCancel() }
     }
 }
 

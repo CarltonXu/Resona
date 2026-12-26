@@ -30,6 +30,7 @@ final class ASRSidecar: ASREngine {
         }
 
         let glossary = (Bundle.main.resourcePath ?? "") + "/asr/glossary-asr.tsv"
+        let userGlossary = ASRGlossary.userGlossaryURL.path
         let process = Process()
         process.executableURL = URL(fileURLWithPath: python)
         process.arguments = [
@@ -37,6 +38,7 @@ final class ASRSidecar: ASREngine {
             "--model-dir", settings.modelDir,
             "--vad-model", settings.vadModelPath,
             "--glossary", glossary,
+            "--user-glossary", userGlossary,
         ]
 
         let stdinPipe = Pipe()
@@ -90,6 +92,10 @@ final class ASRSidecar: ASREngine {
         writeQueue.async {
             try? stdinHandle.write(contentsOf: frame)
         }
+    }
+
+    func waitUntilIdle() {
+        writeQueue.sync {}
     }
 
     func stop() {

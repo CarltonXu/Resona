@@ -596,20 +596,8 @@ struct StatusCard: View {
                         .focusEffectDisabled()
 
                         if session.sessionTranslateEnabled {
-                            Picker("", selection: $settings.translationTargetLanguage) {
-                                Text(l.t("lang.auto")).tag("auto")
-                                Text("简体中文").tag("zh")
-                                Text("English").tag("en")
-                                Text("日本語").tag("ja")
-                                Text("한국어").tag("ko")
-                                Text("Español").tag("es")
-                                Text("ภาษาไทย").tag("th")
-                                Text("Français").tag("fr")
-                                Text("Deutsch").tag("de")
-                            }
-                            .labelsHidden()
-                            .controlSize(.small)
-                            .frame(maxWidth: 145)
+                            TranslationTargetPicker(language: $settings.translationTargetLanguage)
+                                .frame(maxWidth: 145)
                         }
                     }
                 }
@@ -635,6 +623,16 @@ struct StatusCard: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(session.isWhisperListening ? Theme.memoAccent : Theme.accent)
+                }
+
+                if intelligence.isConfigured {
+                    Button {
+                        appState.toggleLiveCopilotPanel()
+                    } label: {
+                        Label(l.t("copilot.openPanel"), systemImage: "leaf.fill")
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                    .help(l.t("copilot.sproutsTitle"))
                 }
 
                 Button {

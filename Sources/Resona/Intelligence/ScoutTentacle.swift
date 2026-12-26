@@ -199,12 +199,19 @@ final class ProactiveScoutTentacle: ResonaTentacle {
         let answer: String
         if let onPartial {
             final class StreamBox: @unchecked Sendable {
-                var text = ""
+                private let lock = NSLock()
+                private var text = ""
+                func append(_ delta: String) -> String {
+                    lock.lock()
+                    text += delta
+                    let snap = text
+                    lock.unlock()
+                    return snap
+                }
             }
             let box = StreamBox()
             answer = try await client.chatStream(system: system, user: user, temperature: 0.2) { delta in
-                box.text += delta
-                onPartial(box.text)
+                onPartial(box.append(delta))
             }
         } else {
             answer = try await client.chat(system: system, user: user, temperature: 0.2)

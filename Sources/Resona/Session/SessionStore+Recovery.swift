@@ -69,6 +69,7 @@ extension SessionStore {
         pcmHandler = nil
         micOutputURL = nil
         micPartURLs = []
+        micPartOffsets = []
         micRestartInFlight = false
         micTrackInterrupted = false
         deviceNotice = nil
@@ -120,6 +121,7 @@ extension SessionStore {
         do {
             try recorder.start(outputURL: partURL)
             micPartURLs.append(partURL)
+            micPartOffsets.append(currentCaptureElapsed)
             recorder.isPaused = state == .paused
             micRecorder = recorder
             activeMicDeviceID = MicrophoneRecorder.defaultInputDeviceUID()
@@ -169,17 +171,41 @@ extension SessionStore {
                 let partFiles = micParts.filter { $0.lastPathComponent.hasPrefix("mic-part") }
                 if !partFiles.isEmpty {
                     let micURL = dir.appendingPathComponent("mic.m4a")
-                    if micParts.count == 1, let sole = micParts.first {
-                        try? fm.moveItem(at: sole, to: micURL)
-                    } else if micParts.count > 1 {
+                    var healthyParts: [URL] = []
+                    for part in micParts {
+                        let size = (try? part.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+                        if size > 512, (try? AVAudioFile(forReading: part)) != nil {
+                            healthyParts.append(part)
+                        } else {
+                            let qDir = dir.appendingPathComponent("quarantined-broken-parts", isDirectory: true)
+                            try? fm.createDirectory(at: qDir, withIntermediateDirectories: true)
+                            let dst = qDir.appendingPathComponent(part.lastPathComponent)
+                            try? fm.removeItem(at: dst)
+                            try? fm.moveItem(at: part, to: dst)
+                        }
+                    }
+                    if healthyParts.count == 1, let sole = healthyParts.first {
+                        if sole != micURL {
+                            try? fm.removeItem(at: micURL)
+                            try? fm.moveItem(at: sole, to: micURL)
+                        }
+                    } else if healthyParts.count > 1 {
                         let mergedURL = dir.appendingPathComponent("mic-merged.m4a")
                         do {
-                            try MicPartMerger.merge(parts: micParts, into: mergedURL)
+                            try MicPartMerger.merge(parts: healthyParts, into: mergedURL)
                             try? fm.removeItem(at: micURL)
                             try fm.moveItem(at: mergedURL, to: micURL)
                             for part in partFiles { try? fm.removeItem(at: part) }
                         } catch {
                             try? fm.removeItem(at: mergedURL)
+                            // Quarantine broken crash parts so startup recovery never loops indefinitely.
+                            let qDir = dir.appendingPathComponent("quarantined-broken-parts", isDirectory: true)
+                            try? fm.createDirectory(at: qDir, withIntermediateDirectories: true)
+                            for part in partFiles where fm.fileExists(atPath: part.path) {
+                                let dst = qDir.appendingPathComponent(part.lastPathComponent)
+                                try? fm.removeItem(at: dst)
+                                try? fm.moveItem(at: part, to: dst)
+                            }
                         }
                     }
                 }

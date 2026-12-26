@@ -211,7 +211,7 @@ struct OctopusPetContainerView: View {
                     motion: controller.motion,
                     isRecording: session.isRecording,
                     isPaused: session.isPaused,
-                    isThinking: session.isImportingMedia || intelligence.state(for: .minutes).isRunning || intelligence.state(for: .copilot).isRunning,
+                    isThinking: session.isImportingMedia || intelligence.state(for: .minutes).isRunning || intelligence.state(for: .copilot).isRunning || intelligence.state(for: .petChat).isRunning,
                     isWhispering: session.isWhisperListening,
                     hasSprout: !intelligence.liveSprouts.isEmpty || intelligence.replySuggestion != nil,
                     isHovered: controller.isHovered,
@@ -301,6 +301,13 @@ struct PetAuxContainerView: View {
     /// Watching chip carries the last-update time once content
     /// has been seen, so a quiet screen reads as "updated
     /// 14:32", not as a stuck promise.
+    private static let seenTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
     private var watchingChipText: String {
         guard let attached = perception.attached else { return "" }
         if perception.watchingPaused {
@@ -312,11 +319,8 @@ struct PetAuxContainerView: View {
                         attached.sourceLabel)
         }
         if let at = perception.latestScreenTextAt {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.dateFormat = "HH:mm"
             return l.tf("attach.statusSeen", attached.sourceLabel,
-                        formatter.string(from: at))
+                        Self.seenTimeFormatter.string(from: at))
         }
         return l.tf("attach.watching", attached.sourceLabel)
     }

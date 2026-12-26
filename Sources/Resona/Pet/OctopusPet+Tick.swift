@@ -321,8 +321,8 @@ extension OctopusPetController {
             panel.setFrameOrigin(to)
             physics.position = PetPoint(x: to.x, y: to.y)
             latchFrom = nil; latchTo = nil; latchStart = nil
-            if petChatSeated, let chatPanel {
-                panel.order(.above, relativeTo: chatPanel.windowNumber)
+            if petChatSeated {
+                ensurePetAboveChatPanel()
             } else if appState?.perception.isAttached != true {
                 saveCurrentOrigin()
             }

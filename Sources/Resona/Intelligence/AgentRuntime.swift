@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 /// Shared @MainActor hub owning Skills (`SkillService`), MCP servers (`MCPClientService`),
 /// and External Local Agent runners (`ExternalAgentRunner`), plus live tool-call status
@@ -34,6 +35,8 @@ enum AgentToolsUnsupportedError: Error {
 /// progressive-disclosure Skills, bounded HTTP/CLI executors, local history search,
 /// legacy connectors (Notion/Feishu/HTTP), and MCP tools.
 enum AgentRuntime {
+    private static let logger = Logger(subsystem: "com.carlton.resona", category: "Agent")
+
     @MainActor
     static func answer(
         question: String,
@@ -51,24 +54,85 @@ enum AgentRuntime {
         onPartial: (@Sendable (String) -> Void)? = nil
     ) async throws -> String {
         let isChinese = settings.l10n.isChinese
+        let startedAt = Date()
         defer { hub.activeToolStatus = nil }
 
-        // Ensure enabled MCP servers have discovered tools before constructing tool definitions.
+        // Parallelize uncached MCP discovery with a 5s ceiling; skip servers whose previous
+        // discovery already errored (`statusByServer[id] != nil`) until user edits/reloads.
         let uncachedMCP = hub.mcpService.servers.filter {
             $0.enabled && hub.mcpService.toolsByServer[$0.id] == nil
+                && hub.mcpService.statusByServer[$0.id] == nil
         }
         if !uncachedMCP.isEmpty {
-            hub.activeToolStatus = isChinese ? "正在发现 MCP 工具…" : "Discovering MCP tools…"
-            for srv in uncachedMCP {
-                _ = try? await hub.mcpService.refreshTools(for: srv.id)
+            hub.activeToolStatus = isChinese ? "正在并发探测 MCP 工具…" : "Discovering MCP tools…"
+            let mcpService = hub.mcpService
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { @MainActor in
+                    await withTaskGroup(of: Void.self) { inner in
+                        for srv in uncachedMCP {
+                            inner.addTask { @MainActor in
+                                _ = try? await mcpService.refreshTools(for: srv.id)
+                            }
+                        }
+                        await inner.waitForAll()
+                    }
+                }
+                group.addTask {
+                    try? await Task.sleep(for: .seconds(5))
+                }
+                _ = await group.next()
+                group.cancelAll()
             }
         }
 
         let enabledSkills = hub.skillService.skills.filter(\.enabled)
         let mcpTools = hub.mcpService.allEnabledTools
 
+        var markdownBySkillID: [String: String] = [:]
+        if enabledSkills.count <= 2 {
+            for skill in enabledSkills {
+                if let loaded = hub.skillService.loadSkillMarkdown(idOrName: skill.id) {
+                    markdownBySkillID[skill.id] = loaded.markdown
+                }
+            }
+        }
+        let (catalogBlock, skillsInlined) = SkillPromptCatalog.inlinedCatalogBlock(
+            skills: enabledSkills,
+            markdownBySkillID: markdownBySkillID,
+            isChinese: isChinese
+        )
+
+        let transcriptBudget = transcriptSegmentLimit == 0 ? 32_000 : 12_000
+        let rawTranscriptForPrompt: String
+        let excerpt: String
+        if !recentSegments.isEmpty {
+            let slice = transcriptSegmentLimit > 0
+                ? Array(recentSegments.suffix(transcriptSegmentLimit))
+                : recentSegments
+            rawTranscriptForPrompt = InsightService.formatTranscript(slice)
+            excerpt = MinutesPlanner.cap(rawTranscriptForPrompt, budget: transcriptBudget)
+        } else {
+            rawTranscriptForPrompt = ""
+            excerpt = ""
+        }
+        let transcriptWasCapped = rawTranscriptForPrompt.count > excerpt.count
+
         var tools: [AgentToolDefinition] = []
         var mcpLookup: [String: MCPToolInfo] = [:]
+
+        if transcriptWasCapped && !recentSegments.isEmpty {
+            tools.append(AgentToolDefinition(
+                name: "search_current_recording",
+                description: "Search keywords inside the omitted/middle segments of the current recording's full transcript.",
+                parametersSchema: [
+                    "type": .string("object"),
+                    "properties": .object([
+                        "query": .object(["type": .string("string"), "description": .string("Keywords or speaker name to search in this recording")]),
+                    ]),
+                    "required": .array([.string("query")]),
+                ]
+            ))
+        }
 
         if settings.historySourceEnabled {
             tools.append(AgentToolDefinition(
@@ -88,7 +152,7 @@ enum AgentRuntime {
         if settings.activeExternalConnectorCount > 0 {
             tools.append(AgentToolDefinition(
                 name: "search_connectors",
-                description: "Search enabled knowledge connectors (Notion, Feishu, or Custom HTTP connector).",
+                description: "Search enabled external knowledge connectors (Notion, Feishu, or Custom HTTP connector).",
                 parametersSchema: [
                     "type": .string("object"),
                     "properties": .object([
@@ -99,7 +163,7 @@ enum AgentRuntime {
             ))
         }
 
-        if !enabledSkills.isEmpty {
+        if !enabledSkills.isEmpty && !skillsInlined {
             tools.append(AgentToolDefinition(
                 name: "load_skill",
                 description: "Load the full SKILL.md manual and API instructions for an installed skill before invoking skill_http_request or skill_cli_exec.",
@@ -150,31 +214,21 @@ enum AgentRuntime {
         }
 
         for (index, mcpTool) in mcpTools.enumerated() {
-            let safeName = sanitizeToolName("mcp_\(index)_\(mcpTool.serverID)_\(mcpTool.name)")
-            mcpLookup[safeName] = mcpTool
+            var candidateName = sanitizeToolName("mcp_\(mcpTool.serverID)_\(mcpTool.name)")
+            if mcpLookup[candidateName] != nil {
+                candidateName = sanitizeToolName("\(candidateName)_\(index)")
+            }
+            mcpLookup[candidateName] = mcpTool
             let desc = mcpTool.description.isEmpty
                 ? "MCP tool '\(mcpTool.name)' from \(mcpTool.serverName)"
                 : "[\(mcpTool.serverName)] \(mcpTool.description)"
             tools.append(AgentToolDefinition(
-                name: safeName,
+                name: candidateName,
                 description: desc,
                 parametersSchema: mcpTool.inputSchema
             ))
         }
 
-        var markdownBySkillID: [String: String] = [:]
-        if enabledSkills.count <= 2 {
-            for skill in enabledSkills {
-                if let loaded = hub.skillService.loadSkillMarkdown(idOrName: skill.id) {
-                    markdownBySkillID[skill.id] = loaded.markdown
-                }
-            }
-        }
-        let (catalogBlock, skillsInlined) = SkillPromptCatalog.inlinedCatalogBlock(
-            skills: enabledSkills,
-            markdownBySkillID: markdownBySkillID,
-            isChinese: isChinese
-        )
         let systemPrompt = buildSystemPrompt(
             catalogBlock: catalogBlock,
             skillsInlined: skillsInlined,
@@ -183,26 +237,23 @@ enum AgentRuntime {
         )
 
         var userParts: [String] = []
-        if !recentSegments.isEmpty {
-            let slice = transcriptSegmentLimit > 0
-                ? Array(recentSegments.suffix(transcriptSegmentLimit))
-                : recentSegments
-            let rawExcerpt = InsightService.formatTranscript(slice)
-            let excerpt = MinutesPlanner.cap(rawExcerpt, budget: 12_000)
+        if !excerpt.isEmpty {
             userParts.append((isChinese ? "相关录音逐字稿：\n" : "Recording transcript:\n") + excerpt)
         }
         if !screenContext.isEmpty {
             userParts.append(screenContext)
         }
         if !history.isEmpty {
-            let prior = history.suffix(4).map { "Q: \($0.question)\nA: \($0.answer)" }.joined(separator: "\n\n")
+            let prior = history.suffix(6).map { "Q: \($0.question)\nA: \($0.answer)" }.joined(separator: "\n\n")
             userParts.append((isChinese ? "此前对话上下文：\n" : "Previous turns:\n") + prior)
         }
         userParts.append((isChinese ? "当前问题/指令：" : "User question/request: ") + question)
 
+        let baseQuestionPrompt = userParts.joined(separator: "\n\n")
         var conversation: [AgentChatMessage] = [
-            .user(userParts.joined(separator: "\n\n"))
+            .user(baseQuestionPrompt)
         ]
+        var gatheredNotes: [String] = []
 
         final class TurnStreamBuffer: @unchecked Sendable {
             private let lock = NSLock()
@@ -219,6 +270,7 @@ enum AgentRuntime {
         let streamBuffer = TurnStreamBuffer()
 
         for step in 0..<SkillSecurityPolicy.maxAgentSteps {
+            try Task.checkCancellation()
             hub.activeToolStatus = step == 0
                 ? (isChinese ? "正在分析并规划工具调用…" : "Planning tools…")
                 : (isChinese ? "正在综合工具结果（第 \(step + 1) 步）…" : "Synthesizing step \(step + 1)…")
@@ -252,9 +304,13 @@ enum AgentRuntime {
 
             if turn.toolCalls.isEmpty {
                 let text = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                let finalOut = text.isEmpty ? (isChinese ? "（模型未返回有效文本）" : "(Empty response)") : text
-                onPartial?(finalOut)
-                return finalOut
+                guard !text.isEmpty else {
+                    throw CaptureError.message(settings.l10n.t("error.aiParse"))
+                }
+                onPartial?(text)
+                let ms = Int((Date().timeIntervalSince(startedAt) * 1000).rounded())
+                Self.logger.info("AgentRuntime answered in \(step + 1) steps (\(ms)ms)")
+                return text
             }
 
             // Clear any speculative pre-tool prose before running tools concurrently.
@@ -271,6 +327,7 @@ enum AgentRuntime {
                     group.addTask { @MainActor in
                         let res = await executeToolCall(
                             call: call,
+                            recentSegments: recentSegments,
                             recordingID: recordingID,
                             library: library,
                             searchConnectors: searchConnectors,
@@ -289,10 +346,12 @@ enum AgentRuntime {
             }
             for result in indexedResults {
                 conversation.append(.tool(result))
+                gatheredNotes.append("[\(result.name)] \(SkillSecurityPolicy.truncatedOutput(result.output, limit: 2_500))")
             }
         }
 
-        // Max tool steps reached: force one final answer synthesis with tools disabled.
+        // Max tool steps reached: collapse gathered tool outputs cleanly into a single plain user prompt
+        // with tools disabled (prevents Anthropic/OpenAI errors from orphaned tool_use/tool blocks).
         hub.activeToolStatus = isChinese ? "正在整理最终结论…" : "Finalizing answer…"
         streamBuffer.reset()
         let finalDeltaCallback: (@Sendable (String) -> Void)?
@@ -303,16 +362,25 @@ enum AgentRuntime {
         } else {
             finalDeltaCallback = nil
         }
+        let synthesisPrompt = """
+        \(baseQuestionPrompt)
+
+        --- Tool Results ---
+        \(gatheredNotes.joined(separator: "\n\n"))
+
+        \(isChinese ? "已达到单次调用上限，请基于以上已获取的信息直接给出完整回答。" : "Tool step limit reached. Please provide the best final answer based on gathered information.")
+        """
         let finalTurn = try await client.chatWithTools(
             system: systemPrompt,
-            messages: conversation + [.user(isChinese
-                ? "已达到单次调用上限，请基于以上已获取的信息直接给出完整回答。"
-                : "Tool step limit reached. Please provide the best final answer based on gathered information.")],
+            messages: [.user(synthesisPrompt)],
             tools: [],
             temperature: 0.25,
             onDelta: finalDeltaCallback
         )
         let finalOut = finalTurn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !finalOut.isEmpty else {
+            throw CaptureError.message(settings.l10n.t("error.aiParse"))
+        }
         onPartial?(finalOut)
         return finalOut
     }
@@ -320,6 +388,7 @@ enum AgentRuntime {
     @MainActor
     private static func executeToolCall(
         call: AgentToolCall,
+        recentSegments: [Segment],
         recordingID: String?,
         library: LibraryStore,
         searchConnectors: @escaping (String, String?, Int) async -> ConnectorSearchReport<SourceHit>,
@@ -330,6 +399,21 @@ enum AgentRuntime {
         let args = parseArgs(call.argumentsJSON)
 
         switch call.name {
+        case "search_current_recording":
+            let query = ((args["query"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !query.isEmpty else {
+                return AgentToolResult(toolCallID: call.id, name: call.name, output: "Empty query.", isError: true)
+            }
+            let terms = LibrarySearch.terms(from: query)
+            let matches = recentSegments.filter { seg in
+                let hay = seg.text.lowercased()
+                return hay.contains(query.lowercased()) || terms.contains { hay.contains($0) }
+            }.prefix(20)
+            let formatted = matches.isEmpty
+                ? "No segments in current recording matched '\(query)'."
+                : InsightService.formatTranscript(Array(matches))
+            return AgentToolResult(toolCallID: call.id, name: call.name, output: formatted, isError: false)
+
         case "search_resona_history":
             let query = (args["query"] as? String) ?? ""
             let limit = max(1, min(8, (args["limit"] as? Int) ?? 4))
@@ -418,6 +502,32 @@ enum AgentRuntime {
     /// when an HTTP skill enables `allowAutoScout` without a fixed `scoutQueryPath`.
     @MainActor
     static func scoutLookupHTTP(
+        skill: SkillManifest,
+        markdown: String,
+        query: String,
+        limit: Int,
+        client: LLMClient,
+        skillService: SkillService
+    ) async -> SourceSearchOutcome<SourceHit> {
+        await withTaskGroup(of: SourceSearchOutcome<SourceHit>?.self) { group in
+            group.addTask { @MainActor in
+                await performScoutLookupHTTP(
+                    skill: skill, markdown: markdown, query: query,
+                    limit: limit, client: client, skillService: skillService
+                )
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(15))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? .failed(.timeout)
+        }
+    }
+
+    @MainActor
+    private static func performScoutLookupHTTP(
         skill: SkillManifest,
         markdown: String,
         query: String,
@@ -550,7 +660,12 @@ enum AgentRuntime {
 
     private static func isToolsUnsupportedError(_ error: Error) -> Bool {
         let text = "\(error)".lowercased()
-        return text.contains("400") || text.contains("404") || text.contains("422")
-            || text.contains("tools") || text.contains("tool_use")
+        let mentionsTools = text.contains("tool") || text.contains("function")
+        let indicatesRejection = text.contains("unsupported")
+            || text.contains("not support")
+            || text.contains("unrecognized")
+            || text.contains("unknown")
+            || text.contains("invalid")
+        return mentionsTools && indicatesRejection
     }
 }

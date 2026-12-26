@@ -217,11 +217,15 @@ extension OctopusPetController {
         }
     }
 
-    private static func timeLabel(_ date: Date) -> String {
+    private static let statusTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "HH:mm:ss"
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    private static func timeLabel(_ date: Date) -> String {
+        statusTimeFormatter.string(from: date)
     }
 
     private static func truncated(_ text: String,

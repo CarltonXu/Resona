@@ -536,6 +536,34 @@ struct OnboardingView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
+                    if setup.engineReady {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.green)
+                    }
+                }
+
+                Picker("", selection: $settings.asrModelFamily) {
+                    Text(l.t("settings.modelSenseVoice")).tag("sensevoice")
+                    Text(l.t("settings.modelWhisper")).tag("whisper")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .onChange(of: settings.asrModelFamily) { _, _ in
+                    setup.refreshEngineReady()
+                }
+
+                if settings.asrModelFamily == "whisper" && !setup.isWhisperInstalled {
+                    HStack(spacing: 10) {
+                        Button(l.t("settings.whisperDownload")) {
+                            setup.runWhisperSetup()
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .disabled(setup.setupRunning)
+                    }
+                }
+
+                HStack {
                     if setup.setupRunning {
                         Button(l.t("setup.cancel")) {
                             setup.cancelEngineSetup()
@@ -720,12 +748,14 @@ struct OnboardingView: View {
                 }
                 .padding(.vertical, 12)
             } else {
-                VStack(alignment: .leading, spacing: 12) {
-                    if settings.translationProvider == "custom" {
-                        VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if settings.translationProvider == "custom"
+                        || settings.translationProvider == "openai" {
+                        HStack(alignment: .center, spacing: 14) {
                             Text(l.t("settings.apiProtocol"))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
+                                .font(.callout)
+                                .foregroundStyle(.primary)
+                                .frame(width: 112, alignment: .leading)
                             LLMProtocolCapsulePicker(
                                 selection: $settings.translationAPIProtocol,
                                 l: l
@@ -733,32 +763,28 @@ struct OnboardingView: View {
                         }
                     }
 
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(l.t("settings.baseURL"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        TextField("https://api.openai.com",
-                                  text: $settings.translationBaseURL)
-                            .textFieldStyle(.roundedBorder)
-                    }
+                    SettingsInputField(
+                        title: l.t("settings.baseURL"),
+                        text: $settings.translationBaseURL,
+                        prompt: "https://api.openai.com",
+                        monospaced: true,
+                        labelWidth: 112
+                    )
 
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(l.t("settings.model"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        TextField("model", text: $settings.translationModel)
-                            .textFieldStyle(.roundedBorder)
-                    }
+                    SettingsInputField(
+                        title: l.t("settings.model"),
+                        text: $settings.translationModel,
+                        prompt: "model",
+                        monospaced: true,
+                        labelWidth: 112
+                    )
 
-                    if settings.translationProvider != "ollama" {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(l.t("settings.apiKey"))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            SecureField("sk-...", text: $settings.apiKeyInput)
-                                .textFieldStyle(.roundedBorder)
-                        }
-                    }
+                    SettingsSecretField(
+                        title: l.t("settings.apiKey"),
+                        text: $settings.apiKeyInput,
+                        prompt: settings.translationProvider == "ollama" ? "optional" : "sk-...",
+                        labelWidth: 112
+                    )
 
                     HStack(spacing: 12) {
                         Button {
@@ -1018,57 +1044,6 @@ struct OnboardingView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(selected ? Theme.accentBorder : Theme.hairline, lineWidth: 1.5)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func providerCard(_ id: String, _ title: String, _ model: String,
-                              _ detail: String, icon: String, color: Color) -> some View {
-        let selected = settings.translationProvider == id
-        return Button {
-            settings.applyTranslationPreset(id)
-        } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(color.opacity(0.14))
-                            .frame(width: 34, height: 34)
-                        Image(systemName: icon)
-                            .font(.callout.weight(.semibold))
-                            .foregroundStyle(color)
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(.headline)
-                            .foregroundStyle(.primary)
-                        if !model.isEmpty {
-                            Text(model)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(color)
-                        }
-                    }
-                    Spacer()
-                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                        .font(.body)
-                        .foregroundStyle(selected ? Theme.accent : Color.secondary.opacity(0.4))
-                }
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
-            .background(
-                selected ? Theme.accentTint : Theme.surface,
-                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(selected ? Theme.accentBorder : Theme.hairline, lineWidth: 1.4)
             )
         }
         .buttonStyle(.plain)

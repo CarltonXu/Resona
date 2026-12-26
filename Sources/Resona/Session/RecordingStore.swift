@@ -345,7 +345,7 @@ final class RecordingStore {
 
     // MARK: - Private
 
-    private func loadRecording(in directory: URL) -> Recording? {
+    func loadRecording(in directory: URL) -> Recording? {
         for name in ["recording.json", "meeting.json"] {
             let url = directory.appendingPathComponent(name)
             if let data = try? Data(contentsOf: url),
@@ -354,6 +354,19 @@ final class RecordingStore {
             }
         }
         return nil
+    }
+
+    nonisolated static func loadVoiceprintEmbeddings(in directory: URL) -> [UUID: [Float]] {
+        let url = directory.appendingPathComponent("voiceprints.json")
+        guard let data = try? Data(contentsOf: url),
+              let raw = try? JSONDecoder().decode([String: [Float]].self, from: data)
+        else { return [:] }
+        var out: [UUID: [Float]] = [:]
+        out.reserveCapacity(raw.count)
+        for (k, v) in raw {
+            if let uuid = UUID(uuidString: k) { out[uuid] = v }
+        }
+        return out
     }
 
     /// Legacy folders keep meeting.json / meeting.md so nothing on disk
@@ -519,7 +532,12 @@ enum DataStoragePaths {
             }
         }
 
-        for filename in ["voiceprints.json", "glossary-asr.tsv"] {
+        for filename in [
+            "voiceprints.json",
+            "glossary-asr.tsv",
+            "library-qa.json",
+            "pet-chat-history.json",
+        ] {
             let srcFile = src.appendingPathComponent(filename)
             guard fm.fileExists(atPath: srcFile.path) else { continue }
             let dstFile = dst.appendingPathComponent(filename)

@@ -15,11 +15,19 @@ extension OctopusPetController {
         }
     }
 
+    static func chatContextKey(appState: AppState) -> String {
+        guard let att = appState.perception.attached else { return "" }
+        if let winID = appState.perception.attachedWindowIDValue {
+            return "\(att.appName)#\(winID)"
+        }
+        return att.sourceLabel
+    }
+
     func openChat(appState: AppState) {
         if chatPanel == nil { makeChatPanel(appState: appState) }
         guard let chatPanel, let panel else { return }
 
-        let contextKey = appState.perception.attached?.sourceLabel ?? ""
+        let contextKey = Self.chatContextKey(appState: appState)
         appState.intelligence.syncPetChatContext(contextKey)
 
         chatOpen = true
@@ -35,10 +43,13 @@ extension OctopusPetController {
             applyMakeRoomForAttached(appState: appState)
             applyPanelLevels(appState: appState)
             positionAttachedChatPanel(appState: appState, chatPanel: chatPanel)
+            // Order key FIRST, then anchor strictly above targetID (inactive apps'
+            // makeKeyAndOrderFront can drop a .normal panel below targetID, which
+            // would otherwise drag border & pet under the target window too).
+            chatPanel.makeKeyAndOrderFront(nil)
             if let winID = appState.perception.attachedWindowIDValue {
                 chatPanel.order(.above, relativeTo: Int(winID))
             }
-            chatPanel.makeKeyAndOrderFront(nil)
             updateBorderPanel(appState: appState)
             ensurePetAboveChatPanel()
             stackCheckForced = true
@@ -91,6 +102,10 @@ extension OctopusPetController {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.chatOpen, let chatPanel = self.chatPanel else { return }
             chatPanel.makeKeyAndOrderFront(nil)
+            if self.appState?.perception.isAttached == true,
+               let winID = self.appState?.perception.attachedWindowIDValue {
+                chatPanel.order(.above, relativeTo: Int(winID))
+            }
             self.ensurePetAboveChatPanel()
             self.focusChatInput()
         }
@@ -98,8 +113,13 @@ extension OctopusPetController {
 
     func closeChat() {
         guard chatOpen else { return }
+        pendingMakeRoomWork?.cancel()
+        pendingMakeRoomWork = nil
         if let chatPanel, appState?.perception.isAttached != true {
             saveDesktopChatGeometry(chatPanel)
+        }
+        if appState?.voice.continuousVoiceMode == true {
+            appState?.voice.stopContinuousVoice(feedback: nil)
         }
         let wasSeated = petChatSeated
         chatOpen = false
@@ -143,6 +163,9 @@ extension OctopusPetController {
     func ensurePetAboveChatPanel() {
         guard chatOpen, let chatPanel, chatPanel.isVisible else { return }
         if appState?.perception.isAttached == true {
+            if let winID = appState?.perception.attachedWindowIDValue {
+                chatPanel.order(.above, relativeTo: Int(winID))
+            }
             if borderPanel?.isVisible == true {
                 borderPanel?.order(.above, relativeTo: chatPanel.windowNumber)
             }
@@ -152,6 +175,7 @@ extension OctopusPetController {
                     : chatPanel.windowNumber
                 petPanel.order(.above, relativeTo: under)
             }
+            stackCheckForced = true
         } else if petChatSeated, !isDragging, let petPanel = panel {
             petPanel.order(.above, relativeTo: chatPanel.windowNumber)
         }
@@ -226,16 +250,50 @@ extension OctopusPetController {
         }
     }
 
-    /// Dragging the right edge grip in attached mode updates preferred drawer width
-    /// and lets MakeRoom share space dynamically (`SidePanel.swift` / `MakeRoom.swift`).
-    func dragAttachedChatWidthBy(deltaX: Double) {
+    /// Dragging the left seam grip in attached mode updates preferred drawer width
+    /// with throttled MakeRoom calls so AX IPC never lags on 120Hz trackpad drags.
+    func dragAttachedChatWidthBy(deltaWidth: Double) {
         guard chatOpen, let appState, appState.perception.isAttached, let chatPanel else { return }
         let next = min(
             Double(PetDesktopChatPlacement.maxSize.width),
-            max(PetDesktopChatPlacement.attachedMinWidth, attachedChatWidth + deltaX)
+            max(PetDesktopChatPlacement.attachedMinWidth, attachedChatWidth + deltaWidth)
         )
         guard abs(next - attachedChatWidth) > 0.5 else { return }
         attachedChatWidth = next
+        PetDesktopChatStorage.saveAttachedWidth(next)
+
+        let now = Date()
+        if now.timeIntervalSince(lastMakeRoomAt) >= 0.06 {
+            lastMakeRoomAt = now
+            pendingMakeRoomWork?.cancel()
+            pendingMakeRoomWork = nil
+            applyMakeRoomForAttached(appState: appState)
+        } else {
+            pendingMakeRoomWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, let appState = self.appState, self.chatOpen,
+                      appState.perception.isAttached, let panel = self.chatPanel
+                else { return }
+                self.lastMakeRoomAt = Date()
+                self.applyMakeRoomForAttached(appState: appState)
+                self.positionAttachedChatPanel(appState: appState, chatPanel: panel)
+                self.updateBorderPanel(appState: appState)
+                self.ensurePetAboveChatPanel()
+            }
+            pendingMakeRoomWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.065, execute: work)
+        }
+        positionAttachedChatPanel(appState: appState, chatPanel: chatPanel)
+        updateBorderPanel(appState: appState)
+        ensurePetAboveChatPanel()
+    }
+
+    func finishAttachedChatWidthDrag() {
+        pendingMakeRoomWork?.cancel()
+        pendingMakeRoomWork = nil
+        guard chatOpen, let appState, appState.perception.isAttached, let chatPanel else { return }
+        lastMakeRoomAt = Date()
+        PetDesktopChatStorage.saveAttachedWidth(attachedChatWidth)
         applyMakeRoomForAttached(appState: appState)
         positionAttachedChatPanel(appState: appState, chatPanel: chatPanel)
         updateBorderPanel(appState: appState)
@@ -250,7 +308,7 @@ extension OctopusPetController {
             return
         }
         guard let chatPanel, let panel else { return }
-        let contextKey = appState.perception.attached?.sourceLabel ?? ""
+        let contextKey = Self.chatContextKey(appState: appState)
         appState.intelligence.syncPetChatContext(contextKey)
         chatUserOffset = nil
 
@@ -334,6 +392,18 @@ extension OctopusPetController {
         }
     }
 
+    private func visibleScreenFrame(for windowFrame: PetRect) -> CGRect {
+        let screens = NSScreen.screens
+        if let best = PresentationGeometry.bestScreen(
+            for: windowFrame,
+            in: screens.map { $0.frame.petRect }
+        ), let match = screens.first(where: { $0.frame.petRect == best }) {
+            return match.visibleFrame
+        }
+        return NSScreen.main?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    }
+
     private func applyMakeRoomForAttached(appState: AppState) {
         guard let attached = appState.perception.attached,
               let pid = appState.perception.attachedPID,
@@ -343,8 +413,7 @@ extension OctopusPetController {
             x: winFrame.origin.x, y: winFrame.origin.y,
             width: winFrame.size.width, height: winFrame.size.height
         )
-        let screenVisible = (NSScreen.screens.first { $0.frame.intersects(targetAppKit) } ?? NSScreen.main)?.visibleFrame
-            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let screenVisible = visibleScreenFrame(for: winFrame)
 
         let moved = makeRoom.makeRoom(
             attached: attached,
@@ -364,12 +433,7 @@ extension OctopusPetController {
 
     private func attachedSideCardFrame() -> PetRect? {
         guard let winFrame = appState?.perception.attachedWindowFrame else { return nil }
-        let winAppKit = CGRect(
-            x: winFrame.origin.x, y: winFrame.origin.y,
-            width: winFrame.size.width, height: winFrame.size.height
-        )
-        let visible = (NSScreen.screens.first { $0.frame.intersects(winAppKit) } ?? NSScreen.main)?.visibleFrame
-            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let visible = visibleScreenFrame(for: winFrame)
         return PetDesktopChatPlacement.sideAttachedFrame(
             windowFrame: winFrame,
             visibleScreen: visible.petRect,
@@ -424,8 +488,12 @@ extension OctopusPetController {
         let h = Double(chatPanel.frame.height)
         guard w >= PetDesktopChatPlacement.minSize.width - 1,
               h >= PetDesktopChatPlacement.minSize.height - 1 else { return }
-        desktopChatOrigin = PetPoint(x: Double(chatPanel.frame.origin.x), y: Double(chatPanel.frame.origin.y))
-        desktopChatSize = PetSize(width: w, height: h)
+        let origin = PetPoint(x: Double(chatPanel.frame.origin.x), y: Double(chatPanel.frame.origin.y))
+        let size = PetSize(width: w, height: h)
+        desktopChatOrigin = origin
+        desktopChatSize = size
+        PetDesktopChatStorage.saveDesktopOrigin(origin)
+        PetDesktopChatStorage.saveDesktopSize(size)
     }
 
     func updateChatPanel(panel: NSPanel) {

@@ -24,7 +24,7 @@ extension IntelligenceStore {
     }
 
     func polishMemoText(_ rawText: String) async throws -> String {
-        try await insightService.polishMemoText(rawText)
+        try await fastInsightService.polishMemoText(rawText)
     }
 
     func askActiveQAScope() {
@@ -49,28 +49,31 @@ extension IntelligenceStore {
         streamingQAQuestion = question
         streamingQAAnswer = ""
 
-        let candidates: [(recording: Recording, segments: [Segment], insight: Insight?, minutes: String)] =
-            library.recordings.prefix(80).map { rec in
-                let snap = library.snapshot(for: rec)
-                return (snap.recording, snap.segments, snap.insight, snap.minutesMarkdown)
-            }
-
-        final class QAThrottle: @unchecked Sendable {
-            var lastPaintAt = Date.distantPast
+        let store = self.store
+        let candidateMeta = library.recordings.prefix(80).map {
+            (recording: $0, directory: store.directory(for: $0))
         }
-        let throttle = QAThrottle()
+        let throttle = PartialStreamThrottle(interval: 0.08)
         let onPartialHandler: @Sendable (String) -> Void = { [weak self] partial in
-            let now = Date()
-            guard now.timeIntervalSince(throttle.lastPaintAt) >= 0.08 else { return }
-            throttle.lastPaintAt = now
+            guard throttle.shouldEmit(partial) else { return }
             Task { @MainActor [weak self] in
                 self?.streamingQAAnswer = partial
             }
         }
 
-        Task { @MainActor [weak self] in
+        launchTrackedTask(.questionAnswer) { [weak self] in
             guard let self else { return }
             do {
+                let candidates: [(recording: Recording, segments: [Segment], insight: Insight?, minutes: String)] =
+                    await Task.detached(priority: .userInitiated) {
+                        candidateMeta.map { item in
+                            (item.recording,
+                             store.loadSegments(in: item.directory),
+                             store.loadInsight(in: item.directory),
+                             store.loadMinutesMarkdown(in: item.directory))
+                        }
+                    }.value
+                try Task.checkCancellation()
                 let result = try await self.executeAgentLibraryQA(
                     question: question,
                     candidates: candidates,
@@ -88,6 +91,10 @@ extension IntelligenceStore {
                 self.streamingQAQuestion = nil
                 self.streamingQAAnswer = nil
                 self.transition(.questionAnswer, .succeed)
+            } catch is CancellationError {
+                self.streamingQAQuestion = nil
+                self.streamingQAAnswer = nil
+                self.transition(.questionAnswer, .reset)
             } catch LibraryQAEmptyError.noLocalEvidence {
                 self.streamingQAQuestion = nil
                 self.streamingQAAnswer = nil

@@ -233,10 +233,11 @@ extension SessionStore {
                 )
             }
 
-            try store.save(recording: recording, segments: collectedSegments, in: directory)
+            let latestRecording = store.loadRecording(in: directory) ?? recording
+            try store.save(recording: latestRecording, segments: collectedSegments, in: directory)
             voiceprints.saveRecordingEmbeddings(collectedEmbeddings, in: directory)
 
-            onReTranscribeFinished?(recording, collectedSegments, directory)
+            onReTranscribeFinished?(latestRecording, collectedSegments, directory)
             isImportingMedia = false
             importProgress = 1
             importStatusText = ""

@@ -266,10 +266,41 @@ struct FeishuKnowledgeSource: KnowledgeSource {
         return (false, "Auth Failed")
     }
 
-    private static func fetchTenantToken(appID: String, appSecret: String) async -> String? {
+    private actor TenantTokenCache {
+        private struct Entry {
+            let token: String
+            let expiresAt: Date
+        }
+        private var cache: [String: Entry] = [:]
+
+        func token(for appID: String) -> String? {
+            guard let entry = cache[appID], Date() < entry.expiresAt else {
+                cache.removeValue(forKey: appID)
+                return nil
+            }
+            return entry.token
+        }
+
+        func store(_ token: String, appID: String, ttlSeconds: TimeInterval) {
+            let effectiveTTL = max(60, ttlSeconds - 120)
+            cache[appID] = Entry(token: token, expiresAt: Date().addingTimeInterval(effectiveTTL))
+        }
+
+        func invalidate(appID: String) {
+            cache.removeValue(forKey: appID)
+        }
+    }
+
+    private static let tokenCache = TenantTokenCache()
+
+    private static func fetchTenantToken(appID: String, appSecret: String, forceRefresh: Bool = false) async -> String? {
         guard !appID.isEmpty, !appSecret.isEmpty,
               let url = URL(string: "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal")
         else { return nil }
+        let cacheKey = "\(appID):\(appSecret.hashValue)"
+        if !forceRefresh, let cached = await tokenCache.token(for: cacheKey) {
+            return cached
+        }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 10
@@ -279,9 +310,15 @@ struct FeishuKnowledgeSource: KnowledgeSource {
               let http = resp as? HTTPURLResponse,
               http.statusCode == 200,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              (obj["code"] as? Int) == 0
-        else { return nil }
-        return obj["tenant_access_token"] as? String
+              (obj["code"] as? Int) == 0,
+              let token = obj["tenant_access_token"] as? String
+        else {
+            await tokenCache.invalidate(appID: cacheKey)
+            return nil
+        }
+        let expire = (obj["expire"] as? Double) ?? 7200
+        await tokenCache.store(token, appID: cacheKey, ttlSeconds: expire)
+        return token
     }
 }
 
@@ -446,17 +483,24 @@ final class ConnectorRegistry {
     /// timeouts, this bounds the whole search incl. content fetches.
     static let sourceTimeoutSeconds: Double = 15
 
-    func activeSources(settings: AppSettings, context: ConnectorContext) -> [KnowledgeSource] {
-        ConnectorDescriptors.all.compactMap { $0.make(settings, context) }
+    func activeSources(
+        settings: AppSettings,
+        context: ConnectorContext,
+        excluding excludingIDs: Set<String> = []
+    ) -> [KnowledgeSource] {
+        ConnectorDescriptors.all
+            .filter { !excludingIDs.contains($0.id) }
+            .compactMap { $0.make(settings, context) }
     }
 
     func searchAll(
         query: String,
         settings: AppSettings,
         context: ConnectorContext,
-        perSourceLimit: Int = 3
+        perSourceLimit: Int = 3,
+        excluding excludingIDs: Set<String> = []
     ) async -> ConnectorSearchReport<SourceHit> {
-        let sources = activeSources(settings: settings, context: context)
+        let sources = activeSources(settings: settings, context: context, excluding: excludingIDs)
         guard !sources.isEmpty else { return ConnectorSearchReport() }
         let results = await withTaskGroup(
             of: (Int, String, String, SourceSearchOutcome<SourceHit>).self

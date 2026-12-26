@@ -102,9 +102,12 @@ final class OctopusPetController: NSObject, ObservableObject,
     @Published var chatCardRevealed = false
     var reopenChatAfterDropOnWindow = false
     var chatSeatVelocity: PetPoint = .zero
-    var attachedChatWidth: Double = PetDesktopChatPlacement.attachedPreferredWidth
-    var desktopChatOrigin: PetPoint?
-    var desktopChatSize: PetSize = PetDesktopChatPlacement.defaultSize
+    var attachedChatWidth: Double = PetDesktopChatStorage.loadAttachedWidth()
+    var desktopChatOrigin: PetPoint? = PetDesktopChatStorage.loadDesktopOrigin()
+    var desktopChatSize: PetSize = PetDesktopChatStorage.loadDesktopSize()
+    var lastCeremonyWindowID: UInt32?
+    var lastMakeRoomAt: Date = .distantPast
+    var pendingMakeRoomWork: DispatchWorkItem?
     var restoredLeftoverMakeRoom = false
     /// Bumped to (re)focus the chat input without activating
     /// the app (nonactivating panel takes key status only).
@@ -225,4 +228,51 @@ final class OctopusPetController: NSObject, ObservableObject,
     static let spriteBottomPadding: CGFloat = CGFloat(PetPanelGeometry.spriteOrigin.y)
 
     var visibilityObserved = false
+}
+
+enum PetDesktopChatStorage {
+    private static let desktopOriginKey = "petDesktopChatOriginV1"
+    private static let desktopSizeKey = "petDesktopChatSizeV1"
+    private static let attachedWidthKey = "petAttachedChatWidthV1"
+
+    static func loadDesktopOrigin() -> PetPoint? {
+        guard let raw = UserDefaults.standard.string(forKey: desktopOriginKey) else { return nil }
+        let parts = raw.split(separator: ",").compactMap { Double($0) }
+        guard parts.count == 2 else { return nil }
+        return PetPoint(x: parts[0], y: parts[1])
+    }
+
+    static func saveDesktopOrigin(_ origin: PetPoint) {
+        UserDefaults.standard.set("\(origin.x),\(origin.y)", forKey: desktopOriginKey)
+    }
+
+    static func loadDesktopSize() -> PetSize {
+        guard let raw = UserDefaults.standard.string(forKey: desktopSizeKey) else {
+            return PetDesktopChatPlacement.defaultSize
+        }
+        let parts = raw.split(separator: ",").compactMap { Double($0) }
+        guard parts.count == 2 else { return PetDesktopChatPlacement.defaultSize }
+        return PetSize(
+            width: min(PetDesktopChatPlacement.maxSize.width,
+                       max(PetDesktopChatPlacement.minSize.width, parts[0])),
+            height: min(PetDesktopChatPlacement.maxSize.height,
+                        max(PetDesktopChatPlacement.minSize.height, parts[1]))
+        )
+    }
+
+    static func saveDesktopSize(_ size: PetSize) {
+        UserDefaults.standard.set("\(size.width),\(size.height)", forKey: desktopSizeKey)
+    }
+
+    static func loadAttachedWidth() -> Double {
+        let saved = UserDefaults.standard.double(forKey: attachedWidthKey)
+        guard saved >= PetDesktopChatPlacement.attachedMinWidth else {
+            return PetDesktopChatPlacement.attachedPreferredWidth
+        }
+        return min(PetDesktopChatPlacement.maxSize.width, saved)
+    }
+
+    static func saveAttachedWidth(_ width: Double) {
+        UserDefaults.standard.set(width, forKey: attachedWidthKey)
+    }
 }

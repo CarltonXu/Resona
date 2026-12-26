@@ -14,6 +14,7 @@ struct SettingsRecordingPage: View {
 
     @State private var advancedExpanded = false
     @State private var editingProfile: SpeakerProfile?
+    @State private var confirmDeleteProfile: SpeakerProfile?
     @State private var localJump: SettingsScrollRequest?
     @State private var localJumpNonce = 0
     @State private var localHighlightID: String?
@@ -243,16 +244,23 @@ struct SettingsRecordingPage: View {
                 }
 
                 HStack {
-                    Button(setup.engineReady
-                           ? l.t("settings.engineRepair")
-                           : l.t("settings.engineInstall")) {
-                        setup.runEngineSetup()
+                    if setup.setupRunning {
+                        ProgressView().controlSize(.small)
+                        Button(l.t("setup.cancel")) {
+                            setup.cancelEngineSetup()
+                        }
+                        .buttonStyle(SoftButtonStyle(destructive: true))
+                    } else {
+                        Button(setup.engineReady
+                               ? l.t("settings.engineRepair")
+                               : l.t("settings.engineInstall")) {
+                            setup.runEngineSetup()
+                        }
+                        .buttonStyle(SoftButtonStyle())
                     }
-                    .buttonStyle(SoftButtonStyle())
-                    .disabled(setup.setupRunning)
-                    .settingsAnchor("recording.engineInstall", highlightID: highlightID)
                     Spacer()
                 }
+                .settingsAnchor("recording.engineInstall", highlightID: highlightID)
             } header: {
                 SettingsSectionHeader(
                     title: l.t("settings.engineStatus"),
@@ -295,7 +303,12 @@ struct SettingsRecordingPage: View {
                     SettingsRowDivider()
 
                     HStack {
-                        if setup.isWhisperInstalled {
+                        if setup.setupRunning {
+                            Button(l.t("setup.cancel")) {
+                                setup.cancelEngineSetup()
+                            }
+                            .buttonStyle(SoftButtonStyle(destructive: true))
+                        } else if setup.isWhisperInstalled {
                             Label(l.t("settings.whisperInstalled"), systemImage: "checkmark.circle.fill")
                                 .font(.callout)
                                 .foregroundStyle(.green)
@@ -304,11 +317,22 @@ struct SettingsRecordingPage: View {
                                 setup.runWhisperSetup()
                             }
                             .buttonStyle(SoftButtonStyle())
-                            .disabled(setup.setupRunning)
                         }
                         Spacer()
                     }
                     .settingsAnchor("recording.whisperDownload", highlightID: highlightID)
+
+                    SettingsPathField(
+                        title: l.t("settings.whisperModelDir"),
+                        path: $settings.whisperModelDir,
+                        placeholder: "~/Library/Application Support/Resona/models/sherpa-onnx-whisper-small",
+                        chooseFiles: false,
+                        chooseDirectories: true,
+                        chooseButtonTitle: l.t("action.choose")
+                    )
+                    .onChange(of: settings.whisperModelDir) { _, _ in
+                        setup.refreshEngineReady()
+                    }
                 }
 
                 SettingsRowDivider()
@@ -356,7 +380,12 @@ struct SettingsRecordingPage: View {
                 SettingsRowDivider()
 
                 HStack {
-                    if setup.isVoiceprintModelInstalled {
+                    if setup.setupRunning {
+                        Button(l.t("setup.cancel")) {
+                            setup.cancelEngineSetup()
+                        }
+                        .buttonStyle(SoftButtonStyle(destructive: true))
+                    } else if setup.isVoiceprintModelInstalled {
                         Label(l.t("voiceprint.installed"), systemImage: "checkmark.circle.fill")
                             .font(.callout)
                             .foregroundStyle(.green)
@@ -365,7 +394,6 @@ struct SettingsRecordingPage: View {
                             setup.runVoiceprintSetup()
                         }
                         .buttonStyle(SoftButtonStyle())
-                        .disabled(setup.setupRunning)
                     }
                     Spacer()
                 }
@@ -428,10 +456,7 @@ struct SettingsRecordingPage: View {
                                     }
 
                                     Button(role: .destructive) {
-                                        appState.deleteVoiceprintProfile(
-                                            id: profile.id,
-                                            clearCurrentSelection: true
-                                        )
+                                        confirmDeleteProfile = profile
                                     } label: {
                                         Image(systemName: "trash").font(.caption)
                                     }
@@ -558,6 +583,29 @@ struct SettingsRecordingPage: View {
             }
         }
         .onAppear { setup.refreshEngineReady() }
+        .confirmationDialog(
+            l.t("voiceprint.deleteConfirmTitle"),
+            isPresented: Binding(
+                get: { confirmDeleteProfile != nil },
+                set: { if !$0 { confirmDeleteProfile = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let profile = confirmDeleteProfile {
+                Button(l.t("action.delete"), role: .destructive) {
+                    appState.deleteVoiceprintProfile(
+                        id: profile.id,
+                        clearCurrentSelection: true
+                    )
+                    confirmDeleteProfile = nil
+                }
+            }
+            Button(l.t("action.cancel"), role: .cancel) {
+                confirmDeleteProfile = nil
+            }
+        } message: {
+            Text(l.t("voiceprint.deleteConfirmBody"))
+        }
         .sheet(item: $editingProfile) { profile in
             VoiceprintProfileEditSheet(profile: profile, l: l) { name, role, relationship, notes in
                 appState.updateVoiceprintProfile(

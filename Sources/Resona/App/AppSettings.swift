@@ -536,7 +536,7 @@ final class AppSettings: ObservableObject {
         "tts-1", "mimo-v2.5-tts", "eleven_multilingual_v2", "qwen-tts", "speech-02-hd"
     ]
     private static let ttsDefaultVoices: Set<String> = [
-        "alloy", "冰糖", "Rachel", "Cherry", "female-tianmei"
+        "alloy", "冰糖", "21m00Tcm4TlvDq8ikWAM", "Cherry", "female-tianmei"
     ]
 
     /// Apply provider defaults when switching TTS providers without clobbering

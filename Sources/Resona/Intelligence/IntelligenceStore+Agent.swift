@@ -98,7 +98,8 @@ extension IntelligenceStore {
                     guard let self else { return ConnectorSearchReport() }
                     return await self.searchConnectors(
                         query: q, currentRecordingID: recID,
-                        perSourceLimit: limit, includeAutoScoutSkills: false
+                        perSourceLimit: limit, includeAutoScoutSkills: false,
+                        excluding: self.settings.historySourceEnabled ? ["resona-history"] : []
                     )
                 },
                 hub: agentHub,
@@ -142,6 +143,7 @@ extension IntelligenceStore {
                 recording: recording,
                 segments: segments,
                 screenTexts: screenTexts,
+                emptyTranscriptMessage: settings.l10n.t("insight.noTranscript"),
                 onPartial: onPartial
             )
             return (answer, currentModelName)
@@ -195,12 +197,14 @@ extension IntelligenceStore {
                     guard let self else { return ConnectorSearchReport() }
                     return await self.searchConnectors(
                         query: q, currentRecordingID: recID,
-                        perSourceLimit: limit, includeAutoScoutSkills: false
+                        perSourceLimit: limit, includeAutoScoutSkills: false,
+                        excluding: self.settings.historySourceEnabled ? ["resona-history"] : []
                     )
                 },
                 hub: agentHub,
                 transcriptSegmentLimit: 0,
-                extraGuidance: guidance
+                extraGuidance: guidance,
+                onPartial: onPartial
             )
             return (answer, activeAgentModelLabel)
         } catch AgentToolsUnsupportedError.unsupported {
@@ -209,6 +213,7 @@ extension IntelligenceStore {
                 recording: recording,
                 segments: segments,
                 screenTexts: screenTexts,
+                emptyTranscriptMessage: settings.l10n.t("insight.noTranscript"),
                 onPartial: onPartial
             )
             return (answer, currentModelName)
@@ -287,7 +292,8 @@ extension IntelligenceStore {
                     guard let self else { return ConnectorSearchReport() }
                     return await self.searchConnectors(
                         query: q, currentRecordingID: recID,
-                        perSourceLimit: limit, includeAutoScoutSkills: false
+                        perSourceLimit: limit, includeAutoScoutSkills: false,
+                        excluding: self.settings.historySourceEnabled ? ["resona-history"] : []
                     )
                 },
                 hub: agentHub,

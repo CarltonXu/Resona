@@ -54,13 +54,14 @@ extension AITaskDescriptor {
     static let minutes = AITaskDescriptor(id: "minutes", scope: .liveSession)
     static let digest = AITaskDescriptor(id: "digest", scope: .library)
     static let copilot = AITaskDescriptor(id: "copilot", scope: .liveSession)
+    static let petChat = AITaskDescriptor(id: "petChat", scope: .liveSession)
     static let batchTranslation = AITaskDescriptor(id: "batchTranslation", scope: .recording)
 
 }
 
 enum AITaskRegistry {
     static let all: [AITaskDescriptor] = [
-        .insight, .questionAnswer, .minutes, .digest, .copilot, .batchTranslation,
+        .insight, .questionAnswer, .minutes, .digest, .copilot, .petChat, .batchTranslation,
     ]
 }
 

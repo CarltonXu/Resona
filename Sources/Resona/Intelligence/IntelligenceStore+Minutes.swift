@@ -72,14 +72,16 @@ extension IntelligenceStore {
         // late enqueue would adopt the new session's generation.
         let generation = generation ?? sessionGeneration
         let previous = minutesChain
-        minutesChain = Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
             await previous?.value
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             await self.executeMinutes(
                 recording: recording, segments: segments, directory: directory,
                 isFinal: isFinal, live: live, manual: manual,
                 generation: generation)
         }
+        minutesChain = task
+        activeTaskHandles[AITaskDescriptor.minutes.id] = task
     }
 
     private func executeMinutes(recording: Recording, segments: [Segment],
@@ -91,6 +93,8 @@ extension IntelligenceStore {
         let source = recording.sourceContext
             ?? (sameSession ? attachedSource : nil)
         let texts = mergedScreenTexts(directory: directory)
+        let cleanedTexts = OCRTextCleaner.deduped(texts)
+            .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let isChinese = settings.l10n.isChinese
         guard !segments.isEmpty else {
             if manual {
@@ -100,13 +104,16 @@ extension IntelligenceStore {
             }
             return
         }
+        let reuseSameSessionDraft = sameSession
+            && (!manual || live)
+            && !MinutesSourceComposer.strippingManaged(from: existing).isEmpty
         let plan = MinutesPlanner.plan(
             segments: segments,
-            existingDraft: (isFinal || (live && !sameSession)) ? "" : existing,
-            cursorID: (!isFinal && live && sameSession) ? minutesCursorID : nil)
+            existingDraft: reuseSameSessionDraft ? existing : "",
+            cursorID: reuseSameSessionDraft ? minutesCursorID : nil)
         guard plan.mode != .upToDate else {
-            let recomposed = MinutesSourceComposer.applying(
-                source: source, screenTexts: texts, to: existing,
+            let recomposed = MinutesSourceComposer.applyingPrepared(
+                source: source, cleanedScreenTexts: cleanedTexts, to: existing,
                 isChinese: isChinese)
             if recomposed != existing {
                 try? store.saveMinutesMarkdown(recomposed, in: directory)
@@ -134,11 +141,7 @@ extension IntelligenceStore {
             transition(.minutes, .start)
         }
 
-        // Throttle live streaming UI updates (~100 ms) so Markdown re-layout stays silky.
-        final class Throttle: @unchecked Sendable {
-            var lastPaintAt = Date.distantPast
-        }
-        let throttle = Throttle()
+        let throttle = PartialStreamThrottle(interval: 0.1)
         let shouldStreamToLive = live && generation == sessionGeneration
         let shouldStreamToSelected = !live && library.selectedRecordingID == recording.id
         let existingArg = plan.mode == .incremental
@@ -148,13 +151,11 @@ extension IntelligenceStore {
         let onPartialHandler: (@Sendable (String) -> Void)?
         if shouldStreamToLive || shouldStreamToSelected {
             onPartialHandler = { [weak self] partial in
-                let now = Date()
-                guard now.timeIntervalSince(throttle.lastPaintAt) >= 0.1 else { return }
-                throttle.lastPaintAt = now
+                guard throttle.shouldEmit(partial) else { return }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    let composed = MinutesSourceComposer.applying(
-                        source: source, screenTexts: texts, to: partial,
+                    let composed = MinutesSourceComposer.applyingPrepared(
+                        source: source, cleanedScreenTexts: cleanedTexts, to: partial,
                         isChinese: isChinese)
                     if shouldStreamToLive,
                        self.sessionGeneration == generation,
@@ -187,8 +188,8 @@ extension IntelligenceStore {
             guard !rawMD.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw CaptureError.message(settings.l10n.t("minutes.emptyReply"))
             }
-            let md = MinutesSourceComposer.applying(
-                source: source, screenTexts: texts, to: rawMD,
+            let md = MinutesSourceComposer.applyingPrepared(
+                source: source, cleanedScreenTexts: cleanedTexts, to: rawMD,
                 isChinese: isChinese)
             try store.saveMinutesMarkdown(md, in: directory)
             if live, generation == sessionGeneration,
@@ -203,11 +204,16 @@ extension IntelligenceStore {
             if generation == sessionGeneration {
                 transition(.minutes, .succeed)
             }
+        } catch is CancellationError {
+            if generation == sessionGeneration {
+                transition(.minutes, .reset)
+            }
         } catch {
             if generation == sessionGeneration {
                 transition(.minutes, .fail("\(error)"))
             }
         }
+        activeTaskHandles.removeValue(forKey: AITaskDescriptor.minutes.id)
     }
 
     func copyMinutes(_ markdown: String) {

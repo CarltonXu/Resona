@@ -17,6 +17,7 @@ struct SmartMinutesView: View {
     @State private var scratchpadOpen = false
     @State private var scratchpadText = ""
     @State private var scratchpadLoadedKey = ""
+    @State private var scratchpadSaveTask: Task<Void, Never>?
 
     private var activeDirectory: URL? {
         if session.isActive && session.viewingLiveSession {
@@ -36,8 +37,14 @@ struct SmartMinutesView: View {
     }
 
     private func loadScratchpadIfNeeded() {
+        scratchpadSaveTask?.cancel()
+        scratchpadSaveTask = nil
         let key = activeDirectory?.path ?? ""
         guard key != scratchpadLoadedKey else { return }
+        if !scratchpadLoadedKey.isEmpty {
+            let prevURL = URL(fileURLWithPath: scratchpadLoadedKey)
+            appState.store.saveScratchpad(scratchpadText, in: prevURL)
+        }
         scratchpadLoadedKey = key
         if let dir = activeDirectory {
             scratchpadText = appState.store.loadScratchpad(in: dir)
@@ -45,6 +52,25 @@ struct SmartMinutesView: View {
         } else {
             scratchpadText = ""
             scratchpadOpen = false
+        }
+    }
+
+    private func scheduleScratchpadSave() {
+        guard let dir = activeDirectory else { return }
+        let snapshot = scratchpadText
+        scratchpadSaveTask?.cancel()
+        scratchpadSaveTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            appState.store.saveScratchpad(snapshot, in: dir)
+        }
+    }
+
+    private func flushScratchpad() {
+        scratchpadSaveTask?.cancel()
+        scratchpadSaveTask = nil
+        if let dir = activeDirectory {
+            appState.store.saveScratchpad(scratchpadText, in: dir)
         }
     }
 
@@ -105,6 +131,7 @@ struct SmartMinutesView: View {
         }
         .frame(maxHeight: .infinity)
         .onAppear { loadScratchpadIfNeeded() }
+        .onDisappear { flushScratchpad() }
         .onChange(of: activeDirectory?.path) { loadScratchpadIfNeeded() }
         .onChange(of: markdown) {
             timeline = MinutesTimelineCache.shared
@@ -151,9 +178,7 @@ struct SmartMinutesView: View {
                     .background(Theme.subtleFill,
                                 in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .onChange(of: scratchpadText) {
-                        if let dir = activeDirectory {
-                            appState.store.saveScratchpad(scratchpadText, in: dir)
-                        }
+                        scheduleScratchpadSave()
                     }
                 Text(l.t("minutes.scratchpadHint"))
                     .font(.caption2)
@@ -236,12 +261,20 @@ private struct SeenTimelineView: View {
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                 }
-                Text(isExpanded ? entry.text : entry.preview)
-                    .font(.callout)
-                    .lineSpacing(3)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                if isExpanded {
+                    RichMarkdownView(
+                        markdown: entry.text,
+                        style: .compact()
+                    )
                     .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Text(entry.preview)
+                        .font(.callout)
+                        .lineSpacing(3)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 if entry.hasMore {
                     Button {
                         if isExpanded {

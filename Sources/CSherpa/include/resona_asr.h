@@ -89,6 +89,7 @@ int32_t resona_kws_feed(ResonaKWS *kws, const int16_t *pcm,
                         int32_t tokens_buf_len,
                         float *duration_seconds);
 
+void resona_kws_reset(ResonaKWS *kws);
 void resona_kws_destroy(ResonaKWS *kws);
 
 // MARK: - Local TTS (sherpa-onnx VITS, optional provider)

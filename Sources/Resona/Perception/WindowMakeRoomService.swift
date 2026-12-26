@@ -39,7 +39,7 @@ final class WindowMakeRoomService {
         if let existing = currentRecord {
             if existing.pid == attachedPID,
                let win = matchingAXWindow(pid: attachedPID, expectedAppKitFrame: attachedFrameAppKit),
-               let currentCG = Self.axCGFrame(win),
+               let currentCG = AXWindowHelper.cgFrame(of: win),
                PetMakeRoomPlanner.isStillWherePut(current: currentCG.petRect, record: existing) {
                 effectiveHomeCG = CGRect(
                     x: existing.homeX,
@@ -53,8 +53,8 @@ final class WindowMakeRoomService {
         }
 
         guard let win = matchingAXWindow(pid: attachedPID, expectedAppKitFrame: attachedFrameAppKit),
-              !Self.isFullscreen(win),
-              let liveCG = Self.axCGFrame(win)
+              !AXWindowHelper.isFullscreen(win),
+              let liveCG = AXWindowHelper.cgFrame(of: win)
         else { return false }
         let homeCG = effectiveHomeCG ?? liveCG
 
@@ -107,10 +107,12 @@ final class WindowMakeRoomService {
         )
         saveRecordToDisk(initialRecord)
 
-        Self.setAXFrame(win, frame: putCG)
+        AXWindowHelper.setFrame(win, frame: putCG)
 
-        // Read back true frame so min-width clamps enforced by the target app are tracked.
-        let actualCG = Self.axCGFrame(win) ?? putCG
+        // Brief settle lets Chromium/Electron windows apply their min-width clamp
+        // before we read back true bounds for restore validation.
+        Thread.sleep(forTimeInterval: 0.025)
+        let actualCG = AXWindowHelper.cgFrame(of: win) ?? putCG
         let verifiedRecord = MovedWindowRecord(
             pid: initialRecord.pid,
             appName: initialRecord.appName,
@@ -130,11 +132,18 @@ final class WindowMakeRoomService {
     }
 
     /// Restore the previously displaced window back to its original bounds if still where we put it.
+    /// Keeps the crash-recovery file until AX trust is present and restoration (or staleness) is confirmed.
     func moveBack() {
         let record = currentRecord ?? loadRecordFromDisk()
-        currentRecord = nil
-        deleteRecordFromDisk()
-        guard let record, AXIsProcessTrusted() else { return }
+        guard let record else {
+            currentRecord = nil
+            deleteRecordFromDisk()
+            return
+        }
+        guard AXIsProcessTrusted() else {
+            currentRecord = record
+            return
+        }
 
         let putFrameCG = CGRect(
             x: record.putX,
@@ -142,21 +151,19 @@ final class WindowMakeRoomService {
             width: record.putWidth,
             height: record.putHeight
         )
-        guard let win = matchingAXWindowCG(pid: record.pid, expectedCGFrame: putFrameCG),
-              let currentCG = Self.axCGFrame(win)
-        else { return }
-
-        guard PetMakeRoomPlanner.isStillWherePut(current: currentCG.petRect, record: record) else {
-            return
+        if let win = matchingAXWindowCG(pid: record.pid, expectedCGFrame: putFrameCG),
+           let currentCG = AXWindowHelper.cgFrame(of: win),
+           PetMakeRoomPlanner.isStillWherePut(current: currentCG.petRect, record: record) {
+            let homeFrameCG = CGRect(
+                x: record.homeX,
+                y: record.homeY,
+                width: record.homeWidth,
+                height: record.homeHeight
+            )
+            AXWindowHelper.setFrame(win, frame: homeFrameCG)
         }
-
-        let homeFrameCG = CGRect(
-            x: record.homeX,
-            y: record.homeY,
-            width: record.homeWidth,
-            height: record.homeHeight
-        )
-        Self.setAXFrame(win, frame: homeFrameCG)
+        currentRecord = nil
+        deleteRecordFromDisk()
     }
 
     // MARK: - AX helpers
@@ -174,68 +181,7 @@ final class WindowMakeRoomService {
     }
 
     private func matchingAXWindowCG(pid: Int32, expectedCGFrame: CGRect) -> AXUIElement? {
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.25)
-        var windowsVal: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windowsVal) == .success,
-              let windows = windowsVal as? [AXUIElement]
-        else { return nil }
-
-        var best: (el: AXUIElement, dist: Double)?
-        for win in windows {
-            guard let frame = Self.axCGFrame(win) else { continue }
-            let dx = abs(Double(frame.minX) - Double(expectedCGFrame.minX))
-            let dy = abs(Double(frame.minY) - Double(expectedCGFrame.minY))
-            let dw = abs(Double(frame.width) - Double(expectedCGFrame.width))
-            let dh = abs(Double(frame.height) - Double(expectedCGFrame.height))
-            let d = dx + dy + dw + dh
-            if best == nil || d < best!.dist {
-                best = (win, d)
-            }
-        }
-        guard let best, best.dist < 120 else { return nil }
-        return best.el
-    }
-
-    private static func isFullscreen(_ window: AXUIElement) -> Bool {
-        var val: CFTypeRef?
-        if AXUIElementCopyAttributeValue(window, "AXFullScreen" as CFString, &val) == .success,
-           let num = val as? NSNumber {
-            return num.boolValue
-        }
-        return false
-    }
-
-    private static func axCGFrame(_ window: AXUIElement) -> CGRect? {
-        var posVal: CFTypeRef?
-        var sizeVal: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &posVal) == .success,
-              AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sizeVal) == .success,
-              let posVal, let sizeVal,
-              CFGetTypeID(posVal) == AXValueGetTypeID(),
-              CFGetTypeID(sizeVal) == AXValueGetTypeID()
-        else { return nil }
-        var pos = CGPoint.zero
-        var size = CGSize.zero
-        AXValueGetValue(posVal as! AXValue, .cgPoint, &pos)
-        AXValueGetValue(sizeVal as! AXValue, .cgSize, &size)
-        return CGRect(origin: pos, size: size)
-    }
-
-    private static func setAXFrame(_ window: AXUIElement, frame: CGRect) {
-        var pos = frame.origin
-        var size = frame.size
-        // Move origin before shrinking/expanding width, then re-assert origin cleanly
-        // so macOS screen-edge constraints never clip width prematurely.
-        if let posVal = AXValueCreate(.cgPoint, &pos) {
-            _ = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, posVal)
-        }
-        if let sizeVal = AXValueCreate(.cgSize, &size) {
-            _ = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, sizeVal)
-        }
-        if let posVal = AXValueCreate(.cgPoint, &pos) {
-            _ = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, posVal)
-        }
+        AXWindowHelper.locateWindowCG(pid: pid, expectedCGFrame: expectedCGFrame)
     }
 
     // MARK: - Persistence

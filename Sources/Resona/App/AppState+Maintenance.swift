@@ -26,7 +26,10 @@ extension AppState {
         guard let rec = library.selectedRecording else { return 0 }
         let dir = store.directory(for: rec)
         let embeddings = voiceprints.loadRecordingEmbeddings(in: dir)
-        guard !embeddings.isEmpty else { return 0 }
+        guard !embeddings.isEmpty else {
+            showSpeakerNotice(settings.l10n.t("speaker.reclusterNone"))
+            return 0
+        }
 
         var updatedSegments = library.selectedSegments
         let changed = VoiceprintTagPlanner.reclusterRecording(
@@ -35,11 +38,25 @@ extension AppState {
             profiles: voiceprints.profiles,
             isChinese: settings.l10n.isChinese
         )
-        guard changed > 0 else { return 0 }
+        guard changed > 0 else {
+            showSpeakerNotice(settings.l10n.t("speaker.reclusterNone"))
+            return 0
+        }
         library.updateSelectedSegments(for: rec.id) { $0 = updatedSegments }
+        library.reloadSelectedEmbeddings()
         try? store.saveSegmentsOnly(updatedSegments, in: dir)
         library.upsertRecord(rec, segments: updatedSegments)
+        showSpeakerNotice(settings.l10n.tf("speaker.reclusterDone", changed))
         return changed
+    }
+
+    private func showSpeakerNotice(_ message: String) {
+        speakerActionNotice = message
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(3.5))
+            guard self?.speakerActionNotice == message else { return }
+            self?.speakerActionNotice = nil
+        }
     }
 
     // MARK: - Memo Hotkey (Toggle vs Push-to-Talk) & Auto-Paste
@@ -146,6 +163,15 @@ extension AppState {
 
     func audioRetentionStats() -> (recordingCount: Int, reclaimableBytes: Int64) {
         store.audioCleanupStats(retentionDays: settings.audioRetentionDays)
+    }
+
+    func audioRetentionStatsAsync() async -> (recordingCount: Int, reclaimableBytes: Int64) {
+        let days = settings.audioRetentionDays
+        guard days > 0 else { return (0, 0) }
+        let store = self.store
+        return await Task.detached(priority: .utility) {
+            store.audioCleanupStats(retentionDays: days)
+        }.value
     }
 
     @discardableResult

@@ -139,6 +139,8 @@ final class MCPClientService: ObservableObject {
         } else {
             servers.append(config)
         }
+        toolsByServer[serverID] = nil
+        statusByServer[serverID] = nil
         saveServers()
         return config
     }
@@ -146,7 +148,11 @@ final class MCPClientService: ObservableObject {
     func setEnabled(_ enabled: Bool, for serverID: String) {
         guard let idx = servers.firstIndex(where: { $0.id == serverID }) else { return }
         servers[idx].enabled = enabled
-        if !enabled { closeSession(for: serverID) }
+        if !enabled {
+            closeSession(for: serverID)
+            toolsByServer[serverID] = nil
+            statusByServer[serverID] = nil
+        }
         saveServers()
     }
 
@@ -192,7 +198,13 @@ final class MCPClientService: ObservableObject {
         guard let server = servers.first(where: { $0.id == serverID }) else {
             throw MCPClientError.serverNotFound(serverID)
         }
-        let result = try await sendRPC(server: server, method: "tools/list", params: [:])
+        let result: [String: Any]
+        do {
+            result = try await sendRPC(server: server, method: "tools/list", params: [:])
+        } catch {
+            statusByServer[server.id] = error.localizedDescription
+            throw error
+        }
         let rawTools = (result["tools"] as? [[String: Any]]) ?? []
         let parsed = rawTools.compactMap { entry -> MCPToolInfo? in
             guard let name = entry["name"] as? String, !name.isEmpty else { return nil }
@@ -221,8 +233,14 @@ final class MCPClientService: ObservableObject {
     }
 
     func refreshAllEnabledTools() async {
-        for server in servers where server.enabled {
-            _ = try? await refreshTools(for: server.id)
+        let enabledIDs = servers.filter(\.enabled).map(\.id)
+        guard !enabledIDs.isEmpty else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for id in enabledIDs {
+                group.addTask { @MainActor [weak self] in
+                    _ = try? await self?.refreshTools(for: id)
+                }
+            }
         }
     }
 
@@ -417,7 +435,7 @@ private final class MCPStdioSession: @unchecked Sendable {
     private let stdoutPipe = Pipe()
     private let lock = NSLock()
     private var nextID: Int = 1
-    private var pending: [Int: CheckedContinuation<[String: Any], Error>] = [:]
+    private var pending: [Int: (continuation: CheckedContinuation<[String: Any], Error>, timer: DispatchWorkItem)] = [:]
     private var buffer = Data()
     private var closed = false
 
@@ -483,32 +501,35 @@ private final class MCPStdioSession: @unchecked Sendable {
         data.append(0x0A)
 
         return try await withCheckedThrowingContinuation { continuation in
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                let entry = self.pending.removeValue(forKey: reqID)
+                self.lock.unlock()
+                entry?.continuation.resume(throwing: MCPClientError.timeout(method))
+            }
             lock.lock()
             if closed {
                 lock.unlock()
+                work.cancel()
                 continuation.resume(throwing: MCPClientError.transportError("Session closed"))
                 return
             }
-            pending[reqID] = continuation
+            pending[reqID] = (continuation, work)
             lock.unlock()
 
             do {
                 try writeStdin(data)
             } catch {
                 lock.lock()
-                let cont = pending.removeValue(forKey: reqID)
+                let entry = pending.removeValue(forKey: reqID)
                 lock.unlock()
-                cont?.resume(throwing: error)
+                entry?.timer.cancel()
+                entry?.continuation.resume(throwing: error)
                 return
             }
 
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSeconds) { [weak self] in
-                guard let self else { return }
-                self.lock.lock()
-                let cont = self.pending.removeValue(forKey: reqID)
-                self.lock.unlock()
-                cont?.resume(throwing: MCPClientError.timeout(method))
-            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSeconds, execute: work)
         }
     }
 
@@ -526,12 +547,15 @@ private final class MCPStdioSession: @unchecked Sendable {
         stdoutPipe.fileHandleForReading.readabilityHandler = nil
         try? stdinPipe.fileHandleForWriting.close()
         if process.isRunning { process.terminate() }
-        for (_, cont) in leftover {
-            cont.resume(throwing: MCPClientError.transportError("Session closed"))
+        for (_, entry) in leftover {
+            entry.timer.cancel()
+            entry.continuation.resume(throwing: MCPClientError.transportError("Session closed"))
         }
     }
 
     private func writeStdin(_ data: Data) throws {
+        lock.lock()
+        defer { lock.unlock() }
         try stdinPipe.fileHandleForWriting.write(contentsOf: data)
     }
 
@@ -551,15 +575,16 @@ private final class MCPStdioSession: @unchecked Sendable {
                   let rawID = obj["id"] as? Int
             else { continue }
             lock.lock()
-            let cont = pending.removeValue(forKey: rawID)
+            let entry = pending.removeValue(forKey: rawID)
             lock.unlock()
-            guard let cont else { continue }
+            guard let entry else { continue }
+            entry.timer.cancel()
             if let err = obj["error"] as? [String: Any] {
                 let code = (err["code"] as? Int) ?? -1
                 let msg = (err["message"] as? String) ?? "Unknown MCP error"
-                cont.resume(throwing: MCPClientError.rpcError(code, msg))
+                entry.continuation.resume(throwing: MCPClientError.rpcError(code, msg))
             } else {
-                cont.resume(returning: (obj["result"] as? [String: Any]) ?? [:])
+                entry.continuation.resume(returning: (obj["result"] as? [String: Any]) ?? [:])
             }
         }
     }
@@ -572,8 +597,9 @@ private final class MCPStdioSession: @unchecked Sendable {
         pending.removeAll()
         lock.unlock()
         guard !wasClosed else { return }
-        for (_, cont) in leftover {
-            cont.resume(throwing: MCPClientError.transportError("MCP stdio process exited"))
+        for (_, entry) in leftover {
+            entry.timer.cancel()
+            entry.continuation.resume(throwing: MCPClientError.transportError("MCP stdio process exited"))
         }
     }
 }

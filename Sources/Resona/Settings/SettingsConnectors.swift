@@ -179,9 +179,9 @@ private struct SettingsConnectorsContent: View {
                     }
                     .buttonStyle(SoftButtonStyle())
                     .disabled(settings.notionToken.isEmpty)
-                    if let ok = intelligence.connectorTestSuccess,
-                       intelligence.connectorTestMessage.contains("Notion") || !ok {
-                        Text(intelligence.connectorTestMessage)
+                    if let res = intelligence.connectorTestResults["notion"] {
+                        let ok = res.ok
+                        Text(res.message)
                             .font(.caption)
                             .foregroundStyle(ok ? .green : Theme.recordRed)
                     }
@@ -233,9 +233,9 @@ private struct SettingsConnectorsContent: View {
                     }
                     .buttonStyle(SoftButtonStyle())
                     .disabled(settings.feishuAppID.isEmpty || settings.feishuAppSecret.isEmpty)
-                    if let ok = intelligence.connectorTestSuccess,
-                       intelligence.connectorTestMessage.contains("Feishu") || !ok {
-                        Text(intelligence.connectorTestMessage)
+                    if let res = intelligence.connectorTestResults["feishu"] {
+                        let ok = res.ok
+                        Text(res.message)
                             .font(.caption)
                             .foregroundStyle(ok ? .green : Theme.recordRed)
                     }
@@ -300,9 +300,9 @@ private struct SettingsConnectorsContent: View {
                     }
                     .buttonStyle(SoftButtonStyle())
                     .disabled(settings.customConnectorURL.isEmpty)
-                    if let ok = intelligence.connectorTestSuccess,
-                       intelligence.connectorTestMessage.contains("Custom") || !ok {
-                        Text(intelligence.connectorTestMessage)
+                    if let res = intelligence.connectorTestResults["custom-http"] {
+                        let ok = res.ok
+                        Text(res.message)
                             .font(.caption)
                             .foregroundStyle(ok ? .green : Theme.recordRed)
                     }

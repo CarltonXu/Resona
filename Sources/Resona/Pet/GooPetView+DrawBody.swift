@@ -57,9 +57,9 @@ extension GooPetView {
         gloss.path = highlight(pts)
         rim.path = rimLight(pts)
         drawHeadphone()
-        drawOutfit()
-        drawCharGrab()
         drawFace()
+        drawOutfit(bodyPath: body, skinPoints: pts)
+        drawCharGrab()
         drawBitsAndScenes()
         drawSproutAndBadge()
     }
@@ -127,33 +127,76 @@ extension GooPetView {
         return path
     }
 
+    private enum OutfitHeadphoneMode {
+        case fullHood
+        case crownHat
+        case bareCrown
+    }
+
+    private var outfitHeadphoneMode: OutfitHeadphoneMode {
+        switch state.outfit {
+        case .corgi:
+            return .fullHood
+        case .santa, .springFestival, .children, .dragonBoat,
+             .midAutumn, .halloween, .labour, .thanksgiving,
+             .nationalDay, .birthday:
+            return .crownHat
+        case nil, .whale, .lantern, .valentine, .womensDay, .qixi:
+            return .bareCrown
+        }
+    }
+
     private func drawHeadphone() {
         let c = center, r = radius
         let squashY = state.squash * (mood.isPuddle ? 0.55 : 1)
         let tall = mood.isYawning ? 1.0 : 0.0
-        // Band: thick arc over the dome, fused into the cyan goo,
-        // turning and squashing with the head.
-        let bandCenter = PetPoint(x: c.x + turn * r * 0.35,
-                                  y: c.y - (1 - squashY) * r * 0.5)
-        let band = CGMutablePath()
-        band.addArc(center: pt(bandCenter),
-                    radius: r * 1.04 * (0.72 + 0.28 * squashY)
-                        * (1 + tall * 0.1),
-                    startAngle: .pi * 0.08, endAngle: .pi * 0.92,
-                    clockwise: false)
-        bandLayer.path = band
-        bandLayer.lineWidth = r * 0.20
-        // Ear cups: goo blobs on the sides of the head, the far
-        // one narrowing as the head turns side-on.
-        let cupY = c.y + r * 0.10 * squashY
+        let mode = outfitHeadphoneMode
+        // Band: thick arc over the dome, hidden cleanly whenever
+        // a hat or fur hood covers the crown so it never cuts
+        // across outfits.
+        if mode == .bareCrown {
+            let bandCenter = PetPoint(x: c.x + turn * r * 0.35,
+                                      y: c.y - (1 - squashY) * r * 0.5)
+            let band = CGMutablePath()
+            band.addArc(center: pt(bandCenter),
+                        radius: r * 1.04 * (0.72 + 0.28 * squashY)
+                            * (1 + tall * 0.1),
+                        startAngle: .pi * 0.08, endAngle: .pi * 0.92,
+                        clockwise: false)
+            bandLayer.path = band
+            bandLayer.lineWidth = r * 0.20
+        } else {
+            bandLayer.path = nil
+        }
+        // Ear cups stay visible as the cyan status glow, slimmed
+        // and tucked slightly lower under hats/hoods so they merge
+        // cleanly instead of colliding with brim or cheeks.
+        let cupY: Double
+        let cupScaleX: Double
+        let cupScaleY: Double
+        switch mode {
+        case .fullHood:
+            cupY = c.y - r * 0.08 * squashY
+            cupScaleX = 0.14
+            cupScaleY = 0.20
+        case .crownHat:
+            cupY = c.y - r * 0.02 * squashY
+            cupScaleX = 0.18
+            cupScaleY = 0.26
+        case .bareCrown:
+            cupY = c.y + r * 0.10 * squashY
+            cupScaleX = 0.24
+            cupScaleY = 0.34
+        }
         let squeezeL = PetFaceTurn.turned(x: -0.95, y: 0, turn: turn).squeeze
         let squeezeR = PetFaceTurn.turned(x: 0.95, y: 0, turn: turn).squeeze
-        cupL.path = ellipse(PetPoint(x: c.x - r * 1.02 + turn * r * 0.3,
+        let cupOffsetX = mode == .bareCrown ? r * 1.02 : r * 0.94
+        cupL.path = ellipse(PetPoint(x: c.x - cupOffsetX + turn * r * 0.3,
                                      y: cupY),
-                            r * 0.24 * squeezeL, r * 0.34)
-        cupR.path = ellipse(PetPoint(x: c.x + r * 1.02 + turn * r * 0.3,
+                            r * cupScaleX * squeezeL, r * cupScaleY)
+        cupR.path = ellipse(PetPoint(x: c.x + cupOffsetX + turn * r * 0.3,
                                      y: cupY),
-                            r * 0.24 * squeezeR, r * 0.34)
+                            r * cupScaleX * squeezeR, r * cupScaleY)
         // Glow = state: recording pulses with the voice, whisper
         // steady-bright, watching soft, thinking breathing, idle faint.
         let glow: Double

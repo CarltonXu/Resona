@@ -29,6 +29,102 @@ enum PerceptionServiceError: Error {
     case captureFailed(String)
 }
 
+enum AXWindowHelper {
+    static func string(_ element: AXUIElement, _ attribute: String) -> String? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            element, attribute as CFString, &value) == .success
+        else { return nil }
+        return value as? String
+    }
+
+    static func bool(_ element: AXUIElement, _ attribute: String) -> Bool? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            element, attribute as CFString, &value) == .success,
+              let number = value as? NSNumber
+        else { return nil }
+        return number.boolValue
+    }
+
+    static func cgFrame(of element: AXUIElement) -> CGRect? {
+        var posVal: CFTypeRef?
+        var sizeVal: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+                element, kAXPositionAttribute as CFString, &posVal) == .success,
+              AXUIElementCopyAttributeValue(
+                element, kAXSizeAttribute as CFString, &sizeVal) == .success,
+              let posVal, let sizeVal,
+              CFGetTypeID(posVal) == AXValueGetTypeID(),
+              CFGetTypeID(sizeVal) == AXValueGetTypeID()
+        else { return nil }
+        var pos = CGPoint.zero
+        var size = CGSize.zero
+        AXValueGetValue(posVal as! AXValue, .cgPoint, &pos)
+        AXValueGetValue(sizeVal as! AXValue, .cgSize, &size)
+        return CGRect(origin: pos, size: size)
+    }
+
+    static func isFullscreen(_ window: AXUIElement) -> Bool {
+        bool(window, "AXFullScreen") == true
+    }
+
+    static func frameDistance(
+        _ window: AXUIElement,
+        to appKitFrame: PetRect,
+        primaryHeight: Double
+    ) -> Double {
+        guard let cg = cgFrame(of: window) else { return .greatestFiniteMagnitude }
+        let cgY = primaryHeight - appKitFrame.origin.y - appKitFrame.size.height
+        return abs(Double(cg.origin.x) - appKitFrame.origin.x)
+            + abs(Double(cg.origin.y) - cgY)
+            + abs(Double(cg.size.width) - appKitFrame.size.width)
+            + abs(Double(cg.size.height) - appKitFrame.size.height)
+    }
+
+    static func locateWindowCG(
+        pid: Int32,
+        expectedCGFrame: CGRect,
+        maxDistance: Double = 120
+    ) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var windowsVal: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windowsVal) == .success,
+              let windows = windowsVal as? [AXUIElement]
+        else { return nil }
+        var best: (el: AXUIElement, dist: Double)?
+        for win in windows {
+            guard let frame = cgFrame(of: win) else { continue }
+            let d = abs(Double(frame.minX) - Double(expectedCGFrame.minX))
+                + abs(Double(frame.minY) - Double(expectedCGFrame.minY))
+                + abs(Double(frame.width) - Double(expectedCGFrame.width))
+                + abs(Double(frame.height) - Double(expectedCGFrame.height))
+            if best == nil || d < best!.dist {
+                best = (win, d)
+            }
+        }
+        guard let best, best.dist < maxDistance else { return nil }
+        return best.el
+    }
+
+    static func setFrame(_ window: AXUIElement, frame: CGRect) {
+        var pos = frame.origin
+        var size = frame.size
+        // Move origin before shrinking/expanding width, then re-assert origin cleanly
+        // so macOS screen-edge constraints never clip width prematurely.
+        if let posVal = AXValueCreate(.cgPoint, &pos) {
+            _ = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, posVal)
+        }
+        if let sizeVal = AXValueCreate(.cgSize, &size) {
+            _ = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, sizeVal)
+        }
+        if let posVal = AXValueCreate(.cgPoint, &pos) {
+            _ = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, posVal)
+        }
+    }
+}
+
 final class WindowAttachService {
     private var bundleIDCache: [Int32: String?] = [:]
     /// Throttled Accessibility minimized check (see snapshot):
@@ -36,6 +132,9 @@ final class WindowAttachService {
     /// window reads off-screen it is asked at most ~1 Hz.
     private var minimizedCache:
         (windowID: UInt32, at: Date, value: Bool?)?
+    private var minimizedRefreshInFlight: Set<UInt32> = []
+    private static let axMinimizedQueue = DispatchQueue(
+        label: "resona.ax.minimized", qos: .userInitiated)
     /// Throttled .optionAll fallback (see snapshot): the full
     /// window list is hundreds of entries, and a busy follow
     /// poll can run at display rate while the target is missing.
@@ -173,20 +272,45 @@ final class WindowAttachService {
                                 title: String?, appName: String?,
                                 frame: PetRect?) -> Bool? {
         let now = Date()
-        if let cache = minimizedCache, cache.windowID == windowID,
-           now.timeIntervalSince(cache.at) < 0.8 {
+        if let cache = minimizedCache, cache.windowID == windowID {
+            if now.timeIntervalSince(cache.at) < 0.8 {
+                return cache.value
+            }
+            refreshMinimizedStateAsync(
+                windowID: windowID, pid: pid,
+                title: title, appName: appName, frame: frame)
             return cache.value
         }
-        let value = queryMinimizedState(
-            pid: pid, title: title, appName: appName, frame: frame)
-        minimizedCache = (windowID, now, value)
-        return value
+        refreshMinimizedStateAsync(
+            windowID: windowID, pid: pid,
+            title: title, appName: appName, frame: frame)
+        return nil
     }
 
-    private func queryMinimizedState(pid: Int32, title: String?,
-                                     appName: String?,
-                                     frame: PetRect?) -> Bool? {
-        guard accessibilityTrusted else { return nil }
+    private func refreshMinimizedStateAsync(
+        windowID: UInt32, pid: Int32,
+        title: String?, appName: String?, frame: PetRect?
+    ) {
+        guard accessibilityTrusted, !minimizedRefreshInFlight.contains(windowID) else { return }
+        minimizedRefreshInFlight.insert(windowID)
+        let primaryHeight = Double(NSScreen.screens.first?.frame.height ?? 900)
+        Self.axMinimizedQueue.async { [weak self] in
+            let value = Self.queryMinimizedStateSync(
+                pid: pid, title: title, appName: appName,
+                frame: frame, primaryHeight: primaryHeight)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.minimizedRefreshInFlight.remove(windowID)
+                self.minimizedCache = (windowID, Date(), value)
+            }
+        }
+    }
+
+    private nonisolated static func queryMinimizedStateSync(
+        pid: Int32, title: String?, appName: String?,
+        frame: PetRect?, primaryHeight: Double
+    ) -> Bool? {
+        guard AXIsProcessTrusted() else { return nil }
         let app = AXUIElementCreateApplication(pid)
         // A hung target app must not stall the follow poll.
         AXUIElementSetMessagingTimeout(app, 0.25)
@@ -210,7 +334,7 @@ final class WindowAttachService {
                   !windows.isEmpty
             else { return nil }
             minimized = windows.filter {
-                axBool($0, kAXMinimizedAttribute) == true
+                AXWindowHelper.bool($0, kAXMinimizedAttribute) == true
             }
         }
         if minimized.isEmpty { return false }
@@ -219,7 +343,7 @@ final class WindowAttachService {
         // bound frame must not claim the match.
         if let title, !title.isEmpty {
             for window in minimized {
-                guard let axTitle = axString(
+                guard let axTitle = AXWindowHelper.string(
                     window, kAXTitleAttribute) else { continue }
                 if WindowMatching.cleaned(axTitle)
                     == WindowMatching.cleaned(title)
@@ -232,21 +356,12 @@ final class WindowAttachService {
         }
         if let frame {
             for window in minimized
-            where axFrameDistance(window, to: frame) < 80 {
+            where AXWindowHelper.frameDistance(
+                window, to: frame, primaryHeight: primaryHeight) < 80 {
                 return true
             }
         }
         return nil
-    }
-
-    private func axBool(_ element: AXUIElement,
-                        _ attribute: String) -> Bool? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
-            element, attribute as CFString, &value) == .success,
-              let number = value as? NSNumber
-        else { return nil }
-        return number.boolValue
     }
 
     /// Layer-0 window numbers strictly above `windowID`,
@@ -314,11 +429,13 @@ final class WindowAttachService {
             app, kAXWindowsAttribute as CFString, &windowsValue) == .success,
               let windows = windowsValue as? [AXUIElement]
         else { return nil }
+        let primaryHeight = Double(NSScreen.screens.first?.frame.height ?? 0)
         var best: (title: String, score: Double)?
         for window in windows {
-            guard let title = axString(window, kAXTitleAttribute),
+            guard let title = AXWindowHelper.string(window, kAXTitleAttribute),
                   !title.isEmpty else { continue }
-            let score = axFrameDistance(window, to: candidate.frame)
+            let score = AXWindowHelper.frameDistance(
+                window, to: candidate.frame, primaryHeight: primaryHeight)
             if best == nil || score < best!.score {
                 best = (title, score)
             }
@@ -329,74 +446,26 @@ final class WindowAttachService {
         return best.title
     }
 
-    private func axString(_ element: AXUIElement, _ attribute: String) -> String? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
-            element, attribute as CFString, &value) == .success
-        else { return nil }
-        return value as? String
-    }
-
-    private static func axStringStatic(_ element: AXUIElement, _ attribute: String) -> String? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
-            element, attribute as CFString, &value) == .success
-        else { return nil }
-        return value as? String
-    }
-
-    private static func axBoolStatic(_ element: AXUIElement, _ attribute: String) -> Bool? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
-            element, attribute as CFString, &value) == .success,
-              let number = value as? NSNumber
-        else { return nil }
-        return number.boolValue
-    }
-
-    private static func axCGFrame(_ element: AXUIElement) -> CGRect? {
-        var posVal: CFTypeRef?
-        var sizeVal: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
-                element, kAXPositionAttribute as CFString, &posVal) == .success,
-              AXUIElementCopyAttributeValue(
-                element, kAXSizeAttribute as CFString, &sizeVal) == .success,
-              let posVal, let sizeVal,
-              CFGetTypeID(posVal) == AXValueGetTypeID(),
-              CFGetTypeID(sizeVal) == AXValueGetTypeID()
-        else { return nil }
-        var pos = CGPoint.zero
-        var size = CGSize.zero
-        AXValueGetValue(posVal as! AXValue, .cgPoint, &pos)
-        AXValueGetValue(sizeVal as! AXValue, .cgSize, &size)
-        return CGRect(origin: pos, size: size)
-    }
-
-    private static func axFrameDistanceStatic(
-        _ window: AXUIElement,
-        to appKitFrame: PetRect,
-        primaryHeight: Double
-    ) -> Double {
-        guard let cg = axCGFrame(window) else { return .greatestFiniteMagnitude }
-        let cgY = primaryHeight - appKitFrame.origin.y - appKitFrame.size.height
-        return abs(Double(cg.origin.x) - appKitFrame.origin.x)
-            + abs(Double(cg.origin.y) - cgY)
-            + abs(Double(cg.size.width) - appKitFrame.size.width)
-            + abs(Double(cg.size.height) - appKitFrame.size.height)
-    }
-
-    private func axFrameDistance(_ window: AXUIElement,
-                                 to appKitFrame: PetRect) -> Double {
-        let primaryHeight = Double(NSScreen.screens.first?.frame.height ?? 0)
-        return Self.axFrameDistanceStatic(window, to: appKitFrame, primaryHeight: primaryHeight)
-    }
-
     // MARK: Fast AX Text Reading & Typing Detection (L1)
 
     /// Tracks PIDs for which best-effort Electron/Chromium AX tree activation
     /// was already sent so we never spam the target app every cycle.
     private static let manualAXLock = NSLock()
     private nonisolated(unsafe) static var manualAXEnabledPIDs: Set<Int32> = []
+
+    /// Restore Electron/Chromium AXManualAccessibility flags when detaching.
+    func releaseManualAccessibility(pid: Int32) {
+        let shouldReset: Bool = {
+            Self.manualAXLock.lock()
+            defer { Self.manualAXLock.unlock() }
+            return Self.manualAXEnabledPIDs.remove(pid) != nil
+        }()
+        guard shouldReset else { return }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        _ = AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanFalse)
+        _ = AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
+    }
 
     /// Bounded Accessibility tree read (non-blocking off-main). Skips secure
     /// password fields (`AXSecureTextField`) and hidden controls; captures focused
@@ -450,9 +519,9 @@ final class WindowAttachService {
                let focusedRef,
                CFGetTypeID(focusedRef) == AXUIElementGetTypeID() {
                 let focused = focusedRef as! AXUIElement
-                let role = axStringStatic(focused, kAXRoleAttribute) ?? ""
+                let role = AXWindowHelper.string(focused, kAXRoleAttribute) ?? ""
                 if role == "AXTextArea" || role == "AXTextField" || role == "AXComboBox" {
-                    let val = (axStringStatic(focused, kAXValueAttribute) ?? "")
+                    let val = (AXWindowHelper.string(focused, kAXValueAttribute) ?? "")
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     focusedInputText = val
                 }
@@ -479,7 +548,7 @@ final class WindowAttachService {
             }
             if (2...6).contains(children.count),
                parentRole == "AXSplitGroup" || parentRole == "AXGroup" || parentRole == "AXLayoutArea" {
-                let withFrames = children.map { ($0, axCGFrame($0)) }
+                let withFrames = children.map { ($0, AXWindowHelper.cgFrame(of: $0)) }
                 let widePanes = withFrames.compactMap { $0.1 }.filter { $0.width >= 80 && $0.height >= 80 }
                 if widePanes.count >= 2 {
                     return withFrames.sorted { lhs, rhs in
@@ -505,23 +574,23 @@ final class WindowAttachService {
             guard visitedNodes < maxNodes, depth <= maxDepth, Date() < deadline else { return }
             visitedNodes += 1
 
-            let role = axStringStatic(element, kAXRoleAttribute) ?? ""
+            let role = AXWindowHelper.string(element, kAXRoleAttribute) ?? ""
             if role == "AXSecureTextField" || role == "AXScrollBar"
                 || role == "AXMenuBar" || role == "AXImage" {
                 return
             }
-            if axBoolStatic(element, kAXHiddenAttribute) == true {
+            if AXWindowHelper.bool(element, kAXHiddenAttribute) == true {
                 return
             }
 
             // Collect readable text values.
             var candidates: [String] = []
-            if let value = axStringStatic(element, kAXValueAttribute),
+            if let value = AXWindowHelper.string(element, kAXValueAttribute),
                role == "AXStaticText" || role == "AXTextArea" || role == "AXTextField"
                 || role == "AXCell" || role == "AXRow" {
                 candidates.append(value)
             }
-            if let title = axStringStatic(element, kAXTitleAttribute),
+            if let title = AXWindowHelper.string(element, kAXTitleAttribute),
                role == "AXStaticText" || role == "AXHeading" || role == "AXLink"
                 || role == "AXCell" || role == "AXCheckBox" || role == "AXRadioButton"
                 || (role == "AXButton" && title.count >= 2) {
@@ -530,7 +599,7 @@ final class WindowAttachService {
             if candidates.isEmpty,
                role == "AXStaticText" || role == "AXGroup" || role == "AXCell"
                 || role == "AXRow" || role == "AXWebArea",
-               let desc = axStringStatic(element, kAXDescriptionAttribute),
+               let desc = AXWindowHelper.string(element, kAXDescriptionAttribute),
                desc.count >= 2 {
                 candidates.append(desc)
             }
@@ -575,7 +644,7 @@ final class WindowAttachService {
             if let windowFrame {
                 var best: (element: AXUIElement, score: Double)?
                 for w in windows {
-                    let score = axFrameDistanceStatic(w, to: windowFrame, primaryHeight: primaryHeight)
+                    let score = AXWindowHelper.frameDistance(w, to: windowFrame, primaryHeight: primaryHeight)
                     if best == nil || score < best!.score {
                         best = (w, score)
                     }
@@ -637,7 +706,9 @@ final class WindowAttachService {
 
         runningApp.activate(options: [])
         _ = AXUIElementPerformAction(targetWindow, kAXRaiseAction as CFString)
-        try? await Task.sleep(for: .milliseconds(70))
+        for _ in 0..<5 where !runningApp.isActive {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
 
         // 1. Prefer already-focused text input if inside target app; else locate bottom-most compose input.
         let targetInput = Self.findEditableInput(app: app, window: targetWindow)
@@ -647,25 +718,44 @@ final class WindowAttachService {
             if AXUIElementIsAttributeSettable(targetInput, kAXValueAttribute as CFString, &isSettable) == .success,
                isSettable.boolValue,
                AXUIElementSetAttributeValue(targetInput, kAXValueAttribute as CFString, text as CFTypeRef) == .success {
-                let verify = Self.axStringStatic(targetInput, kAXValueAttribute) ?? ""
+                let verify = AXWindowHelper.string(targetInput, kAXValueAttribute) ?? ""
                 if verify == text || (!text.isEmpty && verify.contains(String(text.prefix(min(8, text.count))))) {
                     return .filledAXValue
                 }
             }
         } else {
-            // If we cannot even confirm an input box exists, still check if a WebView/Electron app
-            // holds focus on a generic web area; otherwise let the user paste manually rather than pasting blindly.
+            // Only fall back to paste when the focused control is plausibly editable
+            // (web/Electron composer); never paste blindly into buttons/toolbars.
             var focusedRef: CFTypeRef?
-            let hasFocusInApp = AXUIElementCopyAttributeValue(
-                app, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success
-            guard hasFocusInApp else { return .inputNotFound }
+            guard AXUIElementCopyAttributeValue(
+                app, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+                  let focusedRef,
+                  CFGetTypeID(focusedRef) == AXUIElementGetTypeID()
+            else { return .inputNotFound }
+            let focusedEl = focusedRef as! AXUIElement
+            let role = AXWindowHelper.string(focusedEl, kAXRoleAttribute) ?? ""
+            var valSettable: DarwinBoolean = false
+            let isSettable = AXUIElementIsAttributeSettable(
+                focusedEl, kAXValueAttribute as CFString, &valSettable) == .success && valSettable.boolValue
+            let editableRoles: Set<String> = ["AXTextArea", "AXTextField", "AXComboBox", "AXWebArea", "AXGroup"]
+            guard isSettable || editableRoles.contains(role) else { return .inputNotFound }
         }
 
-        // 2. Clipboard-preserving Cmd+V draft insertion (never presses Return).
+        // 2. Full pasteboard-preserving Cmd+V draft insertion (never presses Return).
         let pasteboard = NSPasteboard.general
-        let previousText = pasteboard.string(forType: .string)
-        pasteboard.clearContents()
+        let savedItems: [NSPasteboardItem] = (pasteboard.pasteboardItems ?? []).map { src in
+            let copy = NSPasteboardItem()
+            for type in src.types {
+                if let data = src.data(forType: type) {
+                    copy.setData(data, forType: type)
+                }
+            }
+            return copy
+        }
+        let changeCountBefore = pasteboard.clearContents()
+        _ = changeCountBefore
         pasteboard.setString(text, forType: .string)
+        let injectedChangeCount = pasteboard.changeCount
         try? await Task.sleep(for: .milliseconds(60))
 
         let source = CGEventSource(stateID: .hidSystemState)
@@ -679,10 +769,11 @@ final class WindowAttachService {
 
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(500))
-            if NSPasteboard.general.string(forType: .string) == text {
-                NSPasteboard.general.clearContents()
-                if let previousText {
-                    NSPasteboard.general.setString(previousText, forType: .string)
+            let pb = NSPasteboard.general
+            if pb.changeCount == injectedChangeCount && pb.string(forType: .string) == text {
+                pb.clearContents()
+                if !savedItems.isEmpty {
+                    pb.writeObjects(savedItems)
                 }
             }
         }
@@ -696,7 +787,7 @@ final class WindowAttachService {
            let focusedRef,
            CFGetTypeID(focusedRef) == AXUIElementGetTypeID() {
             let el = focusedRef as! AXUIElement
-            let role = axStringStatic(el, kAXRoleAttribute) ?? ""
+            let role = AXWindowHelper.string(el, kAXRoleAttribute) ?? ""
             if role == "AXTextArea" || role == "AXTextField" || role == "AXComboBox" {
                 return el
             }
@@ -707,12 +798,12 @@ final class WindowAttachService {
         func search(_ element: AXUIElement, depth: Int) {
             guard visited < 320, depth <= 14 else { return }
             visited += 1
-            let role = axStringStatic(element, kAXRoleAttribute) ?? ""
+            let role = AXWindowHelper.string(element, kAXRoleAttribute) ?? ""
             if role == "AXSecureTextField" || role == "AXScrollBar" || role == "AXMenuBar" {
                 return
             }
             if role == "AXTextArea" || role == "AXTextField" {
-                if let rect = axCGFrame(element), rect.width >= 80, rect.height >= 16 {
+                if let rect = AXWindowHelper.cgFrame(of: element), rect.width >= 80, rect.height >= 16 {
                     // Bottom-most & widest text input is almost always the chat compose bar.
                     let score = Double(rect.maxY) + Double(rect.width) * 0.25
                     if best == nil || score > best!.score {

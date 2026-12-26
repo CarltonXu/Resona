@@ -11,11 +11,18 @@ import Foundation
 enum FuzzyGlossaryMatcher {
     private static let toneStripLocale = Locale(identifier: "zh_CN")
 
-    static func apply(_ pairs: [(String, String)], to text: String) -> String {
-        guard !pairs.isEmpty, !text.isEmpty else { return text }
-        var result = pairs.reduce(text) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
+    struct CompiledRule: Sendable {
+        let right: String
+        let syllables: [String]
+    }
 
-        let fuzzyTargets: [(right: String, syllables: [String])] = pairs.compactMap { _, right in
+    struct CompiledGlossary: Sendable {
+        let pairs: [(String, String)]
+        let fuzzyRules: [CompiledRule]
+    }
+
+    static func compile(_ pairs: [(String, String)]) -> CompiledGlossary {
+        let fuzzyTargets: [CompiledRule] = pairs.compactMap { _, right in
             let trimmed = right.trimmingCharacters(in: .whitespacesAndNewlines)
             let chars = Array(trimmed)
             guard (2...8).contains(chars.count),
@@ -23,12 +30,9 @@ enum FuzzyGlossaryMatcher {
             else { return nil }
             let syllables = chars.compactMap(normalizedPinyin(for:))
             guard syllables.count == chars.count else { return nil }
-            return (trimmed, syllables)
+            return CompiledRule(right: trimmed, syllables: syllables)
         }
-        guard !fuzzyTargets.isEmpty else { return result }
-
-        // Deduplicate by target term preserving latest user override, longest first.
-        var deduped: [(right: String, syllables: [String])] = []
+        var deduped: [CompiledRule] = []
         var seen = Set<String>()
         for item in fuzzyTargets.reversed() {
             if seen.insert(item.right).inserted {
@@ -36,9 +40,26 @@ enum FuzzyGlossaryMatcher {
             }
         }
         deduped.sort { $0.syllables.count > $1.syllables.count }
+        return CompiledGlossary(pairs: pairs, fuzzyRules: deduped)
+    }
 
-        for target in deduped {
-            result = replaceFuzzyCJKMatches(in: result, target: target.right, targetSyllables: target.syllables)
+    static func apply(_ pairs: [(String, String)], to text: String) -> String {
+        guard !pairs.isEmpty, !text.isEmpty else { return text }
+        return apply(compile(pairs), to: text)
+    }
+
+    static func apply(_ compiled: CompiledGlossary, to text: String) -> String {
+        guard !compiled.pairs.isEmpty, !text.isEmpty else { return text }
+        var result = compiled.pairs.reduce(text) {
+            $0.replacingOccurrences(of: $1.0, with: $1.1)
+        }
+        guard !compiled.fuzzyRules.isEmpty else { return result }
+        for rule in compiled.fuzzyRules {
+            result = replaceFuzzyCJKMatches(
+                in: result,
+                target: rule.right,
+                targetSyllables: rule.syllables
+            )
         }
         return result
     }

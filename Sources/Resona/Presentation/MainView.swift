@@ -140,9 +140,7 @@ struct MainView: View {
             detailWidth: width)
         return Group {
             if session.isActive && session.viewingLiveSession {
-                let showSprouts = !intelligence.liveSprouts.isEmpty
-                    || intelligence.state(for: .copilot).isRunning
-                    || intelligence.scoutFailureNotice != nil
+                let showSprouts = appState.isLiveCopilotVisible
                 let placement = MainWindowLayoutPolicy.panelPlacement(
                     detailWidth: width, panelWidth: 330)
                 ZStack(alignment: .trailing) {
@@ -202,9 +200,8 @@ struct MainView: View {
                         }
                         if session.isImportingMedia {
                             importProgressBanner
-                        } else {
-                            PlaybackBar(recording: recording, player: library.playback)
                         }
+                        PlaybackBar(recording: recording, player: library.playback)
                         transcriptCard
                         if let error = appState.lastError {
                             errorBanner(error)
@@ -388,8 +385,21 @@ struct MainView: View {
 
             Spacer()
 
-            if session.isActive && session.viewingLiveSession {
+            if session.isActive {
                 HStack(spacing: 8) {
+                    if !session.viewingLiveSession {
+                        Button {
+                            session.returnToLiveSession()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(session.isRecording ? Theme.recordRed : Color.orange)
+                                    .frame(width: 7, height: 7)
+                                Text(l.t("recording.returnToLive"))
+                            }
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                    }
                     Button {
                         session.togglePause()
                     } label: {

@@ -16,6 +16,7 @@ struct SettingsStoragePage: View {
     @State private var pendingTargetURL: URL?
     @State private var showSwitchDialog = false
     @State private var pendingStats: (count: Int, bytes: Int64) = (0, 0)
+    @State private var retentionStats: (recordingCount: Int, reclaimableBytes: Int64) = (0, 0)
 
     private var l: L10n { settings.l10n }
 
@@ -116,7 +117,14 @@ struct SettingsStoragePage: View {
                         Spacer()
                     }
 
-                    if isBusyCapturing {
+                    if appState.isMigratingStorage {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(l.t("storage.migrating"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if isBusyCapturing {
                         Label(l.t("storage.busyError"), systemImage: "exclamationmark.triangle.fill")
                             .font(.caption)
                             .foregroundStyle(.orange)
@@ -148,7 +156,7 @@ struct SettingsStoragePage: View {
                     .settingsAnchor("storage.audioRetention", highlightID: highlightID)
 
                     if settings.audioRetentionDays > 0 {
-                        let stats = appState.audioRetentionStats()
+                        let stats = retentionStats
                         SettingsRowDivider()
                         HStack(spacing: 10) {
                             Text(stats.recordingCount > 0
@@ -162,6 +170,9 @@ struct SettingsStoragePage: View {
                             if stats.recordingCount > 0 {
                                 Button(l.t("storage.cleanAudioNow")) {
                                     _ = appState.cleanExpiredAudioNow()
+                                    Task {
+                                        retentionStats = await appState.audioRetentionStatsAsync()
+                                    }
                                 }
                                 .buttonStyle(SoftButtonStyle())
                                 .controlSize(.small)
@@ -230,6 +241,9 @@ struct SettingsStoragePage: View {
                 }
             }
             .onAppear { library.refresh() }
+            .task(id: "\(settings.audioRetentionDays)-\(library.recordings.count)-\(appState.currentDataDirectoryURL.path)") {
+                retentionStats = await appState.audioRetentionStatsAsync()
+            }
         .confirmationDialog(
             l.t("storage.switchConfirmTitle"),
             isPresented: $showSwitchDialog,

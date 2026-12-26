@@ -35,14 +35,31 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
     /// Bumped on every speak/interrupt so a slow remote
     /// synthesis cannot start talking after being superseded.
     private var generation = 0
+    private var speakTask: Task<Void, Never>?
+    private var playContinuation: CheckedContinuation<Bool, Never>?
 
     init(settings: AppSettings) {
         self.settings = settings
         super.init()
         synthesizer.delegate = self
         player.onFinished = { [weak self] in
-            self?.finish()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let cont = self.playContinuation {
+                    self.playContinuation = nil
+                    cont.resume(returning: true)
+                } else {
+                    self.finish()
+                }
+            }
         }
+    }
+
+    func prewarmSherpaIfNeeded() {
+        guard TTSProvider.from(settings.ttsProvider) == .sherpa else { return }
+        let dir = settings.ttsSherpaModelDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !dir.isEmpty else { return }
+        sherpa.prewarm(modelDir: dir)
     }
 
     func speak(_ text: String, isChinese: Bool) {
@@ -77,24 +94,16 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
             let style = settings.ttsStyleInstruction
             let speed = settings.ttsSpeed
             let groupID = settings.ttsGroupID
-            Task { @MainActor [weak self] in
-                let data = await RemoteTTSEngine.synthesize(
+            let chunks = SpeechSentenceSplitter.split(trimmed)
+            speakChunks(chunks, isChinese: isChinese, gen: gen) { chunk in
+                await RemoteTTSEngine.synthesize(
                     provider: provider,
-                    text: trimmed, baseURL: config.baseURL,
+                    text: chunk, baseURL: config.baseURL,
                     apiKey: config.apiKey, model: config.model,
                     voice: config.voice,
                     styleInstruction: style,
                     speed: speed,
                     groupID: groupID)
-                guard let self, gen == self.generation
-                else { return }
-                if let data, self.player.play(data) {
-                    self.usingSystemSynthesizer = false
-                    self.hasStartedPlayback = true
-                    self.onPlaybackStarted?()
-                    return
-                }
-                self.speakSystem(trimmed, isChinese: isChinese)
             }
         case .sherpa:
             let dir = settings.ttsSherpaModelDir
@@ -105,18 +114,75 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
             }
             let speed = settings.ttsSpeed
             let sid = settings.ttsSherpaSpeakerID
-            Task { @MainActor [weak self] in
-                let data = await self?.sherpa.synthesize(
-                    text: trimmed, modelDir: dir, sid: sid, speed: speed)
-                guard let self, gen == self.generation
-                else { return }
-                if let data, self.player.play(data) {
-                    self.usingSystemSynthesizer = false
-                    self.hasStartedPlayback = true
-                    self.onPlaybackStarted?()
+            let chunks = SpeechSentenceSplitter.split(trimmed)
+            speakChunks(chunks, isChinese: isChinese, gen: gen) { [weak sherpa] chunk in
+                await sherpa?.synthesize(
+                    text: chunk, modelDir: dir, sid: sid, speed: speed)
+            }
+        }
+    }
+
+    /// Pipelined sentence-by-sentence playback: pre-synthesizes sentence N+1
+    /// concurrently while sentence N plays, cutting post-LLM latency drastically.
+    private func speakChunks(
+        _ chunks: [String],
+        isChinese: Bool,
+        gen: Int,
+        synthesize: @escaping @Sendable (String) async -> Data?
+    ) {
+        guard !chunks.isEmpty else {
+            finish()
+            return
+        }
+        speakTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var currentTask: Task<Data?, Never>? = Task {
+                await synthesize(chunks[0])
+            }
+            for idx in chunks.indices {
+                guard gen == self.generation, !Task.isCancelled else {
+                    currentTask?.cancel()
                     return
                 }
-                self.speakSystem(trimmed, isChinese: isChinese)
+                let nextTask: Task<Data?, Never>? = (idx + 1 < chunks.count)
+                    ? Task { await synthesize(chunks[idx + 1]) }
+                    : nil
+                let data = await currentTask?.value
+                currentTask = nextTask
+                guard gen == self.generation, !Task.isCancelled else {
+                    nextTask?.cancel()
+                    return
+                }
+                guard let data else {
+                    nextTask?.cancel()
+                    let remainder = chunks[idx...].joined(separator: isChinese ? "" : " ")
+                    self.speakSystem(remainder, isChinese: isChinese)
+                    return
+                }
+                let completed = await self.playChunk(data, gen: gen)
+                if !completed || gen != self.generation || Task.isCancelled {
+                    nextTask?.cancel()
+                    return
+                }
+            }
+            if gen == self.generation, !Task.isCancelled {
+                self.finish()
+            }
+        }
+    }
+
+    private func playChunk(_ data: Data, gen: Int) async -> Bool {
+        guard gen == generation else { return false }
+        return await withCheckedContinuation { continuation in
+            guard gen == self.generation, self.player.play(data) else {
+                continuation.resume(returning: false)
+                return
+            }
+            self.playContinuation = continuation
+            self.usingSystemSynthesizer = false
+            if !self.hasStartedPlayback {
+                self.hasStartedPlayback = true
+                self.onPlaybackStarted?()
             }
         }
     }
@@ -188,6 +254,8 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
             )
             guard gen == generation else { return result }
             if let data = result.data, player.play(data) {
+                hasStartedPlayback = true
+                onPlaybackStarted?()
                 return result
             }
             finish()
@@ -207,6 +275,8 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
                 sid: settings.ttsSherpaSpeakerID, speed: settings.ttsSpeed)
             guard gen == generation else { return result }
             if let data = result.data, player.play(data) {
+                hasStartedPlayback = true
+                onPlaybackStarted?()
                 return result
             }
             finish()
@@ -225,6 +295,12 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
 
     func interrupt() {
         generation += 1
+        speakTask?.cancel()
+        speakTask = nil
+        if let cont = playContinuation {
+            playContinuation = nil
+            cont.resume(returning: false)
+        }
         hasStartedPlayback = false
         isOutputPausedDuringProbe = false
         usingSystemSynthesizer = false

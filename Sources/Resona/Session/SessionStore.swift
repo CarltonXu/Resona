@@ -141,9 +141,13 @@ final class SessionStore: ObservableObject {
     var activeMicDeviceID: String?
     var pcmHandler: PCMHandler?
     var micOutputURL: URL?
-    /// Recovery segment files (mic-part2.m4a, ...) merged into
-    /// mic.m4a during stop-finalization.
+    /// Recovery segment files (mic-part2.m4a, ...) and their wall-clock start
+    /// offsets merged into mic.m4a during stop-finalization.
     var micPartURLs: [URL] = []
+    var micPartOffsets: [TimeInterval] = []
+    var currentCaptureElapsed: TimeInterval {
+        accumulatedElapsed + (state == .recording ? (startedAt.map { Date().timeIntervalSince($0) } ?? 0) : 0)
+    }
     var deviceEventTask: Task<Void, Never>?
     var micRestartInFlight = false
     var deviceCancellables: Set<AnyCancellable> = []
@@ -580,12 +584,16 @@ final class SessionStore: ObservableObject {
         // record is published. Failure keeps the part files in the
         // folder and says so; the transcript is unaffected.
         if !micPartURLs.isEmpty, let micURL = micOutputURL {
-            let parts = [micURL] + micPartURLs
+            var timedParts = [MicPartMerger.TimedPart(url: micURL, startOffset: 0)]
+            for (idx, partURL) in micPartURLs.enumerated() {
+                let offset = idx < micPartOffsets.count ? micPartOffsets[idx] : -1
+                timedParts.append(MicPartMerger.TimedPart(url: partURL, startOffset: offset))
+            }
             let mergedURL = micURL.deletingLastPathComponent()
                 .appendingPathComponent("mic-merged.m4a")
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    try MicPartMerger.merge(parts: parts, into: mergedURL)
+                    try MicPartMerger.merge(timedParts: timedParts, into: mergedURL)
                 }.value
                 let fm = FileManager.default
                 try fm.removeItem(at: micURL)
@@ -596,6 +604,7 @@ final class SessionStore: ObservableObject {
                 onError?(settings.l10n.t("session.micMergeFailed"))
             }
             micPartURLs = []
+            micPartOffsets = []
         }
         sessionEmbeddings.removeAll()
         systemLevelReset()

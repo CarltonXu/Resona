@@ -121,7 +121,7 @@ struct PetChatContainerView: View {
 
     private var l: L10n { settings.l10n }
     private var running: Bool {
-        intelligence.state(for: .copilot).isRunning
+        intelligence.state(for: .petChat).isRunning
     }
     private var canSend: Bool {
         !running
@@ -163,7 +163,7 @@ struct PetChatContainerView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .trailing) {
+        ZStack(alignment: .leading) {
             VStack(spacing: 0) {
                 header
                 Rectangle().fill(pal.divider).frame(height: 1)
@@ -179,9 +179,9 @@ struct PetChatContainerView: View {
             .clipShape(cardShape)
             .overlay(cardShape.stroke(pal.cardBorder, lineWidth: 1))
 
-            if perception.isAttached {
+            if perception.isAttached && controller.chatUserOffset == nil {
                 ZStack {
-                    PetChatRightEdgeGrip(controller: controller)
+                    PetChatLeftEdgeGrip(controller: controller)
                     Capsule(style: .continuous)
                         .fill(pal.gripFill)
                         .frame(width: 3, height: 36)
@@ -620,6 +620,7 @@ struct PetChatContainerView: View {
         }
         if voice.isSpeaking {
             let isWakeOnly = VoiceBargeInMode.from(settings.voiceBargeInMode) == .wakeOnly
+                && settings.petWakeEnabled
             return l.t(isWakeOnly ? "voice.continuousWakeOnlyHint" : "voice.continuousBargeInHint")
         }
         if running {
@@ -686,18 +687,34 @@ struct PetChatContainerView: View {
 
                 Spacer(minLength: 0)
 
-                Button(action: send) {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(canSend ? pal.sendFg : pal.disabledFg)
-                        .frame(width: 26, height: 26)
-                        .background(
-                            canSend ? pal.sendFill : pal.disabledFill,
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                if running {
+                    Button {
+                        intelligence.cancelTask(.petChat)
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 26, height: 26)
+                            .background(
+                                Color.orange,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(l.t("askPet.stopReading"))
+                } else {
+                    Button(action: send) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(canSend ? pal.sendFg : pal.disabledFg)
+                            .frame(width: 26, height: 26)
+                            .background(
+                                canSend ? pal.sendFill : pal.disabledFill,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSend)
+                    .help(l.t("askPet.send"))
                 }
-                .buttonStyle(.plain)
-                .disabled(!canSend)
-                .help(l.t("askPet.send"))
             }
         }
         .padding(.horizontal, 10)
@@ -895,21 +912,21 @@ private struct PetChatHeaderDragArea: NSViewRepresentable {
     }
 }
 
-/// Right-edge horizontal drag grip for attached chat drawer width (`Tako side.html #grip`).
-private struct PetChatRightEdgeGrip: NSViewRepresentable {
+/// Left-seam horizontal drag grip for attached chat drawer width (keeps right scrollbar free).
+private struct PetChatLeftEdgeGrip: NSViewRepresentable {
     @ObservedObject var controller: OctopusPetController
 
-    func makeNSView(context: Context) -> RightGripNSView {
-        let view = RightGripNSView()
+    func makeNSView(context: Context) -> LeftGripNSView {
+        let view = LeftGripNSView()
         view.controller = controller
         return view
     }
 
-    func updateNSView(_ nsView: RightGripNSView, context: Context) {
+    func updateNSView(_ nsView: LeftGripNSView, context: Context) {
         nsView.controller = controller
     }
 
-    final class RightGripNSView: NSView {
+    final class LeftGripNSView: NSView {
         weak var controller: OctopusPetController?
         private var lastMouseX: CGFloat = 0
 
@@ -926,7 +943,13 @@ private struct PetChatRightEdgeGrip: NSViewRepresentable {
             let dx = currentX - lastMouseX
             lastMouseX = currentX
             Task { @MainActor [weak controller] in
-                controller?.dragAttachedChatWidthBy(deltaX: Double(dx))
+                controller?.dragAttachedChatWidthBy(deltaWidth: Double(-dx))
+            }
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            Task { @MainActor [weak controller] in
+                controller?.finishAttachedChatWidthDrag()
             }
         }
     }

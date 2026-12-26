@@ -165,6 +165,16 @@ final class SherpaTTSEngine: @unchecked Sendable {
         await synthesizeDetailed(text: text, modelDir: modelDir, sid: sid, speed: speed).data
     }
 
+    /// Pre-load the Sherpa VITS model off the main thread to eliminate first-turn lag.
+    func prewarm(modelDir: String) {
+        let trimmedDir = modelDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedDir.isEmpty else { return }
+        queue.async { [weak self] in
+            guard let self else { return }
+            _ = self.ensureLoadedHandle(modelDir: trimmedDir)
+        }
+    }
+
     func synthesizeDetailed(
         text: String,
         modelDir: String,
@@ -185,14 +195,19 @@ final class SherpaTTSEngine: @unchecked Sendable {
         }
     }
 
-    private func generate(text: String, modelDir: String, sid: Int, speed: Double) -> TTSProbeResult {
+    private enum LoadOutcome {
+        case ready(SherpaTTSFiles)
+        case failed(TTSProbeResult)
+    }
+
+    private func ensureLoadedHandle(modelDir: String) -> LoadOutcome {
         let trimmedDir = modelDir.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let files = Self.modelFiles(in: trimmedDir) else {
-            return TTSProbeResult(
+            return .failed(TTSProbeResult(
                 data: nil,
                 ok: false,
                 message: Self.diagnoseMissingFiles(in: trimmedDir)
-            )
+            ))
         }
         if loadedDir != files.resolvedDir {
             if let handle { resona_tts_destroy(handle) }
@@ -200,11 +215,11 @@ final class SherpaTTSEngine: @unchecked Sendable {
             loadedDir = nil
             loadedSpeakerCount = 1
             guard let libDir = NativeASRLibrary.directory else {
-                return TTSProbeResult(
+                return .failed(TTSProbeResult(
                     data: nil,
                     ok: false,
                     message: "Missing sherpa-onnx runtime library (enable & install Native ASR first)"
-                )
+                ))
             }
             var err = [CChar](repeating: 0, count: 512)
             let created = libDir.withCString { lib in
@@ -232,11 +247,20 @@ final class SherpaTTSEngine: @unchecked Sendable {
             guard let created else {
                 let rawErr = String(cString: err)
                 let msg = rawErr.isEmpty ? "Failed to initialize Sherpa VITS model" : rawErr
-                return TTSProbeResult(data: nil, ok: false, message: msg)
+                return .failed(TTSProbeResult(data: nil, ok: false, message: msg))
             }
             handle = created
             loadedDir = files.resolvedDir
             loadedSpeakerCount = max(1, Int(resona_tts_num_speakers(created)))
+        }
+        return .ready(files)
+    }
+
+    private func generate(text: String, modelDir: String, sid: Int, speed: Double) -> TTSProbeResult {
+        let files: SherpaTTSFiles
+        switch ensureLoadedHandle(modelDir: modelDir) {
+        case .ready(let f): files = f
+        case .failed(let err): return err
         }
         guard let handle else {
             return TTSProbeResult(data: nil, ok: false, message: "Sherpa TTS handle unavailable")
@@ -355,6 +379,12 @@ final class SherpaTTSEngine: @unchecked Sendable {
             return "Missing \(missing.joined(separator: " & ")) in folder"
         }
         return "Invalid VITS model folder layout"
+    }
+
+    static func speakerCountHintAsync(in dir: String) async -> Int {
+        await Task.detached(priority: .utility) {
+            speakerCountHint(in: dir)
+        }.value
     }
 
     static func speakerCountHint(in dir: String) -> Int {

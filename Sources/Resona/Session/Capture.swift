@@ -9,7 +9,7 @@ import Foundation
 
 typealias PCMHandler = (Track, AVAudioPCMBuffer) -> Void
 
-enum CaptureError: Error, CustomStringConvertible {
+enum CaptureError: LocalizedError, CustomStringConvertible {
     case osStatus(String, OSStatus)
     case message(String)
 
@@ -21,6 +21,8 @@ enum CaptureError: Error, CustomStringConvertible {
             return text
         }
     }
+
+    var errorDescription: String? { description }
 }
 
 private func check(_ step: String, _ status: OSStatus) throws {
@@ -662,23 +664,62 @@ final class MonoAudioChunkReader {
 /// writer's converter absorbs that. Synchronous and CPU-bound —
 /// call off the main actor for long recordings.
 enum MicPartMerger {
+    struct TimedPart {
+        let url: URL
+        let startOffset: TimeInterval
+    }
+
     static func merge(parts: [URL], into outputURL: URL) throws {
-        guard let first = parts.first else { return }
-        let firstFile = try AVAudioFile(forReading: first)
+        let timed = parts.map { TimedPart(url: $0, startOffset: -1) }
+        try merge(timedParts: timed, into: outputURL)
+    }
+
+    /// Merge hardware-switched mic parts while inserting digital silence across
+    /// positive wall-clock gaps so mic & system tracks stay sample-synchronized.
+    static func merge(timedParts: [TimedPart], into outputURL: URL) throws {
+        guard let first = timedParts.first else { return }
+        let firstFile = try AVAudioFile(forReading: first.url)
+        let targetFormat = firstFile.processingFormat
         let writer = try M4AAudioWriter(
             outputURL: outputURL,
-            inputFormat: firstFile.processingFormat,
-            bitRate: firstFile.processingFormat.channelCount > 1 ? 96_000 : 64_000)
-        for part in parts {
-            let file = try AVAudioFile(forReading: part)
+            inputFormat: targetFormat,
+            bitRate: targetFormat.channelCount > 1 ? 96_000 : 64_000)
+        var writtenSeconds: TimeInterval = 0
+
+        for part in timedParts {
+            if part.startOffset >= 0 {
+                let gap = min(part.startOffset - writtenSeconds, 300.0)
+                if gap > 0.05 {
+                    let rate = targetFormat.sampleRate
+                    var remainingFrames = Int64(gap * rate)
+                    let blockFrames = AVAudioFrameCount(max(512, Int(rate * 0.5)))
+                    if let silentBuffer = AVAudioPCMBuffer(
+                        pcmFormat: targetFormat, frameCapacity: blockFrames
+                    ) {
+                        while remainingFrames > 0 {
+                            let step = AVAudioFrameCount(min(Int64(blockFrames), remainingFrames))
+                            silentBuffer.frameLength = step
+                            try writer.write(silentBuffer)
+                            remainingFrames -= Int64(step)
+                        }
+                        writtenSeconds += gap
+                    }
+                }
+            }
+            let file = try AVAudioFile(forReading: part.url)
             let format = file.processingFormat
             let chunkFrames = AVAudioFrameCount(format.sampleRate)
+            var fileFrames: AVAudioFramePosition = 0
             while file.framePosition < file.length {
                 guard let buffer = AVAudioPCMBuffer(
                     pcmFormat: format, frameCapacity: chunkFrames) else { break }
                 try file.read(into: buffer, frameCount: chunkFrames)
                 guard buffer.frameLength > 0 else { break }
                 try writer.write(buffer)
+                fileFrames += AVAudioFramePosition(buffer.frameLength)
+            }
+            if format.sampleRate > 0 {
+                writtenSeconds += Double(fileFrames) / format.sampleRate
             }
         }
     }

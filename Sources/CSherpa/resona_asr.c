@@ -724,6 +724,11 @@ int32_t resona_kws_feed(ResonaKWS *kws, const int16_t *pcm,
   return 0;
 }
 
+void resona_kws_reset(ResonaKWS *kws) {
+  if (!kws || !kws->spotter || !kws->stream || !kws->reset) return;
+  kws->reset(kws->spotter, kws->stream);
+}
+
 void resona_kws_destroy(ResonaKWS *kws) {
   if (!kws) return;
   if (kws->stream && kws->destroy_stream) {

@@ -23,6 +23,9 @@ jobs:
       - name: Verify Foundation-only Core boundary
         run: python3 scripts/check_core_boundary.py
 
+      - name: Verify Settings IA
+        run: python3 scripts/check_settings_ia.py
+
   build-and-check:
     # macOS hosted runners are capacity-constrained and queue for a long
     # time, so only spend one on pushes to main; pull requests get the

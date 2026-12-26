@@ -54,13 +54,20 @@ enum PetVoiceStatus: Equatable {
     case micUnavailable
 }
 
+/// Isolated 24 Hz meter state so SwiftUI only re-renders tiny waveform/level leaves.
+@MainActor
+final class PetVoiceMeterState: ObservableObject {
+    @Published var wakeLevel: Double = 0
+    @Published var level: Double = 0
+    @Published var voiceBars: [Double] = [0.14, 0.20, 0.28, 0.20, 0.14]
+}
+
 @MainActor
 final class PetVoiceStore: ObservableObject {
     @Published private(set) var status: PetVoiceStatus = .off
     @Published private(set) var bubbleText: String?
     @Published private(set) var partialText: String = ""
-    @Published private(set) var level: Double = 0
-    @Published private(set) var voiceBars: [Double] = [0.16, 0.28, 0.42, 0.28, 0.16]
+    let meterState = PetVoiceMeterState()
     @Published private(set) var speakingMessageID: UUID?
     @Published private(set) var isSpeaking = false
     @Published private(set) var isCommandListening = false
@@ -69,7 +76,6 @@ final class PetVoiceStore: ObservableObject {
     /// level while wake-listening, frames actually received,
     /// and spotted hits. A status of .listening with zero
     /// frames is exactly the silent-deaf failure Carlton hit.
-    @Published private(set) var wakeLevel: Double = 0
     @Published private(set) var wakeHitCount = 0
     @Published private(set) var ttsTestRunning = false
     @Published private(set) var ttsTestSuccess: Bool?
@@ -88,17 +94,21 @@ final class PetVoiceStore: ObservableObject {
     private var voiceMeter = PetVoiceMeter()
     private var awaitingContinuousAnswer = false
     private var continuousAutoResumeTask: Task<Void, Never>?
+    private var wakeStartTask: Task<Void, Never>?
 
     private let micEngine = AVAudioEngine()
     private var micRunning = false
     /// True while SessionStore owns the microphone hardware tap and feeds
     /// PCM16 + RMS here, avoiding two competing AVAudioEngine input taps.
     private var externalMicActive = false
-    private var converter = PCM16Converter()
 
     private var commandEngine: ASREngine?
+    private var commandStartTask: Task<Void, Never>?
+    private var commandSettleTask: Task<Void, Never>?
     private var commandGeneration = 0
-    private var commandFinalText: String?
+    private var commandSegments: [String] = []
+    private var commandPendingAudio: [Data] = []
+    private var isCommandStarting = false
 
     private var bubbleUntil: Date = .distantPast
     private var tickTimer: Timer?
@@ -157,6 +167,8 @@ final class PetVoiceStore: ObservableObject {
             return
         }
         guard settings.petWakeEnabled else {
+            wakeStartTask?.cancel()
+            wakeStartTask = nil
             machine.disable()
             wakeService.stop()
             builtFor = nil
@@ -170,6 +182,8 @@ final class PetVoiceStore: ObservableObject {
         }
         let name = petName
         guard PetNamePolicy.isWakeable(name) else {
+            wakeStartTask?.cancel()
+            wakeStartTask = nil
             wakeService.stop()
             builtFor = nil
             machine.disable()
@@ -177,6 +191,7 @@ final class PetVoiceStore: ObservableObject {
             stopMicIfIdle()
             return
         }
+        speech.prewarmSherpaIfNeeded()
         guard let dir = actions?.wakeModelDir() else {
             if status != .downloadingModel {
                 // Default-on must be visible, not silent: say
@@ -199,6 +214,8 @@ final class PetVoiceStore: ObservableObject {
             }
             return
         default:
+            wakeStartTask?.cancel()
+            wakeStartTask = nil
             wakeService.stop()
             builtFor = nil
             machine.disable()
@@ -214,32 +231,43 @@ final class PetVoiceStore: ObservableObject {
             return
         }
         let renamed = builtFor != nil && builtFor?.name != name
-        do {
-            try wakeService.start(modelDir: dir, name: name)
-            builtFor = (name, dir)
-            machine.enable()
-            status = startMic() ? .listening : .micUnavailable
-            startTicking()
-            if renamed {
-                showFeedback(settings.l10n.tf(
-                    "voice.renamed", name, name))
+        wakeStartTask?.cancel()
+        wakeStartTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await self.wakeService.startAsync(modelDir: dir, name: name)
+                guard !Task.isCancelled else { return }
+                self.builtFor = (name, dir)
+                self.machine.enable()
+                self.status = self.startMic() ? .listening : .micUnavailable
+                self.startTicking()
+                if renamed {
+                    self.showFeedback(self.settings.l10n.tf(
+                        "voice.renamed", name, name))
+                }
+            } catch is CancellationError {
+                return
+            } catch let error as WakeWordError {
+                self.builtFor = nil
+                self.machine.disable()
+                switch error {
+                case .libraryMissing: self.status = .libraryMissing
+                case .modelMissing:
+                    self.status = .modelMissing
+                    self.ensureWakeModelThrottled()
+                case .unsupportedName: self.status = .unsupportedName
+                case .engineFailed: self.status = .modelMissing
+                }
+                self.stopMicIfIdle()
+            } catch {
+                self.status = .modelMissing
+                self.stopMicIfIdle()
             }
-        } catch let error as WakeWordError {
-            builtFor = nil
-            machine.disable()
-            switch error {
-            case .libraryMissing: status = .libraryMissing
-            case .modelMissing:
-                status = .modelMissing
-                ensureWakeModelThrottled()
-            case .unsupportedName: status = .unsupportedName
-            case .engineFailed: status = .modelMissing
-            }
-            stopMicIfIdle()
-        } catch {
-            status = .modelMissing
-            stopMicIfIdle()
         }
+    }
+
+    func prewarmTTS() {
+        speech.prewarmSherpaIfNeeded()
     }
 
     /// Settings "recheck" / wake-test entry: re-run the full
@@ -259,6 +287,11 @@ final class PetVoiceStore: ObservableObject {
 
     private func wakeDetected(tokens: String = "",
                               duration: Double = 0) {
+        if isSpeaking {
+            let allowWake = VoiceBargeInMode.from(settings.voiceBargeInMode) == .wakeOnly
+                || continuousVoiceMode
+            guard allowWake else { return }
+        }
         wakeHitCount += 1
         lastWakeHitAt = Date()
         lastWakeHit = WakeHit(
@@ -326,17 +359,21 @@ final class PetVoiceStore: ObservableObject {
 
     private func beginCommandWindow(preRollChunks: [Data] = []) {
         interruptSpeech()
+        speech.prewarmSherpaIfNeeded()
         bargeInDetector.reset()
         bargeInPreRoll.removeAll()
         lastInteractionAt = Date()
         isCommandListening = true
         partialText = ""
-        commandFinalText = nil
+        commandSegments = []
+        commandPendingAudio = []
         voiceMeter.reset()
-        voiceBars = [0.16, 0.30, 0.45, 0.30, 0.16]
-        bubbleText = settings.l10n.t(
-            continuousVoiceMode ? "voice.continuousListening" : "voice.listening")
-        bubbleUntil = .distantFuture
+        meterState.voiceBars = voiceMeter.bars
+        if actions?.isChatOpen() != true {
+            bubbleText = settings.l10n.t(
+                continuousVoiceMode ? "voice.continuousListening" : "voice.listening")
+            bubbleUntil = .distantFuture
+        }
         actions?.reactToWake()
         startMic()
         startTicking()
@@ -344,60 +381,139 @@ final class PetVoiceStore: ObservableObject {
     }
 
     private func startCommandASR(preRollChunks: [Data] = []) {
+        commandStartTask?.cancel()
+        commandSettleTask?.cancel()
+        commandSettleTask = nil
         commandGeneration += 1
         let generation = commandGeneration
-        do {
-            let engine = try ASREngineFactory.make(
-                settings: settings)
-            engine.onPartial = { [weak self] segment in
-                Task { @MainActor in
-                    guard let self,
-                          generation == self.commandGeneration,
-                          self.machine.isCommandListening
-                    else { return }
-                    let cleaned = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !cleaned.isEmpty, cleaned != self.partialText {
-                        self.machine.extendCommand(now: Date().timeIntervalSince1970)
+        isCommandStarting = true
+        commandPendingAudio = preRollChunks
+        let settingsSnapshot = settings
+
+        commandStartTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let engine = try await Task.detached(priority: .userInitiated) {
+                    let eng = try ASREngineFactory.make(settings: settingsSnapshot, enableVoiceprint: false)
+                    try eng.start(settings: settingsSnapshot)
+                    return eng
+                }.value
+                guard generation == self.commandGeneration,
+                      self.machine.isCommandListening,
+                      !Task.isCancelled else {
+                    Task.detached(priority: .utility) { engine.stop() }
+                    return
+                }
+                engine.onPartial = { [weak self] segment in
+                    Task { @MainActor in
+                        guard let self,
+                              generation == self.commandGeneration,
+                              self.machine.isCommandListening
+                        else { return }
+                        let cleaned = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let combined = self.combinedCommandText(trailingPartial: cleaned)
+                        if !combined.isEmpty {
+                            self.commandSettleTask?.cancel()
+                            self.machine.extendCommand(now: Date().timeIntervalSince1970)
+                        }
+                        self.partialText = combined
                     }
-                    self.partialText = segment.text
                 }
-            }
-            engine.onSegment = { [weak self] segment in
-                Task { @MainActor in
-                    guard let self,
-                          generation == self.commandGeneration,
-                          self.machine.isCommandListening
-                    else { return }
-                    let text = segment.text.trimmingCharacters(
-                        in: .whitespacesAndNewlines)
-                    guard !text.isEmpty else { return }
-                    self.finishCommandWindow(text: text)
+                engine.onSegment = { [weak self] segment in
+                    Task { @MainActor in
+                        guard let self,
+                              generation == self.commandGeneration,
+                              self.machine.isCommandListening
+                        else { return }
+                        let text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !text.isEmpty else { return }
+                        let route = CommandRouter.route(text, petName: self.petName)
+                        if route.command == .stopSpeaking || route.command == .endContinuousVoice {
+                            self.finishCommandWindow(text: text)
+                            return
+                        }
+                        self.commandSegments.append(text)
+                        let joined = self.combinedCommandText()
+                        self.partialText = joined
+                        self.machine.extendCommand(now: Date().timeIntervalSince1970)
+                        self.scheduleCommandSettle(generation: generation)
+                    }
                 }
+                self.commandEngine = engine
+                self.isCommandStarting = false
+                let buffered = self.commandPendingAudio
+                self.commandPendingAudio = []
+                for chunk in buffered {
+                    engine.feed(track: .mic, pcm16: chunk)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard generation == self.commandGeneration else { return }
+                self.isCommandStarting = false
+                self.commandPendingAudio = []
+                self.continuousAutoResumeTask?.cancel()
+                self.continuousAutoResumeTask = nil
+                self.awaitingContinuousAnswer = false
+                self.continuousVoiceMode = false
+                self.finishCommandWindow(
+                    text: nil,
+                    feedback: self.settings.l10n.t("voice.asrUnavailable"))
             }
-            try engine.start(settings: settings)
-            for chunk in preRollChunks {
-                engine.feed(track: .mic, pcm16: chunk)
-            }
-            commandEngine = engine
-        } catch {
-            // No local ASR (engine not set up): say so and
-            // leave typing as the path — never fake listening.
-            finishCommandWindow(
-                text: nil,
-                feedback: settings.l10n.t("voice.asrUnavailable"))
         }
+    }
+
+    private func scheduleCommandSettle(generation: Int) {
+        commandSettleTask?.cancel()
+        commandSettleTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(0.85))
+            guard !Task.isCancelled,
+                  let self,
+                  generation == self.commandGeneration,
+                  self.machine.isCommandListening else { return }
+            let joined = self.combinedCommandText()
+            self.finishCommandWindow(text: joined.isEmpty ? nil : joined)
+        }
+    }
+
+    private func combinedCommandText(trailingPartial: String = "") -> String {
+        let sep = settings.l10n.isChinese ? "" : " "
+        var parts = commandSegments
+        let tail = trailingPartial.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty {
+            if let last = parts.last, last.contains(tail) || tail == last {
+                // Already absorbed by finalized segment
+            } else {
+                parts.append(tail)
+            }
+        }
+        return parts.joined(separator: sep).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Close the command window and route what was heard:
     /// fast command locally, otherwise 问问它.
     private func finishCommandWindow(text: String?,
                                      feedback: String? = nil) {
+        let fallbackText = combinedCommandText(trailingPartial: partialText)
+        commandStartTask?.cancel()
+        commandStartTask = nil
+        commandSettleTask?.cancel()
+        commandSettleTask = nil
+        isCommandStarting = false
+        commandSegments = []
+        commandPendingAudio = []
         commandGeneration += 1
-        commandEngine?.stop()
+        let stoppingEngine = commandEngine
         commandEngine = nil
+        if let stoppingEngine {
+            Task.detached(priority: .utility) { stoppingEngine.stop() }
+        }
+        if settings.petWakeEnabled && wakeService.isRunning {
+            wakeService.resetStream()
+        }
         isCommandListening = false
         partialText = ""
-        level = 0
+        meterState.level = 0
         machine.finishCommand(
             now: Date().timeIntervalSince1970,
             wakeEnabled: settings.petWakeEnabled
@@ -414,13 +530,13 @@ final class PetVoiceStore: ObservableObject {
         }
 
         if let feedback {
+            continuousVoiceMode = false
+            awaitingContinuousAnswer = false
             showFeedback(feedback)
             return
         }
-        guard let text,
-              !text.trimmingCharacters(
-                in: .whitespacesAndNewlines).isEmpty
-        else {
+        let resolved = (text ?? fallbackText).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !resolved.isEmpty else {
             if continuousVoiceMode {
                 continuousVoiceMode = false
                 awaitingContinuousAnswer = false
@@ -434,16 +550,18 @@ final class PetVoiceStore: ObservableObject {
             return
         }
         recentDropPhrases.append(
-            (text, Date().addingTimeInterval(30)))
-        let route = CommandRouter.route(text, petName: petName)
+            (resolved, Date().addingTimeInterval(30)))
+        let route = CommandRouter.route(resolved, petName: petName)
         if let command = route.command {
             if command == .stopSpeaking {
-                continuousAutoResumeTask?.cancel()
-                continuousVoiceMode = false
-                awaitingContinuousAnswer = false
                 interruptSpeech()
-                stopMicIfIdle()
-                bubbleText = nil
+                if continuousVoiceMode {
+                    bubbleText = nil
+                    scheduleContinuousResume(after: 0.45)
+                } else {
+                    stopMicIfIdle()
+                    bubbleText = nil
+                }
                 return
             }
             if command == .endContinuousVoice {
@@ -499,9 +617,13 @@ final class PetVoiceStore: ObservableObject {
     /// The bubble always shows; speech never goes into a
     /// live recording.
     func showFeedback(_ text: String, speak: Bool = true) {
-        bubbleText = text
-        bubbleUntil = Date().addingTimeInterval(4.5)
-        startTicking()
+        if actions?.isChatOpen() != true {
+            bubbleText = text
+            bubbleUntil = Date().addingTimeInterval(4.5)
+            startTicking()
+        } else {
+            bubbleText = nil
+        }
         guard speak, shouldSpeakNow() else {
             if speak && continuousVoiceMode && !awaitingContinuousAnswer {
                 scheduleContinuousResume(after: 0.5)
@@ -719,7 +841,7 @@ final class PetVoiceStore: ObservableObject {
             micIsRunning = true
         } else {
             micIsRunning = false
-            wakeLevel = 0
+            meterState.wakeLevel = 0
             if settings.petWakeEnabled && status == .listening {
                 let ok = startMic()
                 if !ok { status = .micUnavailable }
@@ -746,11 +868,12 @@ final class PetVoiceStore: ObservableObject {
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0
         else { return false }
-        converter = PCM16Converter()
+        // Thread-safe: captured and owned exclusively by the CoreAudio tap callback.
+        let tapConverter = PCM16Converter()
         input.installTap(onBus: 0, bufferSize: 2048,
                          format: format) { [weak self] buffer, _ in
             guard let self,
-                  let pcm = self.converter.convert(buffer)
+                  let pcm = tapConverter.convert(buffer)
             else { return }
             let rms = Self.rms(buffer)
             Task { @MainActor in self.handlePCM(pcm, rms: rms) }
@@ -807,8 +930,8 @@ final class PetVoiceStore: ObservableObject {
         micEngine.stop()
         micRunning = false
         micIsRunning = false
-        level = 0
-        wakeLevel = 0
+        meterState.level = 0
+        meterState.wakeLevel = 0
     }
 
     private var framesSincePublish = 0
@@ -820,11 +943,14 @@ final class PetVoiceStore: ObservableObject {
             framesSincePublish = 0
         }
         if isSpeaking && !machine.isCommandListening && !externalMicActive
-            && (continuousVoiceMode || settings.petWakeEnabled) {
+            && continuousVoiceMode {
             let bargeMode = VoiceBargeInMode.from(settings.voiceBargeInMode)
             if bargeMode == .auto {
                 let nowDate = Date()
-                appendBargeInPreRoll(pcm, now: nowDate)
+                if speech.hasStartedPlayback
+                    && (bargeInDetector.phase == .monitoring || bargeInDetector.phase == .verifyingDuck) {
+                    appendBargeInPreRoll(pcm, now: nowDate)
+                }
                 let decision = bargeInDetector.evaluate(
                     rms: rms,
                     now: nowDate.timeIntervalSince1970,
@@ -838,7 +964,7 @@ final class PetVoiceStore: ObservableObject {
                 case .cancelDuckProbe:
                     speech.setDucked(false)
                 case .confirmBargeIn:
-                    let preRoll = snapshotAndClearBargeInPreRoll(seconds: 0.50)
+                    let preRoll = snapshotAndClearBargeInPreRoll(seconds: 0.34)
                     interruptSpeech()
                     beginVoiceInput(preRollChunks: preRoll)
                     return
@@ -847,65 +973,56 @@ final class PetVoiceStore: ObservableObject {
         }
         switch machine.state {
         case .wakeListening:
-            wakeLevel = min(1, rms * 6)
-            wakePeakLevel = max(wakePeakLevel * 0.98, wakeLevel)
+            let wakeLvl = min(1, rms * 6)
+            meterState.wakeLevel = wakeLvl
+            wakePeakLevel = max(wakePeakLevel * 0.98, wakeLvl)
             feedWake(pcm, rms: rms)
         case .commandListening:
             let (meterLevel, _) = voiceMeter.hear(rms: rms)
-            level = meterLevel
-            let weights = [0.52, 0.84, 1.0, 0.84, 0.52]
-            voiceBars = weights.enumerated().map { idx, w in
-                let offset = idx.isMultiple(of: 2) ? 0.06 : -0.04
-                return min(1.0, max(0.10, meterLevel * w + (meterLevel > 0.05 ? offset : 0)))
+            meterState.level = meterLevel
+            meterState.voiceBars = voiceMeter.bars
+            if isCommandStarting {
+                commandPendingAudio.append(pcm)
+                if commandPendingAudio.count > 120 {
+                    commandPendingAudio.removeFirst(commandPendingAudio.count - 120)
+                }
+            } else {
+                commandEngine?.feed(track: .mic, pcm16: pcm)
             }
-            commandEngine?.feed(track: .mic, pcm16: pcm)
         case .off, .cooldown:
-            wakeLevel = 0 // consumed and dropped; nothing stored
+            meterState.wakeLevel = 0 // consumed and dropped; nothing stored
         }
     }
 
     private var wakeGate = WakeVADGate()
-    private var gainSmoother = WakeGainSmoother()
+    private var wasWakeGateOpen = false
     private var preRoll: [(pcm: Data, rms: Double, at: Date)] = []
     private var wakePeakLevel: Double = 0
 
     /// Wake-path preprocessing: VAD gate with pre-roll (the
     /// first syllable is never clipped, silence never reaches
-    /// the spotter), smoothed AGC, DC removal. Command ASR
-    /// keeps the raw stream — only spotting is conditioned.
+    /// the spotter), smoothed AGC, DC removal on WakeWordService queue.
     private func feedWake(_ pcm: Data, rms: Double) {
         let now = Date()
-        if wakeGate.shouldFeed(
-            rms: rms, now: now.timeIntervalSince1970) {
+        let open = wakeGate.shouldFeed(
+            rms: rms, now: now.timeIntervalSince1970)
+        if open {
             for frame in preRoll {
-                wakeService.feed(pcm16: conditioned(
-                    frame.pcm, rms: frame.rms))
+                wakeService.feedConditioned(
+                    pcm16: frame.pcm, rms: frame.rms)
             }
             preRoll.removeAll()
-            wakeService.feed(pcm16: conditioned(pcm, rms: rms))
+            wakeService.feedConditioned(pcm16: pcm, rms: rms)
         } else {
+            if wasWakeGateOpen {
+                wakeService.resetStream()
+            }
             preRoll.append((pcm, rms, now))
             let cutoff = now.addingTimeInterval(
                 -WakeVADGate.preRollSeconds)
             preRoll.removeAll { $0.at < cutoff }
         }
-    }
-
-    private func conditioned(_ pcm: Data, rms: Double) -> Data {
-        let gain = gainSmoother.next(rms: rms)
-        let samples = pcm.withUnsafeBytes {
-            Array($0.bindMemory(to: Int16.self))
-        }
-        guard !samples.isEmpty else { return pcm }
-        // DC removal: cheap mics carry a DC offset that
-        // wastes fbank dynamic range.
-        let mean = Double(samples.reduce(0) { $0 + Int($1) })
-            / Double(samples.count)
-        let centered = samples.map {
-            Int16(clamping: Int((Double($0) - mean).rounded()))
-        }
-        let scaled = WakeGainPolicy.scaled(centered, gain: gain)
-        return scaled.withUnsafeBytes { Data($0) }
+        wasWakeGateOpen = open
     }
 
     /// Lift quiet-mic frames toward the level the KWS model
@@ -938,12 +1055,9 @@ final class PetVoiceStore: ObservableObject {
             now: now,
             wakeEnabled: settings.petWakeEnabled
                 && status == .listening) {
-            // Command window timed out: route a partial if
-            // one was heard, else close quietly.
-            let partial = partialText.trimmingCharacters(
-                in: .whitespacesAndNewlines)
-            finishCommandWindow(
-                text: partial.isEmpty ? nil : partial)
+            // Command window timed out: route accumulated text if
+            // any was heard, else close quietly.
+            finishCommandWindow(text: nil)
         }
         if !machine.isCommandListening,
            bubbleText != nil, Date() >= bubbleUntil {

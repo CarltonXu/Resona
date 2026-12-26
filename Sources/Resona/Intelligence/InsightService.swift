@@ -7,6 +7,18 @@ import Foundation
 final class InsightService {
     private let client: LLMChatClient
 
+    private final class LockedStreamBuffer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var text = ""
+        func append(_ delta: String) -> String {
+            lock.lock()
+            text += delta
+            let snap = text
+            lock.unlock()
+            return snap
+        }
+    }
+
     init(client: LLMChatClient) {
         self.client = client
     }
@@ -16,10 +28,11 @@ final class InsightService {
     func generate(recording: Recording, segments: [Segment],
                   source: AttachedWindowContext? = nil,
                   screenTexts: [ScreenTextEntry] = []) async throws -> Insight {
-        let transcript = Self.formatTranscript(segments)
-        guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        let rawTranscript = Self.formatTranscript(segments)
+        guard !rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw CaptureError.message("这条记录还没有逐字稿，无法生成洞察")
         }
+        let transcript = MinutesPlanner.cap(rawTranscript, budget: MinutesPlanner.transcriptCharBudget)
         let system = """
         你是 Resona 的洞察引擎。用户把会议或日常录音交给你，你从逐字稿中提炼\
         结构化洞察。只输出一个 JSON 对象，不要解释、不要代码围栏，字段如下：
@@ -143,13 +156,10 @@ final class InsightService {
         }
         var reply: String
         if let onPartial {
-            final class StreamBuffer: @unchecked Sendable {
-                var text = ""
-            }
-            let buf = StreamBuffer()
+            let buf = LockedStreamBuffer()
             reply = try await client.chatStream(system: system, user: user, temperature: 0.25) { delta in
-                buf.text += delta
-                onPartial(Self.stripOuterMarkdownFence(buf.text, allowUnclosed: true))
+                let full = buf.append(delta)
+                onPartial(Self.stripOuterMarkdownFence(full, allowUnclosed: true))
             }
         } else {
             reply = try await client.chat(system: system, user: user, temperature: 0.25)
@@ -173,11 +183,13 @@ final class InsightService {
     func ask(question: String, recording: Recording, segments: [Segment],
              source: AttachedWindowContext? = nil,
              screenTexts: [ScreenTextEntry] = [],
+             emptyTranscriptMessage: String = "这条记录还没有逐字稿，无法提问。",
              onPartial: (@Sendable (String) -> Void)? = nil) async throws -> String {
-        let transcript = Self.formatTranscript(segments)
-        guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw CaptureError.message("insight.noTranscript")
+        let rawTranscript = Self.formatTranscript(segments)
+        guard !rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw CaptureError.message(emptyTranscriptMessage)
         }
+        let transcript = MinutesPlanner.cap(rawTranscript, budget: MinutesPlanner.transcriptCharBudget)
         let system = """
         你是 Resona 的记录问答助手。只根据给出的逐字稿与画面文字回答，引用相关时间点\
         （如 [03:25]）；逐字稿与画面文字里没有的信息明确说没有，不要编造。\
@@ -190,13 +202,9 @@ final class InsightService {
         if !context.isEmpty { user += "\n\n" + context }
         user += "\n\n逐字稿：\n\(transcript)\n\n问题：\(question)"
         if let onPartial {
-            final class StreamBuffer: @unchecked Sendable {
-                var text = ""
-            }
-            let buf = StreamBuffer()
+            let buf = LockedStreamBuffer()
             return try await client.chatStream(system: system, user: user, temperature: 0.2) { delta in
-                buf.text += delta
-                onPartial(buf.text)
+                onPartial(buf.append(delta))
             }
         }
         return try await client.chat(system: system, user: user, temperature: 0.2)
@@ -225,13 +233,9 @@ final class InsightService {
         """
         let user = "检索到的相关记录片段：\n\(context)\n\n问题：\(question)"
         if let onPartial {
-            final class StreamBuffer: @unchecked Sendable {
-                var text = ""
-            }
-            let buf = StreamBuffer()
+            let buf = LockedStreamBuffer()
             return try await client.chatStream(system: system, user: user, temperature: 0.2) { delta in
-                buf.text += delta
-                onPartial(buf.text)
+                onPartial(buf.append(delta))
             }
         }
         return try await client.chat(system: system, user: user, temperature: 0.2)
@@ -275,7 +279,7 @@ final class InsightService {
 
     /// Cross-recording daily/weekly digest in Markdown.
     func digest(periodLabel: String, entries: [(recording: Recording, segments: [Segment], insight: Insight?)]) async throws -> String {
-        guard !entries.isEmpty else { throw CaptureError.message("digest.empty") }
+        guard !entries.isEmpty else { throw CaptureError.message("所选时段内暂无可用记录。") }
         var blocks: [String] = []
         for entry in entries {
             var block = "### \(entry.recording.title)"
@@ -298,7 +302,8 @@ final class InsightService {
         Markdown 复盘：## 概览、## 重要决定、## 待办汇总、## 想法与灵感。\
         只用给出的内容，不要编造；保留人名、产品名、日期。用中文输出。
         """
-        let user = "时间范围：\(periodLabel)\n\n" + blocks.joined(separator: "\n\n")
+        let combined = MinutesPlanner.cap(blocks.joined(separator: "\n\n"), budget: 36_000)
+        let user = "时间范围：\(periodLabel)\n\n" + combined
         return try await client.chat(system: system, user: user, temperature: 0.3)
     }
 

@@ -748,59 +748,106 @@ final class SkillService: ObservableObject {
         executablePath: String,
         arguments: [String],
         extraEnvironment: [String: String],
-        timeoutSeconds: Double
+        timeoutSeconds: Double,
+        workingDirectory: URL? = nil,
+        environmentOverride: [String: String]? = nil,
+        onTimeout: (@Sendable () -> Error)? = nil
     ) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: executablePath)
-                process.arguments = arguments
-                var env = ProcessInfo.processInfo.environment
-                for (k, v) in extraEnvironment { env[k] = v }
-                process.environment = env
-
-                let stdoutPipe = Pipe()
-                let stderrPipe = Pipe()
-                process.standardOutput = stdoutPipe
-                process.standardError = stderrPipe
-
-                let lock = NSLock()
-                var resumed = false
-                func finish(_ result: Result<String, Error>) {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    guard !resumed else { return }
-                    resumed = true
-                    continuation.resume(with: result)
-                }
-
-                let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
-                timer.schedule(deadline: .now() + timeoutSeconds)
-                timer.setEventHandler {
-                    if process.isRunning { process.terminate() }
-                    finish(.failure(SkillServiceError.processTimeout))
-                }
-                timer.resume()
-
-                do {
-                    try process.run()
-                    process.waitUntilExit()
-                    timer.cancel()
-                    let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-                    let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-                    let outText = String(data: outData, encoding: .utf8) ?? ""
-                    let errText = String(data: errData, encoding: .utf8) ?? ""
-                    if process.terminationStatus == 0 {
-                        let combined = outText.isEmpty ? errText : outText
-                        finish(.success(SkillSecurityPolicy.truncatedOutput(combined)))
-                    } else {
-                        let msg = errText.isEmpty ? outText : errText
-                        finish(.failure(SkillServiceError.httpStatus(Int(process.terminationStatus), SkillSecurityPolicy.truncatedOutput(msg, limit: 600))))
+        final class ProcessBox: @unchecked Sendable {
+            let lock = NSLock()
+            var process: Process?
+        }
+        let box = ProcessBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let process = Process()
+                    process.executableURL = URL(fileURLWithPath: executablePath)
+                    process.arguments = arguments
+                    if let workingDirectory {
+                        process.currentDirectoryURL = workingDirectory
                     }
-                } catch {
-                    timer.cancel()
-                    finish(.failure(error))
+                    if let environmentOverride {
+                        process.environment = environmentOverride
+                    } else {
+                        var env = ProcessInfo.processInfo.environment
+                        for (k, v) in extraEnvironment { env[k] = v }
+                        process.environment = env
+                    }
+
+                    let stdoutPipe = Pipe()
+                    let stderrPipe = Pipe()
+                    process.standardOutput = stdoutPipe
+                    process.standardError = stderrPipe
+                    process.standardInput = FileHandle.nullDevice
+
+                    box.lock.lock()
+                    box.process = process
+                    box.lock.unlock()
+
+                    let stateLock = NSLock()
+                    var resumed = false
+                    var stdoutData = Data()
+                    var stderrData = Data()
+                    func finish(_ result: Result<String, Error>) {
+                        stateLock.lock()
+                        defer { stateLock.unlock() }
+                        guard !resumed else { return }
+                        resumed = true
+                        continuation.resume(with: result)
+                    }
+
+                    let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
+                    timer.schedule(deadline: .now() + max(1, timeoutSeconds))
+                    timer.setEventHandler {
+                        if process.isRunning { process.terminate() }
+                        finish(.failure(onTimeout?() ?? SkillServiceError.processTimeout))
+                    }
+                    timer.resume()
+
+                    do {
+                        try process.run()
+                        // Drain both pipes concurrently before waitUntilExit() to prevent >64KB buffer deadlock.
+                        let ioGroup = DispatchGroup()
+                        ioGroup.enter()
+                        DispatchQueue.global(qos: .utility).async {
+                            stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+                            ioGroup.leave()
+                        }
+                        ioGroup.enter()
+                        DispatchQueue.global(qos: .utility).async {
+                            stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+                            ioGroup.leave()
+                        }
+                        process.waitUntilExit()
+                        ioGroup.wait()
+                        timer.cancel()
+
+                        if Task.isCancelled {
+                            finish(.failure(CancellationError()))
+                            return
+                        }
+                        let outText = String(data: stdoutData, encoding: .utf8) ?? ""
+                        let errText = String(data: stderrData, encoding: .utf8) ?? ""
+                        if process.terminationStatus == 0 {
+                            let combined = outText.isEmpty ? errText : outText
+                            finish(.success(SkillSecurityPolicy.truncatedOutput(combined)))
+                        } else {
+                            let msg = errText.isEmpty ? outText : errText
+                            finish(.failure(SkillServiceError.httpStatus(Int(process.terminationStatus), SkillSecurityPolicy.truncatedOutput(msg, limit: 600))))
+                        }
+                    } catch {
+                        timer.cancel()
+                        finish(.failure(error))
+                    }
                 }
+            }
+        } onCancel: {
+            box.lock.lock()
+            let proc = box.process
+            box.lock.unlock()
+            if let proc, proc.isRunning {
+                proc.terminate()
             }
         }
     }

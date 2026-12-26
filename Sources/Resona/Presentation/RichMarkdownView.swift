@@ -122,8 +122,8 @@ struct RichMarkdownView: View {
         case heading(id: Int, level: Int, text: String)
         case quote(id: Int, text: String)
         case todo(id: Int, checked: Bool, text: String)
-        case bullet(id: Int, text: String)
-        case ordered(id: Int, marker: String, text: String)
+        case bullet(id: Int, indent: Int, text: String)
+        case ordered(id: Int, indent: Int, marker: String, text: String)
         case paragraph(id: Int, text: String)
         case table(id: Int, headers: [String], rows: [[String]])
         case mermaid(id: Int, code: String)
@@ -135,8 +135,8 @@ struct RichMarkdownView: View {
             case .heading(let id, _, _),
                  .quote(let id, _),
                  .todo(let id, _, _),
-                 .bullet(let id, _),
-                 .ordered(let id, _, _),
+                 .bullet(let id, _, _),
+                 .ordered(let id, _, _, _),
                  .paragraph(let id, _),
                  .table(let id, _, _),
                  .mermaid(let id, _),
@@ -254,11 +254,11 @@ struct RichMarkdownView: View {
                         .textSelection(.enabled)
                 }
 
-            case .bullet(_, let text):
+            case .bullet(_, let indent, let text):
                 HStack(alignment: .top, spacing: 8) {
                     Circle()
-                        .fill(style.accent)
-                        .frame(width: 5, height: 5)
+                        .fill(indent == 0 ? style.accent : style.secondaryText)
+                        .frame(width: indent == 0 ? 5 : 4, height: indent == 0 ? 5 : 4)
                         .padding(.top, 6)
                     inlineMarkdown(text)
                         .font(.callout)
@@ -266,8 +266,9 @@ struct RichMarkdownView: View {
                         .lineSpacing(2)
                         .textSelection(.enabled)
                 }
+                .padding(.leading, CGFloat(indent) * 14)
 
-            case .ordered(_, let marker, let text):
+            case .ordered(_, let indent, let marker, let text):
                 HStack(alignment: .top, spacing: 6) {
                     Text(marker)
                         .font(.callout.monospacedDigit().weight(.semibold))
@@ -278,6 +279,7 @@ struct RichMarkdownView: View {
                         .lineSpacing(2)
                         .textSelection(.enabled)
                 }
+                .padding(.leading, CGFloat(indent) * 14)
 
             case .paragraph(_, let text):
                 inlineMarkdown(text)
@@ -393,8 +395,15 @@ struct RichMarkdownView: View {
         )
     }
 
+    private struct MermaidEdge: Identifiable {
+        let id: Int
+        let from: String
+        let label: String?
+        let to: String
+    }
+
     private func mermaidFlowCard(code: String) -> some View {
-        let steps = parseMermaidSteps(code)
+        let graph = parseMermaidGraph(code)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.triangle.branch")
@@ -405,21 +414,12 @@ struct RichMarkdownView: View {
                     .foregroundStyle(Theme.accent)
             }
 
-            if !steps.isEmpty {
+            if !graph.isBranching, !graph.linearSteps.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(Array(steps.enumerated()), id: \.offset) { idx, label in
-                            Text(label)
-                                .font(.caption.weight(.medium))
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 7)
-                                .background(Theme.surface,
-                                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .stroke(Theme.accentBorder, lineWidth: 1)
-                                )
-                            if idx < steps.count - 1 {
+                        ForEach(Array(graph.linearSteps.enumerated()), id: \.offset) { idx, label in
+                            mermaidNodePill(label)
+                            if idx < graph.linearSteps.count - 1 {
                                 Image(systemName: "arrow.right")
                                     .font(.caption2.weight(.bold))
                                     .foregroundStyle(Theme.accent)
@@ -427,6 +427,26 @@ struct RichMarkdownView: View {
                         }
                     }
                     .padding(.vertical, 2)
+                }
+            } else if !graph.edges.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(graph.edges) { edge in
+                        HStack(spacing: 6) {
+                            mermaidNodePill(edge.from)
+                            if let lbl = edge.label, !lbl.isEmpty {
+                                Text(lbl)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Theme.subtleFill, in: Capsule())
+                            }
+                            Image(systemName: "arrow.right")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(Theme.accent)
+                            mermaidNodePill(edge.to)
+                        }
+                    }
                 }
             } else {
                 Text(code)
@@ -445,33 +465,72 @@ struct RichMarkdownView: View {
         )
     }
 
-    private func parseMermaidSteps(_ code: String) -> [String] {
-        var nodes: [String] = []
+    private func mermaidNodePill(_ label: String) -> some View {
+        Text(label)
+            .font(.caption.weight(.medium))
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
+            .background(Theme.surface,
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(Theme.accentBorder, lineWidth: 1)
+            )
+    }
+
+    private func parseMermaidGraph(_ code: String) -> (edges: [MermaidEdge], linearSteps: [String], isBranching: Bool) {
+        var edges: [MermaidEdge] = []
         var labels: [String: String] = [:]
+        var outDegrees: [String: Int] = [:]
+        var inDegrees: [String: Int] = [:]
+        var nextID = 0
+
         for rawLine in code.split(separator: "\n") {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty || line.hasPrefix("flowchart") || line.hasPrefix("graph") || line.hasPrefix("%%") {
+            if line.isEmpty || line.hasPrefix("flowchart") || line.hasPrefix("graph")
+                || line.hasPrefix("%%") || line.hasPrefix("subgraph") || line == "end" {
                 continue
             }
             let parts = line.components(separatedBy: "-->")
-            if parts.count > 1 {
-                for rawPart in parts {
-                    let clean = cleanMermaidNode(rawPart, labels: &labels)
-                    if !clean.isEmpty, !nodes.contains(clean) {
-                        nodes.append(clean)
-                    }
+            guard parts.count > 1 else { continue }
+            var chainNodes: [(name: String, incomingLabel: String?)] = []
+            for (idx, rawPart) in parts.enumerated() {
+                let (clean, edgeLabel) = cleanMermaidNode(rawPart, labels: &labels, hasEdgePrefix: idx > 0)
+                if !clean.isEmpty {
+                    chainNodes.append((clean, edgeLabel))
                 }
             }
+            for i in 0..<(max(0, chainNodes.count - 1)) {
+                let from = chainNodes[i].name
+                let to = chainNodes[i + 1].name
+                let label = chainNodes[i + 1].incomingLabel
+                edges.append(MermaidEdge(id: nextID, from: from, label: label, to: to))
+                nextID += 1
+                outDegrees[from, default: 0] += 1
+                inDegrees[to, default: 0] += 1
+            }
         }
-        return nodes
+        let isBranching = outDegrees.values.contains(where: { $0 > 1 })
+            || inDegrees.values.contains(where: { $0 > 1 })
+            || edges.contains(where: { $0.label != nil })
+        var linear: [String] = []
+        if !isBranching {
+            for edge in edges {
+                if !linear.contains(edge.from) { linear.append(edge.from) }
+                if !linear.contains(edge.to) { linear.append(edge.to) }
+            }
+        }
+        return (edges, linear, isBranching)
     }
 
-    private func cleanMermaidNode(_ raw: String, labels: inout [String: String]) -> String {
+    private func cleanMermaidNode(_ raw: String, labels: inout [String: String], hasEdgePrefix: Bool) -> (String, String?) {
         var s = raw.trimmingCharacters(in: .whitespaces)
-        if let pipe = s.range(of: "|") {
-            let afterPipe = String(s[pipe.upperBound...]).trimmingCharacters(in: .whitespaces)
-            if let secondPipe = afterPipe.range(of: "|") {
-                s = String(afterPipe[secondPipe.upperBound...]).trimmingCharacters(in: .whitespaces)
+        var edgeLabel: String?
+        if hasEdgePrefix, s.hasPrefix("|") {
+            let afterFirst = s.dropFirst()
+            if let endPipe = afterFirst.firstIndex(of: "|") {
+                edgeLabel = String(afterFirst[..<endPipe]).trimmingCharacters(in: .whitespaces)
+                s = String(afterFirst[afterFirst.index(after: endPipe)...]).trimmingCharacters(in: .whitespaces)
             }
         }
         for (open, close) in [("[", "]"), ("(", ")"), ("{", "}")] {
@@ -481,10 +540,10 @@ struct RichMarkdownView: View {
                 let label = String(s[s.index(after: o)..<c])
                     .trimmingCharacters(in: CharacterSet(charactersIn: "\"' [](){}"))
                 if !id.isEmpty && !label.isEmpty { labels[id] = label }
-                return label.isEmpty ? id : label
+                return (label.isEmpty ? id : label, edgeLabel)
             }
         }
-        return labels[s] ?? s
+        return (labels[s] ?? s, edgeLabel)
     }
 
     // Pure text parsing, run in a detached task: nonisolated
@@ -557,7 +616,8 @@ struct RichMarkdownView: View {
             }
 
             // Markdown table
-            if trimmed.hasPrefix("|") && i + 1 < lines.count && lines[i + 1].contains("---") {
+            if trimmed.hasPrefix("|") && i + 1 < lines.count
+                && isTableSeparatorLine(lines[i + 1]) {
                 let headers = splitTableRow(trimmed)
                 i += 2
                 var rows: [[String]] = []
@@ -569,6 +629,9 @@ struct RichMarkdownView: View {
                 continue
             }
 
+            let leadingSpaces = lines[i].prefix(while: { $0 == " " }).count
+            let indentLevel = min(3, leadingSpaces / 2)
+
             // Checklist
             if trimmed.hasPrefix("- [ ] ") || trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ") {
                 let checked = !trimmed.hasPrefix("- [ ] ")
@@ -578,13 +641,13 @@ struct RichMarkdownView: View {
 
             // Bullet
             if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-                blocks.append(.bullet(id: allocID(), text: String(trimmed.dropFirst(2))))
+                blocks.append(.bullet(id: allocID(), indent: indentLevel, text: String(trimmed.dropFirst(2))))
                 i += 1; continue
             }
 
             // Ordered list (`1. ...`, `2) ...`)
             if let dot = parseOrderedListPrefix(trimmed) {
-                blocks.append(.ordered(id: allocID(), marker: dot.marker, text: dot.body))
+                blocks.append(.ordered(id: allocID(), indent: indentLevel, marker: dot.marker, text: dot.body))
                 i += 1; continue
             }
 
@@ -592,6 +655,17 @@ struct RichMarkdownView: View {
             i += 1
         }
         return blocks
+    }
+
+    private nonisolated static func isTableSeparatorLine(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.contains("|") && trimmed.contains("---") else { return false }
+        let cells = splitTableRow(trimmed)
+        return !cells.isEmpty && cells.allSatisfy { cell in
+            let stripped = cell.replacingOccurrences(of: ":", with: "")
+                .trimmingCharacters(in: .whitespaces)
+            return stripped.count >= 3 && stripped.allSatisfy({ $0 == "-" })
+        }
     }
 
     private nonisolated static func parseOrderedListPrefix(_ line: String) -> (marker: String, body: String)? {

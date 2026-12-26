@@ -19,14 +19,18 @@ import UniformTypeIdentifiers
 final class LibraryStore: ObservableObject {
     @Published var recordings: [Recording] = []
     @Published var filter: LibraryFilter = .all
-    @Published var favoritesOnly: Bool = false
+    @Published var favoritesOnly: Bool = false {
+        didSet { recomputeDerivedCounts() }
+    }
     @Published var searchQuery: String = ""
+    @Published private(set) var filterCounts: [LibraryFilter: Int] = [:]
     @Published var selectedRecordingID: String?
     @Published var selectedSegments: [Segment] = []
     @Published var selectedInsights: [Insight] = []
     @Published var selectedInsightIndex: Int = 0
     @Published var selectedQAs: [QAEntry] = []
     @Published var selectedMinutesMarkdown: String = ""
+    @Published var selectedEmbeddings: [UUID: [Float]] = [:]
     @Published var storageBytes: Int64 = 0
     @Published var weeklyRecordingCount: Int = 0
     @Published var recentSprouts: [(recordingID: String, text: String, isTodo: Bool)] = []
@@ -39,6 +43,7 @@ final class LibraryStore: ObservableObject {
     @Published var activePlaybackSegmentID: UUID?
     /// True while the selected recording's artifacts load off-main.
     @Published private(set) var isLoadingSelection = false
+    @Published private(set) var isExporting = false
 
     let playback = PlaybackController()
 
@@ -50,6 +55,8 @@ final class LibraryStore: ObservableObject {
 
     private let store: RecordingStore
     private let settings: AppSettings
+    private var refreshTask: Task<Void, Never>?
+    private var refreshGeneration = 0
     private var indexTask: Task<Void, Never>?
     /// Normalized title + transcript per recording id, for search.
     /// Rebuilt off-main on every refresh — the invalidation point.
@@ -85,13 +92,15 @@ final class LibraryStore: ObservableObject {
         var insights: [Insight]
         var qas: [QAEntry]
         var minutes: String
+        var embeddings: [UUID: [Float]]
     }
     private var artifactCache: [String: CachedArtifacts] = [:]
     private var artifactCacheOrder: [String] = []
     private func cacheArtifacts(for id: String) {
         artifactCache[id] = CachedArtifacts(
             segments: selectedSegments, insights: selectedInsights,
-            qas: selectedQAs, minutes: selectedMinutesMarkdown)
+            qas: selectedQAs, minutes: selectedMinutesMarkdown,
+            embeddings: selectedEmbeddings)
         artifactCacheOrder.removeAll { $0 == id }
         artifactCacheOrder.append(id)
         while artifactCacheOrder.count > 8 {
@@ -131,10 +140,19 @@ final class LibraryStore: ObservableObject {
         }
     }
 
+    private func recomputeDerivedCounts() {
+        var counts: [LibraryFilter: Int] = [:]
+        for f in LibraryFilter.allCases { counts[f] = 0 }
+        for rec in recordings where !favoritesOnly || rec.isFavorite {
+            for f in LibraryFilter.allCases where f.matches(rec.kind) {
+                counts[f, default: 0] += 1
+            }
+        }
+        filterCounts = counts
+    }
+
     func count(for filter: LibraryFilter) -> Int {
-        recordings.filter {
-            (!favoritesOnly || $0.isFavorite) && filter.matches($0.kind)
-        }.count
+        filterCounts[filter] ?? 0
     }
 
     var selectedRecording: Recording? {
@@ -170,83 +188,105 @@ final class LibraryStore: ObservableObject {
             directory: directory,
             segments: isSelected ? selectedSegments : store.loadSegments(in: directory),
             insight: isSelected ? selectedInsight : store.loadInsight(in: directory),
-            minutesMarkdown: isSelected ? selectedMinutesMarkdown : store.loadMinutesMarkdown(in: directory)
+            minutesMarkdown: isSelected ? selectedMinutesMarkdown : store.loadMinutesMarkdown(in: directory),
+            isChinese: settings.l10n.isChinese
         )
     }
 
     // MARK: - Refresh / selection
 
     func refresh() {
-        recordings = store.list()
-        if let selectedRecordingID,
-           !recordings.contains(where: { $0.id == selectedRecordingID }) {
-            self.selectedRecordingID = nil
-            selectedSegments = []
-            selectedInsights = []
-            selectedInsightIndex = 0
-            selectedQAs = []
-            selectedMinutesMarkdown = ""
-            loadedRecordingID = nil
-            isLoadingSelection = false
-        }
-        weeklyRecordingCount = LibraryGrouping.weeklyCount(
-            recordings, now: Date(), calendar: .current)
-
-        let snapshot = recordings
+        refreshGeneration += 1
+        let generation = refreshGeneration
         let store = self.store
-        // Screen text enters the history-connector index (which
-        // feeds LLM search) only under the same user boundary
-        // as every other LLM path; local search still sees the
-        // full minutes. Daily 所见 records contribute title +
-        // summary only, never their screen text, to history.
         let screenTextToLLM = settings.screenTextToLLMEnabled
+        refreshTask?.cancel()
         indexTask?.cancel()
-        indexTask = Task { [weak self] in
-            let (bytes, index, history, sprouts) = await Task.detached(priority: .utility) {
-                var built: [String: LibrarySearch.IndexEntry] = [:]
-                var builtHistory: [String: HistoryIndexEntry] = [:]
-                var collectedSprouts: [(recordingID: String, text: String, isTodo: Bool)] = []
-                for recording in snapshot {
-                    if Task.isCancelled { break }
-                    let directory = store.directory(for: recording)
-                    let segmentTexts = store.loadSegments(in: directory).map(\.text)
-                    built[recording.id] = LibrarySearch.IndexEntry(
-                        title: recording.title,
-                        segmentTexts: segmentTexts)
-                    let minutes = store.loadMinutesMarkdown(in: directory)
-                    let transcriptText = segmentTexts.joined(separator: " ")
-                    let historyMinutes = recording.kind == .screenWatch
-                        ? ""
-                        : screenTextToLLM
-                            ? minutes
-                            : MinutesSourceComposer.strippingManaged(
-                                from: minutes)
-                    let historyText = "\(recording.title)\n\(recording.summary ?? "")\n\(historyMinutes)\n\(transcriptText)"
-                    builtHistory[recording.id] = HistoryIndexEntry(
-                        title: recording.title,
-                        entry: LibrarySearch.IndexEntry(
-                            text: LibrarySearch.normalize(historyText)),
-                        snippetSource: !historyMinutes.isEmpty
-                            ? historyMinutes
-                            : (!(recording.summary ?? "").isEmpty
-                                ? recording.summary! : transcriptText))
-                    if collectedSprouts.count < 4,
-                       let insight = store.loadInsight(in: directory) {
-                        for todo in insight.todos where collectedSprouts.count < 4 {
-                            collectedSprouts.append((recording.id, todo, true))
+        refreshTask = Task { [weak self] in
+            let listed = await Task.detached(priority: .userInitiated) {
+                store.list()
+            }.value
+            guard !Task.isCancelled, let self, self.refreshGeneration == generation else { return }
+            self.recordings = listed
+            if let selectedRecordingID = self.selectedRecordingID,
+               !listed.contains(where: { $0.id == selectedRecordingID }) {
+                self.selectedRecordingID = nil
+                self.selectedSegments = []
+                self.selectedInsights = []
+                self.selectedInsightIndex = 0
+                self.selectedQAs = []
+                self.selectedMinutesMarkdown = ""
+                self.selectedEmbeddings = [:]
+                self.loadedRecordingID = nil
+                self.isLoadingSelection = false
+            }
+            self.weeklyRecordingCount = LibraryGrouping.weeklyCount(
+                listed, now: Date(), calendar: .current)
+            self.recomputeDerivedCounts()
+
+            self.indexTask = Task { [weak self] in
+                let (bytes, index, history, sprouts) = await Task.detached(priority: .utility) {
+                    var built: [String: LibrarySearch.IndexEntry] = [:]
+                    var builtHistory: [String: HistoryIndexEntry] = [:]
+                    var collectedSprouts: [(recordingID: String, text: String, isTodo: Bool)] = []
+                    for recording in listed {
+                        if Task.isCancelled { break }
+                        let directory = store.directory(for: recording)
+                        let loadedSegments = store.loadSegments(in: directory)
+                        let segmentTexts = loadedSegments.map(\.text)
+                        let speakerNames = Array(Set(loadedSegments.compactMap { $0.speakerName })).filter { !$0.isEmpty }
+                        let minutes = store.loadMinutesMarkdown(in: directory)
+                        let loadedInsight = store.loadInsight(in: directory)
+                        var extraParts: [String] = []
+                        if let sum = recording.summary, !sum.isEmpty { extraParts.append(sum) }
+                        if !speakerNames.isEmpty { extraParts.append(speakerNames.joined(separator: " ")) }
+                        if !minutes.isEmpty { extraParts.append(minutes) }
+                        if let ins = loadedInsight {
+                            extraParts.append(ins.summary)
+                            extraParts.append(contentsOf: ins.todos)
+                            extraParts.append(contentsOf: ins.ideas)
                         }
-                        for idea in insight.ideas where collectedSprouts.count < 4 {
-                            collectedSprouts.append((recording.id, idea, false))
+                        if recording.kind == .screenWatch {
+                            let screenTexts = store.loadScreenTexts(in: directory)
+                            extraParts.append(contentsOf: screenTexts.map(\.text))
+                        }
+                        built[recording.id] = LibrarySearch.IndexEntry(
+                            title: recording.title,
+                            segmentTexts: segmentTexts,
+                            extraText: extraParts.joined(separator: " "))
+                        let transcriptText = segmentTexts.joined(separator: " ")
+                        let historyMinutes = recording.kind == .screenWatch
+                            ? ""
+                            : screenTextToLLM
+                                ? minutes
+                                : MinutesSourceComposer.strippingManaged(
+                                    from: minutes)
+                        let historyText = "\(recording.title)\n\(recording.summary ?? "")\n\(historyMinutes)\n\(transcriptText)"
+                        builtHistory[recording.id] = HistoryIndexEntry(
+                            title: recording.title,
+                            entry: LibrarySearch.IndexEntry(
+                                text: LibrarySearch.normalize(historyText)),
+                            snippetSource: !historyMinutes.isEmpty
+                                ? historyMinutes
+                                : (!(recording.summary ?? "").isEmpty
+                                    ? recording.summary! : transcriptText))
+                        if collectedSprouts.count < 4, let insight = loadedInsight {
+                            for todo in insight.todos where collectedSprouts.count < 4 {
+                                collectedSprouts.append((recording.id, todo, true))
+                            }
+                            for idea in insight.ideas where collectedSprouts.count < 4 {
+                                collectedSprouts.append((recording.id, idea, false))
+                            }
                         }
                     }
-                }
-                return (store.totalBytes(), built, builtHistory, sprouts: collectedSprouts)
-            }.value
-            guard !Task.isCancelled, let self else { return }
-            self.storageBytes = bytes
-            self.searchIndex = index
-            self.historyIndex = history
-            self.recentSprouts = sprouts
+                    return (store.totalBytes(), built, builtHistory, sprouts: collectedSprouts)
+                }.value
+                guard !Task.isCancelled, let self, self.refreshGeneration == generation else { return }
+                self.storageBytes = bytes
+                self.searchIndex = index
+                self.historyIndex = history
+                self.recentSprouts = sprouts
+            }
         }
     }
 
@@ -271,6 +311,7 @@ final class LibraryStore: ObservableObject {
             selectedInsightIndex = 0
             selectedQAs = []
             selectedMinutesMarkdown = ""
+            selectedEmbeddings = [:]
             playback.load(directory: nil, segments: [])
             isLoadingSelection = false
             return
@@ -285,6 +326,7 @@ final class LibraryStore: ObservableObject {
             selectedInsightIndex = 0
             selectedQAs = cached.qas
             selectedMinutesMarkdown = cached.minutes
+            selectedEmbeddings = cached.embeddings
             isLoadingSelection = false
             loadedRecordingID = recording.id
             playback.load(directory: directory,
@@ -317,6 +359,7 @@ final class LibraryStore: ObservableObject {
                 store: store, directory: directory,
                 source: recording.sourceContext,
                 isChinese: settings.l10n.isChinese)
+            selectedEmbeddings = RecordingStore.loadVoiceprintEmbeddings(in: directory)
             isLoadingSelection = false
             loadedRecordingID = recording.id
             cacheArtifacts(for: recording.id)
@@ -348,7 +391,8 @@ final class LibraryStore: ObservableObject {
                     segments: store.loadSegments(in: directory),
                     insights: store.loadInsights(in: directory),
                     qas: store.loadQAs(in: directory),
-                    minutes: minutes
+                    minutes: minutes,
+                    embeddings: RecordingStore.loadVoiceprintEmbeddings(in: directory)
                 )
             }.value
             guard let self,
@@ -372,6 +416,7 @@ final class LibraryStore: ObservableObject {
             if !self.writebackDuringLoad.contains("minutes") {
                 self.selectedMinutesMarkdown = loaded.minutes
             }
+            self.selectedEmbeddings = loaded.embeddings
             self.writebackDuringLoad = []
             self.isLoadingSelection = false
             self.loadedRecordingID = recording.id
@@ -438,8 +483,24 @@ final class LibraryStore: ObservableObject {
         guard selectedRecordingID == recordingID else { return false }
         if isLoadingSelection { writebackDuringLoad.insert("segments") }
         mutate(&selectedSegments)
+        playback.updateSegments(selectedSegments)
         syncCachedArtifacts(for: recordingID)
         return true
+    }
+
+    func reloadSelectedPlayback() {
+        guard let recording = selectedRecording else { return }
+        let directory = store.directory(for: recording)
+        selectedEmbeddings = RecordingStore.loadVoiceprintEmbeddings(in: directory)
+        syncCachedArtifacts(for: recording.id)
+        playback.load(directory: directory, segments: selectedSegments)
+    }
+
+    func reloadSelectedEmbeddings() {
+        guard let recording = selectedRecording else { return }
+        selectedEmbeddings = RecordingStore.loadVoiceprintEmbeddings(
+            in: store.directory(for: recording))
+        syncCachedArtifacts(for: recording.id)
     }
 
     // MARK: - History connector index query
@@ -492,6 +553,7 @@ final class LibraryStore: ObservableObject {
         }
         weeklyRecordingCount = LibraryGrouping.weeklyCount(
             recordings, now: Date(), calendar: .current)
+        recomputeDerivedCounts()
 
         let directory = store.directory(for: recording)
         let resolvedSegments = segments ?? (
@@ -499,14 +561,29 @@ final class LibraryStore: ObservableObject {
                 ? selectedSegments : store.loadSegments(in: directory)
         )
         let segmentTexts = resolvedSegments.map(\.text)
-        searchIndex[recording.id] = LibrarySearch.IndexEntry(
-            title: recording.title,
-            segmentTexts: segmentTexts
-        )
+        let speakerNames = Array(Set(resolvedSegments.compactMap { $0.speakerName })).filter { !$0.isEmpty }
 
         let resolvedMinutes = minutes ?? (
             recording.id == selectedRecordingID && !isLoadingSelection
                 ? selectedMinutesMarkdown : store.loadMinutesMarkdown(in: directory)
+        )
+        let resolvedInsight = insight ?? (
+            recording.id == selectedRecordingID && !isLoadingSelection
+                ? selectedInsight : store.loadInsight(in: directory)
+        )
+        var extraParts: [String] = []
+        if let sum = recording.summary, !sum.isEmpty { extraParts.append(sum) }
+        if !speakerNames.isEmpty { extraParts.append(speakerNames.joined(separator: " ")) }
+        if !resolvedMinutes.isEmpty { extraParts.append(resolvedMinutes) }
+        if let ins = resolvedInsight {
+            extraParts.append(ins.summary)
+            extraParts.append(contentsOf: ins.todos)
+            extraParts.append(contentsOf: ins.ideas)
+        }
+        searchIndex[recording.id] = LibrarySearch.IndexEntry(
+            title: recording.title,
+            segmentTexts: segmentTexts,
+            extraText: extraParts.joined(separator: " ")
         )
         let transcriptText = segmentTexts.joined(separator: " ")
         let historyMinutes = recording.kind == .screenWatch
@@ -545,6 +622,7 @@ final class LibraryStore: ObservableObject {
         recentSprouts.removeAll { $0.recordingID == id }
         weeklyRecordingCount = LibraryGrouping.weeklyCount(
             recordings, now: Date(), calendar: .current)
+        recomputeDerivedCounts()
         if selectedRecordingID == id {
             playback.load(directory: nil, segments: [])
             selectedRecordingID = nil
@@ -607,6 +685,7 @@ final class LibraryStore: ObservableObject {
         selectedInsightIndex = 0
         selectedQAs = []
         selectedMinutesMarkdown = ""
+        selectedEmbeddings = [:]
         loadedRecordingID = nil
         isLoadingSelection = false
         refresh()
@@ -656,10 +735,16 @@ final class LibraryStore: ObservableObject {
             panel.nameFieldStringValue = target.suggestedFilename(snapshot)
             panel.allowedContentTypes = target.allowedContentTypes(snapshot)
             guard panel.runModal() == .OK, let url = panel.url else { return }
-            do {
-                try write(snapshot, url)
-            } catch {
-                onError?("\(error)")
+            isExporting = true
+            Task { @MainActor [weak self] in
+                do {
+                    try await Task.detached(priority: .userInitiated) {
+                        try write(snapshot, url)
+                    }.value
+                } catch {
+                    self?.onError?("\(error)")
+                }
+                self?.isExporting = false
             }
         }
     }
@@ -674,6 +759,7 @@ struct RecordingSnapshot {
     let segments: [Segment]
     let insight: Insight?
     let minutesMarkdown: String
+    let isChinese: Bool
 
     func audioURL(for track: Track) -> URL? {
         RecordingStore.audioFileURL(for: track, in: directory)
@@ -744,11 +830,15 @@ enum ExportRegistry {
             let text = LibraryMarkdown.document(
                 recording: snapshot.recording,
                 segments: snapshot.segments,
-                insight: snapshot.insight)
+                insight: snapshot.insight,
+                minutesMarkdown: snapshot.minutesMarkdown,
+                isChinese: snapshot.isChinese)
             try text.write(to: url, atomically: true, encoding: .utf8)
         }),
         systemImage: "square.and.arrow.up",
-        suggestedFilename: { "\($0.recording.title).md" },
+        suggestedFilename: {
+            TranscriptExporter.sanitizedFilename($0.recording.title, extension: "md")
+        },
         allowedContentTypes: { _ in [.plainText] }
     )
 
@@ -762,11 +852,14 @@ enum ExportRegistry {
                 segments: snapshot.segments,
                 insight: snapshot.insight,
                 minutesMarkdown: snapshot.minutesMarkdown,
+                isChinese: snapshot.isChinese,
                 to: url
             )
         }),
         systemImage: "doc.richtext",
-        suggestedFilename: { "\($0.recording.title).docx" },
+        suggestedFilename: {
+            TranscriptExporter.sanitizedFilename($0.recording.title, extension: "docx")
+        },
         allowedContentTypes: { _ in
             [UTType(filenameExtension: "docx") ?? .data]
         }
@@ -781,7 +874,9 @@ enum ExportRegistry {
             try text.write(to: url, atomically: true, encoding: .utf8)
         }),
         systemImage: "captions.bubble",
-        suggestedFilename: { "\($0.recording.title).srt" },
+        suggestedFilename: {
+            TranscriptExporter.sanitizedFilename($0.recording.title, extension: "srt")
+        },
         allowedContentTypes: { _ in [.plainText] }
     )
 
@@ -794,7 +889,9 @@ enum ExportRegistry {
             try text.write(to: url, atomically: true, encoding: .utf8)
         }),
         systemImage: "captions.bubble.fill",
-        suggestedFilename: { "\($0.recording.title).vtt" },
+        suggestedFilename: {
+            TranscriptExporter.sanitizedFilename($0.recording.title, extension: "vtt")
+        },
         allowedContentTypes: { _ in [.plainText] }
     )
 
@@ -806,12 +903,15 @@ enum ExportRegistry {
             let text = TranscriptExporter.plainText(
                 recording: snapshot.recording,
                 segments: snapshot.segments,
-                insight: snapshot.insight
+                insight: snapshot.insight,
+                isChinese: snapshot.isChinese
             )
             try text.write(to: url, atomically: true, encoding: .utf8)
         }),
         systemImage: "doc.plaintext",
-        suggestedFilename: { "\($0.recording.title).txt" },
+        suggestedFilename: {
+            TranscriptExporter.sanitizedFilename($0.recording.title, extension: "txt")
+        },
         allowedContentTypes: { _ in [.plainText] }
     )
 
@@ -823,7 +923,9 @@ enum ExportRegistry {
             LibraryMarkdown.document(
                 recording: snapshot.recording,
                 segments: snapshot.segments,
-                insight: snapshot.insight)
+                insight: snapshot.insight,
+                minutesMarkdown: snapshot.minutesMarkdown,
+                isChinese: snapshot.isChinese)
         }),
         systemImage: "doc.on.doc"
     )
@@ -838,7 +940,9 @@ enum ExportRegistry {
                 mic: snapshot.audioURL(for: .mic),
                 to: url)
         }),
-        suggestedFilename: { "\($0.recording.title)-mixed.m4a" },
+        suggestedFilename: {
+            TranscriptExporter.sanitizedFilename($0.recording.title, suffix: "mixed", extension: "m4a")
+        },
         allowedContentTypes: { _ in [.mpeg4Audio, .wav] }
     )
 
@@ -869,7 +973,8 @@ enum ExportRegistry {
             },
             suggestedFilename: { snapshot in
                 let ext = snapshot.audioURL(for: track)?.pathExtension ?? "wav"
-                return "\(snapshot.recording.title)-\(suffix).\(ext)"
+                return TranscriptExporter.sanitizedFilename(
+                    snapshot.recording.title, suffix: suffix, extension: ext)
             },
             allowedContentTypes: { snapshot in
                 let ext = snapshot.audioURL(for: track)?.pathExtension.lowercased()

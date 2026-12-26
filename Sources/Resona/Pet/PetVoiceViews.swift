@@ -18,6 +18,13 @@ struct PetVoiceSettingsSection: View {
     /// Jump to another settings page/item (TTS -> LLM config).
     var navigate: SettingsNavigate? = nil
 
+    @State private var sherpaSpeakerCount = 1
+    private static let wakeTimeFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm:ss"
+        return fmt
+    }()
+
     private var l: L10n { settings.l10n }
     private var name: String { voice.petName }
 
@@ -209,7 +216,7 @@ struct PetVoiceSettingsSection: View {
             HStack(spacing: 8) {
                 Text(l.tf("voice.wakeTest", name, name))
                     .font(.caption.weight(.medium))
-                levelMeter
+                PetWakeLevelMeter(meterState: voice.meterState)
                 Button(l.t("voice.wakeRecheck")) {
                     voice.recheckWake()
                 }
@@ -221,28 +228,14 @@ struct PetVoiceSettingsSection: View {
         }
     }
 
-    private var levelMeter: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.secondary.opacity(0.2))
-                Capsule().fill(Color.green)
-                    .frame(width: geo.size.width
-                           * min(1, voice.wakeLevel))
-            }
-        }
-        .frame(width: 110, height: 6)
-    }
-
     private var wakeDiagText: String {
         var parts = [
             l.tf("voice.wakeDiagFrames", voice.micFramesReceived),
             l.tf("voice.wakeDiagHits", voice.wakeHitCount),
         ]
         if let hit = voice.lastWakeHit {
-            let fmt = DateFormatter()
-            fmt.dateFormat = "HH:mm:ss"
             parts.append(l.tf("voice.wakeDiagLast",
-                              fmt.string(from: hit.at)))
+                              Self.wakeTimeFormatter.string(from: hit.at)))
             // No upstream trigger score exists; tokens +
             // duration + peak level are the tuning proxies.
             if !hit.tokens.isEmpty {
@@ -275,6 +268,9 @@ struct PetVoiceSettingsSection: View {
             .frame(maxWidth: 260, alignment: .trailing)
             .onChange(of: settings.ttsProvider) { _, newValue in
                 settings.applyTTSPreset(newValue)
+                if newValue == TTSProvider.sherpa.rawValue {
+                    voice.prewarmTTS()
+                }
             }
         }
         .settingsAnchor("pet.ttsProvider", highlightID: highlightID)
@@ -369,34 +365,33 @@ struct PetVoiceSettingsSection: View {
                 )
                 .settingsAnchor("pet.ttsStyle", highlightID: highlightID)
             }
-            if activeProvider == .openai || activeProvider == .elevenlabs || activeProvider == .minimax {
-                SettingsRowDivider()
-                HStack(spacing: 14) {
-                    Text(l.t("voice.ttsSpeed"))
-                        .font(.callout)
-                        .frame(width: 152, alignment: .leading)
-                    Slider(value: $settings.ttsSpeed, in: 0.7...1.5, step: 0.05)
-                    Text("\(settings.ttsSpeed, specifier: "%.2g")×")
-                        .font(.callout.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(width: 44, alignment: .trailing)
-                }
-                .settingsAnchor("pet.ttsSpeed", highlightID: highlightID)
-            }
             Text(ttsProviderHint(for: activeProvider))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+        if activeProvider == .openai || activeProvider == .elevenlabs || activeProvider == .minimax || activeProvider == .sherpa {
+            SettingsRowDivider()
+            HStack(spacing: 14) {
+                Text(l.t("voice.ttsSpeed"))
+                    .font(.callout)
+                    .frame(width: 152, alignment: .leading)
+                Slider(value: $settings.ttsSpeed, in: 0.7...1.5, step: 0.05)
+                Text("\(settings.ttsSpeed, specifier: "%.2g")×")
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, alignment: .trailing)
+            }
+            .settingsAnchor("pet.ttsSpeed", highlightID: highlightID)
         }
         if activeProvider == .sherpa {
             SettingsRowDivider()
             sherpaPresetSection
 
             SettingsRowDivider()
-            let maxSpeakers = SherpaTTSEngine.speakerCountHint(in: settings.ttsSherpaModelDir)
             SettingsControlRow(
                 title: l.t("voice.ttsSherpaSpeakerID"),
-                subtitle: maxSpeakers > 1
-                    ? l.tf("voice.ttsSherpaSpeakerRange", maxSpeakers)
+                subtitle: sherpaSpeakerCount > 1
+                    ? l.tf("voice.ttsSherpaSpeakerRange", sherpaSpeakerCount)
                     : l.t("voice.ttsSherpaSingleSpeaker")
             ) {
                 HStack(spacing: 8) {
@@ -406,13 +401,16 @@ struct PetVoiceSettingsSection: View {
                     Stepper(
                         "",
                         value: $settings.ttsSherpaSpeakerID,
-                        in: 0...max(0, maxSpeakers - 1)
+                        in: 0...max(0, sherpaSpeakerCount - 1)
                     )
                     .labelsHidden()
-                    .disabled(maxSpeakers <= 1)
+                    .disabled(sherpaSpeakerCount <= 1)
                 }
             }
             .settingsAnchor("pet.ttsSherpaSpeakerID", highlightID: highlightID)
+            .task(id: settings.ttsSherpaModelDir) {
+                sherpaSpeakerCount = await SherpaTTSEngine.speakerCountHintAsync(in: settings.ttsSherpaModelDir)
+            }
 
             SettingsRowDivider()
             SettingsPathField(
@@ -705,7 +703,7 @@ struct PetVoiceBubbleView: View {
 
             if voice.isCommandListening {
                 HStack(alignment: .center, spacing: 10) {
-                    voiceMeterBars
+                    PetVoiceBarsWaveform(meterState: voice.meterState)
                     let transcript = PetVoiceTranscriptClipper.tailDisplay(
                         voice.partialText.isEmpty ? (voice.bubbleText ?? "") : voice.partialText,
                         maxChars: 110
@@ -753,18 +751,37 @@ struct PetVoiceBubbleView: View {
             }
         }
     }
+}
 
-    /// Adaptive 5-bar waveform driven by `PetVoiceMeter` (Tako `VoiceMeter` style).
-    private var voiceMeterBars: some View {
+private struct PetWakeLevelMeter: View {
+    @ObservedObject var meterState: PetVoiceMeterState
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.secondary.opacity(0.2))
+                Capsule().fill(Color.green)
+                    .frame(width: geo.size.width * min(1, meterState.wakeLevel))
+            }
+        }
+        .frame(width: 110, height: 6)
+    }
+}
+
+/// Adaptive 5-bar waveform driven by isolated `PetVoiceMeterState`.
+private struct PetVoiceBarsWaveform: View {
+    @ObservedObject var meterState: PetVoiceMeterState
+
+    var body: some View {
         HStack(spacing: 3.5) {
-            ForEach(0..<min(5, voice.voiceBars.count), id: \.self) { index in
-                let val = voice.voiceBars[index]
+            ForEach(0..<min(5, meterState.voiceBars.count), id: \.self) { index in
+                let val = meterState.voiceBars[index]
                 Capsule()
                     .fill(Theme.accent)
                     .frame(width: 4, height: 6 + 22 * CGFloat(val))
             }
         }
         .frame(width: 34, height: 30, alignment: .center)
-        .animation(.easeOut(duration: 0.08), value: voice.voiceBars)
+        .animation(.easeOut(duration: 0.08), value: meterState.voiceBars)
     }
 }

@@ -151,13 +151,19 @@ extension OctopusPetController {
             .dropFirst()
             .sink { [weak self, weak appState] _ in
                 guard let self, let appState else { return }
+                let currentWindowID = appState.perception.attachedWindowIDValue
+                let windowChanged = currentWindowID != self.lastCeremonyWindowID
+
                 self.stackCheckForced = true
-                self.lastAttachedWindowFrame = nil
-                self.applyPanelLevels(appState: appState)
-                // Attach ceremony (Tako Enchant): ink spreads
-                // from the grip, window picture jellies.
-                if appState.perception.isAttached {
+                if let currentWindowID {
+                    guard windowChanged else { return }
+                    self.lastCeremonyWindowID = currentWindowID
+                    self.lastAttachedWindowFrame = nil
+                    self.applyPanelLevels(appState: appState)
+                    // Attach ceremony (Tako Enchant): ink spreads
+                    // from the grip, window picture jellies.
                     self.updateBorderPanel(appState: appState)
+                    self.updateAttachStack(appState: appState, now: Date())
                     let g = PetAttachCeremony.gripPoint(
                         edge: appState.perception.attachedEdge ?? .left,
                         along: appState.perception.attachedAlongRatio)
@@ -171,11 +177,15 @@ extension OctopusPetController {
                         let image = await appState?.perception
                             .captureAttachedImage()
                         guard let image, let self, let appState,
-                              appState.perception.isAttached
+                              appState.perception.isAttached,
+                              appState.perception.attachedWindowIDValue == currentWindowID
                         else { return }
                         self.borderView?.startJelly(image: image)
                     }
                 } else {
+                    self.lastCeremonyWindowID = nil
+                    self.lastAttachedWindowFrame = nil
+                    self.applyPanelLevels(appState: appState)
                     self.borderPeelUntil = Date()
                         .addingTimeInterval(0.34)
                     self.borderView?.peel()
@@ -242,6 +252,8 @@ extension OctopusPetController {
                       !isDragging, panel?.isVisible == true,
                       let borderID = borderPanel?.windowNumber {
                 panel?.order(.above, relativeTo: borderID)
+            } else if !isDragging, panel?.isVisible == true {
+                panel?.order(.above, relativeTo: Int(targetID))
             }
             if auxPanel?.isVisible == true,
                auxIsStacked(kind: auxKind, attached: true),
@@ -255,14 +267,6 @@ extension OctopusPetController {
         applyPanelLevels(appState: appState)
         guard let zOrder = appState.perception.attachedZOrder()
         else { return }
-        if chatOpen, let chatPanel, chatPanel.isVisible {
-            let chatID = chatPanel.windowNumber
-            let ci = zOrder.firstIndex(of: chatID)
-            let ti = zOrder.firstIndex(of: Int(targetID))
-            if !(ci != nil && ti != nil && ci! < ti!) {
-                chatPanel.order(.above, relativeTo: Int(targetID))
-            }
-        }
         let borderID = (borderPanel?.isVisible == true)
             ? borderPanel?.windowNumber : nil
         let petID = (!isDragging && panel?.isVisible == true)
@@ -271,12 +275,24 @@ extension OctopusPetController {
                      && auxIsStacked(kind: auxKind, attached: true))
             ? auxPanel?.windowNumber : nil
         let chatBaseID = (chatOpen && chatPanel?.isVisible == true) ? chatPanel?.windowNumber : nil
-        let orders = AttachStackPolicy.orders(
-            zOrderFrontToBack: zOrder, target: Int(targetID),
-            border: borderID, pet: petID, aux: auxID)
-        let borderAnchor = chatBaseID ?? Int(targetID)
-        let petAnchor = borderID ?? chatBaseID ?? Int(targetID)
-        let auxAnchor = petID ?? borderID ?? chatBaseID ?? Int(targetID)
+        var chatReordered = false
+        if let chatPanel, let chatID = chatBaseID {
+            let ci = zOrder.firstIndex(of: chatID)
+            let ti = zOrder.firstIndex(of: Int(targetID))
+            if !(ci != nil && ti != nil && ci! < ti!) {
+                chatPanel.order(.above, relativeTo: Int(targetID))
+                chatReordered = true
+            }
+        }
+        let baseAnchor = chatBaseID ?? Int(targetID)
+        let borderAnchor = baseAnchor
+        let petAnchor = borderID ?? baseAnchor
+        let auxAnchor = petID ?? borderID ?? baseAnchor
+        let orders: [AttachStackOrder] = chatReordered
+            ? [.borderAboveTarget, .petAboveBorderOrTarget, .auxAbovePetOrBorderOrTarget]
+            : AttachStackPolicy.orders(
+                zOrderFrontToBack: zOrder, target: baseAnchor,
+                border: borderID, pet: petID, aux: auxID)
         for order in orders {
             switch order {
             case .borderAboveTarget:

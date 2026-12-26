@@ -176,6 +176,14 @@ struct InsightCard: View {
                 HStack(spacing: 8) {
                     if intelligence.state(for: .insight).isRunning {
                         ProgressView().controlSize(.small)
+                        Button {
+                            intelligence.cancelTask(.insight)
+                        } label: {
+                            Label(l.t("askPet.stopReading"), systemImage: "stop.fill")
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(SoftButtonStyle(destructive: true))
+                        .controlSize(.small)
                     } else if library.selectedInsight == nil {
                         Button {
                             intelligence.generateInsight()
@@ -410,7 +418,18 @@ struct QACard: View {
                 )
 
                 if intelligence.state(for: .questionAnswer).isRunning {
-                    ProgressView().controlSize(.small)
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Button {
+                            intelligence.cancelTask(.questionAnswer)
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.caption2.weight(.bold))
+                        }
+                        .buttonStyle(SoftButtonStyle(destructive: true))
+                        .controlSize(.small)
+                        .help(l.t("askPet.stopReading"))
+                    }
                 } else {
                     Button {
                         intelligence.askActiveQAScope()
@@ -547,7 +566,29 @@ struct LiveSproutPanel: View {
                 Spacer()
                 if intelligence.state(for: .copilot).isRunning {
                     ProgressView().controlSize(.small)
+                    Button {
+                        intelligence.cancelTask(.copilot)
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.caption2.weight(.bold))
+                    }
+                    .buttonStyle(SoftButtonStyle(destructive: true))
+                    .controlSize(.small)
+                    .help(l.t("askPet.stopReading"))
                 }
+                Button {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        appState.closeLiveCopilotPanel()
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(Theme.subtleFill, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
             }
 
             if intelligence.state(for: .copilot).isRunning {
@@ -564,6 +605,26 @@ struct LiveSproutPanel: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
+                    if let partial = intelligence.streamingCopilotAnswer,
+                       !partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.mini)
+                                Text(l.t("copilot.thinking"))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Theme.accent)
+                            }
+                            RichMarkdownView(
+                                markdown: partial,
+                                style: .compact()
+                            )
+                        }
+                        .padding(11)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.accentTint,
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+
                     ForEach(Array(intelligence.liveSprouts)) { item in
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 6) {

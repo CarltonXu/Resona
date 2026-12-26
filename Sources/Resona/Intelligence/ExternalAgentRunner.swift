@@ -36,6 +36,11 @@ final class ExternalAgentRunner: ObservableObject {
     @Published var detectedBinaries: [ExternalAgentPreset: String] = [:]
 
     private static let gatewayTokenAccount = "resona.externalAgent.bearer"
+    private static let gatewaySession = URLSession(
+        configuration: .ephemeral,
+        delegate: NoRedirectURLSessionDelegate.shared,
+        delegateQueue: nil
+    )
     private let configDirProvider: () -> URL
 
     init(configDirProvider: @escaping () -> URL = { DataStoragePaths.agentConfigURL() }) {
@@ -224,9 +229,6 @@ final class ExternalAgentRunner: ObservableObject {
         blocks.append(isChinese
             ? "你是用户的本地桌面助手，正在协作回答一个关于当前会议或屏幕窗口的问题。请只读分析、直接给出清晰、重点突出的回答。"
             : "You are the user's local assistant answering a question about the current meeting or screen context. Provide a concise, focused answer.")
-        if !installedSkillsSummary.isEmpty {
-            blocks.append(installedSkillsSummary)
-        }
         if !screenContext.isEmpty {
             blocks.append((isChinese ? "当前屏幕/窗口上下文：\n" : "Current screen/window context:\n")
                 + String(screenContext.prefix(3_000)))
@@ -250,65 +252,25 @@ final class ExternalAgentRunner: ObservableObject {
     ) async throws -> String {
         let workDir = resolvedWorkingDirectory()
         let timeout = max(5, timeoutSeconds)
-        return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: executablePath)
-                process.arguments = arguments
-                process.currentDirectoryURL = workDir
-
-                var env = ProcessInfo.processInfo.environment
-                let extraPath = "/opt/homebrew/bin:/usr/local/bin:\(FileManager.default.homeDirectoryForCurrentUser.path)/.local/bin"
-                env["PATH"] = "\(extraPath):\(env["PATH"] ?? "/usr/bin:/bin")"
-                process.environment = env
-
-                let stdoutPipe = Pipe()
-                let stderrPipe = Pipe()
-                process.standardOutput = stdoutPipe
-                process.standardError = stderrPipe
-                // Close stdin immediately so headless CLIs never hang waiting for EOF.
-                process.standardInput = FileHandle.nullDevice
-
-                let lock = NSLock()
-                var finished = false
-                func resumeOnce(_ result: Result<String, Error>) {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    guard !finished else { return }
-                    finished = true
-                    continuation.resume(with: result)
-                }
-
-                let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
-                timer.schedule(deadline: .now() + timeout)
-                timer.setEventHandler {
-                    if process.isRunning { process.terminate() }
-                    resumeOnce(.failure(ExternalAgentError.timeout(timeout)))
-                }
-                timer.resume()
-
-                do {
-                    try process.run()
-                    process.waitUntilExit()
-                    timer.cancel()
-                    let out = String(data: stdoutPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                    let err = String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                    if process.terminationStatus == 0 {
-                        let cleaned = out.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !cleaned.isEmpty else {
-                            resumeOnce(.failure(ExternalAgentError.emptyResponse))
-                            return
-                        }
-                        resumeOnce(.success(SkillSecurityPolicy.truncatedOutput(cleaned)))
-                    } else {
-                        let detail = (err.isEmpty ? out : err).trimmingCharacters(in: .whitespacesAndNewlines)
-                        resumeOnce(.failure(ExternalAgentError.failed(Int(process.terminationStatus), SkillSecurityPolicy.truncatedOutput(detail, limit: 600))))
-                    }
-                } catch {
-                    timer.cancel()
-                    resumeOnce(.failure(error))
-                }
+        var env = ProcessInfo.processInfo.environment
+        let extraPath = "/opt/homebrew/bin:/usr/local/bin:\(FileManager.default.homeDirectoryForCurrentUser.path)/.local/bin"
+        env["PATH"] = "\(extraPath):\(env["PATH"] ?? "/usr/bin:/bin")"
+        do {
+            let cleaned = try await SkillService.runBoundedProcess(
+                executablePath: executablePath,
+                arguments: arguments,
+                extraEnvironment: [:],
+                timeoutSeconds: timeout,
+                workingDirectory: workDir,
+                environmentOverride: env,
+                onTimeout: { ExternalAgentError.timeout(timeout) }
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleaned.isEmpty else {
+                throw ExternalAgentError.emptyResponse
             }
+            return cleaned
+        } catch let SkillServiceError.httpStatus(code, detail) {
+            throw ExternalAgentError.failed(code, detail)
         }
     }
 
@@ -338,8 +300,7 @@ final class ExternalAgentRunner: ObservableObject {
         if !gatewayBearerToken.isEmpty {
             request.setValue("Bearer \(gatewayBearerToken)", forHTTPHeaderField: "Authorization")
         }
-        let session = URLSession(configuration: .ephemeral, delegate: NoRedirectURLSessionDelegate.shared, delegateQueue: nil)
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await Self.gatewaySession.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw ExternalAgentError.failed(0, "Non-HTTP response")
         }

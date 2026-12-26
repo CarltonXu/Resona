@@ -109,6 +109,9 @@ struct GooPetRepresentable: NSViewRepresentable {
 }
 
 final class GooPetView: NSView {
+    /// Visual CA canvas only — hit-testing stays exclusively in `PetMouseCatcher`.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
     // Palette: indigo goo, cyan resonance headphone.
     private static let goo = NSColor(srgbRed: 0.20, green: 0.17, blue: 0.72, alpha: 1).cgColor
     private static let gooDark = NSColor(srgbRed: 0.10, green: 0.08, blue: 0.42, alpha: 1).cgColor
@@ -153,6 +156,25 @@ final class GooPetView: NSView {
     let apron = CAShapeLayer(), apronMark = CAShapeLayer()
     let spout = CAShapeLayer()
     let lightLayers = (0..<4).map { _ in CAShapeLayer() }
+    // Tako-grade Corgi hood (behind-goo ears, shaded fur
+    // gradient + velvety texture + scalloped ruff + stitch).
+    let corgiEarL = CAShapeLayer(), corgiEarR = CAShapeLayer()
+    let corgiEarInnerL = CAShapeLayer(), corgiEarInnerR = CAShapeLayer()
+    let corgiHood = CAGradientLayer(), corgiHoodMask = CAShapeLayer()
+    let corgiFur = CALayer(), corgiFurMask = CAShapeLayer()
+    let corgiFold = CAShapeLayer(), corgiStitch = CAShapeLayer()
+    let corgiTrim = CAShapeLayer()
+    // Tako-grade Whale Girl art layers & cat mouth.
+    let whaleTailArt = CALayer(), whaleApronArt = CALayer()
+    let whaleSpoutArt = CALayer(), whalePropLayer = CALayer()
+    let whaleMouthIn = CAShapeLayer(), whaleMouthTongue = CAShapeLayer()
+    let whaleLip = CAShapeLayer()
+    let whaleSpritePool = (0..<18).map { _ in CALayer() }
+    // Tako-style Santa snow cap, dual-sprite falling snow,
+    // and pompom star/snow burst emitters.
+    let santaSnowCap = CAShapeLayer()
+    let santaSnow = CAEmitterLayer()
+    let santaBurst = CAEmitterLayer()
     // Wardrobe detail/particle layers (2026-12-24 redo):
     // shading/trim/stitch bands, front details, splash crown,
     // tongue, airborne particles (snow/stars/hearts/bubbles/
@@ -245,8 +267,13 @@ final class GooPetView: NSView {
     private var outfitSeenOnce = false
     var dressAt: Double = -10
     var entranceBeatsFired: Set<Int> = []
+    var eyeCenter = PetPoint.zero
+    var mouthCenter = PetPoint.zero
     var earSplay: [Double] = [0.1, 0.1]
     var earSplayV: [Double] = [0, 0]
+    var corgiEarLen: [Double] = [1, 1]
+    var corgiNextTwitch: Double = 3.0
+    var corgiFurForRadius: Double = 0
     var hatSwing: Double = 0
     var hatSwingV: Double = 0
     var santaBend: Double = 0.86
@@ -255,6 +282,13 @@ final class GooPetView: NSView {
     var bellSwingV: Double = 0
     var scarfSwing: Double = 0
     var scarfSwingV: Double = 0
+    var santaAsleep = false
+    var santaWasHappy = false
+    var santaBurstAt: Double = -10
+    var santaShakeAt: Double = -10
+    var santaPomAt: PetPoint?
+    var santaCellsForRadius: Double = 0
+    var santaBurstToken = 0
     var lastVelocity = PetPoint.zero
     var tailLift: Double = 0
     var tailLiftV: Double = 0
@@ -264,6 +298,20 @@ final class GooPetView: NSView {
     var splashEvents: [(start: Double, widthRadii: Double)] = []
     var waterDrops: [(p: PetPoint, v: PetPoint,
                               r: Double, life: Double)] = []
+    var whaleSpriteUsed = 0
+    var whaleBubbles: [(p: PetPoint, v: PetPoint, r: Double,
+                        life: Double, full: Double)] = []
+    var whaleNextBubble: Double = 0
+    var whaleWasPetted = false
+    var whaleWasHappy = false
+    var whaleHearts: [(p: PetPoint, start: Double)] = []
+    var whaleBusySince: Double? = nil
+    var whaleBusyLength: Double = 0
+    var whaleBusyEndedAt: Double = -100
+    var whaleRainbowAt: Double = -100
+    var whaleTailSide: Double = 0
+    var whaleWagAmount: Double = 0.08
+    var whaleWagSpeed: Double = 2.4
     private var wasSleepingForOutfit = false
     private var lastGrabSeq = 0
     var grabStart: Double? = nil
@@ -345,9 +393,16 @@ final class GooPetView: NSView {
         root.insertSublayer(propBack, below: liquid)
         root.insertSublayer(propBackDetail, below: liquid)
         root.insertSublayer(outfitBack, below: liquid)
+        for layer in [corgiEarL, corgiEarInnerL, corgiEarR, corgiEarInnerR,
+                      whaleTailArt] {
+            root.insertSublayer(layer, below: liquid)
+        }
+        corgiHood.mask = corgiHoodMask
+        corgiFur.mask = corgiFurMask
         for layer in [earL, earR, earInnerL, earInnerR, hood,
-                      detailA, detailB, hatCone, hatBrim, hatPom,
-                      bell, spout] {
+                      corgiHood, corgiFur, corgiFold, corgiStitch,
+                      corgiTrim, detailA, detailB, hatCone, hatBrim,
+                      hatPom, bell, spout] {
             root.addSublayer(layer)
         }
         outfitText.alignmentMode = .center
@@ -404,6 +459,7 @@ final class GooPetView: NSView {
         for layer in [inkLayer, idleLines, idleInk, gloss, rim, blushL,
                       blushR, eyeL, eyeR, eyeShadeL, eyeShadeR, pupilL,
                       pupilR, sparkL, sparkR, swirl, lidL, lidR, mouth,
+                      whaleMouthIn, whaleMouthTongue, whaleLip,
                       sprout, badge, bitsLayer] {
             root.addSublayer(layer)
         }
@@ -411,11 +467,24 @@ final class GooPetView: NSView {
         // Body-front outfit pieces over the shade and face
         // layers, drawn low on the body, clear of eyes/mouth.
         for layer in [scarf, scarfTail, scarfStripe, apron,
-                      apronMark, detailC, tongueLayer,
-                      propFront, propFrontDetail, waterLayer,
-                      splashLayer, particleLayer] + lightLayers {
+                      apronMark, whaleApronArt, detailC, tongueLayer,
+                      santaSnowCap,
+                      propFront, propFrontDetail, whalePropLayer,
+                      waterLayer, splashLayer, particleLayer,
+                      whaleSpoutArt]
+                      + whaleSpritePool + lightLayers {
             root.addSublayer(layer)
         }
+        for layer in [whaleTailArt, whaleApronArt, whaleSpoutArt,
+                      whalePropLayer] + whaleSpritePool {
+            layer.contentsGravity = .resize
+            layer.isHidden = true
+        }
+        setupCorgiStyleLayers()
+        setupWhaleMouthLayers()
+        root.addSublayer(santaSnow)
+        root.addSublayer(santaBurst)
+        setupSantaEffects()
         for glyph in glyphLayers {
             glyph.font = NSFont.boldSystemFont(ofSize: 13)
                 .fontName as CFString
@@ -545,8 +614,10 @@ final class GooPetView: NSView {
         if wasSleepingForOutfit, !isSleeping,
            state.outfit == .santa {
             // Waking in the Santa hat shakes the settled snow
-            // off (Tako Yule): hat/bell swing impulse.
+            // off (Tako Yule): hat/bell swing impulse + skin kick.
             hatSwingV += 7; bellSwingV += 14; scarfSwingV -= 4
+            skin?.kickAll(strength: 70,
+                          phase: Double.random(in: 0...6.28))
         }
         wasSleepingForOutfit = isSleeping
         if newState.charGrabSeq != lastGrabSeq {
@@ -746,11 +817,13 @@ final class GooPetView: NSView {
                 || mood.isPeeking || mood.scene != nil
                 || hopOffset > 0.5 || splatAmount > 0.01
                 || grabStart != nil
+                || clock - santaShakeAt < 0.8
                 || (state.outfit.map {
                     clock - dressAt
                         < PetOutfitEntrance.duration(outfit: $0)
                 } ?? false)
                 || !splashEvents.isEmpty || !waterDrops.isEmpty
+                || !whaleBubbles.isEmpty || !whaleHearts.isEmpty
                 || PetOutfitEntrance.spoutHeight(
                     elapsed: clock - spoutAt,
                     power: spoutPower) > 0.01,

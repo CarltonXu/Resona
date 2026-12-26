@@ -63,18 +63,21 @@ enum NativeASRLibrary {
 /// Engine selection: native when its library is present, Python sidecar
 /// otherwise; the user can force either in settings.
 enum ASREngineFactory {
-    static func make(settings: AppSettings) throws -> ASREngine {
+    static func make(settings: AppSettings, enableVoiceprint: Bool = true) throws -> ASREngine {
+        if settings.asrModelFamily == "whisper" && !NativeASRLibrary.isAvailable {
+            throw CaptureError.message(settings.l10n.t("error.whisperRequiresNative"))
+        }
         switch settings.asrEngineMode {
         case "native":
             guard NativeASRLibrary.isAvailable else {
                 throw CaptureError.message(settings.l10n.t("engine.libMissing"))
             }
-            return NativeASREngine()
+            return NativeASREngine(enableVoiceprint: enableVoiceprint)
         case "python":
             return ASRSidecar()
         default:  // auto
             return NativeASRLibrary.isAvailable
-                ? NativeASREngine() : ASRSidecar()
+                ? NativeASREngine(enableVoiceprint: enableVoiceprint) : ASRSidecar()
         }
     }
 

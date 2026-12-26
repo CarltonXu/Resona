@@ -26,21 +26,26 @@ final class PlaybackController: ObservableObject {
     @Published var activeSegmentID: UUID?
     @Published var isFilteredPlaybackActive = false
 
+    private var preloadedPlayers: [Track: AVAudioPlayer] = [:]
     private var players: [Track: AVAudioPlayer] = [:]
     private var urls: [Track: URL] = [:]
     private var segments: [Segment] = []
+    private var sortedSegments: [Segment] = []
     private var filterRanges: [PlaybackTimeRange] = []
     private var hasInteracted = false
     private var timer: Timer?
 
     /// Load the track files of a recording directory (system / mic in `.m4a`
-    /// or legacy `.wav`, whichever exist). Safe to call on every selection.
+    /// or legacy `.wav`, whichever exist). Opens each audio file at most once.
     func load(directory: URL?, segments: [Segment] = []) {
         stopTimer()
         players.values.forEach { $0.stop() }
+        preloadedPlayers.values.forEach { $0.stop() }
         players = [:]
+        preloadedPlayers = [:]
         urls = [:]
         self.segments = segments
+        self.sortedSegments = segments.sorted { $0.start < $1.start }
         isPlaying = false
         currentTime = 0
         duration = 0
@@ -51,9 +56,14 @@ final class PlaybackController: ObservableObject {
         guard let directory else { hasAudio = false; return }
         for track in Track.allCases {
             if let url = RecordingStore.audioFileURL(for: track, in: directory),
-               let probe = try? AVAudioPlayer(contentsOf: url),
-               probe.duration >= 0.2 {
+               let player = try? AVAudioPlayer(contentsOf: url),
+               player.duration >= 0.2 {
+                player.enableRate = true
+                player.isMeteringEnabled = true
+                player.rate = Float(rate)
+                player.prepareToPlay()
                 urls[track] = url
+                preloadedPlayers[track] = player
             }
         }
         hasAudio = !urls.isEmpty
@@ -63,6 +73,13 @@ final class PlaybackController: ObservableObject {
             track = .both
         }
         preparePlayers()
+    }
+
+    /// Update transcript segments (after edit, speaker tag, or re-transcription) without reloading audio.
+    func updateSegments(_ segments: [Segment]) {
+        self.segments = segments
+        self.sortedSegments = segments.sorted { $0.start < $1.start }
+        syncActiveSegment()
     }
 
     func hasTrack(_ mode: PlaybackTrack) -> Bool {
@@ -85,13 +102,11 @@ final class PlaybackController: ObservableObject {
         players = [:]
         duration = 0
         for track in activeTracks() {
-            guard let url = urls[track],
-                  let player = try? AVAudioPlayer(contentsOf: url),
-                  player.duration >= 0.2
-            else { continue }
+            guard let player = preloadedPlayers[track] else { continue }
             player.enableRate = true
             player.isMeteringEnabled = true
             player.rate = Float(rate)
+            player.currentTime = min(currentTime, player.duration)
             player.prepareToPlay()
             players[track] = player
             duration = max(duration, player.duration)
@@ -175,7 +190,7 @@ final class PlaybackController: ObservableObject {
     }
 
     private func syncTime() {
-        guard let primary = players.values.first else {
+        guard let primary = players.values.max(by: { $0.duration < $1.duration }) else {
             playbackLevel = 0
             return
         }
@@ -190,8 +205,10 @@ final class PlaybackController: ObservableObject {
             }
         }
         playbackLevel = peakLinear
-        // Keep dual-track AVAudioPlayers aligned during long or sped-up playback.
-        for other in players.values.dropFirst() {
+        // Keep dual-track AVAudioPlayers aligned without letting a shorter track
+        // stall or reset the longer master clock.
+        for other in players.values where other !== primary {
+            guard currentTime <= other.duration - 0.05 else { continue }
             if abs(other.currentTime - currentTime) > 0.08 {
                 other.currentTime = currentTime
             }
@@ -218,9 +235,25 @@ final class PlaybackController: ObservableObject {
     }
 
     private func syncActiveSegment() {
-        let nextID = (isPlaying || currentTime > 0 || hasInteracted)
-            ? segments.last(where: { $0.start <= currentTime })?.id
-            : nil
+        let nextID: UUID?
+        if (isPlaying || currentTime > 0 || hasInteracted), !sortedSegments.isEmpty {
+            // Binary search for the last segment with start <= currentTime.
+            var lo = 0
+            var hi = sortedSegments.count - 1
+            var found: Int? = nil
+            while lo <= hi {
+                let mid = (lo + hi) / 2
+                if sortedSegments[mid].start <= currentTime {
+                    found = mid
+                    lo = mid + 1
+                } else {
+                    hi = mid - 1
+                }
+            }
+            nextID = found.map { sortedSegments[$0].id }
+        } else {
+            nextID = nil
+        }
         if activeSegmentID != nextID {
             activeSegmentID = nextID
         }

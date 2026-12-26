@@ -24,7 +24,7 @@ enum WakeWordError: Error, Equatable {
     case engineFailed(String)
 }
 
-final class WakeWordService {
+final class WakeWordService: @unchecked Sendable {
     /// Fired on the service queue when the wake phrase is
     /// spotted, with the decoded tokens + phrase duration
     /// for diagnosis (upstream exposes no trigger score);
@@ -33,14 +33,47 @@ final class WakeWordService {
 
     private var handle: OpaquePointer?
     private let queue = DispatchQueue(label: "resona.voice.kws")
+    private var gainSmoother = WakeGainSmoother()
 
-    var isRunning: Bool { handle != nil }
+    var isRunning: Bool {
+        queue.sync { handle != nil }
+    }
 
     /// (Re)build the spotter for `name` from the model in
     /// `modelDir`. Safe to call while running (rename): the
     /// old spotter is destroyed first.
     func start(modelDir: String, name: String) throws {
         stop()
+        let created = try Self.createSpotterHandle(modelDir: modelDir, name: name)
+        queue.sync {
+            handle = created
+            gainSmoother = WakeGainSmoother()
+        }
+    }
+
+    /// Off-MainActor initialization so dlopen + Zipformer loading never freezes UI.
+    func startAsync(modelDir: String, name: String) async throws {
+        stop()
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async { [weak self] in
+                guard let self else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                do {
+                    let created = try Self.createSpotterHandle(modelDir: modelDir, name: name)
+                    if let old = self.handle { resona_kws_destroy(old) }
+                    self.handle = created
+                    self.gainSmoother = WakeGainSmoother()
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private static func createSpotterHandle(modelDir: String, name: String) throws -> OpaquePointer {
         guard let libDir = NativeASRLibrary.directory else {
             throw WakeWordError.libraryMissing
         }
@@ -74,29 +107,59 @@ final class WakeWordService {
         guard let created else {
             throw WakeWordError.engineFailed(String(cString: err))
         }
-        queue.sync { handle = created }
+        return created
     }
 
-    /// Feed 16 kHz mono PCM16 from the store's microphone tap.
+    /// Condition and feed 16 kHz mono PCM16 onto the KWS worker queue (off MainActor).
+    func feedConditioned(pcm16: Data, rms: Double) {
+        queue.async { [weak self] in
+            guard let self, let handle = self.handle else { return }
+            let conditioned = self.conditionPCM(pcm16, rms: rms)
+            self.feedOnQueue(handle: handle, pcm16: conditioned)
+        }
+    }
+
+    /// Feed raw 16 kHz mono PCM16 from the store's microphone tap.
     func feed(pcm16: Data) {
         queue.async { [weak self] in
             guard let self, let handle = self.handle else { return }
-            var tokensBuf = [CChar](repeating: 0, count: 256)
-            var duration: Float = 0
-            let triggered = pcm16.withUnsafeBytes { raw -> Bool in
-                let samples = raw.bindMemory(to: Int16.self)
-                guard let base = samples.baseAddress else {
-                    return false
-                }
-                return resona_kws_feed(
-                    handle, base, Int32(samples.count),
-                    &tokensBuf, Int32(tokensBuf.count),
-                    &duration) == 1
+            self.feedOnQueue(handle: handle, pcm16: pcm16)
+        }
+    }
+
+    func resetStream() {
+        queue.async { [weak self] in
+            guard let self, let handle = self.handle else { return }
+            resona_kws_reset(handle)
+        }
+    }
+
+    private func conditionPCM(_ pcm: Data, rms: Double) -> Data {
+        let gain = gainSmoother.next(rms: rms)
+        let samples = pcm.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+        guard !samples.isEmpty else { return pcm }
+        let mean = Double(samples.reduce(0) { $0 + Int($1) }) / Double(samples.count)
+        let centered = samples.map { Int16(clamping: Int((Double($0) - mean).rounded())) }
+        let scaled = WakeGainPolicy.scaled(centered, gain: gain)
+        return scaled.withUnsafeBytes { Data($0) }
+    }
+
+    private func feedOnQueue(handle: OpaquePointer, pcm16: Data) {
+        var tokensBuf = [CChar](repeating: 0, count: 256)
+        var duration: Float = 0
+        let triggered = pcm16.withUnsafeBytes { raw -> Bool in
+            let samples = raw.bindMemory(to: Int16.self)
+            guard let base = samples.baseAddress else {
+                return false
             }
-            if triggered {
-                self.onWake?(String(cString: tokensBuf),
-                             Double(duration))
-            }
+            return resona_kws_feed(
+                handle, base, Int32(samples.count),
+                &tokensBuf, Int32(tokensBuf.count),
+                &duration) == 1
+        }
+        if triggered {
+            self.onWake?(String(cString: tokensBuf),
+                         Double(duration))
         }
     }
 

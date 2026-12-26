@@ -73,12 +73,19 @@ extension OctopusPetController {
     }
 
     /// Normalised sprite coordinates (0,0 top-left) for a screen point.
-    func normalizedSpritePoint(_ screenPoint: NSPoint) -> (x: Double, y: Double)? {
+    func normalizedSpritePoint(_ screenPoint: NSPoint,
+                               respectSeatScale: Bool = true) -> (x: Double, y: Double)? {
         guard let panel else { return nil }
         let frame = spriteFrame()
         let localX = screenPoint.x - panel.frame.origin.x - frame.origin.x
         let localY = screenPoint.y - panel.frame.origin.y - frame.origin.y
-        return (Double(localX / Self.spriteWidth),
-                1 - Double(localY / Self.spriteHeight))
+        var nx = Double(localX / Self.spriteWidth)
+        var ny = 1 - Double(localY / Self.spriteHeight)
+        if respectSeatScale && petChatSeated {
+            let scale = PetDesktopChatPlacement.seatScale
+            nx = (nx - 0.5) / scale + 0.5
+            ny = (ny - 0.5) / scale + 0.5
+        }
+        return (nx, ny)
     }
 }

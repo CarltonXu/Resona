@@ -2,6 +2,23 @@ import Foundation
 
 /// Multi-format transcript, subtitle, and Word (.docx) exporter (pure Foundation).
 enum TranscriptExporter {
+    static func sanitizedFilename(_ raw: String, suffix: String = "", extension ext: String) -> String {
+        let forbidden = CharacterSet(charactersIn: "/\\:*?\"<>|\r\n\t")
+        let replaced = raw.unicodeScalars.map {
+            (forbidden.contains($0) || $0.value < 0x20) ? "-" : Character($0)
+        }
+        var stem = String(replaced)
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        while stem.contains("--") {
+            stem = stem.replacingOccurrences(of: "--", with: "-")
+        }
+        if stem.isEmpty { stem = "recording" }
+        if !suffix.isEmpty {
+            stem += "-\(suffix)"
+        }
+        return "\(stem).\(ext)"
+    }
+
     static func srt(segments: [Segment], includeTranslation: Bool = true) -> String {
         let ordered = segments.sorted { $0.start < $1.start }
         var blocks: [String] = []
@@ -78,6 +95,13 @@ enum TranscriptExporter {
 
     // MARK: - OOXML (.docx) generation
 
+    private static let docxDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd HH:mm"
+        return df
+    }()
+
     static func docxXMLParts(
         recording: Recording,
         segments: [Segment],
@@ -121,9 +145,7 @@ enum TranscriptExporter {
         var bodyParagraphs: [String] = []
         bodyParagraphs.append(docxParagraph(recording.title, style: "Title"))
 
-        let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd HH:mm"
-        let meta = "\(df.string(from: recording.startedAt)) · \(recording.kind.displayName(L10n(mode: isChinese ? "zh" : "en")))"
+        let meta = "\(Self.docxDateFormatter.string(from: recording.startedAt)) · \(recording.kind.displayName(L10n(mode: isChinese ? "zh" : "en")))"
         bodyParagraphs.append(docxParagraph(meta, colorHex: "64748B", sizeHalfPts: 20))
 
         let trimmedMinutes = minutesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)

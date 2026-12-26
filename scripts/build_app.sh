@@ -73,6 +73,10 @@ if [ -d Resources/ProviderIcons ]; then
   mkdir -p "$APP/Contents/Resources/ProviderIcons"
   cp Resources/ProviderIcons/*.png "$APP/Contents/Resources/ProviderIcons/"
 fi
+if [ -d Resources/WhaleArt ]; then
+  mkdir -p "$APP/Contents/Resources/WhaleArt"
+  cp Resources/WhaleArt/*.png "$APP/Contents/Resources/WhaleArt/"
+fi
 if [ -d Assets/AppIcon.iconset ]; then
   iconutil -c icns Assets/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns" || true
 fi

@@ -3,43 +3,6 @@ import SwiftUI
 extension MainView {
     // MARK: - Transcript
 
-    private var liveBackgroundBanner: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(session.isRecording ? Theme.recordRed : Color.orange)
-                .frame(width: 8, height: 8)
-            LiveElapsedText(meter: session.meter, format: l.t("recording.banner"))
-                .font(.subheadline.monospacedDigit().weight(.semibold))
-            Spacer()
-            Button(l.t("recording.returnToLive")) {
-                session.returnToLiveSession()
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(Theme.accent)
-            .controlSize(.small)
-
-            Button {
-                session.togglePause()
-            } label: {
-                Image(systemName: session.isPaused ? "play.fill" : "pause.fill")
-            }
-            .buttonStyle(SoftButtonStyle())
-            .controlSize(.small)
-
-            Button {
-                session.stop()
-            } label: {
-                Image(systemName: "stop.fill")
-            }
-            .buttonStyle(SoftButtonStyle(destructive: true))
-            .controlSize(.small)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(Theme.subtleAccentGradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.accentBorder, lineWidth: 1))
-    }
-
     var importProgressBanner: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
@@ -274,7 +237,18 @@ extension MainView {
                         .focusEffectDisabled()
                     }
                     if intelligence.state(for: .minutes).isRunning {
-                        ProgressView().controlSize(.small)
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Button {
+                                intelligence.cancelTask(.minutes)
+                            } label: {
+                                Image(systemName: "stop.fill")
+                                    .font(.caption2.weight(.bold))
+                            }
+                            .buttonStyle(SoftButtonStyle(destructive: true))
+                            .controlSize(.small)
+                            .help(l.t("askPet.stopReading"))
+                        }
                     } else if appState.displayedMinutesMarkdown.isEmpty {
                         Button {
                             appState.generateMinutes()
@@ -374,7 +348,9 @@ extension MainView {
             } else {
                 let speakers = VoiceprintTagPlanner.summarizeSpeakers(
                     in: appState.displayedSegments,
-                    embeddingsBySegmentID: [:],
+                    embeddingsBySegmentID: session.isActive && session.viewingLiveSession
+                        ? session.currentSessionEmbeddings
+                        : library.selectedEmbeddings,
                     profiles: appState.voiceprints.profiles,
                     isChinese: settings.l10n.isChinese
                 )
@@ -404,6 +380,19 @@ extension MainView {
                             _ = appState.reclusterSelectedRecording()
                         }
                     )
+                    if let notice = appState.speakerActionNotice {
+                        HStack(spacing: 6) {
+                            Image(systemName: "info.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(Theme.accent)
+                            Text(notice)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 6)
+                    }
                     Divider().opacity(0.45)
                 }
                 ScrollViewReader { proxy in
@@ -573,6 +562,24 @@ private struct SpeakerSummaryBar: View {
                         speakerPill(speaker)
                     }
                 }
+            }
+
+            if let onRecluster, speakers.count > 1 {
+                Button {
+                    onRecluster()
+                } label: {
+                    Image(systemName: "wand.and.stars")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 5)
+                        .background(Theme.accentTint, in: Capsule())
+                        .overlay(Capsule().stroke(Theme.accentBorder, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .fixedSize()
+                .help(l.t("speaker.recluster"))
             }
 
             if speakers.count > stripSpeakers.count || speakers.count > 2 {

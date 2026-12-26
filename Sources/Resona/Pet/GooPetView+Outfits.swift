@@ -30,7 +30,7 @@ extension GooPetView {
     /// ear-flap wiggle; Santa hat drop + star puff; festival
     /// pop with motif particles). Festival outfits each get
     /// their own construction below — no shared cap+motif.
-    func drawOutfit() {
+    func drawOutfit(bodyPath: CGPath, skinPoints: [PetPoint]) {
         for layer in [outfitBack, propBack, propBackDetail,
                       propFront, propFrontDetail, waterLayer,
                       earL, earR, earInnerL,
@@ -49,6 +49,15 @@ extension GooPetView {
             layer.setAffineTransform(.identity)
         }
         outfitText.isHidden = true
+        if state.outfit != .santa {
+            clearSantaEffects()
+        }
+        if state.outfit != .corgi {
+            clearCorgiEffects()
+        }
+        if state.outfit != .whale {
+            clearWhaleEffects()
+        }
         guard let outfit = state.outfit else { return }
         let c = center, r = radius
         let squashY = state.squash * (mood.isPuddle ? 0.55 : 1)
@@ -140,15 +149,17 @@ extension GooPetView {
         }
         switch outfit {
         case .corgi:
-            drawCorgi(baseX: baseX, domeY: domeY, squeeze: squeeze,
+            drawCorgi(bodyPath: bodyPath, skinPoints: skinPoints,
+                      baseX: baseX, domeY: domeY, squeeze: squeeze,
                       squashY: squashY, tilt: tilt, elapsed: elapsed)
         case .santa:
             drawSanta(baseX: baseX, domeY: domeY, squeeze: squeeze,
                       squashY: squashY, tilt: tilt, elapsed: elapsed)
         case .whale:
-            drawWhale(baseX: baseX, domeY: domeY, squeeze: squeeze,
+            drawWhale(bodyPath: bodyPath, skinPoints: skinPoints,
+                      baseX: baseX, domeY: domeY, squeeze: squeeze,
                       squashY: squashY, tilt: tilt, elapsed: elapsed)
-            drawSplash()
+            drawWhaleSplash()
         default:
             drawFestivalOutfit(outfit, baseX: baseX, domeY: domeY,
                                squeeze: squeeze, squashY: squashY,
@@ -159,6 +170,7 @@ extension GooPetView {
         }
         _ = disc
         _ = color
+        _ = drawSplash
     }
 
     func outfitColor(_ red: Double, _ green: Double,
@@ -168,192 +180,296 @@ extension GooPetView {
                 alpha: alpha).cgColor
     }
 
-    /// Corgi hood after Tako's drawCorgi: huge ears set wide,
-    /// spring splay by mood, golden fur hood cut over the
-    /// crown, cream ruff round the face, narrow blaze, stitch
-    /// seam, rosy cheeks, tongue out when pleased.
-    private func drawCorgi(baseX: Double, domeY: Double,
+    func smoothClosedPoints(_ points: [PetPoint]) -> CGPath {
+        let path = CGMutablePath(), n = points.count
+        guard n > 2 else { return path }
+        path.move(to: pt(petMix(points[n - 1], points[0], 0.5)))
+        for i in 0..<n {
+            path.addQuadCurve(
+                to: pt(petMix(points[i], points[(i + 1) % n], 0.5)),
+                control: pt(points[i]))
+        }
+        path.closeSubpath()
+        return path
+    }
+
+    func setupCorgiStyleLayers() {
+        let primary = NSColor(srgbRed: 0.91, green: 0.60, blue: 0.29, alpha: 1)
+        let topTint = primary.blended(withFraction: 0.14,
+            of: NSColor(srgbRed: 1, green: 0.90, blue: 0.70, alpha: 1)) ?? primary
+        let bottomTint = primary.blended(withFraction: 0.10,
+            of: NSColor(srgbRed: 0.55, green: 0.25, blue: 0.08, alpha: 1)) ?? primary
+        corgiHood.colors = [topTint.cgColor, primary.cgColor, bottomTint.cgColor]
+        corgiHood.locations = [0, 0.45, 1]
+        corgiHood.startPoint = CGPoint(x: 0.5, y: 1)
+        corgiHood.endPoint = CGPoint(x: 0.5, y: 0)
+        corgiHood.isHidden = true
+        corgiFur.isHidden = true
+
+        let ink = NSColor(srgbRed: 0.055, green: 0.055, blue: 0.06, alpha: 1).cgColor
+        for ear in [corgiEarL, corgiEarR] {
+            ear.fillColor = primary.cgColor
+            ear.strokeColor = ink
+            ear.lineJoin = .round
+        }
+        for inner in [corgiEarInnerL, corgiEarInnerR] {
+            inner.fillColor = outfitColor(0.99, 0.76, 0.72)
+        }
+        corgiFold.fillColor = (primary.blended(withFraction: 0.30, of: .black)?
+            .withAlphaComponent(0.55) ?? primary).cgColor
+        corgiStitch.fillColor = (primary.blended(withFraction: 0.38, of: .black)?
+            .withAlphaComponent(0.50) ?? primary).cgColor
+        corgiTrim.fillColor = outfitColor(1, 0.97, 0.91)
+    }
+
+    func clearCorgiEffects() {
+        corgiHood.isHidden = true
+        corgiFur.isHidden = true
+        for layer in [corgiEarL, corgiEarR, corgiEarInnerL,
+                      corgiEarInnerR, corgiHoodMask, corgiFurMask,
+                      corgiFold, corgiStitch, corgiTrim] {
+            layer.path = nil
+        }
+    }
+
+    private func ensureCorgiFurPattern(_ r: Double) {
+        guard abs(corgiFurForRadius - r) > 0.5 else { return }
+        corgiFurForRadius = r
+        let side = max(24, r * 2.4)
+        var random = SystemRandomNumberGenerator()
+        let tile = NSImage(size: NSSize(width: side, height: side),
+                           flipped: false) { _ in
+            for _ in 0..<Int(side * side / 3) {
+                let p = CGPoint(
+                    x: Double.random(in: 0..<side, using: &random),
+                    y: Double.random(in: 0..<side, using: &random))
+                let a = Double.random(in: -0.4...0.4, using: &random)
+                    - .pi / 2
+                let length = Double.random(in: 0.025...0.06,
+                                           using: &random) * r
+                let strand = NSBezierPath()
+                strand.move(to: p)
+                strand.line(to: CGPoint(x: Double(p.x) + cos(a) * length,
+                                        y: Double(p.y) + sin(a) * length))
+                strand.lineWidth = max(0.4, r * 0.014)
+                strand.lineCapStyle = .round
+                (Bool.random(using: &random)
+                    ? NSColor(srgbRed: 1, green: 0.95, blue: 0.85,
+                              alpha: 0.12)
+                    : NSColor(srgbRed: 0.45, green: 0.20, blue: 0.05,
+                              alpha: 0.07)).setStroke()
+                strand.stroke()
+            }
+            return true
+        }
+        corgiFur.backgroundColor = NSColor(patternImage: tile).cgColor
+    }
+
+    /// 1:1 Tako Corgi hood: ears tucked behind the goo skin with
+    /// plump organic cubic contours; fur hood cut directly from
+    /// the live body skin minus the face; subtle plush fur grain
+    /// + gradient; 96-point scalloped cream ruff + forehead
+    /// blaze + clipped fold shadow & stitch seam; wet gloss
+    /// hidden and eyelids clipped inside face; panting tongue
+    /// anchored at real mouth position.
+    private func drawCorgi(bodyPath: CGPath, skinPoints: [PetPoint],
+                           baseX: Double, domeY: Double,
                            squeeze: Double, squashY: Double,
                            tilt: Double, elapsed: Double) {
         let c = center, r = radius
-        let orange = outfitColor(0.91, 0.60, 0.29)
-        let orangeDark = outfitColor(0.72, 0.42, 0.16)
-        let pink = outfitColor(0.99, 0.76, 0.72)
-        let cream = outfitColor(1, 0.97, 0.91)
-        let ink = outfitColor(0.16, 0.10, 0.05)
+        gloss.path = nil   // fur never wears liquid goo gloss
+
+        func rotate(_ p: PetPoint, _ a: Double) -> PetPoint {
+            PetPoint(x: p.x * cos(a) - p.y * sin(a),
+                     y: p.x * sin(a) + p.y * cos(a))
+        }
+        func cubic(_ a: PetPoint, _ b: PetPoint,
+                   _ c2: PetPoint, _ d2: PetPoint,
+                   _ s: Double) -> PetPoint {
+            let u = 1 - s
+            return a * (u * u * u) + b * (3 * u * u * s)
+                + c2 * (3 * u * s * s) + d2 * (s * s * s)
+        }
+        func onFront(_ p: PetPoint) -> PetPoint {
+            let q = (p - c) * (1 / r)
+            return PetPoint(
+                x: c.x + PetFaceTurn.turned(x: q.x, y: q.y,
+                                            turn: turn).x * r,
+                y: p.y)
+        }
+
+        let n = GooSkin.count
         let pop = PetOutfitEntrance.popIn(elapsed: elapsed, at: 0)
-        // Ears first (behind the hood edge): plump, rounded
-        // tips, soft lumpy fur edge, pink inner set inward.
-        for (index, side, ear, inner) in
-            [(0, -1.0, earL, earInnerL), (1, 1.0, earR, earInnerR)] {
-            let earSqueeze = PetFaceTurn.turned(
-                x: side * 0.62, y: 0, turn: turn).squeeze
-            let rootX = baseX + side * r * 0.58 * squeeze
-            let rootY = domeY + r * 0.22 * squashY
-            let angle = earSplay[index] + tilt * 0.5
-            let dir = PetPoint(x: sin(angle) * side * -1
-                                   + side * 0.35,
-                               y: cos(angle)).unit
-            let across = PetPoint(x: -dir.y, y: dir.x)
-            let len = r * 1.02 * pop * (0.85 + 0.15 * squashY)
-            let wid = r * 0.46 * earSqueeze
-            func P(_ along: Double, _ sideOff: Double) -> PetPoint {
-                PetPoint(x: rootX, y: rootY)
-                    + dir * (along * len)
-                    + across * (sideOff * wid * side)
+        let inkWidth = max(0.8, r * 0.045)
+
+        // Ears behind the goo: upper-left (10) and upper-right (4)
+        // in y-up skin indexing, root hidden inside body.
+        for (index, sideSign, earLayer, innerLayer, skinIndex) in [
+            (0, -1.0, corgiEarL, corgiEarInnerL, 10),
+            (1, 1.0, corgiEarR, corgiEarInnerR, 4),
+        ] {
+            let at = skinPoints[(skinIndex % n + n) % n]
+            let root = petMix(c, at, 0.72)
+            let d = rotate((at - c).unit, -earSplay[index])
+            let innerAcross = PetPoint(x: -d.y, y: d.x) * sideSign
+            let long = corgiEarLen[index] * pop
+            func P(_ along: Double, _ sideAmt: Double) -> PetPoint {
+                root + d * (along * r * long)
+                    - innerAcross * (sideAmt * r)
             }
-            let path = CGMutablePath()
-            path.move(to: pt(P(0, -0.95)))
-            path.addCurve(to: pt(P(0.92, -0.18)),
-                          control1: pt(P(0.42, -1.05)),
-                          control2: pt(P(0.88, -0.62)))
-            path.addCurve(to: pt(P(1.0, 0.10)),
-                          control1: pt(P(1.10, -0.02)),
-                          control2: pt(P(1.06, 0.10)))
-            path.addCurve(to: pt(P(0, 0.88)),
-                          control1: pt(P(0.80, 0.78)),
-                          control2: pt(P(0.38, 0.98)))
-            path.closeSubpath()
-            ear.fillColor = orange
-            ear.strokeColor = ink
-            ear.lineWidth = 1.2
-            ear.lineJoin = .round
-            ear.path = path
-            let innerPath = CGMutablePath()
-            innerPath.move(to: pt(P(0.20, -0.42)))
-            innerPath.addCurve(to: pt(P(0.88, 0.0)),
-                               control1: pt(P(0.50, -0.50)),
-                               control2: pt(P(0.80, -0.20)))
-            innerPath.addCurve(to: pt(P(0.22, 0.55)),
-                               control1: pt(P(0.78, 0.48)),
-                               control2: pt(P(0.44, 0.64)))
-            innerPath.closeSubpath()
-            inner.fillColor = pink
-            inner.path = innerPath
+            var edge: [PetPoint] = []
+            for s in stride(from: 0.0, through: 1.0, by: 1.0 / 14) {
+                edge.append(cubic(P(0, -0.46), P(0.44, -0.50),
+                                  P(0.90, -0.30), P(1.04, -0.08), s))
+            }
+            for s in stride(from: 1.0 / 8, through: 1.0, by: 1.0 / 8) {
+                edge.append(cubic(P(1.04, -0.08), P(1.12, 0.02),
+                                  P(1.08, 0.12), P(0.98, 0.16), s))
+            }
+            for s in stride(from: 1.0 / 14, through: 1.0, by: 1.0 / 14) {
+                edge.append(cubic(P(0.98, 0.16), P(0.82, 0.38),
+                                  P(0.40, 0.48), P(0, 0.42), s))
+            }
+            let middlePt = P(0.5, 0)
+            let soft = edge.enumerated().map { i, p in
+                p + (p - middlePt).unit * (r * 0.012 * sin(Double(i) * 1.3))
+            }
+            earLayer.lineWidth = inkWidth
+            earLayer.path = smoothClosedPoints(soft)
+
+            let inner = CGMutablePath()
+            inner.move(to: pt(P(0.22, -0.20)))
+            inner.addCurve(to: pt(P(0.90, 0.0)),
+                           control1: pt(P(0.50, -0.24)),
+                           control2: pt(P(0.80, -0.10)))
+            inner.addCurve(to: pt(P(0.24, 0.28)),
+                           control1: pt(P(0.80, 0.24)),
+                           control2: pt(P(0.46, 0.32)))
+            inner.closeSubpath()
+            innerLayer.path = inner
         }
-        // Hood over the crown, thinning to the cheeks.
-        let hw = r * 1.04 * squeeze
-        let cap = CGMutablePath()
-        cap.move(to: pt(PetPoint(x: baseX - hw, y: domeY - r * 0.34)))
-        cap.addQuadCurve(
-            to: pt(PetPoint(x: baseX + hw, y: domeY - r * 0.34)),
-            control: pt(PetPoint(
-                x: baseX + sin(tilt) * r * 0.35,
-                y: domeY + r * 1.38 * squashY * pop)))
-        cap.addQuadCurve(
-            to: pt(PetPoint(x: baseX - hw, y: domeY - r * 0.34)),
-            control: pt(PetPoint(x: baseX, y: domeY + r * 0.28)))
-        cap.closeSubpath()
-        hood.fillColor = orange
-        hood.path = cap
-        // Fur shading: deeper orange low on both cheeks,
-        // short strand strokes over the crown.
-        let shade = CGMutablePath()
-        for side in [-1.0, 1.0] {
-            shade.addPath(ellipse(
-                PetPoint(x: baseX + side * hw * 0.78,
-                         y: domeY - r * 0.05),
-                r * 0.26 * squeeze, r * 0.34 * squashY))
+
+        // Skin-cut hood: follows squash/stretch/jelly deform cleanly.
+        let eye = eyeCenter
+        let q = (eye + PetPoint(x: 0, y: -r * 0.5) - c) * (1 / r)
+        let turnedMid = PetFaceTurn.turned(x: q.x, y: q.y, turn: turn)
+        let middle = PetPoint(x: c.x + turnedMid.x * r,
+                              y: eye.y - r * 0.5)
+        let rx = r * 0.80 * (0.75 + 0.25 * cos(turn))
+        let ry = r * 1.02
+        let face = ellipse(middle, rx, ry)
+        let strokeSkin = bodyPath.copy(
+            strokingWithWidth: inkWidth * 2, lineCap: .round,
+            lineJoin: .round, miterLimit: 1)
+        let within = bodyPath.subtracting(strokeSkin)
+        let hoodPath = within.subtracting(face)
+        let box = bodyPath.boundingBoxOfPath.insetBy(dx: -1, dy: -1)
+        corgiHood.frame = box
+        corgiFur.frame = box
+        var home = CGAffineTransform(translationX: -box.minX,
+                                     y: -box.minY)
+        corgiHoodMask.path = hoodPath.copy(using: &home)
+        ensureCorgiFurPattern(r)
+        corgiFurMask.path = corgiHoodMask.path
+        corgiHood.isHidden = false
+        corgiFur.isHidden = false
+
+        // Heavy eyelids stay strictly inside the face opening.
+        if let lid = lidL.path { lidL.path = lid.intersection(face) }
+        if let lid = lidR.path { lidR.path = lid.intersection(face) }
+
+        // Scalloped 96-point cream ruff (deepest over brow, fading
+        // down cheeks) + delicate forehead blaze + clipped fold/stitch.
+        let ruffMiddle = middle + PetPoint(x: 0, y: r * 0.09)
+        var puffs: [PetPoint] = []
+        for i in 0..<96 {
+            let a = Double(i) / 96 * 2 * .pi
+            let fluff = r * 0.018 * abs(sin(Double(i) / 96 * .pi * 20))
+            puffs.append(ruffMiddle + PetPoint(
+                x: cos(a) * (rx + r * 0.05 + fluff),
+                y: sin(a) * (ry + r * 0.06 + fluff)))
         }
-        detailA.fillColor = orangeDark.copy(alpha: 0.35)
-        detailA.path = shade
-        let strands = CGMutablePath()
-        for i in 0..<26 {
-            let f = Double(i) / 25 - 0.5
-            let x = baseX + f * hw * 1.7
-            let y = domeY + r * (0.52 - abs(f) * 0.55) * squashY
-            strands.move(to: pt(PetPoint(x: x, y: y)))
-            strands.addLine(to: pt(PetPoint(
-                x: x + sin(Double(i) * 2.7) * 1.6, y: y - r * 0.10)))
-        }
-        detailB.strokeColor = outfitColor(0.55, 0.30, 0.08, 0.35)
-        detailB.lineWidth = 1
-        detailB.lineCap = .round
-        detailB.path = strands
-        // Cream ruff: scalloped puffs round the face opening,
-        // deepest over the brow; narrow blaze up the forehead.
-        let ruff = CGMutablePath()
-        for i in 0..<15 {
-            let a = Double.pi * (0.06 + 0.88 * Double(i) / 14)
-            let x = baseX + cos(a) * hw * 0.94
-            let y = domeY - r * 0.30 + sin(a) * r * 0.62 * squashY
-            ruff.addPath(ellipse(PetPoint(x: x, y: y),
-                                 r * 0.15, r * 0.13))
-        }
+        let ruffOut = smoothClosedPoints(puffs)
+
+        let topBlaze = onFront(eye + PetPoint(x: 0, y: r * 0.90))
+        let browBase = middle.y + ry + r * 0.06
         let blaze = CGMutablePath()
-        blaze.move(to: pt(PetPoint(x: baseX - r * 0.035,
-                                   y: domeY + r * 0.58 * squashY)))
+        blaze.move(to: pt(topBlaze + PetPoint(x: -r * 0.035, y: 0)))
         blaze.addQuadCurve(
-            to: pt(PetPoint(x: baseX + r * 0.035,
-                            y: domeY + r * 0.58 * squashY)),
-            control: pt(PetPoint(x: baseX,
-                                 y: domeY + r * 0.64 * squashY)))
+            to: pt(topBlaze + PetPoint(x: r * 0.035, y: 0)),
+            control: pt(topBlaze + PetPoint(x: 0, y: r * 0.04)))
         blaze.addCurve(
-            to: pt(PetPoint(x: baseX + r * 0.15 * squeeze,
-                            y: domeY - r * 0.18)),
-            control1: pt(PetPoint(x: baseX + r * 0.06,
-                                  y: domeY + r * 0.30)),
-            control2: pt(PetPoint(x: baseX + r * 0.08,
-                                  y: domeY + r * 0.02)))
-        blaze.addLine(to: pt(PetPoint(x: baseX - r * 0.15 * squeeze,
-                                      y: domeY - r * 0.18)))
+            to: pt(PetPoint(x: middle.x + r * 0.14, y: browBase)),
+            control1: pt(topBlaze + PetPoint(x: r * 0.05, y: -r * 0.12)),
+            control2: pt(PetPoint(x: middle.x + r * 0.07,
+                                  y: browBase + r * 0.04)))
+        blaze.addLine(to: pt(PetPoint(x: middle.x - r * 0.14, y: browBase)))
         blaze.addCurve(
-            to: pt(PetPoint(x: baseX - r * 0.035,
-                            y: domeY + r * 0.58 * squashY)),
-            control1: pt(PetPoint(x: baseX - r * 0.08,
-                                  y: domeY + r * 0.02)),
-            control2: pt(PetPoint(x: baseX - r * 0.06,
-                                  y: domeY + r * 0.30)))
+            to: pt(topBlaze + PetPoint(x: -r * 0.035, y: 0)),
+            control1: pt(PetPoint(x: middle.x - r * 0.07,
+                                  y: browBase + r * 0.04)),
+            control2: pt(topBlaze + PetPoint(x: -r * 0.05, y: -r * 0.12)))
         blaze.closeSubpath()
-        ruff.addPath(blaze)
-        bell.fillColor = cream
-        bell.path = ruff
-        // Stitch seam where hood meets lining.
-        let seam = CGMutablePath()
-        seam.addArc(center: pt(PetPoint(x: baseX,
-                                        y: domeY - r * 0.28)),
-                    radius: hw * 1.02,
-                    startAngle: .pi * 0.12, endAngle: .pi * 0.88,
-                    clockwise: false)
-        scarfStripe.strokeColor = outfitColor(0.45, 0.24, 0.06, 0.55)
-        scarfStripe.lineWidth = 1.1
-        scarfStripe.lineDashPattern = [3, 2.5]
-        scarfStripe.path = seam
+
+        let ruff = ruffOut.subtracting(face).union(blaze)
+            .intersection(within)
+        corgiTrim.path = ruff
+        corgiFold.path = ruffOut.copy(
+            strokingWithWidth: max(0.6, r * 0.05),
+            lineCap: .round, lineJoin: .round, miterLimit: 1)
+            .intersection(hoodPath)
+        let dashedSeam = ellipse(ruffMiddle, rx + r * 0.19, ry + r * 0.20)
+            .copy(dashingWithPhase: 0, lengths: [r * 0.07, r * 0.06])
+            .copy(strokingWithWidth: max(0.5, r * 0.028),
+                  lineCap: .round, lineJoin: .round, miterLimit: 1)
+        corgiStitch.path = dashedSeam.intersection(hoodPath)
+
         // Rosy plush cheeks.
-        let cheeks = CGMutablePath()
-        for side in [-1.0, 1.0] {
-            cheeks.addPath(ellipse(
-                PetPoint(x: baseX + side * r * 0.62 * squeeze,
-                         y: c.y - r * 0.34 * squashY),
-                r * 0.16, r * 0.09))
+        if !isSleeping {
+            let cheeks = CGMutablePath()
+            for side in [-1.0, 1.0] {
+                cheeks.addPath(ellipse(
+                    mouthCenter + PetPoint(x: side * r * 0.44 * squeeze,
+                                           y: -r * 0.13),
+                    r * 0.11, r * 0.06))
+            }
+            detailC.fillColor = outfitColor(1, 0.60, 0.68, 0.75)
+            detailC.shadowColor = outfitColor(1, 0.55, 0.65)
+            detailC.shadowRadius = max(1, r * 0.07)
+            detailC.shadowOpacity = 0.85
+            detailC.path = cheeks
         }
-        detailC.fillColor = outfitColor(1, 0.60, 0.68, 0.55)
-        detailC.shadowColor = outfitColor(1, 0.55, 0.65)
-        detailC.shadowRadius = 3
-        detailC.shadowOpacity = 0.7
-        detailC.path = cheeks
-        // Tongue out when pleased / trotting (Tako).
-        if (mood.isHappy || isCrawling), !isSleeping {
-            let m = PetPoint(x: baseX, y: c.y - r * 0.34 * squashY)
-            let hang = r * (0.34 + 0.03 * sin(clock * 14))
+
+        // Panting tongue anchored cleanly at real mouth position.
+        let panting = (mood.isHappy || isCrawling || state.isThinking
+            || state.isWatching)
+            && !isSleeping && !mood.isDizzy && !mood.isOops
+            && !mood.isGuilty && !mood.isYawning && !mood.isPuddle
+        if panting {
+            let m = mouthCenter
+            let hang = r * (0.30 + 0.03 * sin(clock * 14))
             let tongue = CGMutablePath()
-            tongue.move(to: pt(m + PetPoint(x: -r * 0.13, y: 0)))
-            tongue.addLine(to: pt(m + PetPoint(x: -r * 0.13,
-                                               y: -hang + r * 0.10)))
+            tongue.move(to: pt(m + PetPoint(x: -r * 0.11, y: -r * 0.05)))
+            tongue.addLine(to: pt(m + PetPoint(x: -r * 0.11,
+                                               y: -hang + r * 0.09)))
             tongue.addCurve(
-                to: pt(m + PetPoint(x: r * 0.13,
-                                    y: -hang + r * 0.10)),
-                control1: pt(m + PetPoint(x: -r * 0.13, y: -hang)),
-                control2: pt(m + PetPoint(x: r * 0.13, y: -hang)))
-            tongue.addLine(to: pt(m + PetPoint(x: r * 0.13, y: 0)))
+                to: pt(m + PetPoint(x: r * 0.11, y: -hang + r * 0.09)),
+                control1: pt(m + PetPoint(x: -r * 0.11,
+                                          y: -hang - r * 0.06)),
+                control2: pt(m + PetPoint(x: r * 0.11,
+                                          y: -hang - r * 0.06)))
+            tongue.addLine(to: pt(m + PetPoint(x: r * 0.11, y: -r * 0.05)))
             tongue.closeSubpath()
-            tongue.move(to: pt(m + PetPoint(x: 0, y: -r * 0.04)))
-            tongue.addLine(to: pt(m + PetPoint(x: 0,
-                                               y: -hang + r * 0.08)))
             tongueLayer.fillColor = outfitColor(0.94, 0.46, 0.54)
-            tongueLayer.strokeColor = outfitColor(0.78, 0.30, 0.39)
-            tongueLayer.lineWidth = 1
             tongueLayer.path = tongue
+
+            let crease = CGMutablePath()
+            crease.move(to: pt(m + PetPoint(x: 0, y: -r * 0.10)))
+            crease.addLine(to: pt(m + PetPoint(x: 0, y: -hang + r * 0.10)))
+            propFrontDetail.strokeColor = outfitColor(0.78, 0.30, 0.39)
+            propFrontDetail.lineWidth = max(0.5, r * 0.025)
+            propFrontDetail.lineCap = .round
+            propFrontDetail.path = crease
         }
     }
 
@@ -370,31 +486,58 @@ extension GooPetView {
             }
         }
         // Corgi ears say the mood (Tako drawCorgi): droop in
-        // sleep, flat when caught/sorry, flap when pleased,
-        // laid back when petted/carried, perked on a pop.
+        // sleep, pressed flat back when caught/sorry, flap when
+        // pleased, perked/dish-swivelling when hovering/listening,
+        // asymmetric head-tilt when thinking, dreamy twitches.
         let petted = state.isHovered && !isDragged
+        let scared = mood.isGuilty
         var splay = 0.1
+        var lenGoal = 1.0
         if isSleeping { splay = 1.05 }
-        else if mood.isGuilty { splay = 1.15 }
+        else if scared { splay = 1.15; lenGoal = 0.78 }
         else if petted || isDragged { splay = 0.85 }
-        else if mood.isOops { splay = 0.8 }
+        else if mood.isOops { splay = 0.8; lenGoal = 0.90 }
         else if localPop > 0.3 { splay = -0.1 }
+        else if state.isRecording { splay = -0.05 }
         else if mood.isHappy { splay = 0.3 + 0.28 * sin(clock * 16) }
+        let flop = state.isThinking ? 0.55 : 0.0
+        let velX = Double(state.velocity.width)
+        let velY = Double(state.velocity.height)
+        let accelY = dt > 0 ? (velY - lastVelocity.y) / dt : 0
+        let earLag = petClamp(-velX / 700, -0.7, 0.7)
+            + (mood.isDizzy ? sin(clock * 9) * 0.35 : 0)
+        corgiNextTwitch -= dt
+        let twitch = corgiNextTwitch < 0 ? Int.random(in: 0..<2) : -1
+        if twitch >= 0 {
+            corgiNextTwitch = isSleeping ? Double.random(in: 3...8)
+                : Double.random(in: 2.5...7)
+        }
         for e in 0..<2 {
             let side: Double = e == 0 ? -1 : 1
+            if abs(accelY) > 3000 {
+                earSplayV[e] += side * min(abs(accelY), 30000) * 0.00012
+            }
+            if e == twitch {
+                earSplayV[e] += side * (isSleeping ? -4 : 7)
+            }
+            var own = e == 1 ? flop : 0
+            if state.isHovered && !scared && !isSleeping
+                && (state.cursorOffset.width > 0) == (e == 1) {
+                own -= side * 0.18
+            }
+            if state.isRecording {
+                own += side * 0.3 * sin(clock * 2.2 + Double(e) * .pi)
+            }
             spring(&earSplay[e], &earSplayV[e],
-                   goal: side * splay
-                       + petClamp(-Double(state.velocity.width) / 700,
-                                  -0.7, 0.7),
+                   goal: side * splay + earLag + own,
                    k: 240, damping: 10)
+            corgiEarLen[e] += (lenGoal - corgiEarLen[e]) * min(1, dt * 12)
         }
         // Santa: bend/swing/bell/scarf separate springs
         // (Tako Christmas.swift constants), driven by body
         // velocity + vertical jolt so dragging lags the tip,
         // rings the bell on its own phase, streams scarf.
-        let vel = PetPoint(x: Double(state.velocity.width),
-                           y: Double(state.velocity.height))
-        let accelY = dt > 0 ? (vel.y - lastVelocity.y) / dt : 0
+        let vel = PetPoint(x: velX, y: velY)
         let jolt = PetSantaPhysics.joltImpulse(
             accelerationY: accelY)
         santaBendV += jolt.bend
@@ -448,6 +591,23 @@ extension GooPetView {
                 waterDrops.remove(at: i)
             }
         }
+        // Whale bubbles float gently and expand.
+        for i in whaleBubbles.indices.reversed() {
+            whaleBubbles[i].life -= dt
+            let wobble = sin(clock * 5 + Double(i)) * 0.18 * radius
+            whaleBubbles[i].p = whaleBubbles[i].p + PetPoint(
+                x: whaleBubbles[i].v.x + wobble,
+                y: whaleBubbles[i].v.y) * dt
+            whaleBubbles[i].r += (whaleBubbles[i].full - whaleBubbles[i].r)
+                * min(1, dt * 2.5)
+            if whaleBubbles[i].life <= 0 {
+                whaleBubbles.remove(at: i)
+            }
+        }
+        if whaleBubbles.count > 6 {
+            whaleBubbles.removeFirst(whaleBubbles.count - 6)
+        }
+        whaleHearts.removeAll { clock - $0.start > 1.3 }
         splashEvents.removeAll { clock - $0.start > 0.8 }
         // Entrance beats.
         guard let outfit = state.outfit else { return }
@@ -500,6 +660,9 @@ extension GooPetView {
             beat(1, at: 0.45) {
                 self.hatSwingV -= 8
                 self.mood.celebrate()
+                if !self.isSleeping {
+                    self.triggerSantaCelebrateBurst(size: 1.3)
+                }
             }
         default:
             beat(1, at: 0.4) { self.mood.celebrate() }

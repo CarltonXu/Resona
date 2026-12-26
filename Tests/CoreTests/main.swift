@@ -524,10 +524,14 @@ do {
         modelFamily: "sensevoice", vadReady: false, senseVoiceReady: true,
         whisperReady: false, nativeLibraryAvailable: true, pythonAvailable: false),
         "setup readiness: missing VAD not ready")
-    check(SetupReadiness.isEngineReady(
+    check(!SetupReadiness.isEngineReady(
         modelFamily: "whisper", vadReady: true, senseVoiceReady: false,
         whisperReady: true, nativeLibraryAvailable: false, pythonAvailable: true),
-        "setup readiness: whisper + python ready")
+        "setup readiness: whisper requires native library (python is SenseVoice-only)")
+    check(SetupReadiness.isEngineReady(
+        modelFamily: "whisper", vadReady: true, senseVoiceReady: false,
+        whisperReady: true, nativeLibraryAvailable: true, pythonAvailable: false),
+        "setup readiness: whisper + native ready")
     check(!SetupReadiness.isEngineReady(
         modelFamily: "whisper", vadReady: true, senseVoiceReady: true,
         whisperReady: false, nativeLibraryAvailable: true, pythonAvailable: false),
@@ -4902,6 +4906,75 @@ do {
     let manuallyMoved = PetRect(origin: PetPoint(x: 320, y: 60), size: narrowedPlan.putFrame.size)
     check(!PetMakeRoomPlanner.isStillWherePut(current: manuallyMoved, record: movedRec),
           "makeRoom: refuses to overwrite window after user manually drags it elsewhere")
+
+    // MARK: - V0.15 Core Audit Regression Tests
+
+    let chunks = SpeechSentenceSplitter.split(
+        "第一句话内容稍微完整一些了。Are you ready for the next part of this deployment? 第三句包含多个分句，看看能否按照最大长度限制进行拆分测试，以确保流式播放足够快。",
+        maxChunkChars: 42
+    )
+    check(chunks.count >= 3, "speechSplitter: splits multi-sentence CJK + EN text into >= 3 chunks")
+    check(chunks.allSatisfy { $0.count <= 42 }, "speechSplitter: honors maxChunkChars ceiling")
+    check(SpeechSentenceSplitter.split("   \n  ").isEmpty, "speechSplitter: empty whitespace returns []")
+
+    var voiceBarsMeter = PetVoiceMeter()
+    checkEqual(voiceBarsMeter.bars.count, 5, "voiceMeter: maintains 5-bar rolling history")
+    let baselineTail = voiceBarsMeter.bars[4]
+    _ = voiceBarsMeter.hear(rms: 0.002)
+    _ = voiceBarsMeter.hear(rms: 0.35)
+    check(voiceBarsMeter.bars[4] > baselineTail && voiceBarsMeter.bars.allSatisfy { $0 >= 0.10 && $0 <= 1.0 },
+          "voiceMeter: scrolling bars track latest RMS cleanly within [0.10, 1.0]")
+
+    check(!HybridPerceptionPolicy.isSubstantialAXText(
+        ["https://example.com/path", "刷新", "New Tab", "Chrome"],
+        windowTitle: "Chrome"
+    ), "perceptionAX: excludes URL bars, browser boilerplate chrome, and title-only lines")
+    check(HybridPerceptionPolicy.isSubstantialAXText(
+        ["张伟震：HyperBDR 快照校验已经恢复", "刘训：确认端口映射正常", "客户已反馈验证通过"],
+        windowTitle: "WeChat"
+    ), "perceptionAX: accepts genuine multi-line content")
+
+    let enRec = Recording(
+        id: "r-exp", kind: .meeting, title: "Weekly Sync",
+        startedAt: Date(timeIntervalSince1970: 100), endedAt: nil, directoryName: "r-exp"
+    )
+    let namedSegs = [
+        Segment(track: .system, start: 2, end: 5, language: "en",
+                rawText: "Hello", text: "Hello", speakerName: "Alice")
+    ]
+    let mdEn = LibraryMarkdown.document(
+        recording: enRec,
+        segments: namedSegs,
+        minutesMarkdown: "> Source: Zoom\n\n### Summary\nSynced deployment plan.",
+        isChinese: false
+    )
+    check(mdEn.contains("## Smart Minutes") && mdEn.contains("Synced deployment plan.")
+          && mdEn.contains("## Transcript") && mdEn.contains("**[00:02] Alice** Hello"),
+          "libraryMarkdown: includes Smart Minutes, enrolled speaker names, and English headings")
+    check(!mdEn.contains("> Source: Zoom\n\n## Smart Minutes"),
+          "libraryMarkdown: strips redundant managed source header inside minutes section")
+
+    checkEqual(TranscriptExporter.sanitizedFilename("2026/12:25 *评审? <Draft>\n", extension: "docx"),
+               "2026-12-25 -评审- -Draft-.docx",
+               "exporter: strips forbidden path/control characters")
+    checkEqual(TranscriptExporter.sanitizedFilename("...", extension: "md"),
+               "recording.md",
+               "exporter: falls back to safe stem when filename empty")
+
+    checkEqual(TTSProvider.elevenlabs.defaultVoice, "21m00Tcm4TlvDq8ikWAM",
+               "tts: uses valid ElevenLabs default voice ID")
+    check(AITaskRegistry.all.contains(where: { $0.id == "petChat" })
+          && AITaskDescriptor.petChat.id != AITaskDescriptor.copilot.id,
+          "aiRegistry: registers distinct petChat task separate from main copilot")
+    var taskState = AITaskState.idle.applying(.start)
+    check(taskState.isRunning, "aiState: running after start")
+    taskState = taskState.applying(.reset)
+    check(!taskState.isRunning && taskState.errorMessage == nil, "aiState: reset clears running state cleanly on cancel")
+
+    let compiledGlossary = FuzzyGlossaryMatcher.compile([("张山", "张三"), ("", "容灾")])
+    let rewritten = FuzzyGlossaryMatcher.apply(compiledGlossary, to: "今天张山测试融灾演练")
+    checkEqual(rewritten, "今天张三测试容灾演练",
+               "fuzzyGlossary: precompiled matcher rewrites exact and fuzzy homophones")
 }
 
 // MARK: - Result
