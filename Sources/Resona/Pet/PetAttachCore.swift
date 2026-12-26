@@ -125,8 +125,8 @@ struct MovedWindowRecord: Codable, Equatable {
 enum PetMakeRoomPlanner {
     static let minimumSharedTargetWidth: Double = 420
     static let defaultPreferredChatWidth: Double = 380
-    static let defaultMinChatWidth: Double = 320
-    static let defaultGap: Double = 6
+    static let defaultMinChatWidth: Double = 280
+    static let defaultGap: Double = 0
 
     /// Compute desired AX target window frame (horizontal slide / narrow in CG coordinates
     /// matching AppKit horizontal X/width identically). `changed` is false when the right side

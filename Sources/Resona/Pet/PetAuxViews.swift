@@ -77,8 +77,13 @@ private struct PetMouseCatcher: NSViewRepresentable {
 
         override func hitTest(_ point: NSPoint) -> NSView? {
             let local = convert(point, from: superview)
-            let nx = Double(local.x / max(bounds.width, 1))
-            let ny = 1 - Double(local.y / max(bounds.height, 1))
+            var nx = Double(local.x / max(bounds.width, 1))
+            var ny = 1 - Double(local.y / max(bounds.height, 1))
+            if controller?.petChatSeated == true {
+                let scale = PetDesktopChatPlacement.seatScale
+                nx = (nx - 0.5) / scale + 0.5
+                ny = (ny - 0.5) / scale + 0.5
+            }
             return PetHitTest.isOnBody(normalizedX: nx, normalizedY: ny)
                 ? self : nil
         }
@@ -193,69 +198,75 @@ struct OctopusPetContainerView: View {
     @ObservedObject var setup: SetupStore
     @ObservedObject var perception: PerceptionStore
 
-    private var shouldPeek: Bool { controller.peekActive }
+    private var shouldPeek: Bool { controller.peekActive && !controller.petChatSeated }
+    private var seatScale: CGFloat {
+        controller.petChatSeated ? CGFloat(PetDesktopChatPlacement.seatScale) : 1.0
+    }
 
     var body: some View {
         ZStack {
-            OctopusSpriteView(
-                meter: session.meter,
-                motion: controller.motion,
-                isRecording: session.isRecording,
-                isPaused: session.isPaused,
-                isThinking: session.isImportingMedia || intelligence.state(for: .minutes).isRunning || intelligence.state(for: .copilot).isRunning,
-                isWhispering: session.isWhisperListening,
-                hasSprout: !intelligence.liveSprouts.isEmpty || intelligence.replySuggestion != nil,
-                isHovered: controller.isHovered,
-                isDropTargeted: controller.isDropTargeted,
-                hasUpdate: updater.availableRelease != nil,
-                isWatching: perception.isAttached,
-                attachedEdge: perception.attachedEdge,
-                controller: controller,
-                perception: perception,
-                outfit: controller.resolvedOutfit(for: settings),
-                charGrabSeq: perception.charGrabSeq,
-                charGrabSample: perception.charGrabSample,
-                activityLively: PetActivityLevel.from(
-                    rawValue: settings.petActivityLevel) == .lively
-            )
-            .frame(width: OctopusPetController.spriteWidth,
-                   height: OctopusPetController.spriteHeight)
+            ZStack {
+                OctopusSpriteView(
+                    meter: session.meter,
+                    motion: controller.motion,
+                    isRecording: session.isRecording,
+                    isPaused: session.isPaused,
+                    isThinking: session.isImportingMedia || intelligence.state(for: .minutes).isRunning || intelligence.state(for: .copilot).isRunning,
+                    isWhispering: session.isWhisperListening,
+                    hasSprout: !intelligence.liveSprouts.isEmpty || intelligence.replySuggestion != nil,
+                    isHovered: controller.isHovered,
+                    isDropTargeted: controller.isDropTargeted,
+                    hasUpdate: updater.availableRelease != nil,
+                    isWatching: perception.isAttached && !controller.petChatSeated,
+                    attachedEdge: controller.petChatSeated ? nil : perception.attachedEdge,
+                    controller: controller,
+                    perception: perception,
+                    outfit: controller.resolvedOutfit(for: settings),
+                    charGrabSeq: perception.charGrabSeq,
+                    charGrabSample: perception.charGrabSample,
+                    activityLively: PetActivityLevel.from(
+                        rawValue: settings.petActivityLevel) == .lively
+                )
+                .frame(width: OctopusPetController.spriteWidth,
+                       height: OctopusPetController.spriteHeight)
+
+                PetMouseCatcher(
+                    controller: controller,
+                    onDoubleClick: {
+                        // PetDoubleClickPolicy: idle starts; active asks
+                        // first (no more accidental stops); finalizing
+                        // ignores.
+                        switch PetDoubleClickPolicy.decide(
+                            isActive: session.isActive,
+                            isFinalizing: session.isFinalizing) {
+                        case .startRecording:
+                            if setup.hasMicrophoneDevice {
+                                session.toggleMemo()
+                            } else {
+                                session.toggle()
+                            }
+                        case .confirmStop:
+                            controller.requestConfirmStop()
+                            controller.showConfirmStopMenu()
+                        case .ignore:
+                            break
+                        }
+                    }
+                )
+                .frame(width: OctopusPetController.spriteWidth,
+                       height: OctopusPetController.spriteHeight)
+            }
+            .scaleEffect(seatScale, anchor: .center)
             .offset(x: shouldPeek
                     ? CGFloat(PetPanelGeometry.peekOffset) : 0)
             .opacity(shouldPeek ? 0.88 : 1.0)
+            .animation(.spring(response: 0.34, dampingFraction: 0.78),
+                       value: controller.petChatSeated)
 
-            PetMouseCatcher(
-                controller: controller,
-                onDoubleClick: {
-                    // PetDoubleClickPolicy: idle starts; active asks
-                    // first (no more accidental stops); finalizing
-                    // ignores.
-                    switch PetDoubleClickPolicy.decide(
-                        isActive: session.isActive,
-                        isFinalizing: session.isFinalizing) {
-                    case .startRecording:
-                        if setup.hasMicrophoneDevice {
-                            session.toggleMemo()
-                        } else {
-                            session.toggle()
-                        }
-                    case .confirmStop:
-                        controller.requestConfirmStop()
-                        controller.showConfirmStopMenu()
-                    case .ignore:
-                        break
-                    }
-                }
-            )
-            .frame(width: OctopusPetController.spriteWidth,
-                   height: OctopusPetController.spriteHeight)
-            // Catcher follows the sprite's peek offset, or the
-            // clickable body and the drawn body diverge.
-            .offset(x: shouldPeek
-                    ? CGFloat(PetPanelGeometry.peekOffset) : 0)
-
-            PetStatusMicroPill(controller: controller, session: session, settings: settings)
-                .offset(x: shouldPeek ? CGFloat(PetPanelGeometry.peekOffset) : 0)
+            if !controller.petChatSeated {
+                PetStatusMicroPill(controller: controller, session: session, settings: settings)
+                    .offset(x: shouldPeek ? CGFloat(PetPanelGeometry.peekOffset) : 0)
+            }
         }
         .frame(width: OctopusPetController.panelWidth,
                height: OctopusPetController.panelHeight)

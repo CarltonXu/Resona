@@ -31,24 +31,32 @@ final class WindowMakeRoomService {
         attached: AttachedWindowContext,
         attachedPID: Int32,
         attachedFrameAppKit: CGRect,
-        screenVisibleAppKit: CGRect
+        screenVisibleAppKit: CGRect,
+        preferredChatWidth: Double = PetMakeRoomPlanner.defaultPreferredChatWidth
     ) -> Bool {
         guard AXIsProcessTrusted() else { return false }
+        var effectiveHomeCG: CGRect?
         if let existing = currentRecord {
             if existing.pid == attachedPID,
                let win = matchingAXWindow(pid: attachedPID, expectedAppKitFrame: attachedFrameAppKit),
                let currentCG = Self.axCGFrame(win),
                PetMakeRoomPlanner.isStillWherePut(current: currentCG.petRect, record: existing) {
-                // Already cleanly displaced for this chat session.
-                return false
+                effectiveHomeCG = CGRect(
+                    x: existing.homeX,
+                    y: existing.homeY,
+                    width: existing.homeWidth,
+                    height: existing.homeHeight
+                )
+            } else {
+                moveBack()
             }
-            moveBack()
         }
 
         guard let win = matchingAXWindow(pid: attachedPID, expectedAppKitFrame: attachedFrameAppKit),
               !Self.isFullscreen(win),
-              let homeCG = Self.axCGFrame(win)
+              let liveCG = Self.axCGFrame(win)
         else { return false }
+        let homeCG = effectiveHomeCG ?? liveCG
 
         let primaryHeight = Double(NSScreen.screens.first?.frame.height ?? 0)
         guard primaryHeight > 0 else { return false }
@@ -68,8 +76,14 @@ final class WindowMakeRoomService {
             size: PetSize(width: Double(homeCG.size.width), height: Double(homeCG.size.height))
         )
 
-        let plan = PetMakeRoomPlanner.plan(targetFrame: targetCG, visibleScreen: visibleCG)
-        guard plan.changed else { return false }
+        let plan = PetMakeRoomPlanner.plan(
+            targetFrame: targetCG,
+            visibleScreen: visibleCG,
+            preferredChatWidth: preferredChatWidth
+        )
+        guard plan.changed || abs(plan.putFrame.origin.x - Double(liveCG.origin.x)) > 2
+            || abs(plan.putFrame.size.width - Double(liveCG.size.width)) > 2
+        else { return false }
 
         let putCG = CGRect(
             x: plan.putFrame.origin.x,

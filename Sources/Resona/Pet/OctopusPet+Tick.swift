@@ -102,8 +102,7 @@ extension OctopusPetController {
             isHovered: isHovered,
             isDropTargeted: isDropTargeted,
             isAttached: appState.perception.isAttached)
-        let seatPinned = petSeatedOnDesktopChat && chatOpen
-            && !appState.perception.isAttached
+        let seatPinned = petChatSeated && chatOpen
             && chatPanel?.isVisible == true
         let action = seatPinned
             ? .none
@@ -232,7 +231,7 @@ extension OctopusPetController {
             }
         }
         if case .follow(let spriteOrigin) = action,
-           !isDragging, latchTo == nil, machine.state != .thrown {
+           !isDragging, !petChatSeated, latchTo == nil, machine.state != .thrown {
             var origin = panelOrigin(forSpriteOrigin: spriteOrigin)
             origin.x += lag.x
             origin.y += lag.y
@@ -308,26 +307,33 @@ extension OctopusPetController {
     /// Latch (Tako): hold where it touched while the strands take
     /// hold, then slide to its place and settle a touch past it.
     private func updateLatch(panel: NSPanel) {
-        guard let from = latchFrom, let to = latchTo,
+        guard let from = latchFrom, var to = latchTo,
               let start = latchStart else { return }
+        if petChatSeated, let chatPanel, chatOpen {
+            to = seatOriginForChatPanel(chatPanel)
+            latchTo = to
+        }
         let elapsed = Date().timeIntervalSince(start)
-        let hold = 0.14, slide = 0.46
+        let hold = petChatSeated ? 0.04 : 0.14, slide = petChatSeated ? 0.36 : 0.46
         if elapsed < hold { return }
         let t = (elapsed - hold) / slide
         if t >= 1 {
             panel.setFrameOrigin(to)
+            physics.position = PetPoint(x: to.x, y: to.y)
             latchFrom = nil; latchTo = nil; latchStart = nil
-            if petSeatedOnDesktopChat, let chatPanel {
+            if petChatSeated, let chatPanel {
                 panel.order(.above, relativeTo: chatPanel.windowNumber)
-            } else {
+            } else if appState?.perception.isAttached != true {
                 saveCurrentOrigin()
             }
             return
         }
         let e = PetEasing.easeOutBack(t, overshoot: 1.5)
-        panel.setFrameOrigin(NSPoint(
+        let next = NSPoint(
             x: from.x + (to.x - from.x) * e,
-            y: from.y + (to.y - from.y) * e))
+            y: from.y + (to.y - from.y) * e)
+        panel.setFrameOrigin(next)
+        physics.position = PetPoint(x: next.x, y: next.y)
     }
 
     /// Standing on a window top: the window carries it along;
@@ -399,7 +405,7 @@ extension OctopusPetController {
         // ducks further while hovered instead (peekOffset).
         let peek = appState.settings.petAutoPeek
             && !appState.perception.isAttached
-            && !petSeatedOnDesktopChat
+            && !petChatSeated
             && !isDragging && !isMenuOpen && !confirmStop
             && !isDropTargeted
             && !SessionPolicy.isSessionBusy(

@@ -53,7 +53,7 @@ extension OctopusPetController {
 
     func beginDrag() {
         peekActive = false
-        petSeatedOnDesktopChat = false
+        petChatSeated = false
         latchFrom = nil; latchTo = nil; latchStart = nil
         splatUntil = nil
         standingPlatform = nil

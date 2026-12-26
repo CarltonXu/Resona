@@ -5,26 +5,35 @@ import SwiftUI
 
 /// Chat panel: key-capable (typing) but never main, and
 /// nonactivating so opening it does not pull Resona in front
-/// of the window being discussed.
+/// of the window being discussed. Overrides `constrainFrameRect`
+/// like Tako's `SideWindow` so AppKit never pushes an attached
+/// side drawer down away from the menu bar / target window top.
 final class PetChatPanel: NSPanel {
+    var onBecameKeyOrClicked: (() -> Void)?
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+
+    override func becomeKey() {
+        super.becomeKey()
+        onBecameKeyOrClicked?()
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        super.sendEvent(event)
+        if event.type == .leftMouseDown {
+            onBecameKeyOrClicked?()
+        }
+    }
 }
 
-/// "问问它" chat panel content: a small chat window beside the
-/// pet — message stream with Q&A bubbles, context status line
-/// (what it is watching / whether screen text may go to the
-/// model), copy on every answer, input at the bottom (Return
-/// sends, Shift+Return newlines, IME composition respected).
-/// Fixed card size from PetAuxContentSize.chatCard; appearance
-/// follows the system via semantic colours/materials.
-/// Suggestion only — nothing is filled into any app or sent.
-
-/// Opaque brand palette for the ask-pet chat card. The old
-/// regularMaterial + tertiary/subtleFill styling washed out to
-/// grey over arbitrary windows and secondary text was hard to
-/// read; every colour here is solid indigo/cyan-tinted with
-/// checked contrast in both appearances.
+/// Clean macOS adaptive paper palette (Tako `side.html` inspired):
+/// crisp paper card fused cleanly to adjacent app windows in attached mode
+/// and a full rounded desktop panel when detached.
 private struct PetChatPalette {
     let cardTop: Color
     let cardBottom: Color
@@ -44,44 +53,37 @@ private struct PetChatPalette {
 
     init(_ scheme: ColorScheme) {
         if scheme == .dark {
-            cardTop = Color(red: 0.13, green: 0.13, blue: 0.25)
-            cardBottom = Color(red: 0.07, green: 0.07, blue: 0.16)
-            primaryText = Color(red: 0.96, green: 0.96, blue: 1.0)
-            secondaryText = Color(red: 0.78, green: 0.79, blue: 0.90)
-            placeholder = Color(red: 0.68, green: 0.69, blue: 0.84)
-            assistantBubble = Color(red: 0.18, green: 0.19, blue: 0.34)
-            assistantBorder = Color(red: 0.35, green: 0.75, blue: 0.85)
-                .opacity(0.45)
-            inputFill = Color(red: 0.15, green: 0.15, blue: 0.29)
-            inputBorder = Color(red: 0.45, green: 0.48, blue: 0.95)
-                .opacity(0.65)
-            divider = Color.white.opacity(0.16)
-            chipFill = Color(red: 0.18, green: 0.19, blue: 0.34)
-            chipText = Color(red: 0.65, green: 0.95, blue: 1.0)
-            accentText = Color(red: 0.55, green: 0.90, blue: 1.0)
-            cardBorder = Color(red: 0.35, green: 0.75, blue: 0.85)
-                .opacity(0.40)
-            disabledFill = Color(red: 0.30, green: 0.31, blue: 0.45)
+            cardTop = Color(red: 0.11, green: 0.115, blue: 0.135)
+            cardBottom = Color(red: 0.10, green: 0.105, blue: 0.125)
+            primaryText = Color(white: 0.94)
+            secondaryText = Color(white: 0.65)
+            placeholder = Color(white: 0.50)
+            assistantBubble = Color(red: 0.155, green: 0.16, blue: 0.19)
+            assistantBorder = Color.white.opacity(0.08)
+            inputFill = Color(red: 0.145, green: 0.15, blue: 0.18)
+            inputBorder = Color.white.opacity(0.14)
+            divider = Color.white.opacity(0.10)
+            chipFill = Color(red: 0.17, green: 0.175, blue: 0.21)
+            chipText = Color(red: 0.65, green: 0.85, blue: 1.0)
+            accentText = Color(red: 0.55, green: 0.82, blue: 1.0)
+            cardBorder = Color.white.opacity(0.12)
+            disabledFill = Color(white: 0.30)
         } else {
-            cardTop = .white
-            cardBottom = Color(red: 0.93, green: 0.94, blue: 1.0)
-            primaryText = Color(red: 0.09, green: 0.09, blue: 0.20)
-            secondaryText = Color(red: 0.27, green: 0.28, blue: 0.44)
-            placeholder = Color(red: 0.40, green: 0.41, blue: 0.58)
-            assistantBubble = .white
-            assistantBorder = Color(red: 0.36, green: 0.32, blue: 0.95)
-                .opacity(0.22)
+            cardTop = Color(red: 0.985, green: 0.985, blue: 0.98)
+            cardBottom = Color(red: 0.975, green: 0.975, blue: 0.97)
+            primaryText = Color(red: 0.086, green: 0.086, blue: 0.09)
+            secondaryText = Color(red: 0.46, green: 0.46, blue: 0.48)
+            placeholder = Color(red: 0.56, green: 0.56, blue: 0.59)
+            assistantBubble = Color(red: 0.945, green: 0.945, blue: 0.937)
+            assistantBorder = Color(red: 0.89, green: 0.89, blue: 0.88)
             inputFill = .white
-            inputBorder = Color(red: 0.36, green: 0.32, blue: 0.95)
-                .opacity(0.45)
-            divider = Color(red: 0.36, green: 0.32, blue: 0.95)
-                .opacity(0.16)
-            chipFill = .white
+            inputBorder = Color(red: 0.86, green: 0.86, blue: 0.85)
+            divider = Color(red: 0.90, green: 0.90, blue: 0.89)
+            chipFill = Color(red: 0.945, green: 0.945, blue: 0.937)
             chipText = Color(red: 0.24, green: 0.20, blue: 0.78)
             accentText = Color(red: 0.24, green: 0.20, blue: 0.78)
-            cardBorder = Color(red: 0.36, green: 0.32, blue: 0.95)
-                .opacity(0.35)
-            disabledFill = Color(red: 0.72, green: 0.73, blue: 0.85)
+            cardBorder = Color(red: 0.86, green: 0.86, blue: 0.85)
+            disabledFill = Color(red: 0.78, green: 0.78, blue: 0.80)
         }
     }
 
@@ -152,62 +154,71 @@ struct PetChatContainerView: View {
         return l.tf("attach.watching", attached.sourceLabel)
     }
 
+    private var cardShape: UnevenRoundedRectangle {
+        let attached = perception.isAttached
+        return UnevenRoundedRectangle(
+            topLeadingRadius: attached ? 0 : 12,
+            bottomLeadingRadius: attached ? 0 : 12,
+            bottomTrailingRadius: 12,
+            topTrailingRadius: 12,
+            style: .continuous
+        )
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Rectangle().fill(pal.divider).frame(height: 1)
-            messageStream
-            if voice.continuousVoiceMode {
+        ZStack(alignment: .trailing) {
+            VStack(spacing: 0) {
+                header
                 Rectangle().fill(pal.divider).frame(height: 1)
-                continuousVoiceBanner
+                messageStream
+                if voice.continuousVoiceMode {
+                    Rectangle().fill(pal.divider).frame(height: 1)
+                    continuousVoiceBanner
+                }
+                Rectangle().fill(pal.divider).frame(height: 1)
+                inputBar
             }
-            Rectangle().fill(pal.divider).frame(height: 1)
-            inputBar
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(pal.cardGradient)
+            .clipShape(cardShape)
+            .overlay(cardShape.stroke(pal.cardBorder, lineWidth: 1))
+
+            if perception.isAttached {
+                PetChatRightEdgeGrip(controller: controller)
+                    .frame(width: 8)
+                    .frame(maxHeight: .infinity)
+            }
         }
-        .frame(minWidth: CGFloat(PetDesktopChatPlacement.minSize.width),
-               maxWidth: .infinity,
-               minHeight: CGFloat(PetDesktopChatPlacement.minSize.height),
-               maxHeight: .infinity)
-        .background(pal.cardGradient,
-                    in: RoundedRectangle(cornerRadius: 20,
-                                         style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20,
-                                  style: .continuous)
-            .stroke(pal.cardBorder, lineWidth: 1))
-        .shadow(color: Color(red: 0.10, green: 0.08, blue: 0.35)
-                    .opacity(0.30),
-                radius: 18, y: 6)
-        .padding(CGFloat(PetAuxGeometry.shadowMargin))
+        .scaleEffect(
+            controller.chatCardRevealed ? 1.0 : 0.06,
+            anchor: UnitPoint(x: 0.08, y: 0.05)
+        )
+        .opacity(controller.chatCardRevealed ? 1.0 : 0.0)
         .onExitCommand { controller.closeChat() }
     }
 
     private var header: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "bubble.left.and.text.bubble.right.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 28, height: 28)
-                .background(pal.brandGradient, in: Circle())
+        HStack(alignment: .center, spacing: 6) {
+            if controller.petChatSeated {
+                // Leading slot reserved strictly for the live corner-seated octopus (`Tako 54pt`).
+                Spacer().frame(width: CGFloat(PetDesktopChatPlacement.headerLeadingReserve - 12))
+            }
             VStack(alignment: .leading, spacing: 1) {
-                Text(l.tf("askPet.title", voice.petName))
-                    .font(.system(size: 15, weight: .semibold))
+                Text(perception.attached?.sourceLabel ?? l.tf("askPet.title", voice.petName))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(pal.primaryText)
+                    .lineLimit(1)
                 HStack(spacing: 4) {
                     Circle()
                         .fill(contextLive
-                              ? Color(red: 0.05, green: 0.75, blue: 0.80)
+                              ? Color(red: 0.05, green: 0.72, blue: 0.56)
                               : pal.placeholder)
-                        .frame(width: 7, height: 7)
+                        .frame(width: 6, height: 6)
                     Text(statusText)
-                        .font(.caption.weight(.semibold))
+                        .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(pal.secondaryText)
                         .lineLimit(1)
                 }
-                Text(l.t(contextLive ? "askPet.contextOn"
-                         : "askPet.contextOff"))
-                    .font(.caption)
-                    .foregroundStyle(pal.secondaryText)
-                    .lineLimit(2)
             }
             Spacer(minLength: 0)
             // Compact execution backend switcher (Built-in Hub vs External Local Agent)
@@ -254,14 +265,14 @@ struct PetChatContainerView: View {
             .buttonStyle(.plain)
             .help(l.t(settings.petSpeechEnabled
                       ? "askPet.speechOn" : "askPet.speechOff"))
-            if !perception.isAttached && !controller.petSeatedOnDesktopChat {
+            if !controller.petChatSeated {
                 Button {
                     controller.recallPetToChatSeat()
                 } label: {
                     Image(systemName: "arrow.down.to.line.compact")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(pal.accentText)
-                        .frame(width: 26, height: 26)
+                        .frame(width: 24, height: 24)
                         .background(pal.chipFill, in: Circle())
                         .overlay(Circle().stroke(pal.divider,
                                                  lineWidth: 1))
@@ -314,8 +325,8 @@ struct PetChatContainerView: View {
             .buttonStyle(.plain)
             .help(l.t("askPet.close"))
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 10)
+        .frame(height: CGFloat(PetDesktopChatPlacement.headerBarHeight))
         .background(PetChatHeaderDragArea(controller: controller))
     }
 
@@ -882,6 +893,43 @@ private struct PetChatHeaderDragArea: NSViewRepresentable {
             lastMouse = current
             Task { @MainActor [weak controller] in
                 controller?.dragChatBy(dx: Double(dx), dy: Double(dy))
+            }
+        }
+    }
+}
+
+/// Right-edge horizontal drag grip for attached chat drawer width (`Tako side.html #grip`).
+private struct PetChatRightEdgeGrip: NSViewRepresentable {
+    @ObservedObject var controller: OctopusPetController
+
+    func makeNSView(context: Context) -> RightGripNSView {
+        let view = RightGripNSView()
+        view.controller = controller
+        return view
+    }
+
+    func updateNSView(_ nsView: RightGripNSView, context: Context) {
+        nsView.controller = controller
+    }
+
+    final class RightGripNSView: NSView {
+        weak var controller: OctopusPetController?
+        private var lastMouseX: CGFloat = 0
+
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .resizeLeftRight)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            lastMouseX = NSEvent.mouseLocation.x
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            let currentX = NSEvent.mouseLocation.x
+            let dx = currentX - lastMouseX
+            lastMouseX = currentX
+            Task { @MainActor [weak controller] in
+                controller?.dragAttachedChatWidthBy(deltaX: Double(dx))
             }
         }
     }

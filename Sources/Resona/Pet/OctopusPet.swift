@@ -96,9 +96,12 @@ final class OctopusPetController: NSObject, ObservableObject,
     var chatPanel: NSPanel?
     let makeRoom = WindowMakeRoomService()
     @Published var chatOpen = false
-    /// When unattached desktop chat opens, the octopus perches on the
-    /// chat card's top-left corner and moves with header drags (Tako PanelPlace).
-    @Published var petSeatedOnDesktopChat = false
+    /// When chat is open (both attached and desktop), the octopus glides into
+    /// the top-left corner seat of the chat header bar and scales smoothly to fit.
+    @Published var petChatSeated = false
+    @Published var chatCardRevealed = false
+    var chatSeatVelocity: PetPoint = .zero
+    var attachedChatWidth: Double = PetDesktopChatPlacement.attachedPreferredWidth
     var desktopChatOrigin: PetPoint?
     var desktopChatSize: PetSize = PetDesktopChatPlacement.defaultSize
     var restoredLeftoverMakeRoom = false

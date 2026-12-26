@@ -82,7 +82,7 @@ extension OctopusPetController {
     func applyPanelLevels(appState: AppState) {
         let attached = appState.perception.isAttached
         let attachedKind = resolvedAttachedLevelKind(appState: appState)
-        let seatedDesktopChat = !attached && petSeatedOnDesktopChat && chatOpen
+        let seatedDesktopChat = !attached && petChatSeated && chatOpen
         if let panel {
             let kind: AttachPanelLevel
             if attached && !isDragging {
@@ -187,7 +187,7 @@ extension OctopusPetController {
                     self.handleAttachChangedWhileChatOpen(appState: appState)
                 }
                 if !appState.perception.isAttached,
-                   !self.petSeatedOnDesktopChat,
+                   !self.petChatSeated,
                    self.panel?.isVisible == true {
                     self.panel?.orderFrontRegardless()
                 }
@@ -225,13 +225,22 @@ extension OctopusPetController {
 
         let attachedKind = resolvedAttachedLevelKind(appState: appState)
         if attachedKind == .attachedFront {
-            // Target is frontmost & unoccluded, so border/pet/aux sit cleanly
-            // at normal+1. Only verify internal relative order without touching
-            // the target window, preventing WindowServer re-composite flicker.
+            // Target is frontmost & unoccluded, so border/pet/aux/chat sit cleanly
+            // at normal+1. Back-to-front (Tako Windows.swift): target -> chat -> border -> pet -> aux.
             applyPanelLevels(appState: appState)
-            if borderPanel?.isVisible == true,
-               !isDragging, panel?.isVisible == true,
-               let borderID = borderPanel?.windowNumber {
+            if chatOpen, let chatPanel, chatPanel.isVisible {
+                if borderPanel?.isVisible == true {
+                    borderPanel?.order(.above, relativeTo: chatPanel.windowNumber)
+                }
+                if !isDragging, panel?.isVisible == true {
+                    let petUnder = borderPanel?.isVisible == true
+                        ? borderPanel!.windowNumber
+                        : chatPanel.windowNumber
+                    panel?.order(.above, relativeTo: petUnder)
+                }
+            } else if borderPanel?.isVisible == true,
+                      !isDragging, panel?.isVisible == true,
+                      let borderID = borderPanel?.windowNumber {
                 panel?.order(.above, relativeTo: borderID)
             }
             if auxPanel?.isVisible == true,
@@ -246,6 +255,14 @@ extension OctopusPetController {
         applyPanelLevels(appState: appState)
         guard let zOrder = appState.perception.attachedZOrder()
         else { return }
+        if chatOpen, let chatPanel, chatPanel.isVisible {
+            let chatID = chatPanel.windowNumber
+            let ci = zOrder.firstIndex(of: chatID)
+            let ti = zOrder.firstIndex(of: Int(targetID))
+            if !(ci != nil && ti != nil && ci! < ti!) {
+                chatPanel.order(.above, relativeTo: Int(targetID))
+            }
+        }
         let borderID = (borderPanel?.isVisible == true)
             ? borderPanel?.windowNumber : nil
         let petID = (!isDragging && panel?.isVisible == true)
@@ -253,15 +270,13 @@ extension OctopusPetController {
         let auxID = (auxPanel?.isVisible == true
                      && auxIsStacked(kind: auxKind, attached: true))
             ? auxPanel?.windowNumber : nil
+        let chatBaseID = (chatOpen && chatPanel?.isVisible == true) ? chatPanel?.windowNumber : nil
         let orders = AttachStackPolicy.orders(
             zOrderFrontToBack: zOrder, target: Int(targetID),
             border: borderID, pet: petID, aux: auxID)
-        // Anchors advance whether or not that panel needed
-        // re-ordering: the pet belongs above the border even
-        // when only the pet slipped.
-        let borderAnchor = Int(targetID)
-        let petAnchor = borderID ?? Int(targetID)
-        let auxAnchor = petID ?? borderID ?? Int(targetID)
+        let borderAnchor = chatBaseID ?? Int(targetID)
+        let petAnchor = borderID ?? chatBaseID ?? Int(targetID)
+        let auxAnchor = petID ?? borderID ?? chatBaseID ?? Int(targetID)
         for order in orders {
             switch order {
             case .borderAboveTarget:

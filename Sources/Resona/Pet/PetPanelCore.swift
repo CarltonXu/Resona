@@ -591,58 +591,66 @@ struct PetChatMessage: Identifiable, Equatable, Codable {
 // MARK: - Tako-parity desktop & attached side chat geometry (PanelPlace / Windows.placeSide)
 
 enum PetDesktopChatPlacement {
-    static let defaultSize = PetSize(width: 400, height: 520)
-    static let minSize = PetSize(width: 300, height: 340)
-    static let maxSize = PetSize(width: 640, height: 860)
-    static let attachedMinWidth: Double = 320
+    static let defaultSize = PetSize(width: 380, height: 520)
+    static let minSize = PetSize(width: 280, height: 260)
+    static let maxSize = PetSize(width: 680, height: 920)
+    static let attachedMinWidth: Double = 280
     static let attachedPreferredWidth: Double = 380
-    static let attachedGap: Double = 6
-    static let seatOffsetFromLeft: Double = 56
+    static let attachedGap: Double = 0
+    static let headerBarHeight: Double = 52
+    static let headerLeadingReserve: Double = 58
+    static let seatScale: Double = 0.46
+    static let seatOffsetFromLeft: Double = 29
+    static let seatOffsetFromTop: Double = 26
+    /// Center of the scaled (0.46x) visual octopus body inside the 240x168 panel.
+    static let panelCenterOffset = PetPoint(x: 120, y: 81)
     static let screenMargin: Double = 16
-    static let topHeadroom: Double = 96
+    static let verticalMargin: Double = 24
 
-    /// Pet panel origin that seats the octopus cozily on the top-left corner
-    /// of `chatFrame` (feet flush on the chat card's top border, y-up AppKit).
+    /// Pet panel origin that seats the octopus inside the top-left corner of the chat
+    /// panel's header bar (`(minX + 29, maxY - 26)`, Tako `PanelPlace.seat` / `GooPhysics`).
     static func seatOrigin(forChatFrame frame: PetRect) -> PetPoint {
         PetPoint(
-            x: frame.minX + seatOffsetFromLeft - PetPanelGeometry.panelSize.width / 2,
-            y: frame.maxY - PetPanelGeometry.feetOffset
+            x: frame.minX + seatOffsetFromLeft - panelCenterOffset.x,
+            y: frame.maxY - seatOffsetFromTop - panelCenterOffset.y
         )
     }
 
-    /// Initial or remembered free desktop chat frame (AppKit y-up).
-    /// Keeps top headroom when unremembered so the seated pet fits cleanly on screen.
+    /// Remembered desktop chat frame (AppKit y-up), else placed so the top-left seat
+    /// lands right under the octopus's current position (`Tako PanelPlace.desktop`),
+    /// always whole on the visible screen.
     static func desktopFrame(
         nearPetPanelOrigin petOrigin: PetPoint,
         size: PetSize = defaultSize,
         rememberedOrigin: PetPoint? = nil,
         screens: [PetRect]
     ) -> PetRect {
-        let petVisualCenterX = petOrigin.x + PetPanelGeometry.panelSize.width / 2
+        let petCenterX = petOrigin.x + panelCenterOffset.x
+        let petCenterY = petOrigin.y + panelCenterOffset.y
         let desiredOrigin = rememberedOrigin ?? PetPoint(
-            x: petVisualCenterX - seatOffsetFromLeft,
-            y: petOrigin.y + PetPanelGeometry.feetOffset - size.height
+            x: petCenterX - seatOffsetFromLeft,
+            y: petCenterY + seatOffsetFromTop - size.height
         )
         let raw = PetRect(origin: desiredOrigin, size: size)
         guard let screen = PresentationGeometry.bestScreen(for: raw, in: screens) else {
             return raw
         }
         let maxW = max(minSize.width, screen.size.width - screenMargin * 2)
-        let maxH = max(minSize.height, screen.size.height - screenMargin * 2 - (rememberedOrigin == nil ? topHeadroom : 0))
+        let maxH = max(minSize.height, screen.size.height - verticalMargin * 2)
         let clampedSize = PetSize(
             width: min(max(size.width, minSize.width), maxW),
             height: min(max(size.height, minSize.height), maxH)
         )
-        let topLimit = screen.maxY - screenMargin - (rememberedOrigin == nil ? topHeadroom : 0) - clampedSize.height
         let x = min(max(desiredOrigin.x, screen.minX + screenMargin),
                     max(screen.minX + screenMargin, screen.maxX - screenMargin - clampedSize.width))
-        let y = min(max(desiredOrigin.y, screen.minY + screenMargin),
-                    max(screen.minY + screenMargin, topLimit))
+        let y = min(max(desiredOrigin.y, screen.minY + verticalMargin),
+                    max(screen.minY + verticalMargin, screen.maxY - verticalMargin - clampedSize.height))
         return PetRect(origin: PetPoint(x: x, y: y), size: clampedSize)
     }
 
-    /// Attached right-side chat frame flush beside `windowFrame` (after MakeRoom has
-    /// nudged/narrowed the window when needed).
+    /// Attached right-side chat frame welded flush to `windowFrame.maxX` (`gap = 0`), matching
+    /// `windowFrame.minY` and `windowFrame.height` (`Tako Windows.placeSide`). Only clamps vertically
+    /// if the attached window itself overflows outside `visibleScreen`.
     static func sideAttachedFrame(
         windowFrame: PetRect,
         visibleScreen: PetRect,
@@ -651,14 +659,13 @@ enum PetDesktopChatPlacement {
         let room = visibleScreen.maxX - windowFrame.maxX - attachedGap
         let x = room >= attachedMinWidth
             ? windowFrame.maxX + attachedGap
-            : max(visibleScreen.minX + screenMargin, visibleScreen.maxX - attachedMinWidth - screenMargin)
-        let maxAvailW = max(attachedMinWidth, visibleScreen.maxX - screenMargin - x)
+            : max(visibleScreen.minX, visibleScreen.maxX - attachedMinWidth)
+        let maxAvailW = max(attachedMinWidth, visibleScreen.maxX - x)
         let width = min(preferredWidth, maxAvailW)
-        let minH = min(380.0, max(240.0, visibleScreen.size.height - screenMargin * 2))
-        let height = min(max(windowFrame.size.height, minH), max(minH, visibleScreen.size.height - screenMargin * 2))
-        let y = min(max(windowFrame.minY, visibleScreen.minY + screenMargin),
-                    max(visibleScreen.minY + screenMargin, visibleScreen.maxY - screenMargin - height))
-        return PetRect(origin: PetPoint(x: x, y: y), size: PetSize(width: width, height: height))
+        let topY = min(windowFrame.maxY, visibleScreen.maxY)
+        let botY = max(windowFrame.minY, visibleScreen.minY)
+        let height = max(200.0, topY - botY)
+        return PetRect(origin: PetPoint(x: x, y: botY), size: PetSize(width: width, height: height))
     }
 }
 

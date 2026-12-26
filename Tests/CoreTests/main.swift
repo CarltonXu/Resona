@@ -4859,15 +4859,24 @@ do {
 
     let takoScreen = PetRect(origin: PetPoint(x: 0, y: 0), size: PetSize(width: 1440, height: 875))
     let desktopChat = PetDesktopChatPlacement.desktopFrame(
-        nearPetPanelOrigin: PetPoint(x: 500, y: 760),
+        nearPetPanelOrigin: PetPoint(x: 500, y: 700),
         rememberedOrigin: nil,
         screens: [takoScreen]
     )
-    check(desktopChat.maxY <= takoScreen.maxY - PetDesktopChatPlacement.topHeadroom - 15,
-          "petChat: leaves top headroom on desktop so corner-seated pet fits onscreen")
+    check(desktopChat.maxY <= takoScreen.maxY - PetDesktopChatPlacement.verticalMargin + 0.1
+          && desktopChat.minX >= takoScreen.minX + PetDesktopChatPlacement.screenMargin - 0.1,
+          "petChat: desktop panel stays clamped cleanly within visible screen margins")
     let seat = PetDesktopChatPlacement.seatOrigin(forChatFrame: desktopChat)
-    check(abs(seat.y - (desktopChat.maxY - PetPanelGeometry.feetOffset)) < 0.01,
-          "petChat: corner seat rests pet feet cleanly atop chat top edge")
+    check(abs((seat.x + PetDesktopChatPlacement.panelCenterOffset.x) - (desktopChat.minX + PetDesktopChatPlacement.seatOffsetFromLeft)) < 0.01
+          && abs((seat.y + PetDesktopChatPlacement.panelCenterOffset.y) - (desktopChat.maxY - PetDesktopChatPlacement.seatOffsetFromTop)) < 0.01,
+          "petChat: header corner seat centers scaled pet inside top-left 52pt bar reserve")
+
+    let attachedWin = PetRect(origin: PetPoint(x: 100, y: 40), size: PetSize(width: 820, height: 800))
+    let sideAttached = PetDesktopChatPlacement.sideAttachedFrame(windowFrame: attachedWin, visibleScreen: takoScreen)
+    check(abs(sideAttached.minX - attachedWin.maxX) < 0.01
+          && abs(sideAttached.minY - attachedWin.minY) < 0.01
+          && abs(sideAttached.size.height - attachedWin.size.height) < 0.01,
+          "petChat: attached panel welds flush to target right edge with exact top/bottom/height alignment")
 
     let alreadyRoomWindow = PetRect(origin: PetPoint(x: 100, y: 60), size: PetSize(width: 800, height: 760))
     let noMove = PetMakeRoomPlanner.plan(targetFrame: alreadyRoomWindow, visibleScreen: takoScreen)

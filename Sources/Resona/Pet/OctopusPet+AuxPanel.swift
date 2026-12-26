@@ -120,7 +120,7 @@ extension OctopusPetController {
                   !appState.intelligence.petChatOpen {
             kind = .bubble
             contentSize = PetAuxContentSize.bubble
-        } else if perception.isAttached {
+        } else if perception.isAttached && !chatOpen {
             kind = .chipWatching
             contentSize = PetAuxContentSize.chip
         } else {
