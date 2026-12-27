@@ -54,7 +54,8 @@ extension OctopusPetController {
         let zOrder = appState.perception.service.zOrderAbove(
             windowID: targetID,
             intersectingCGFrame: targetCGFrame,
-            ownWindowIDs: ownIDs
+            ownWindowIDs: ownIDs,
+            excludingSamePID: appState.perception.attachedPID
         ) + [Int(targetID)]
         let occluded = zOrder.contains { $0 != Int(targetID) && !ownIDs.contains($0) }
         return occluded ? .attachedNormal : .attachedFront
@@ -145,7 +146,7 @@ extension OctopusPetController {
                 borderPanel.level = level
             }
             let behavior = Self.collectionBehavior(
-                joinsAllSpaces: multiScreen)
+                joinsAllSpaces: attachPanelsJoinAll)
             if borderPanel.collectionBehavior != behavior {
                 borderPanel.collectionBehavior = behavior
             }
@@ -157,7 +158,7 @@ extension OctopusPetController {
                 for: stacked ? attachedKind : .floating)
             if auxPanel.level != level { auxPanel.level = level }
             let behavior = Self.collectionBehavior(
-                joinsAllSpaces: multiScreen || !stacked)
+                joinsAllSpaces: attachPanelsJoinAll || !stacked)
             if auxPanel.collectionBehavior != behavior {
                 auxPanel.collectionBehavior = behavior
             }
@@ -186,7 +187,7 @@ extension OctopusPetController {
            auxIsStacked(kind: auxKind, attached: true) {
             auxPanel?.orderOut(nil)
         }
-        if usesMultiScreenSpaces, panel?.isVisible == true, !isDragging {
+        if panel?.isVisible == true, !isDragging {
             panel?.orderOut(nil)
         }
     }
@@ -198,18 +199,16 @@ extension OctopusPetController {
         if let panel, !panel.isVisible,
            appState.settings.showOctopusPet,
            appState.settings.hasCompletedOnboarding {
+            panel.orderFront(nil)
             if let winID = appState.perception.attachedWindowIDValue {
                 panel.order(.above, relativeTo: Int(winID))
-            } else {
-                panel.orderFrontRegardless()
             }
         }
         updateBorderPanel(appState: appState)
         if chatOpen, let chatPanel, !chatPanel.isVisible {
+            chatPanel.orderFront(nil)
             if let winID = appState.perception.attachedWindowIDValue {
                 chatPanel.order(.above, relativeTo: Int(winID))
-            } else {
-                chatPanel.orderFront(nil)
             }
         }
         stackCheckForced = true
@@ -256,13 +255,10 @@ extension OctopusPetController {
                     if let panel = self.panel,
                        appState.settings.showOctopusPet,
                        appState.settings.hasCompletedOnboarding {
-                        if !self.usesMultiScreenSpaces,
-                           !self.isCrossScreenLatching,
-                           panel.isVisible, !panel.isOnActiveSpace {
-                            self.movePanelToActiveSpace(panel)
-                        } else if !panel.isVisible {
-                            panel.order(.above, relativeTo: Int(currentWindowID))
+                        if !panel.isVisible {
+                            panel.orderFront(nil)
                         }
+                        panel.order(.above, relativeTo: Int(currentWindowID))
                     }
                     self.updateAttachStack(appState: appState, now: Date())
                     // Ink spreads NOW, at the attach instant;
@@ -338,6 +334,7 @@ extension OctopusPetController {
            let panel, !panel.isVisible,
            appState.settings.showOctopusPet,
            appState.settings.hasCompletedOnboarding {
+            panel.orderFront(nil)
             let under = borderPanel?.isVisible == true
                 ? borderPanel!.windowNumber
                 : Int(targetID)

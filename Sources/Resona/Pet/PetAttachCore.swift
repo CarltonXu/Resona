@@ -55,16 +55,19 @@ enum AttachLevelPolicy {
         return occluded ? .attachedNormal : .attachedFront
     }
 
-    /// Whether the pet joins all Spaces. Attached it belongs to
-    /// the target window's Space only (Tako drops
-    /// canJoinAllSpaces while attached); free it is on the glass
-    /// everywhere.
+    /// Keep `.canJoinAllSpaces` enabled when requested so attached panels
+    /// work cleanly on secondary Spaces, full-screen Spaces, and multi-display
+    /// setups; Space-switch hiding is handled explicitly via `orderOut(nil)` when
+    /// `attachedOffSpace` activates (matching Tako's `windowGone` pattern).
     static func petJoinsAllSpaces(attached: Bool,
                                   dragging: Bool,
                                   crossScreenLatching: Bool = false,
                                   multiScreenSeparateSpaces: Bool = false) -> Bool {
-        if multiScreenSeparateSpaces { return true }
-        return !(attached && !dragging && !crossScreenLatching)
+        _ = attached
+        _ = dragging
+        _ = crossScreenLatching
+        _ = multiScreenSeparateSpaces
+        return true
     }
 }
 

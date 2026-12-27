@@ -227,7 +227,8 @@ enum AttachGeometry {
         "notificationcenter", "通知中心", "systemuiserver",
         "spotlight", "聚焦", "usernotificationcenter",
         "coreservicesuiagent", "securityagent", "loginwindow",
-        "autofill", "screensaverengine", "universalcontrol",
+        "autofill", "自动填充", "密码扩展帮助程序", "微信输入法",
+        "screensaverengine", "universalcontrol", "universalaccessauthwarn",
         "screenshot", "screencaptureui", "截屏"
     ]
 

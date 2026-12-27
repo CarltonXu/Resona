@@ -3308,9 +3308,9 @@ do {
         target: 1, ownWindowIDs: [10, 20]),
         .attachedNormal,
         "stack: background target keeps normal attached level")
-    check(!AttachLevelPolicy.petJoinsAllSpaces(attached: true,
-                                               dragging: false),
-          "stack: attached pet stays in target Space")
+    check(AttachLevelPolicy.petJoinsAllSpaces(attached: true,
+                                              dragging: false),
+          "stack: attached pet keeps .canJoinAllSpaces (hidden explicitly via attachedOffSpace)")
     check(AttachLevelPolicy.petJoinsAllSpaces(attached: false,
                                               dragging: false),
           "stack: free pet joins all Spaces")
@@ -5488,6 +5488,18 @@ do {
                "desktopRouter: routes 0-ms Chinese app alias to Notes")
     check(DesktopIntentClassifier.shouldHandleWithDesktopAgent("帮我在微信里发消息"),
           "desktopClassifier: routes non-browser desktop app actions cleanly")
+    let autofillWin = WindowCandidate(
+        windowID: 901, pid: 500, appName: "自动填充", bundleID: nil,
+        title: "", frame: PetRect(origin: .zero, size: PetSize(width: 312, height: 237)),
+        layer: 0, isOnScreen: true, zIndex: 0)
+    check(AttachGeometry.isSystemWindow(autofillWin),
+          "attachSystem: blocks localized Chinese AutoFill window")
+    let wechatIME = WindowCandidate(
+        windowID: 902, pid: 501, appName: "微信输入法", bundleID: nil,
+        title: "", frame: PetRect(origin: .zero, size: PetSize(width: 500, height: 500)),
+        layer: 0, isOnScreen: true, zIndex: 0)
+    check(AttachGeometry.isSystemWindow(wechatIME),
+          "attachSystem: blocks localized WeChat input method overlay")
 }
 
 // MARK: - Result

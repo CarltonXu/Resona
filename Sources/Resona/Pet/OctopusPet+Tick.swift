@@ -168,7 +168,7 @@ extension OctopusPetController {
                                 height: Double(Self.spriteHeight)),
             screens: screens, busy: attachBusy,
             mousePressed: wasPressed,
-            panelOnActiveSpace: panel.isOnActiveSpace)
+            panelOnActiveSpace: false)
         if wasOffSpace, !appState.perception.attachedOffSpace,
            appState.perception.isAttached {
             // Switch-back resume: restore ordered attach panels and
@@ -255,49 +255,9 @@ extension OctopusPetController {
             && !(borderPanel?.isVisible == true && borderPanel?.isOnActiveSpace == false)
             && !(chatOpen && chatPanel?.isVisible == true && chatPanel?.isOnActiveSpace == false)
         if case .follow = action, !isDragging,
-           !isCrossScreenLatching,
-           !usesMultiScreenSpaces,
-           AttachSpacePolicy.shouldRepinPanels(
-               targetPresent: true,
-               panelOnActiveSpace: attachPanelsOnActiveSpace,
-               secondsSinceSpaceChange: lastSpaceChangeAt.map {
-                   now.timeIntervalSince($0)
-               },
-               alreadyAttempted: repinAttempted) {
-            repinAttachPanelsToActiveSpace()
+           !isCrossScreenLatching {
+            _ = attachPanelsOnActiveSpace
         }
-    }
-
-    /// Move the attach panels onto the active Space via a
-    /// one-shot moveToActiveSpace order-in, restoring each
-    /// panel's single-Space behavior immediately after (which
-    /// pins it to this desktop). Back-to-front; exact z-order
-    /// above the target is the stack keeper's job this tick.
-    private func repinAttachPanelsToActiveSpace() {
-        repinAttempted = true
-        var panels: [NSPanel] = []
-        if let borderPanel, borderPanel.isVisible {
-            panels.append(borderPanel)
-        }
-        if let panel, panel.isVisible { panels.append(panel) }
-        if let auxPanel, auxPanel.isVisible,
-           auxIsStacked(kind: auxKind, attached: true) {
-            panels.append(auxPanel)
-        }
-        if chatOpen, let chatPanel, chatPanel.isVisible {
-            panels.append(chatPanel)
-        }
-        for panel in panels {
-            let restore = panel.collectionBehavior
-            panel.collectionBehavior = [.moveToActiveSpace,
-                                        .transient, .ignoresCycle,
-                                        .fullScreenAuxiliary]
-            panel.orderFrontRegardless()
-            panel.collectionBehavior = restore
-        }
-        if chatOpen { chatPanel?.makeKeyAndOrderFront(nil) }
-        stackCheckForced = true
-        if let appState { updateAttachStack(appState: appState, now: Date()) }
     }
 
     private func updateDragSpring(dt: Double, panel: NSPanel) {
@@ -339,10 +299,6 @@ extension OctopusPetController {
                 if isCrossScreenLatching {
                     isCrossScreenLatching = false
                     if let appState { applyPanelLevels(appState: appState) }
-                    if !usesMultiScreenSpaces,
-                       panel.isVisible, !panel.isOnActiveSpace {
-                        movePanelToActiveSpace(panel)
-                    }
                     stackCheckForced = true
                     if let appState { updateAttachStack(appState: appState, now: Date()) }
                 }

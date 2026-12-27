@@ -59,7 +59,7 @@ extension OctopusPetController {
         // floated over everything (applyPanelLevels).
         panel.level = .normal
         panel.collectionBehavior = Self.collectionBehavior(
-            joinsAllSpaces: usesMultiScreenSpaces)
+            joinsAllSpaces: true)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
@@ -297,16 +297,16 @@ extension OctopusPetController {
             inwardEdges: borderLayout.inwardEdges)
         CATransaction.commit()
 
-        if !wasVisible || (!usesMultiScreenSpaces && !borderPanel.isOnActiveSpace) || crossedScreen {
+        if !wasVisible {
             lastBorderScreenNumber = nextScreenID
-            if !usesMultiScreenSpaces && !borderPanel.isOnActiveSpace {
-                movePanelToActiveSpace(borderPanel)
-            } else if !wasVisible, let targetID = perception.attachedWindowIDValue {
+            borderPanel.orderFront(nil)
+            if let targetID = perception.attachedWindowIDValue {
                 borderPanel.order(.above, relativeTo: Int(targetID))
             }
-            if !wasVisible {
-                borderView.refreshAnimation()
-            }
+            borderView.refreshAnimation()
+            stackCheckForced = true
+        } else if crossedScreen {
+            lastBorderScreenNumber = nextScreenID
             stackCheckForced = true
         }
     }

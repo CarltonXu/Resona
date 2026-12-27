@@ -381,7 +381,8 @@ final class WindowAttachService {
     func zOrderAbove(
         windowID: UInt32,
         intersectingCGFrame: CGRect? = nil,
-        ownWindowIDs: Set<Int> = []
+        ownWindowIDs: Set<Int> = [],
+        excludingSamePID: Int32? = nil
     ) -> [Int] {
         guard let info = CGWindowListCopyWindowInfo(
             [.optionOnScreenAboveWindow], windowID)
@@ -401,11 +402,24 @@ final class WindowAttachService {
             if AttachGeometry.blockedOwnerNames.contains(owner) || owner.hasPrefix("wallpaper") {
                 return nil
             }
+            let ownerPID = (dict[kCGWindowOwnerPID as String] as? Int32) ?? 0
             if let boundsDict = dict[kCGWindowBounds as String] as? [String: Any],
                let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) {
                 guard rect.width >= 20, rect.height >= 20 else { return nil }
-                if let targetRect = intersectingCGFrame, !rect.intersects(targetRect) {
-                    return nil
+                if let targetRect = intersectingCGFrame {
+                    if !rect.intersects(targetRect) {
+                        return nil
+                    }
+                    // Ignore same-app floating toolbars/popovers/auxiliary overlays unless
+                    // a distinct same-app window covers most of the target window.
+                    if let excludingSamePID, ownerPID == excludingSamePID {
+                        let inter = rect.intersection(targetRect)
+                        let targetArea = max(1, targetRect.width * targetRect.height)
+                        let coverRatio = (inter.width * inter.height) / targetArea
+                        if coverRatio < 0.65 {
+                            return nil
+                        }
+                    }
                 }
             }
             return number
