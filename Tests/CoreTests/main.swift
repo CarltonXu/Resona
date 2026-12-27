@@ -5444,10 +5444,10 @@ do {
                [.pressKey("cmd+r"), .done("")],
                "desktopRouter: resolves browser reload shortcut")
 
-    check(DesktopIntentClassifier.shouldHandleWithDesktopAgent("帮我搜一个AI视频看完总结"),
-          "desktopClassifier: identifies video search+watch request")
-    check(!DesktopIntentClassifier.shouldHandleWithDesktopAgent("刚才会议里谁负责接口联调？"),
-          "desktopClassifier: leaves normal Q&A to regular pet chat")
+    check(InstantDesktopRouter.canHandleWithoutLLM("帮我搜一个AI视频看完总结"),
+          "instantRouter: identifies 0-ms video search+watch shortcut")
+    check(!InstantDesktopRouter.canHandleWithoutLLM("刚才会议里谁负责接口联调？"),
+          "instantRouter: routes non-shortcut questions cleanly to LLM brain")
 
     let sampleEls = [
         DesktopElementEntry(id: 1, role: "AXLink", name: "SwiftUI Async Tutorial", value: nil,
@@ -5487,8 +5487,8 @@ do {
     checkEqual(InstantDesktopRouter.routeInstantCommand("打开备忘录"),
                [.openApp("Notes"), .done("已打开 Notes")],
                "desktopRouter: routes 0-ms Chinese app alias to Notes")
-    check(DesktopIntentClassifier.shouldHandleWithDesktopAgent("帮我在微信里发消息"),
-          "desktopClassifier: routes non-browser desktop app actions cleanly")
+    check(!InstantDesktopRouter.canHandleWithoutLLM("帮我在微信里发消息"),
+          "instantRouter: sends multi-step app tasks to LLM brain instead of rigid keyword gating")
     let autofillWin = WindowCandidate(
         windowID: 901, pid: 500, appName: "自动填充", bundleID: nil,
         title: "", frame: PetRect(origin: .zero, size: PetSize(width: 312, height: 237)),
@@ -5502,20 +5502,18 @@ do {
     check(AttachGeometry.isSystemWindow(wechatIME),
           "attachSystem: blocks localized WeChat input method overlay")
 
-    // 12. Natural-language desktop/browser automation routing, VLM screenshot mapping,
-    // and attached chat resize MakeRoom alignment.
-    check(DesktopIntentClassifier.shouldHandleWithDesktopAgent("帮我点一下右上角的登录按钮"),
-          "desktopClassifier: routes natural Chinese click instruction")
-    check(DesktopIntentClassifier.shouldHandleWithDesktopAgent("把深色模式开启"),
-          "desktopClassifier: routes ba-construction system settings toggle instruction")
-    check(DesktopIntentClassifier.shouldHandleWithDesktopAgent("点击第一个搜索结果"),
-          "desktopClassifier: routes browser page click instruction")
-    check(DesktopIntentClassifier.shouldHandleWithDesktopAgent("click the Sign In button"),
-          "desktopClassifier: routes English click imperative")
-    check(!DesktopIntentClassifier.shouldHandleWithDesktopAgent("这个网页主要讲了什么？"),
-          "desktopClassifier: keeps passive page Q&A out of desktop agent")
-    check(!DesktopIntentClassifier.shouldHandleWithDesktopAgent("为什么提交按钮是灰色的？"),
-          "desktopClassifier: keeps explanation question out of desktop agent")
+    // 12. Freefall LLM-first architecture (zero brittle action-word interception),
+    // VLM screenshot mapping, and attached chat resize MakeRoom alignment.
+    check(InstantDesktopRouter.canHandleWithoutLLM("刷新页面"),
+          "instantRouter: runs 0-ms unambiguous refresh shortcut without LLM")
+    check(!InstantDesktopRouter.canHandleWithoutLLM("帮我点一下右上角的登录按钮"),
+          "instantRouter: leaves open natural click commands to LLM brain")
+    check(!InstantDesktopRouter.canHandleWithoutLLM("把深色模式开启"),
+          "instantRouter: leaves natural system toggles to LLM brain")
+    check(!InstantDesktopRouter.canHandleWithoutLLM("打开微信的时候为什么老卡住？"),
+          "instantRouter: does not misroute question mentioning open-app to 0-ms launch")
+    check(!InstantDesktopRouter.canHandleWithoutLLM("这个网页主要讲了什么？"),
+          "instantRouter: routes passive page Q&A to LLM brain")
 
     checkEqual(DesktopLineParser.parse("double 400 260"),
                .doubleClickPoint(x: 400, y: 260),

@@ -157,6 +157,7 @@ final class AppState: ObservableObject {
             videoWatch: videoWatch
         )
         wireCrossDomainHooks()
+        bindDesktopAgentBridge()
         bindVoice()
         settings.applyAppearance()
         Task { @MainActor [weak self] in
@@ -755,13 +756,49 @@ final class AppState: ObservableObject {
         return att.sourceLabel
     }
 
+    private func bindDesktopAgentBridge() {
+        intelligence.agentHub.desktopBridge = DesktopAgentBridge(
+            attachedWindowSummary: { [weak perception] in
+                guard let perception, perception.isAttached, let att = perception.attached else {
+                    return nil
+                }
+                let titlePart = att.windowTitle.isEmpty ? "" : " | \(att.windowTitle)"
+                return "[Attached Window: \(att.appName)\(titlePart)]"
+            },
+            operate: { [weak desktopAutomation] goal, onStatus in
+                guard let desktopAutomation else {
+                    return "Desktop automation engine unavailable."
+                }
+                return try await desktopAutomation.runAsTool(goal: goal, onStatus: onStatus)
+            },
+            watchVideo: { [weak perception, weak videoWatch] in
+                guard let perception, let videoWatch else {
+                    return "Video Watch unavailable."
+                }
+                _ = DesktopControlService.attachToActiveBrowser(perception: perception, focusApp: false)
+                videoWatch.startVideoWatch(autoPlayIfSilent: true)
+                return "🎬 Started Video Watch (audio transcription + visual keyframes) on the attached browser."
+            },
+            freefallFallback: { [weak desktopAutomation] goal, extraContext, onPartial in
+                guard let desktopAutomation else { return "" }
+                return try await desktopAutomation.runUnifiedFreefallFallback(
+                    goal: goal,
+                    extraContext: extraContext,
+                    onPartial: onPartial
+                )
+            }
+        )
+    }
+
     @discardableResult
     func askPetAboutAttachedWindow(_ question: String) -> Bool {
         let live = session.isActive || session.isFinalizing
         let contextKey = currentPetChatContextKey
         let trimmedGoal = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Tier 0 (Freefall instant.py parity): unambiguous 0-ms shortcuts execute immediately;
+        // all natural-language requests go straight to the unified LLM brain (`askPetChat` -> `AgentRuntime`).
         if !trimmedGoal.isEmpty,
-           DesktopIntentClassifier.shouldHandleWithDesktopAgent(trimmedGoal) {
+           InstantDesktopRouter.canHandleWithoutLLM(trimmedGoal) {
             desktopAutomation.execute(goal: trimmedGoal, contextKey: contextKey)
             return true
         }

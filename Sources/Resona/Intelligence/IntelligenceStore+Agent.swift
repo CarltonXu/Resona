@@ -35,6 +35,7 @@ extension IntelligenceStore {
         recordingID: String?,
         screenContextOverride: String?,
         history: [(question: String, answer: String)],
+        includeDesktopTools: Bool = false,
         onPartial: (@Sendable (String) -> Void)?
     ) async throws -> LiveSproutItem {
         let isChinese = settings.l10n.isChinese
@@ -68,7 +69,8 @@ extension IntelligenceStore {
             )
         }
 
-        if !hasAgentCapabilities {
+        let desktopToolsAvailable = includeDesktopTools && agentHub.desktopBridge != nil
+        if !hasAgentCapabilities && !desktopToolsAvailable {
             guard let scout = self.scoutForAgent else {
                 throw SkillServiceError.missingContent(settings.l10n.t("error.aiNotConfigured"))
             }
@@ -103,6 +105,7 @@ extension IntelligenceStore {
                     )
                 },
                 hub: agentHub,
+                includeDesktopTools: includeDesktopTools,
                 onPartial: onPartial
             )
             return LiveSproutItem(
@@ -113,6 +116,27 @@ extension IntelligenceStore {
                 isCopilotAnswer: true
             )
         } catch AgentToolsUnsupportedError.unsupported {
+            // Provider rejected OpenAI/Anthropic tool schemas: degrade gracefully to
+            // Freefall's pure single-stream line protocol (needs zero tools schema!)
+            // when desktop control is enabled, otherwise plain Scout Q&A.
+            if desktopToolsAvailable, let bridge = agentHub.desktopBridge {
+                var extraParts: [String] = []
+                let excerpt = InsightService.formatTranscript(Array(recentSegments.suffix(15)))
+                if !excerpt.isEmpty { extraParts.append("Transcript:\n\(excerpt)") }
+                if !effectiveScreen.isEmpty { extraParts.append(effectiveScreen) }
+                let answer = try await bridge.freefallFallback(
+                    question,
+                    extraParts.joined(separator: "\n\n"),
+                    onPartial
+                )
+                return LiveSproutItem(
+                    title: question,
+                    answer: answer,
+                    sources: [],
+                    failureNote: nil,
+                    isCopilotAnswer: true
+                )
+            }
             guard let scout = self.scoutForAgent else {
                 throw SkillServiceError.missingContent(settings.l10n.t("error.aiNotConfigured"))
             }

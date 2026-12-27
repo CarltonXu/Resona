@@ -1,6 +1,19 @@
 import Foundation
 import OSLog
 
+/// Bridge connecting the Intelligence Agent Hub to Resona's Freefall desktop engine
+/// without coupling Intelligence directly to AppKit / Accessibility frameworks.
+struct DesktopAgentBridge {
+    let attachedWindowSummary: @MainActor () -> String?
+    let operate: @MainActor (_ goal: String, _ onStatus: @MainActor @escaping (String) -> Void) async throws -> String
+    let watchVideo: @MainActor () -> String
+    let freefallFallback: @MainActor (
+        _ goal: String,
+        _ extraContext: String,
+        _ onPartial: (@Sendable (String) -> Void)?
+    ) async throws -> String
+}
+
 /// Shared @MainActor hub owning Skills (`SkillService`), MCP servers (`MCPClientService`),
 /// and External Local Agent runners (`ExternalAgentRunner`), plus live tool-call status
 /// for Copilot / Pet Chat indicators.
@@ -9,6 +22,7 @@ final class AgentHubStore: ObservableObject {
     let skillService: SkillService
     let mcpService: MCPClientService
     let externalRunner: ExternalAgentRunner
+    var desktopBridge: DesktopAgentBridge?
 
     /// Human-readable status while an agent step executes (e.g. "正在读取 chatshub-reader…").
     @Published var activeToolStatus: String?
@@ -51,6 +65,7 @@ enum AgentRuntime {
         hub: AgentHubStore,
         transcriptSegmentLimit: Int = 15,
         extraGuidance: String = "",
+        includeDesktopTools: Bool = false,
         onPartial: (@Sendable (String) -> Void)? = nil
     ) async throws -> String {
         let isChinese = settings.l10n.isChinese
@@ -229,14 +244,49 @@ enum AgentRuntime {
             ))
         }
 
+        let hasDesktopTools = includeDesktopTools && (hub.desktopBridge != nil)
+        if hasDesktopTools {
+            tools.append(AgentToolDefinition(
+                name: "desktop_operate",
+                description: """
+                Operate macOS applications, browsers, or the attached window via Freefall UI automation (Accessibility tree + Window screenshot vision + real mouse/keyboard input).
+                Use this whenever the user asks to click/press/tap/toggle/select anything on screen, fill inputs/forms, scroll, switch tabs or settings views, open or close apps/URLs, or interact with GUI controls regardless of colloquial phrasing.
+                Do NOT call this for pure questions, summaries, explanations, or reply drafts that only read screen text or transcripts.
+                """,
+                parametersSchema: [
+                    "type": .string("object"),
+                    "properties": .object([
+                        "goal": .object([
+                            "type": .string("string"),
+                            "description": .string("Complete, self-contained natural-language description of the UI action to perform, preserving button names, URLs, app names, or text to enter."),
+                        ]),
+                    ]),
+                    "required": .array([.string("goal")]),
+                ]
+            ))
+            tools.append(AgentToolDefinition(
+                name: "watch_browser_video",
+                description: "Attach to the active browser video and start real-time system audio transcription + visual keyframe analysis to summarize the video. Call when the user wants to watch/listen to the currently open video and get a summary.",
+                parametersSchema: [
+                    "type": .string("object"),
+                    "properties": .object([:]),
+                ]
+            ))
+        }
+
         let systemPrompt = buildSystemPrompt(
             catalogBlock: catalogBlock,
             skillsInlined: skillsInlined,
             extraGuidance: extraGuidance,
+            hasDesktopTools: hasDesktopTools,
             isChinese: isChinese
         )
 
         var userParts: [String] = []
+        if hasDesktopTools, let windowSummary = hub.desktopBridge?.attachedWindowSummary(),
+           !windowSummary.isEmpty {
+            userParts.append(windowSummary)
+        }
         if !excerpt.isEmpty {
             userParts.append((isChinese ? "相关录音逐字稿：\n" : "Recording transcript:\n") + excerpt)
         }
@@ -478,6 +528,33 @@ enum AgentRuntime {
                 return AgentToolResult(toolCallID: call.id, name: call.name, output: "Error: \(error.localizedDescription)", isError: true)
             }
 
+        case "desktop_operate":
+            guard let bridge = hub.desktopBridge else {
+                return AgentToolResult(toolCallID: call.id, name: call.name, output: "Desktop automation bridge is unavailable.", isError: true)
+            }
+            let goal = ((args["goal"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !goal.isEmpty else {
+                return AgentToolResult(toolCallID: call.id, name: call.name, output: "Missing required parameter: goal.", isError: true)
+            }
+            hub.activeToolStatus = isChinese ? "⚡ 正在通过 Freefall 操作界面…" : "⚡ Operating desktop UI…"
+            do {
+                let out = try await bridge.operate(goal) { status in
+                    hub.activeToolStatus = status
+                }
+                return AgentToolResult(toolCallID: call.id, name: call.name, output: out, isError: false)
+            } catch is CancellationError {
+                return AgentToolResult(toolCallID: call.id, name: call.name, output: "Cancelled by user.", isError: true)
+            } catch {
+                return AgentToolResult(toolCallID: call.id, name: call.name, output: "Desktop operation failed: \(error.localizedDescription)", isError: true)
+            }
+
+        case "watch_browser_video":
+            guard let bridge = hub.desktopBridge else {
+                return AgentToolResult(toolCallID: call.id, name: call.name, output: "Desktop video bridge is unavailable.", isError: true)
+            }
+            let out = bridge.watchVideo()
+            return AgentToolResult(toolCallID: call.id, name: call.name, output: out, isError: false)
+
         default:
             if let mcpInfo = mcpLookup[call.name] {
                 hub.activeToolStatus = isChinese
@@ -609,6 +686,7 @@ enum AgentRuntime {
         catalogBlock: String,
         skillsInlined: Bool,
         extraGuidance: String,
+        hasDesktopTools: Bool,
         isChinese: Bool
     ) -> String {
         var lines: [String] = []
@@ -617,24 +695,43 @@ enum AgentRuntime {
                 ? "1. 下方已直接内联可用 Skills 的完整 SKILL.md 说明，可直接调用 `skill_http_request` 或 `skill_cli_exec`，无需先调用 `load_skill`。"
                 : "1. 如需调用某个 Skill（如 chatshub-reader、飞书等），先调用 `load_skill` 阅读其接口路径、参数说明，再调用 `skill_http_request` 或 `skill_cli_exec`。"
             lines.append("""
-            你是 Resona 桌面智能中枢。你可以使用内置的历史检索、外部连接器、已安装的 Skills 以及 MCP 工具来查询准确事实后再回答用户。
+            你是 Resona 桌面智能中枢。你可以使用内置的历史检索、外部连接器、已安装的 Skills、MCP 工具以及桌面控制能力来帮助用户完成查询与操作。
             规则：
             \(skillRule)
             2. 严禁虚构不存在的记录或凭空猜测；工具返回错误时如实告知用户原因（例如未鉴权或无结果）。
             3. 如用户在询问“怎么回复某条消息”，站在用户视角给出可直接复制的回复草稿，并明确说明你只做建议、不会替用户发送。
             4. 使用结构清晰、重点突出的 Markdown 回答。
             """)
+            if hasDesktopTools {
+                lines.append("""
+                桌面控制自主决策原则（Freefall 技术架构）：
+                - 只要用户的语义意图是希望点击、勾选、切换、输入、填写、滚动、关闭/开启某个开关、跳转网页、操作当前吸附软件或切换电脑设置（无论表达多口语化，无需特定词汇），请主动调用 `desktop_operate(goal)` 执行真实界面操作，而不是只在文字里教用户怎么点。
+                - 如果用户希望自动观看并总结当前浏览器里的视频，请调用 `watch_browser_video`。
+                - 如果问题结合了「查信息 + 动手操作」（例如先查飞书/微信里的链接或代办，再去浏览器打开并点击），请先后串联对应工具完成。
+                - 如果只是问答、总结页面内容、解释报错或起草回复，直接回答或检索数据源即可，不要误触桌面操作。
+                - 当 `desktop_operate` 完成纯界面操作并返回结果后，简明扼要向用户确认执行情况即可，无需啰嗦铺垫。
+                """)
+            }
         } else {
             let skillRule = skillsInlined
                 ? "1. Full SKILL.md instructions for enabled skills are already inlined below; invoke `skill_http_request` or `skill_cli_exec` directly without calling `load_skill` first."
                 : "1. Before calling a Skill's executor (`skill_http_request` or `skill_cli_exec`), inspect its endpoints/flags via `load_skill`."
             lines.append("""
-            You are Resona's intelligent desktop hub. You may invoke local history search, connectors, installed Skills, and MCP tools to gather accurate facts before answering.
+            You are Resona's intelligent desktop hub. You may invoke local history search, connectors, installed Skills, MCP tools, and desktop GUI automation to help the user.
             Rules:
             \(skillRule)
             2. Never fabricate facts or pretend an action was sent externally. Report auth/tool errors honestly.
             3. Respond in concise, well-structured Markdown.
             """)
+            if hasDesktopTools {
+                lines.append("""
+                Desktop Action Autonomy (Freefall Architecture):
+                - Whenever the user's intent involves clicking, toggling, selecting, typing, scrolling, navigating, opening/closing apps or controls on screen (regardless of phrasing), invoke `desktop_operate(goal)` directly instead of giving manual click instructions.
+                - Invoke `watch_browser_video` when the user wants to watch and summarize the active browser video.
+                - For pure Q&A, summarization, or reply drafting, answer directly or query data tools without clicking the UI.
+                - Keep confirmations concise once `desktop_operate` completes a straightforward UI task.
+                """)
+            }
         }
         if !catalogBlock.isEmpty {
             lines.append(catalogBlock)

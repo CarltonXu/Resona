@@ -19,7 +19,7 @@ extension AppState {
             ask: { [weak self] question in
                 guard let self,
                       (intelligence.canRunCopilotWithCurrentMode
-                       || DesktopIntentClassifier.shouldHandleWithDesktopAgent(question))
+                       || InstantDesktopRouter.canHandleWithoutLLM(question))
                 else { return false }
                 pet.openChatFromVoice()
                 return askPetAboutAttachedWindow(question)

@@ -876,6 +876,7 @@ final class IntelligenceStore: ObservableObject {
                     recordingID: recordingID,
                     screenContextOverride: override,
                     history: history,
+                    includeDesktopTools: task == .petChat,
                     onPartial: onPartial
                 )
                 self.receiveSprout(item, recordingID: recordingID)
