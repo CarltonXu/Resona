@@ -104,6 +104,8 @@ enum SettingsSearchIndex {
         .init(id: "connectors.customToken", page: "connectors", sectionKey: "connectors.customSection", titleKey: "connectors.customToken", scrollID: nil),
         .init(id: "connectors.customTest", page: "connectors", sectionKey: "connectors.customSection", titleKey: "connectors.test", scrollID: nil),
         .init(id: "pet.show", page: "pet", sectionKey: "settings.petAppearance", titleKey: "pet.show", scrollID: nil),
+        .init(id: "pet.summonHotKeyEnabled", page: "pet", sectionKey: "settings.petAppearance", titleKey: "pet.summonHotKey", scrollID: nil),
+        .init(id: "pet.summonHotKeyRecord", page: "pet", sectionKey: "settings.petAppearance", titleKey: "pet.summonHotKeyLabel", scrollID: nil),
         .init(id: "pet.activity", page: "pet", sectionKey: "settings.petAppearance", titleKey: "pet.activity", scrollID: nil),
         .init(id: "pet.autoPeek", page: "pet", sectionKey: "settings.petAppearance", titleKey: "pet.autoPeek", scrollID: nil),
         .init(id: "pet.outfit", page: "pet", sectionKey: "settings.petAppearance", titleKey: "pet.outfit", scrollID: nil),

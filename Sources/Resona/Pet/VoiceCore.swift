@@ -338,6 +338,7 @@ enum PetCommand: String, Equatable, CaseIterable {
     case showPet
     case detach
     case attachHint
+    case attachTargetApp
     case watchVideo
     case pauseWatching
     case resumeWatching
@@ -356,6 +357,8 @@ struct CommandRoute: Equatable {
     /// The utterance with the wake phrase removed — the
     /// question text when `command` is nil.
     var question: String
+    /// Parsed target app/window name for `.attachTargetApp` (e.g. "微信", "浏览器").
+    var targetAppQuery: String? = nil
 }
 
 /// Rule matcher for fast commands, Chinese first (Carlton's
@@ -387,7 +390,10 @@ enum CommandRouter {
                        "watch this video", "watch video"]),
         (.detach, ["摘下来", "摘下", "取下来", "解除吸附",
                    "detach"]),
-        (.attachHint, ["吸附", "贴上去", "attach"]),
+        (.attachHint, ["吸附", "贴上去", "吸附当前窗口", "吸附这个窗口",
+                       "贴到当前窗口", "看当前窗口", "看这个窗口",
+                       "过来这里", "过来吧", "attach",
+                       "attach here", "come here"]),
         (.stopRecording, ["结束录制", "停止录制", "结束录音",
                           "停止录音", "别录了", "结束会议",
                           "stop recording"]),
@@ -449,7 +455,77 @@ enum CommandRouter {
                 }
             }
         }
+        if let appQuery = extractAttachTargetAppQuery(from: question) {
+            return CommandRoute(
+                command: .attachTargetApp,
+                question: question,
+                targetAppQuery: appQuery
+            )
+        }
         return CommandRoute(command: nil, question: question)
+    }
+
+    private static let switchAttachPrefixes = [
+        "切换到", "切到", "换到", "吸附到", "吸附", "贴到",
+        "帮我盯", "帮我看", "盯住", "监听", "去看",
+        "switchto", "attachto", "watchwindow"
+    ]
+
+    private static let shortKnownAppKeywords = [
+        "微信", "wechat", "飞书", "lark", "feishu", "钉钉", "dingtalk",
+        "企业微信", "wecom", "浏览器", "chrome", "safari", "arc", "edge",
+        "firefox", "终端", "terminal", "iterm", "cursor", "vscode", "xcode",
+        "finder", "访达", "slack", "zoom", "腾讯会议", "邮件", "mail"
+    ]
+
+    private static let questionGuards = [
+        "?", "？", "吗", "呢", "什么", "啥", "怎么", "为什么",
+        "为何", "多少", "怎样", "如何", "是不是", "有没有", "今天",
+        "昨天", "工作", "总结", "消息", "内容", "新闻", "视频"
+    ]
+
+    private static func extractAttachTargetAppQuery(from question: String) -> String? {
+        let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var body = normalized(trimmed)
+        for prefix in politePrefixes {
+            let p = normalized(prefix)
+            if body.hasPrefix(p) {
+                body = String(body.dropFirst(p.count))
+                break
+            }
+        }
+        guard body.count >= 2, body.count <= 18 else { return nil }
+        for guardToken in questionGuards where body.contains(guardToken) {
+            return nil
+        }
+        for prefix in switchAttachPrefixes {
+            let p = normalized(prefix)
+            guard body.hasPrefix(p) else { continue }
+            var rest = String(body.dropFirst(p.count))
+            rest = stripTrailingAppFillers(rest)
+            guard rest.count >= 2, rest.count <= 12 else { return nil }
+            return rest
+        }
+        if body.hasPrefix("看") && body.count >= 3 && body.count <= 9 {
+            var rest = String(body.dropFirst(1))
+            rest = stripTrailingAppFillers(rest)
+            if shortKnownAppKeywords.contains(where: { rest.contains($0) }) {
+                return rest
+            }
+        }
+        return nil
+    }
+
+    private static func stripTrailingAppFillers(_ raw: String) -> String {
+        var s = raw
+        for suffix in ["的窗口吧", "这个窗口", "那个窗口", "窗口", "软件", "应用", "app", "一下", "吧"] {
+            if s.hasSuffix(suffix), s.count > suffix.count {
+                s = String(s.dropLast(suffix.count))
+                break
+            }
+        }
+        return s
     }
 }
 

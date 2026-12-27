@@ -219,6 +219,7 @@ final class OctopusPetController: NSObject, ObservableObject,
     var borderPeelUntil: Date = .distantPast
     var isCrossScreenLatching = false
     var lastBorderScreenNumber: NSNumber?
+    var lastSummonAt: TimeInterval = 0
     /// The sprite mouse catcher, for menu placement.
     weak var catcherView: NSView?
 

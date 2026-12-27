@@ -209,33 +209,16 @@ struct SettingsRecordingPage: View {
 
                 SettingsRowDivider()
 
-                HStack(spacing: 10) {
-                    Text(l.t("hotkey.label"))
-                        .font(.callout)
-                    Spacer()
-                    HStack(spacing: 4) {
-                        ForEach(settings.memoHotKeyTokens, id: \.self) { token in
-                            Text(token)
-                                .font(.caption.monospaced().weight(.semibold))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(Theme.subtleFill,
-                                            in: RoundedRectangle(cornerRadius: 5))
-                        }
-                    }
-                    Button(appState.isRecordingHotKey
-                           ? l.t("hotkey.recording")
-                           : l.t("hotkey.record")) {
-                        appState.toggleHotKeyRecording()
-                    }
-                    .buttonStyle(SoftButtonStyle())
-                    .controlSize(.small)
-                    Button(l.t("hotkey.reset")) {
-                        settings.resetMemoHotKey()
-                    }
-                    .buttonStyle(SoftButtonStyle())
-                    .controlSize(.small)
-                }
+                SettingsHotKeyRecorderRow(
+                    title: l.t("hotkey.label"),
+                    tokens: settings.memoHotKeyTokens,
+                    isRecording: appState.isRecordingHotKey,
+                    recordLabel: l.t("hotkey.record"),
+                    recordingLabel: l.t("hotkey.recording"),
+                    resetLabel: l.t("hotkey.reset"),
+                    onToggleRecord: { appState.toggleHotKeyRecording() },
+                    onReset: { settings.resetMemoHotKey() }
+                )
                 .settingsAnchor("recording.memoHotKeyRecord", highlightID: highlightID)
 
                 SettingsRowDivider()

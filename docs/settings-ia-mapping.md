@@ -93,6 +93,8 @@
 | 64 | `connectors.customToken` | connectors | connectors | `connectors.customSection` | `connectors.customToken` | `$settings.customConnectorToken (钥匙串)` | 联网 |
 | 65 | `connectors.customTest` | connectors | connectors | `connectors.customSection` | `connectors.test` | `intelligence.testConnector(custom-http)` | 联网 |
 | 66 | `pet.show` | general | pet | `settings.petAppearance` | `pet.show` | `$settings.showOctopusPet` | 本地 |
+| 120 | `pet.summonHotKeyEnabled` | 新增 | pet | `settings.petAppearance` | `pet.summonHotKey` | `$settings.petSummonHotKeyEnabled` | 本地 |
+| 121 | `pet.summonHotKeyRecord` | 新增 | pet | `settings.petAppearance` | `pet.summonHotKeyLabel` | `$settings.petSummonHotKeyCode / Modifiers` | 本地 |
 | 67 | `pet.activity` | general | pet | `settings.petAppearance` | `pet.activity` | `$settings.petActivityLevel` | 本地 |
 | 68 | `pet.autoPeek` | general | pet | `settings.petAppearance` | `pet.autoPeek` | `$settings.petAutoPeek` | 本地 |
 | 69 | `pet.outfit` | general | pet | `settings.petAppearance` | `pet.outfit` | `$settings.petOutfitChoice` | 本地 |

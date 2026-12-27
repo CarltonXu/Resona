@@ -5582,6 +5582,145 @@ do {
     checkEqual(TimestampCitationPolicy.findNearestSegmentID(at: 26, in: [ts1, ts2, tsPartial]),
                ts1.id,
                "timestampLocate: falls back to nearest committed segment outside bounds")
+
+    // 14. WindowQuickSwitchPolicy + Summon + Voice target-window routing.
+    let ownAppPID: Int32 = 999
+    let quickScreens = [PetRect(origin: PetPoint(x: 0, y: 0), size: PetSize(width: 1440, height: 900))]
+    let chromeWin = WindowCandidate(
+        windowID: 101,
+        pid: 10,
+        appName: "Google Chrome",
+        bundleID: "com.google.Chrome",
+        title: "Docs",
+        frame: PetRect(origin: PetPoint(x: 40, y: 80), size: PetSize(width: 960, height: 740)),
+        layer: 0,
+        isOnScreen: true,
+        zIndex: 1
+    )
+    let wechatWin = WindowCandidate(
+        windowID: 202,
+        pid: 20,
+        appName: "WeChat",
+        bundleID: "com.tencent.xinWeChat",
+        title: "项目沟通群",
+        frame: PetRect(origin: PetPoint(x: 680, y: 120), size: PetSize(width: 750, height: 720)),
+        layer: 0,
+        isOnScreen: true,
+        zIndex: 0
+    )
+    let dockOverlayWin = WindowCandidate(
+        windowID: 303,
+        pid: 30,
+        appName: "Wallpaper",
+        bundleID: "com.apple.wallpaper",
+        title: "",
+        frame: PetRect(origin: PetPoint(x: 0, y: 0), size: PetSize(width: 1440, height: 900)),
+        layer: 0,
+        isOnScreen: true,
+        zIndex: 0
+    )
+
+    let switchable = WindowQuickSwitchPolicy.attachableCandidates(
+        from: [dockOverlayWin, chromeWin, wechatWin],
+        ownPID: ownAppPID
+    )
+    checkEqual(switchable.map(\.windowID), [202, 101],
+               "quickSwitch: filters system windows and preserves front-to-back zIndex order")
+
+    // While attached to Chrome (101), user switches to WeChat (20) and hits summon -> attaches to WeChat (202).
+    checkEqual(
+        WindowQuickSwitchPolicy.summonDecision(
+            candidates: [chromeWin, wechatWin],
+            frontmostPID: 20,
+            lastExternalPID: 10,
+            ownPID: ownAppPID,
+            currentAttachedWindowID: 101
+        ),
+        .attachTo(wechatWin),
+        "quickSwitch: switches attachment straight to new frontmost app WeChat"
+    )
+    // Pressing summon again while already on WeChat toggles chat on WeChat.
+    checkEqual(
+        WindowQuickSwitchPolicy.summonDecision(
+            candidates: [chromeWin, wechatWin],
+            frontmostPID: 20,
+            lastExternalPID: 10,
+            ownPID: ownAppPID,
+            currentAttachedWindowID: 202
+        ),
+        .toggleChatOnCurrent(wechatWin),
+        "quickSwitch: repeat summon on already-attached window toggles Ask Pet chat"
+    )
+    // Pressing summon while looking at Resona main window recalls pet to Resona.
+    checkEqual(
+        WindowQuickSwitchPolicy.summonDecision(
+            candidates: [chromeWin, wechatWin],
+            frontmostPID: ownAppPID,
+            lastExternalPID: 20,
+            ownPID: ownAppPID,
+            currentAttachedWindowID: 101,
+            preferExternalOverOwnApp: false
+        ),
+        .recallToApp,
+        "quickSwitch: hotkey inside Resona recalls pet to Resona"
+    )
+    // Menu bar / Dock click with preferExternalOverOwnApp picks lastExternalPID (WeChat).
+    checkEqual(
+        WindowQuickSwitchPolicy.summonDecision(
+            candidates: [chromeWin, wechatWin],
+            frontmostPID: ownAppPID,
+            lastExternalPID: 20,
+            ownPID: ownAppPID,
+            currentAttachedWindowID: nil,
+            preferExternalOverOwnApp: true
+        ),
+        .attachTo(wechatWin),
+        "quickSwitch: menu bar / dock snap targets last external app window"
+    )
+
+    // Programmatic placement moves .inside automatically when right edge hugs monitor boundary.
+    let flushPlacement = WindowQuickSwitchPolicy.programmaticPlacement(
+        for: wechatWin,
+        screens: quickScreens
+    )
+    checkEqual(flushPlacement.side, .inside,
+               "quickSwitch: perches inside when right window edge is flush with screen border")
+    let roomyPlacement = WindowQuickSwitchPolicy.programmaticPlacement(
+        for: chromeWin,
+        screens: quickScreens
+    )
+    checkEqual(roomyPlacement.side, .outside,
+               "quickSwitch: perches outside when screen has room to the right")
+
+    // Voice / alias query lookup for Chinese & English app names.
+    checkEqual(
+        WindowQuickSwitchPolicy.findCandidate(matchingQuery: "微信", in: [chromeWin, wechatWin], ownPID: ownAppPID)?.windowID,
+        202,
+        "quickSwitch: matches WeChat via Chinese alias"
+    )
+    checkEqual(
+        WindowQuickSwitchPolicy.findCandidate(matchingQuery: "浏览器", in: [wechatWin, chromeWin], ownPID: ownAppPID)?.windowID,
+        101,
+        "quickSwitch: matches Google Chrome via 浏览器 alias"
+    )
+
+    let routeWeChat = CommandRouter.route("小鸣小鸣，看微信", petName: "小鸣")
+    checkEqual(routeWeChat.command, .attachTargetApp,
+               "voice: routes short 看微信 to attachTargetApp")
+    checkEqual(routeWeChat.targetAppQuery, "微信",
+               "voice: extracts app query for attachTargetApp")
+
+    let routeBrowser = CommandRouter.route("切换到浏览器", petName: "小鸣")
+    checkEqual(routeBrowser.command, .attachTargetApp,
+               "voice: routes 切换到浏览器 to attachTargetApp")
+    checkEqual(routeBrowser.targetAppQuery, "浏览器",
+               "voice: extracts 浏览器 target query")
+
+    checkEqual(CommandRouter.route("吸附当前窗口", petName: "小鸣").command,
+               .attachHint,
+               "voice: routes 吸附当前窗口 to attachHint smart-attach")
+    check(CommandRouter.route("帮我看看交付团队今天的工作", petName: "小鸣").command == nil,
+          "voice: does not misroute work summary question mentioning 看 as window switch")
 }
 
 // MARK: - Result

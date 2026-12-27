@@ -92,6 +92,16 @@ final class AppSettings: ObservableObject {
     @Published var memoHotKeyMode: String {
         didSet { UserDefaults.standard.set(memoHotKeyMode, forKey: "memoHotKeyMode") }
     }
+    /// Global hot key summoning / snapping the desktop pet to the frontmost window (default Control+Option+T).
+    @Published var petSummonHotKeyEnabled: Bool {
+        didSet { UserDefaults.standard.set(petSummonHotKeyEnabled, forKey: "petSummonHotKeyEnabled") }
+    }
+    @Published var petSummonHotKeyCode: UInt32 {
+        didSet { UserDefaults.standard.set(Int(petSummonHotKeyCode), forKey: "petSummonHotKeyCode") }
+    }
+    @Published var petSummonHotKeyModifiers: UInt32 {
+        didSet { UserDefaults.standard.set(Int(petSummonHotKeyModifiers), forKey: "petSummonHotKeyModifiers") }
+    }
     /// Copy + auto-paste finished memo transcript at the active cursor when Accessibility permits.
     @Published var memoAutoPasteEnabled: Bool {
         didSet { UserDefaults.standard.set(memoAutoPasteEnabled, forKey: "memoAutoPasteEnabled") }
@@ -418,6 +428,13 @@ final class AppSettings: ObservableObject {
             ? UInt32(defaults.integer(forKey: "memoHotKeyModifiers"))
             : UInt32(optionKey)
         memoHotKeyMode = defaults.string(forKey: "memoHotKeyMode") ?? "toggle"
+        petSummonHotKeyEnabled = defaults.object(forKey: "petSummonHotKeyEnabled") as? Bool ?? true
+        petSummonHotKeyCode = defaults.object(forKey: "petSummonHotKeyCode") != nil
+            ? UInt32(defaults.integer(forKey: "petSummonHotKeyCode"))
+            : UInt32(kVK_ANSI_T)
+        petSummonHotKeyModifiers = defaults.object(forKey: "petSummonHotKeyModifiers") != nil
+            ? UInt32(defaults.integer(forKey: "petSummonHotKeyModifiers"))
+            : UInt32(controlKey | optionKey)
         memoAutoPasteEnabled = defaults.object(forKey: "memoAutoPasteEnabled") as? Bool ?? false
         memoAutoPolishEnabled = defaults.object(forKey: "memoAutoPolishEnabled") as? Bool ?? false
         silenceAlertEnabled = defaults.object(forKey: "silenceAlertEnabled") as? Bool ?? true
@@ -613,13 +630,26 @@ final class AppSettings: ObservableObject {
         memoHotKeyModifiers = UInt32(optionKey)
     }
 
+    func resetPetSummonHotKey() {
+        petSummonHotKeyCode = UInt32(kVK_ANSI_T)
+        petSummonHotKeyModifiers = UInt32(controlKey | optionKey)
+    }
+
     var memoHotKeyTokens: [String] {
+        Self.hotKeyTokens(keyCode: memoHotKeyCode, modifiers: memoHotKeyModifiers)
+    }
+
+    var petSummonHotKeyTokens: [String] {
+        Self.hotKeyTokens(keyCode: petSummonHotKeyCode, modifiers: petSummonHotKeyModifiers)
+    }
+
+    static func hotKeyTokens(keyCode: UInt32, modifiers: UInt32) -> [String] {
         var tokens: [String] = []
-        if memoHotKeyModifiers & UInt32(controlKey) != 0 { tokens.append("⌃") }
-        if memoHotKeyModifiers & UInt32(optionKey) != 0 { tokens.append("⌥") }
-        if memoHotKeyModifiers & UInt32(shiftKey) != 0 { tokens.append("⇧") }
-        if memoHotKeyModifiers & UInt32(cmdKey) != 0 { tokens.append("⌘") }
-        tokens.append(Self.keyName(for: memoHotKeyCode))
+        if modifiers & UInt32(controlKey) != 0 { tokens.append("⌃") }
+        if modifiers & UInt32(optionKey) != 0 { tokens.append("⌥") }
+        if modifiers & UInt32(shiftKey) != 0 { tokens.append("⇧") }
+        if modifiers & UInt32(cmdKey) != 0 { tokens.append("⌘") }
+        tokens.append(keyName(for: keyCode))
         return tokens
     }
 

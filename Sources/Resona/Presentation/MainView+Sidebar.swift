@@ -36,6 +36,15 @@ extension MainView {
             .padding(.top, 4)
             .padding(.bottom, 8)
 
+            SidebarPetStatusPill(
+                appState: appState,
+                perception: appState.perception,
+                settings: settings,
+                l: l
+            )
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+
             // Fixed Workspace navigation entry (always returns home).
             Button {
                 library.select(id: nil)
@@ -459,5 +468,103 @@ extension MainView {
             get: { library.selectedRecordingID },
             set: { library.select(id: $0) }
         )
+    }
+}
+
+private struct SidebarPetStatusPill: View {
+    let appState: AppState
+    @ObservedObject var perception: PerceptionStore
+    @ObservedObject var settings: AppSettings
+    let l: L10n
+
+    @State private var anchorView: NSView?
+    @State private var hovered = false
+
+    private var statusInfo: (dot: Color, title: String, actionLabel: String) {
+        if !settings.showOctopusPet {
+            return (.secondary, l.t("pet.sidebarHidden"), l.t("pet.sidebarRecall"))
+        }
+        if let att = perception.attached {
+            let name = att.appName.isEmpty ? att.sourceLabel : att.appName
+            if perception.attachedOffSpace {
+                return (.orange, l.tf("pet.sidebarOffSpace", name), l.t("pet.sidebarSwitch"))
+            }
+            return (Theme.accent, l.tf("pet.sidebarAttached", name), l.t("pet.sidebarSwitch"))
+        }
+        return (Theme.memoAccent, l.t("pet.sidebarFree"), l.t("pet.sidebarRecall"))
+    }
+
+    var body: some View {
+        let info = statusInfo
+        Button {
+            if let anchorView {
+                appState.pet.showSidebarQuickMenu(from: anchorView, appState: appState)
+            } else {
+                appState.pet.recallPetToUser(appState: appState, nearMainWindow: true)
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(info.dot)
+                    .frame(width: 6.5, height: 6.5)
+                Text(info.title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                Text(info.actionLabel)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(info.dot == .secondary ? Color.secondary : info.dot)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5.5)
+            .background(
+                hovered ? Theme.subtleFill.opacity(1.4) : Theme.subtleFill,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(
+                        hovered ? info.dot.opacity(0.42) : Theme.hairline,
+                        lineWidth: 1
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .onHover { hovered = $0 }
+        .help(l.tf("pet.sidebarHelp", settings.petSummonHotKeyTokens.joined()))
+        .background(
+            SidebarMenuAnchorRepresentable(anchorView: $anchorView)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(false)
+        )
+    }
+}
+
+private struct SidebarMenuAnchorRepresentable: NSViewRepresentable {
+    @Binding var anchorView: NSView?
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        DispatchQueue.main.async {
+            if self.anchorView !== view {
+                self.anchorView = view
+            }
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if anchorView !== nsView {
+            DispatchQueue.main.async {
+                self.anchorView = nsView
+            }
+        }
     }
 }

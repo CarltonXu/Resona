@@ -108,7 +108,20 @@ final class ResonaAppDelegate: NSObject, NSApplicationDelegate {
         hasVisibleWindows flag: Bool
     ) -> Bool {
         appState?.pet.openMainWindow()
+        if let appState {
+            if NSEvent.modifierFlags.contains(.option) {
+                appState.pet.recallPetToUser(appState: appState, nearMainWindow: true)
+            } else if !appState.perception.isAttached && appState.settings.showOctopusPet {
+                appState.pet.reclampToScreens()
+                appState.pet.panel?.orderFrontRegardless()
+            }
+        }
         return false
+    }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        guard let appState else { return nil }
+        return appState.pet.buildDockMenu(appState: appState)
     }
 
     func applicationWillTerminate(_ notification: Notification) {

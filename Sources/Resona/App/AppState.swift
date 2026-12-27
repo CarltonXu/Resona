@@ -77,8 +77,16 @@ final class AppState: ObservableObject {
     @Published var liveAutoScrollPausedByJump: Bool = false
     /// Selected settings section (custom static sidebar navigation).
     @Published var settingsTab: String = "general"
+    enum HotKeyRecordingTarget: Equatable {
+        case memo
+        case petSummon
+    }
+
     @Published var taggingSegment: Segment?
-    @Published var isRecordingHotKey: Bool = false
+    @Published var recordingHotKeyTarget: HotKeyRecordingTarget? = nil
+    var isRecordingHotKey: Bool { recordingHotKeyTarget == .memo }
+    var isRecordingPetSummonHotKey: Bool { recordingHotKeyTarget == .petSummon }
+    @Published var lastExternalAppPID: Int32? = nil
     @Published var isScanningVoiceprintLibrary: Bool = false
     @Published var voiceprintScanResult: VoiceprintLibraryScanResult?
     @Published var detectedMeetingApp: String?
@@ -117,6 +125,8 @@ final class AppState: ObservableObject {
     }
 
     private var hotKeyMonitor: Any?
+    private var petSummonGlobalMonitor: Any?
+    private var petSummonLocalMonitor: Any?
     private let hotKey = HotKeyManager()
     let meetingMonitor = MeetingAlertMonitor()
     private var updateCheckTask: Task<Void, Never>?
@@ -196,28 +206,57 @@ final class AppState: ObservableObject {
         setup.refreshPermissions()
         setup.refreshEngineReady()
         library.refresh()
-        hotKey.onPressed = { [weak self] in
-            Task { @MainActor in self?.handleMemoHotKeyPressed() }
+        if let currentFront = NSWorkspace.shared.frontmostApplication,
+           currentFront.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+           currentFront.activationPolicy == .regular {
+            lastExternalAppPID = currentFront.processIdentifier
         }
-        hotKey.onReleased = { [weak self] in
-            Task { @MainActor in self?.handleMemoHotKeyReleased() }
+        NSWorkspace.shared.notificationCenter.publisher(
+            for: NSWorkspace.didActivateApplicationNotification
+        )
+        .sink { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+                  app.activationPolicy == .regular
+            else { return }
+            let pid = app.processIdentifier
+            Task { @MainActor [weak self] in
+                self?.lastExternalAppPID = pid
+            }
         }
+        .store(in: &cancellables)
+
+        hotKey.setCallbacks(
+            for: .memo,
+            onPressed: { [weak self] in
+                Task { @MainActor in self?.handleMemoHotKeyPressed() }
+            },
+            onReleased: { [weak self] in
+                Task { @MainActor in self?.handleMemoHotKeyReleased() }
+            }
+        )
+        hotKey.setCallbacks(
+            for: .petSummon,
+            onPressed: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.recordingHotKeyTarget == nil else { return }
+                    self.pet.summonFromShortcut(appState: self)
+                }
+            }
+        )
         applyHotKeySetting()
-        settings.$memoHotKeyEnabled
-            .sink { [weak self] _ in
-                Task { @MainActor in self?.applyHotKeySetting() }
-            }
-            .store(in: &cancellables)
-        settings.$memoHotKeyCode
-            .sink { [weak self] _ in
-                Task { @MainActor in self?.applyHotKeySetting() }
-            }
-            .store(in: &cancellables)
-        settings.$memoHotKeyModifiers
-            .sink { [weak self] _ in
-                Task { @MainActor in self?.applyHotKeySetting() }
-            }
-            .store(in: &cancellables)
+        Publishers.MergeMany(
+            settings.$memoHotKeyEnabled.map { _ in () }.eraseToAnyPublisher(),
+            settings.$memoHotKeyCode.map { _ in () }.eraseToAnyPublisher(),
+            settings.$memoHotKeyModifiers.map { _ in () }.eraseToAnyPublisher(),
+            settings.$petSummonHotKeyEnabled.map { _ in () }.eraseToAnyPublisher(),
+            settings.$petSummonHotKeyCode.map { _ in () }.eraseToAnyPublisher(),
+            settings.$petSummonHotKeyModifiers.map { _ in () }.eraseToAnyPublisher()
+        )
+        .sink { [weak self] _ in
+            Task { @MainActor in self?.applyHotKeySetting() }
+        }
+        .store(in: &cancellables)
         NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)
             .merge(with: NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification))
             .merge(with: NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
@@ -1332,39 +1371,113 @@ final class AppState: ObservableObject {
 
     private func applyHotKeySetting() {
         if settings.memoHotKeyEnabled {
-            hotKey.register(keyCode: settings.memoHotKeyCode,
-                            modifiers: settings.memoHotKeyModifiers)
+            hotKey.register(
+                slot: .memo,
+                keyCode: settings.memoHotKeyCode,
+                modifiers: settings.memoHotKeyModifiers
+            )
         } else {
-            hotKey.unregister()
+            hotKey.unregister(slot: .memo)
+        }
+
+        if settings.petSummonHotKeyEnabled {
+            hotKey.register(
+                slot: .petSummon,
+                keyCode: settings.petSummonHotKeyCode,
+                modifiers: settings.petSummonHotKeyModifiers
+            )
+            installPetSummonFallbackMonitors()
+        } else {
+            hotKey.unregister(slot: .petSummon)
+            removePetSummonFallbackMonitors()
+        }
+    }
+
+    private func installPetSummonFallbackMonitors() {
+        removePetSummonFallbackMonitors()
+        // Some apps (Chrome, WeChat, etc.) occasionally swallow Carbon hotkeys;
+        // fallback keyDown monitors with 0.25s summon debounce cover them reliably.
+        petSummonGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, !event.isARepeat else { return }
+            let code = UInt32(event.keyCode)
+            let mods = AppSettings.carbonModifiers(from: event.modifierFlags)
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.recordingHotKeyTarget == nil,
+                      self.settings.petSummonHotKeyEnabled,
+                      code == self.settings.petSummonHotKeyCode,
+                      mods == self.settings.petSummonHotKeyModifiers
+                else { return }
+                self.pet.summonFromShortcut(appState: self)
+            }
+        }
+        petSummonLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self,
+                  !event.isARepeat,
+                  self.recordingHotKeyTarget == nil,
+                  self.settings.petSummonHotKeyEnabled,
+                  UInt32(event.keyCode) == self.settings.petSummonHotKeyCode,
+                  AppSettings.carbonModifiers(from: event.modifierFlags) == self.settings.petSummonHotKeyModifiers
+            else { return event }
+            self.pet.summonFromShortcut(appState: self)
+            return nil
+        }
+    }
+
+    private func removePetSummonFallbackMonitors() {
+        if let petSummonGlobalMonitor {
+            NSEvent.removeMonitor(petSummonGlobalMonitor)
+            self.petSummonGlobalMonitor = nil
+        }
+        if let petSummonLocalMonitor {
+            NSEvent.removeMonitor(petSummonLocalMonitor)
+            self.petSummonLocalMonitor = nil
         }
     }
 
     func toggleHotKeyRecording() {
-        if isRecordingHotKey {
+        toggleHotKeyRecording(for: .memo)
+    }
+
+    func togglePetSummonHotKeyRecording() {
+        toggleHotKeyRecording(for: .petSummon)
+    }
+
+    private func toggleHotKeyRecording(for target: HotKeyRecordingTarget) {
+        if recordingHotKeyTarget == target {
             stopHotKeyRecording()
-        } else {
-            isRecordingHotKey = true
-            hotKey.unregister()
-            hotKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self else { return event }
-                if event.keyCode == 53 { // Escape cancels
-                    Task { @MainActor in self.stopHotKeyRecording() }
-                    return nil
-                }
-                let mods = AppSettings.carbonModifiers(from: event.modifierFlags)
-                guard mods != 0 else { return nil }
-                Task { @MainActor in
-                    self.settings.memoHotKeyCode = UInt32(event.keyCode)
-                    self.settings.memoHotKeyModifiers = mods
-                    self.stopHotKeyRecording()
-                }
+            return
+        }
+        stopHotKeyRecording()
+        recordingHotKeyTarget = target
+        hotKey.unregisterAll()
+        removePetSummonFallbackMonitors()
+        hotKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            if event.keyCode == 53 { // Escape cancels
+                Task { @MainActor in self.stopHotKeyRecording() }
                 return nil
             }
+            let mods = AppSettings.carbonModifiers(from: event.modifierFlags)
+            guard mods != 0 else { return nil }
+            let capturedCode = UInt32(event.keyCode)
+            Task { @MainActor in
+                switch target {
+                case .memo:
+                    self.settings.memoHotKeyCode = capturedCode
+                    self.settings.memoHotKeyModifiers = mods
+                case .petSummon:
+                    self.settings.petSummonHotKeyCode = capturedCode
+                    self.settings.petSummonHotKeyModifiers = mods
+                }
+                self.stopHotKeyRecording()
+            }
+            return nil
         }
     }
 
     func stopHotKeyRecording() {
-        isRecordingHotKey = false
+        recordingHotKeyTarget = nil
         if let hotKeyMonitor {
             NSEvent.removeMonitor(hotKeyMonitor)
             self.hotKeyMonitor = nil

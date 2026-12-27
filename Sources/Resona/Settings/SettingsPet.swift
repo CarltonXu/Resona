@@ -80,6 +80,34 @@ struct SettingsPetPage: View {
                 }
                 .settingsAnchor("pet.show", highlightID: highlightID)
 
+                SettingsRowDivider()
+
+                SettingsControlRow(title: l.t("pet.summonHotKey")) {
+                    Toggle("", isOn: $settings.petSummonHotKeyEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
+                .settingsAnchor("pet.summonHotKeyEnabled", highlightID: highlightID)
+
+                SettingsRowDivider()
+
+                SettingsHotKeyRecorderRow(
+                    title: l.t("pet.summonHotKeyLabel"),
+                    tokens: settings.petSummonHotKeyTokens,
+                    isRecording: appState.isRecordingPetSummonHotKey,
+                    recordLabel: l.t("hotkey.record"),
+                    recordingLabel: l.t("hotkey.recording"),
+                    resetLabel: l.t("hotkey.reset"),
+                    onToggleRecord: { appState.togglePetSummonHotKeyRecording() },
+                    onReset: { settings.resetPetSummonHotKey() }
+                )
+                .disabled(!settings.petSummonHotKeyEnabled)
+                .settingsAnchor("pet.summonHotKeyRecord", highlightID: highlightID)
+
+                Text(l.tf("pet.summonHotKeyHint", settings.petSummonHotKeyTokens.joined()))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
                 Group {
                     SettingsRowDivider()
 

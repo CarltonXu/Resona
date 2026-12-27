@@ -496,3 +496,41 @@ struct SettingsPathField: View {
         }
     }
 }
+
+/// Shared shortcut display + record + reset row (used by Memo & Pet Summon hotkeys).
+struct SettingsHotKeyRecorderRow: View {
+    let title: String
+    let tokens: [String]
+    let isRecording: Bool
+    let recordLabel: String
+    let recordingLabel: String
+    let resetLabel: String
+    let onToggleRecord: () -> Void
+    let onReset: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(title)
+                .font(.callout)
+            Spacer()
+            HStack(spacing: 4) {
+                ForEach(tokens, id: \.self) { token in
+                    Text(token)
+                        .font(.caption.monospaced().weight(.semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            Theme.subtleFill,
+                            in: RoundedRectangle(cornerRadius: 5)
+                        )
+                }
+            }
+            Button(isRecording ? recordingLabel : recordLabel, action: onToggleRecord)
+                .buttonStyle(SoftButtonStyle())
+                .controlSize(.small)
+            Button(resetLabel, action: onReset)
+                .buttonStyle(SoftButtonStyle())
+                .controlSize(.small)
+        }
+    }
+}

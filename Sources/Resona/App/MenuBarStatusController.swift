@@ -116,6 +116,12 @@ final class MenuBarStatusController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        for item in appState.pet.buildPetQuickControlItems(appState: appState, surface: .menuBar) {
+            menu.addItem(item)
+        }
+
+        menu.addItem(.separator())
+
         let settingsItem = NSMenuItem(
             title: l.t("menu.settings"),
             action: #selector(handleOpenSettings),

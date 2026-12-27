@@ -345,6 +345,8 @@ enum PetMenuItemID: String, Equatable, CaseIterable {
     case restartApp
     case detach
     case attachHint           // disabled short hint, unattached
+    case switchWindow         // submenu: snap/switch to any open window
+    case recallPet            // detach & bring pet into view
     case outfit               // submenu
     case outfitOccasions
     case outfitCorgi
@@ -493,8 +495,10 @@ enum PetNativeMenu {
                                  enabled: !flags.isActive))
             }
             out.append(.item(.detach))
+            out.append(.submenu(.switchWindow, []))
         } else {
             out.append(.item(.attachHint, enabled: false))
+            out.append(.submenu(.switchWindow, []))
             if flags.canViewScreenRecord {
                 out.append(.item(.viewScreenRecord))
             }
@@ -537,6 +541,7 @@ enum PetNativeMenu {
         out.append(.item(.wakeToggle, checked: flags.wakeEnabled))
         out.append(.item(.speechToggle,
                          checked: flags.speechEnabled))
+        out.append(.item(.recallPet))
         out.append(.item(.openMain))
         return out
     }

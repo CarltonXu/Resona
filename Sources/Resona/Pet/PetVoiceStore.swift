@@ -22,7 +22,7 @@ import Foundation
 struct PetVoiceActions {
     /// Execute a fast command; returns the short feedback
     /// line to bubble/speak, nil for silence.
-    var execute: (PetCommand) -> String?
+    var execute: (CommandRoute) -> String?
     /// Open-question route into 问问它 (suggestion only).
     /// False when the Copilot is not configured/busy.
     var ask: (String) -> Bool
@@ -568,7 +568,7 @@ final class PetVoiceStore: ObservableObject {
                 stopContinuousVoice(feedback: settings.l10n.t("voice.continuousEnded"))
                 return
             }
-            if let line = actions?.execute(command) {
+            if let line = actions?.execute(route) {
                 showFeedback(line)
             } else {
                 bubbleText = nil

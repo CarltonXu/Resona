@@ -13,8 +13,8 @@ import Foundation
 extension AppState {
     func bindVoice() {
         voice.bind(actions: PetVoiceActions(
-            execute: { [weak self] command in
-                self?.executeVoiceCommand(command)
+            execute: { [weak self] route in
+                self?.executeVoiceCommand(route)
             },
             ask: { [weak self] question in
                 guard let self,
@@ -108,8 +108,9 @@ extension AppState {
     /// Suggestion-only boundary holds: nothing here fills or
     /// sends anything in another app.
     private func executeVoiceCommand(
-        _ command: PetCommand
+        _ route: CommandRoute
     ) -> String? {
+        guard let command = route.command else { return nil }
         let l = settings.l10n
         switch command {
         case .startMeeting:
@@ -169,13 +170,41 @@ extension AppState {
             perception.detach(reason: .manual)
             return l.t("voice.fb.detach")
         case .attachHint:
-            // Attaching needs a drag target; voice can only
-            // explain (or report the current attachment).
+            if let candidate = pet.summonToExternalForegroundWindow(
+                appState: self,
+                focusTarget: true
+            ) {
+                let name = candidate.context.appName.isEmpty
+                    ? candidate.context.sourceLabel
+                    : candidate.context.appName
+                return l.tf("voice.fb.attachedWindow", name)
+            }
             if perception.isAttached {
                 return l.tf("attach.watching",
                             perception.attached?.sourceLabel ?? "")
             }
             return l.t("voice.fb.attachHint")
+        case .attachTargetApp:
+            let query = (route.targetAppQuery ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let ownPID = ProcessInfo.processInfo.processIdentifier
+            if !query.isEmpty,
+               let target = WindowQuickSwitchPolicy.findCandidate(
+                   matchingQuery: query,
+                   in: perception.candidates(),
+                   ownPID: ownPID
+               ) {
+                pet.attachProgrammatically(
+                    to: target,
+                    appState: self,
+                    focusTarget: true
+                )
+                let name = target.context.appName.isEmpty
+                    ? query
+                    : target.context.appName
+                return l.tf("voice.fb.attachedWindow", name)
+            }
+            return l.tf("voice.fb.windowNotFound", query)
         case .watchVideo:
             if !perception.isAttached {
                 let candidate = DesktopControlService.attachToActiveBrowser(

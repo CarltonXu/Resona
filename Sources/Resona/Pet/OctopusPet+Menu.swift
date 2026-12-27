@@ -43,9 +43,13 @@ extension OctopusPetController {
                 action: nil, keyEquivalent: "")
             item.image = menuIcon(for: entry.id!, appState: appState)
             let submenu = NSMenu()
-            for child in children {
-                submenu.addItem(menuItem(for: child,
-                                         appState: appState))
+            if entry.id == .switchWindow {
+                populateQuickAttachSubmenu(submenu, appState: appState, focusTarget: true)
+            } else {
+                for child in children {
+                    submenu.addItem(menuItem(for: child,
+                                             appState: appState))
+                }
             }
             item.submenu = submenu
             return item
@@ -160,7 +164,12 @@ extension OctopusPetController {
         case .detach:
             return l.t("attach.detachShort")
         case .attachHint:
-            return l.t("attach.hintShort")
+            return l.tf("attach.hintWithShortcut",
+                        appState.settings.petSummonHotKeyTokens.joined())
+        case .switchWindow:
+            return l.t("pet.switchWindowMenu")
+        case .recallPet:
+            return l.t("pet.recallMenu")
         case .outfit:
             return l.t("pet.outfit")
         case .outfitOccasions:
@@ -272,6 +281,8 @@ extension OctopusPetController {
         case .openPermissionSettings: symbol = "lock.shield"
         case .restartApp: symbol = "arrow.clockwise"
         case .detach: symbol = "pin.slash"
+        case .switchWindow: symbol = "macwindow.on.rectangle"
+        case .recallPet: symbol = "location.viewfinder"
         case .outfit: symbol = "tshirt"
         case .outfitOccasions: symbol = "calendar"
         case .outfitCorgi: symbol = "dog.fill"
@@ -369,6 +380,8 @@ extension OctopusPetController {
             restartApp()
         case .detach:
             perception.detach(reason: .manual)
+        case .recallPet:
+            recallPetToUser(appState: appState, nearMainWindow: true)
         case .outfitOccasions:
             appState.settings.petOutfitChoice =
                 PetOutfitChoice.occasions.rawValue
@@ -398,7 +411,7 @@ extension OctopusPetController {
         case .sessionStatus, .watchingHeader, .perceptionDetails,
              .detailSummary, .detailPrivacy, .detailPermissionHint,
              .detailReplyHint,
-             .attachHint, .outfit, .activity:
+             .attachHint, .switchWindow, .outfit, .activity:
             break
         }
     }

@@ -1513,3 +1513,143 @@ enum DraftFillOutcome: Equatable {
         self == .filledAXValue || self == .filledPasteboard
     }
 }
+
+/// Pure selection & geometry policy for 1-click / hotkey / voice pet summoning and window switching.
+enum PetSummonDecision: Equatable {
+    case recallToApp
+    case toggleChatOnCurrent(WindowCandidate)
+    case attachTo(WindowCandidate)
+    case recallFree
+}
+
+enum WindowQuickSwitchPolicy {
+    static let defaultAttachRatio: Double = 0.76
+
+    static func attachableCandidates(
+        from candidates: [WindowCandidate],
+        ownPID: Int32
+    ) -> [WindowCandidate] {
+        candidates
+            .filter { AttachGeometry.isAttachable($0, ownPID: ownPID) }
+            .sorted { $0.zIndex < $1.zIndex }
+    }
+
+    static func programmaticPlacement(
+        for candidate: WindowCandidate,
+        screens: [PetRect],
+        spriteSize: PetSize = PetSize(width: 160, height: 140),
+        edge: AttachEdge = .right,
+        alongRatio: Double = defaultAttachRatio
+    ) -> AttachPlacement {
+        let side = AttachGeometry.placementSide(
+            edge: edge,
+            ratio: alongRatio,
+            spriteSize: spriteSize,
+            window: candidate.frame,
+            screens: screens
+        )
+        let origin = AttachGeometry.origin(
+            edge: edge,
+            side: side,
+            ratio: alongRatio,
+            spriteSize: spriteSize,
+            window: candidate.frame
+        )
+        return AttachPlacement(
+            windowID: candidate.windowID,
+            edge: edge,
+            side: side,
+            spriteOrigin: origin,
+            alongRatio: alongRatio,
+            distance: 0
+        )
+    }
+
+    static func summonDecision(
+        candidates: [WindowCandidate],
+        frontmostPID: Int32?,
+        lastExternalPID: Int32?,
+        ownPID: Int32,
+        currentAttachedWindowID: UInt32?,
+        preferExternalOverOwnApp: Bool = false
+    ) -> PetSummonDecision {
+        let attachable = attachableCandidates(from: candidates, ownPID: ownPID)
+        if !preferExternalOverOwnApp, frontmostPID == ownPID {
+            return .recallToApp
+        }
+        let targetPID: Int32? = {
+            if let f = frontmostPID, f != ownPID { return f }
+            if let ext = lastExternalPID, ext != ownPID { return ext }
+            return nil
+        }()
+        let chosen: WindowCandidate? = {
+            if let targetPID,
+               let win = attachable.first(where: { $0.pid == targetPID }) {
+                return win
+            }
+            return attachable.first
+        }()
+        guard let win = chosen else {
+            return (frontmostPID == ownPID) ? .recallToApp : .recallFree
+        }
+        if let currentAttachedWindowID, win.windowID == currentAttachedWindowID {
+            return .toggleChatOnCurrent(win)
+        }
+        return .attachTo(win)
+    }
+
+    private static let appAliases: [[String]] = [
+        ["微信", "wechat", "weixin"],
+        ["飞书", "lark", "feishu"],
+        ["钉钉", "dingtalk"],
+        ["企业微信", "wecom", "wxwork"],
+        ["浏览器", "chrome", "google chrome", "safari", "arc", "microsoft edge", "edge", "firefox", "brave", "vivaldi", "dia", "orion"],
+        ["终端", "terminal", "iterm", "iterm2", "warp", "alacritty", "ghostty", "kitty"],
+        ["代码", "vscode", "visual studio code", "cursor", "xcode", "zed"],
+        ["访达", "finder"],
+        ["备忘录", "notes"],
+        ["邮件", "mail", "outlook", "spark"],
+        ["日历", "calendar"],
+        ["腾讯会议", "voov meeting", "tencent meeting", "zoom"],
+    ]
+
+    static func findCandidate(
+        matchingQuery rawQuery: String,
+        in candidates: [WindowCandidate],
+        ownPID: Int32
+    ) -> WindowCandidate? {
+        let query = WindowMatching.normalizedKey(rawQuery)
+        guard !query.isEmpty else { return nil }
+        let attachable = attachableCandidates(from: candidates, ownPID: ownPID)
+        guard !attachable.isEmpty else { return nil }
+
+        let expandedNeedles: [String] = {
+            for group in appAliases {
+                if group.contains(where: { query == $0 || query.contains($0) || $0.contains(query) }) {
+                    return group
+                }
+            }
+            return [query]
+        }()
+
+        // 1. Exact or prefix/substring match against app name or bundle ID (frontmost zIndex wins).
+        if let appMatch = attachable.first(where: { (c: WindowCandidate) -> Bool in
+            let app = WindowMatching.normalizedKey(c.appName)
+            let bundle = WindowMatching.normalizedKey(c.bundleID ?? "")
+            return expandedNeedles.contains { needle in
+                app == needle || app.contains(needle) || needle.contains(app)
+                    || (!bundle.isEmpty && bundle.contains(needle))
+            }
+        }) {
+            return appMatch
+        }
+
+        // 2. Fallback: match against cleaned window title.
+        return attachable.first(where: { (c: WindowCandidate) -> Bool in
+            let title = WindowMatching.normalizedKey(c.title)
+            return !title.isEmpty && expandedNeedles.contains { needle in
+                title.contains(needle)
+            }
+        })
+    }
+}

@@ -346,8 +346,12 @@ final class PerceptionStore: ObservableObject {
     /// Window tops the free pet can land and stand on. Enumerated
     /// only while the pet is thrown / standing (never a background
     /// scan), front-to-back, attachable windows only.
-    func windowPlatforms(ownPID: Int32) -> [PetPlatform] {
+    func candidates() -> [WindowCandidate] {
         service.candidates()
+    }
+
+    func windowPlatforms(ownPID: Int32) -> [PetPlatform] {
+        candidates()
             .filter { AttachGeometry.isAttachable($0, ownPID: ownPID) }
             .map { PetPlatform(windowID: $0.windowID, frame: $0.frame) }
     }
@@ -390,6 +394,16 @@ final class PerceptionStore: ObservableObject {
     /// title, else Accessibility title, else app name alone with a
     /// visible degradation notice (never a silent guess).
     func attach(placement: AttachPlacement, candidate: WindowCandidate) {
+        let previousPID = attachedPID
+        if isAttached {
+            // Stop any running continuous-watching task before switching
+            // targets so an in-flight OCR pass cannot write the previous
+            // window's text under the new attachment.
+            stopContinuousWatching()
+            if let previousPID, previousPID != candidate.pid {
+                service.releaseManualAccessibility(pid: previousPID)
+            }
+        }
         var context = candidate.context
         if context.windowTitle.isEmpty,
            let axTitle = service.accessibilityTitle(for: candidate) {

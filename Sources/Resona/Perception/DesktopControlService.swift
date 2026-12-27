@@ -117,13 +117,9 @@ enum DesktopControlService {
             app.activate(options: [])
         }
         if perception.attachedWindowIDValue != candidate.windowID {
-            let placement = AttachPlacement(
-                windowID: candidate.windowID,
-                edge: .right,
-                side: .outside,
-                spriteOrigin: PetPoint(x: candidate.frame.maxX + 6, y: candidate.frame.maxY - 90),
-                alongRatio: 0.24,
-                distance: 0
+            let placement = WindowQuickSwitchPolicy.programmaticPlacement(
+                for: candidate,
+                screens: NSScreen.screens.map(\.visibleFrame.petRect)
             )
             perception.attach(placement: placement, candidate: candidate)
         }
