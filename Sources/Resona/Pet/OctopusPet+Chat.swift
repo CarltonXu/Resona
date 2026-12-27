@@ -335,7 +335,7 @@ extension OctopusPetController {
             contentRect: NSRect(origin: .zero, size: initialSize),
             styleMask: [.nonactivatingPanel, .fullSizeContentView, .resizable],
             backing: .buffered, defer: false)
-        panel.isFloatingPanel = true
+        panel.isFloatingPanel = false
         panel.hidesOnDeactivate = false
         panel.canHide = false
         panel.level = .normal

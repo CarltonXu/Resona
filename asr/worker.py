@@ -37,6 +37,18 @@ def emit(payload: dict) -> None:
     sys.stdout.flush()
 
 
+_TRAD_TO_SIMP_TABLE = str.maketrans(
+    "萬與專業叢東絲兩嚴喪個臨為麗舉麼義烏樂喬習鄉書買亂爭於虧雲亞產親億僅從倉儀們價眾優夥會傘偉傳傷倫偽伯估伴伸似但佈位低住體何餘佛作你佩佳使來例侍供依俠偵側僑係保信修俱個倍們倒候借倡倦倫假偉偏做停健側偶偷償傑備傢催傳傷傾僅像僑僕偽僧價儀億儉儒儘償優儲允元兄充兆先光克免兒黨入全兩八公六共關興兵其具典兼內冊再冒寫軍農冠冬冰冶冷准涼凌減湊幾凡鳳憑凱出擊函刀分切刑劃列初判別利刪刮到制刷券刺刻則削前剛剝剩剪副割創劃劇劈劉劍劑力功加助努劫勁動務勝勞勢勤勸勿包匆化北匙匯區十千升午半華協南博占印危即卻卷廠廳歷厲壓厭厙原去參又及友反叔取受變敘口古句另只叫召可台史右葉號司各合吉同名後吐向嚇嗎君吝吞吟否吧含聽啟吳吸吹吻吼吾呀呂呆呈告員嗚呢周味呵呼命和咱哀品哇哈響哎啞員哥哦哩哪哭哮哲哺哼唆唇唉唐喚唔售唯唱唸商問啓啥啦啪喀喂善喇喊喋喘喜喝喧喪喬單嗎嗆嗎嗚嗎"
+    "這進遠違連遲還邁還邊邏輯遺選適遭遮避邀鄰鄭鄧郵部都郭鄉醫醬釀採釋里重野量金針釣鈴銀銅銘銷銳錯錄錢錦錫錯鍋鍵鍾鎮鏡長門閃閉開閒間閣閥閱關闡防阻阿附際陳陸陽陰階隨險隱隻雄雅集雇雙雜離難雲零雷電需震霧露霸青靜非面革鞋音頁頂項順須預頑頓頗領頭題額顏願類顯風飄飛食飯飲飾飽餅養餐餘館首香馬駐駕驗驚骨高髮鬧鬱鬼魂魅魔魚魯鮮鯉鳥鳳鳴鴨鴻鵝鹿麥麵麻黃黎黑默點黨鼓鼠齊齒齡龍龜",
+    "万与专业丛东丝两严丧个临为丽举么义乌乐乔习乡书买乱争于亏云亚产亲亿仅从仓仪们价众优伙会伞伟传伤伦伪伯估伴伸似但布位低住体何余佛作你佩佳使来例侍供依侠侦侧侨系保信修俱个倍们倒候借倡倦伦假伟偏做停健侧偶偷偿杰备家催传伤倾仅像侨仆伪僧价仪亿俭儒尽偿优储允元兄充兆先光克免儿党入全两八公六共关兴兵其具典兼内册再冒写军农冠冬冰冶冷准凉凌减凑几凡凤凭凯出击函刀分切刑划列初判别利删刮到制刷券刺刻则削前刚剥剩剪副割创划剧劈刘剑剂力功加助努劫劲动务胜劳势勤劝勿包匆化北匙汇区十千升午半华协南博占印危即却卷厂厅历厉压厌厍原去参又及友反叔取受变叙口古句另只叫召可台史右叶号司各合吉同名后吐向吓吗君吝吞吟否吧含听启吴吸吹吻吼吾呀吕呆呈告员呜呢周味呵呼命和咱哀品哇哈响哎哑员哥哦哩哪哭哮哲哺哼唆唇唉唐唤唔售唯唱念商问启啥啦啪喀喂善喇喊喋喘喜喝喧丧乔单吗呛吗呜吗"
+    "这进远违连迟还迈还边逻辑遗选适遭遮避邀邻郑邓邮部都郭乡医酱酿采释里重野量金针钓铃银铜铭销锐错录钱锦锡错锅键钟镇镜长门闪闭开闲间阁阀阅关阐防阻阿附际陈陆阳阴阶随险隐只雄雅集雇双杂离难云零雷电需震雾露霸青静非面革鞋音页顶项顺须预顽顿颇领头题额颜愿类显风飘飞食饭饮饰饱饼养餐余馆首香马驻驾验惊骨高发闹郁鬼魂魅魔鱼鲁鲜鲤鸟凤鸣鸭鸿鹅鹿麦面麻黄黎黑默点党鼓鼠齐齿龄龙龟",
+)
+
+
+def to_simplified(text: str) -> str:
+    return text.translate(_TRAD_TO_SIMP_TABLE)
+
+
 def load_glossary(path: Path | None) -> list[tuple[str, str]]:
     if not path or not path.exists():
         return []
@@ -60,11 +72,10 @@ class TrackPipeline:
         self.glossary = glossary
         config = sherpa_onnx.VadModelConfig()
         config.silero_vad.model = str(vad_model)
-        # Match native resona_asr.c thresholds per track cleanly
-        config.silero_vad.threshold = 0.35 if name == "system" else 0.55
-        config.silero_vad.min_silence_duration = 0.28
-        config.silero_vad.min_speech_duration = 0.2 if name == "system" else 0.3
-        config.silero_vad.max_speech_duration = 7.0
+        config.silero_vad.threshold = 0.42 if name == "system" else 0.55
+        config.silero_vad.min_silence_duration = 0.45
+        config.silero_vad.min_speech_duration = 0.25 if name == "system" else 0.3
+        config.silero_vad.max_speech_duration = 12.0
         config.sample_rate = 16000
         self.vad = sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=120)
         self.pending = np.zeros(0, dtype=np.float32)
@@ -144,6 +155,7 @@ class TrackPipeline:
         raw_text = (getattr(result, "text", "") or "").strip()
         if not raw_text:
             return
+        raw_text = to_simplified(raw_text)
         text = raw_text
         for source, target in self.glossary:
             text = text.replace(source, target)

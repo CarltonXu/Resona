@@ -99,6 +99,7 @@ final class SessionStore: ObservableObject {
     var onImportFinished: ((Recording, [Segment], URL) -> Void)?
     var onImportAborted: ((String?) -> Void)?
     var onReTranscribeFinished: ((Recording, [Segment], URL) -> Void)?
+    private var lastSystemActiveAt: Date?
 
     // MARK: - Dependencies (injected by the composition root)
     let settings: AppSettings
@@ -409,6 +410,9 @@ final class SessionStore: ObservableObject {
                     Task { @MainActor in
                         if track == .system {
                             self.meter.systemLevel = level
+                            if level > SpeakerphoneEchoGate.systemActiveThreshold {
+                                self.lastSystemActiveAt = Date()
+                            }
                         } else {
                             self.meter.micLevel = level
                         }
@@ -678,13 +682,20 @@ final class SessionStore: ObservableObject {
             commitFinalSegments(newlyCommitted)
         }
         var displayRemaining = remaining
-        if segment.track == .mic, let remaining,
-           CrossTrackEchoFilter.isEcho(
-               mic: remaining,
-               reference: systemReferenceSegments(around: remaining.start)) {
-            // Echo preview row: hide it instead of showing the
-            // remote sentence a second time while it streams.
-            displayRemaining = nil
+        if segment.track == .mic, let remaining {
+            let systemActiveRecently = lastSystemActiveAt.map {
+                Date().timeIntervalSince($0) < SpeakerphoneEchoGate.systemActiveWindowSeconds
+            } ?? false
+            if SpeakerphoneEchoGate.shouldSuppressMicPreview(
+                systemActiveRecently: systemActiveRecently,
+                micLevel: meter.micLevel,
+                systemLevel: meter.systemLevel
+            ) || CrossTrackEchoFilter.isEcho(
+                mic: remaining,
+                reference: systemReferenceSegments(around: remaining.start)
+            ) {
+                displayRemaining = nil
+            }
         }
         partialSegments[segment.track] = displayRemaining
         if segment.track == .system, let micPartial = partialSegments[.mic],
@@ -987,6 +998,7 @@ final class SessionStore: ObservableObject {
     private func systemLevelReset() {
         meter.systemLevel = 0
         meter.micLevel = 0
+        lastSystemActiveAt = nil
     }
 
     var elapsedLabel: String {

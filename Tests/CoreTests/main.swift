@@ -5078,6 +5078,35 @@ do {
                "attachBorder: floating window on Display 2 keeps outward ink band")
     checkEqual(borderFloat2.windowRectInPanel.origin, PetPoint(x: 16, y: 16),
                "attachBorder: floating window preserves 16pt outset margin")
+
+    // MARK: - Speakerphone Echo Gate & Traditional->Simplified Echo Filter
+
+    checkEqual(CrossTrackEchoFilter.toSimplified("萬與專業叢東絲兩嚴喪個臨為麗"),
+               "万与专业丛东丝两严丧个临为丽",
+               "echoFilter: converts traditional Chinese characters to simplified")
+
+    let sysSeg = Segment(
+        track: .system, start: 10.0, end: 13.0, language: "zh",
+        rawText: "今天我们来看一下这个视频的整体架构设计",
+        text: "今天我们来看一下这个视频的整体架构设计"
+    )
+    let tradMicEcho = Segment(
+        track: .mic, start: 10.3, end: 13.2, language: "zh",
+        rawText: "今天我們來看一下這個視頻的整體架構設計",
+        text: "今天我們來看一下這個視頻的整體架構設計"
+    )
+    check(CrossTrackEchoFilter.isEcho(mic: tradMicEcho, reference: [sysSeg]),
+          "echoFilter: traditional mic echo still matches simplified system reference")
+
+    check(SpeakerphoneEchoGate.shouldSuppressMicPreview(
+        systemActiveRecently: true, micLevel: 0.06, systemLevel: 0.12),
+          "echoGate: suppresses low-energy mic preview while system audio is active")
+    check(!SpeakerphoneEchoGate.shouldSuppressMicPreview(
+        systemActiveRecently: true, micLevel: 0.25, systemLevel: 0.12),
+          "echoGate: allows loud near-field user speech over system audio")
+    check(!SpeakerphoneEchoGate.shouldSuppressMicPreview(
+        systemActiveRecently: false, micLevel: 0.05, systemLevel: 0.0),
+          "echoGate: never suppresses mic when system audio is silent")
 }
 
 // MARK: - Result
