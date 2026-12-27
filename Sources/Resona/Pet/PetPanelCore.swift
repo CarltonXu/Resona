@@ -330,6 +330,7 @@ enum PetMenuItemID: String, Equatable, CaseIterable {
     case importMedia
     case watchingHeader       // disabled "正在看 …" header
     case askPet               // ask about the attached window
+    case watchVideo           // start/stop browser Video Watch & analysis
     case viewScreenRecord     // open 所见记录 (daily / live minutes)
     case perceptionDetails    // submenu: summary/privacy/hints
     case detailSummary        // disabled lines inside details
@@ -398,6 +399,9 @@ struct PetMenuFlags: Equatable {
     var isFinalizing = false
     var whisperAvailable = false
     var whisperListening = false
+    var isVideoWatching = false
+    var isVideoAnalyzing = false
+    var isBrowserTarget = false
     var hasMicrophone = true
     var canImport = true
     var attached = false
@@ -449,6 +453,12 @@ enum PetNativeMenu {
             out.append(.item(.watchingHeader, enabled: false))
             out.append(.item(.askPet,
                              enabled: flags.askPetAvailable))
+            if flags.isBrowserTarget || flags.isVideoWatching || flags.isVideoAnalyzing {
+                out.append(.item(.watchVideo,
+                                 enabled: !flags.isVideoAnalyzing
+                                     && (flags.isVideoWatching || (!flags.isActive && !flags.isFinalizing)),
+                                 checked: flags.isVideoWatching))
+            }
             var details: [PetMenuEntry] = []
             if flags.continuousWatching {
                 details.append(.item(.detailSummary, enabled: false))

@@ -5107,6 +5107,80 @@ do {
     check(!SpeakerphoneEchoGate.shouldSuppressMicPreview(
         systemActiveRecently: false, micLevel: 0.05, systemLevel: 0.0),
           "echoGate: never suppresses mic when system audio is silent")
+
+    // MARK: - Video Watch Mode Pure Core Tests
+
+    check(BrowserWatchTargetPolicy.isBrowserOrVideoHost(
+        appName: "Google Chrome", bundleID: "com.google.Chrome"),
+          "videoWatch: Chrome recognized as browser host")
+    check(BrowserWatchTargetPolicy.isBrowserOrVideoHost(
+        appName: "Safari", bundleID: nil),
+          "videoWatch: Safari recognized by app name")
+    check(!BrowserWatchTargetPolicy.isBrowserOrVideoHost(
+        appName: "微信", bundleID: "com.tencent.xinWeChat"),
+          "videoWatch: WeChat is not classified as video browser host")
+
+    check(BrowserWatchTargetPolicy.isWatchVideoIntent("帮我看这个视频并总结"),
+          "videoWatch: recognizes Chinese watch-video command")
+    check(BrowserWatchTargetPolicy.isWatchVideoIntent("watch this video"),
+          "videoWatch: recognizes English watch-video command")
+    check(!BrowserWatchTargetPolicy.isWatchVideoIntent("今天天气不错"),
+          "videoWatch: rejects unrelated chat prompt")
+
+    check(VideoKeyframePolicy.shouldCaptureKeyframe(
+        lastCaptureOffset: nil, currentOffset: 0, existingCount: 0, frameChanged: false),
+          "videoWatch: always captures initial keyframe")
+    check(!VideoKeyframePolicy.shouldCaptureKeyframe(
+        lastCaptureOffset: 2.0, currentOffset: 7.0, existingCount: 1, frameChanged: true),
+          "videoWatch: enforces min 8s interval between keyframes")
+    check(VideoKeyframePolicy.shouldCaptureKeyframe(
+        lastCaptureOffset: 2.0, currentOffset: 11.0, existingCount: 1, frameChanged: true),
+          "videoWatch: captures changed frame after min interval")
+    check(!VideoKeyframePolicy.shouldCaptureKeyframe(
+        lastCaptureOffset: 2.0, currentOffset: 20.0, existingCount: 1, frameChanged: false),
+          "videoWatch: skips unchanged frame")
+
+    check(VideoSilenceStopPolicy.shouldEnterCountdown(
+        isWatching: true, hasTranscriptContent: true,
+        continuousSilenceSeconds: 11.0, countdownDismissed: false),
+          "videoWatch: triggers silence countdown after video ends")
+    check(!VideoSilenceStopPolicy.shouldEnterCountdown(
+        isWatching: true, hasTranscriptContent: false,
+        continuousSilenceSeconds: 15.0, countdownDismissed: false),
+          "videoWatch: does not auto-stop before any transcript is captured")
+
+    let sampleFrame = VideoKeyframeNote(
+        offsetSeconds: 65,
+        capturedAt: Date(),
+        appName: "Google Chrome",
+        windowTitle: "Architecture Talk",
+        pageURL: "https://example.com/talk",
+        ocrText: "System Design\nAgent Runtime",
+        visualCaption: "Slide showing multi-agent diagram",
+        imageFilename: "kf-001.jpg"
+    )
+    checkEqual(sampleFrame.formattedTimestamp, "01:05",
+               "videoWatch: formats keyframe timestamp cleanly")
+    let builtPrompt = VideoAnalysisComposer.buildAnalysisUserPrompt(
+        title: "Architecture Talk",
+        appName: "Google Chrome",
+        pageURL: "https://example.com/talk",
+        transcript: "[01:05] 这里讲解多智能体调度",
+        keyframes: [sampleFrame],
+        isChinese: true
+    )
+    check(builtPrompt.contains("https://example.com/talk")
+          && builtPrompt.contains("[01:05]")
+          && builtPrompt.contains("Slide showing multi-agent diagram")
+          && builtPrompt.contains("这里讲解多智能体调度"),
+          "videoWatch: composer fuses URL, keyframe timeline, and transcript")
+
+    // Browser attach menu includes watchVideo while keeping all existing entries intact.
+    let browserMenuIDs = PetNativeMenu.entries(flags: PetMenuFlags(
+        isVideoWatching: false, isBrowserTarget: true, attached: true))
+        .flatMap(\.allIDs)
+    check(browserMenuIDs.contains(.watchVideo) && browserMenuIDs.contains(.askPet),
+          "videoWatch: attached browser menu includes watchVideo action")
 }
 
 // MARK: - Result

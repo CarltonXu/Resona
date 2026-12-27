@@ -41,6 +41,7 @@ swiftc -Onone \
   "$ROOT/Sources/Resona/Pet/PetWardrobeCore.swift" \
   "$ROOT/Sources/Resona/Perception/PerceptionCore.swift" \
   "$ROOT/Sources/Resona/Perception/PerceptionCore+Text.swift" \
+  "$ROOT/Sources/Resona/Perception/VideoWatchCore.swift" \
   "$ROOT/Sources/Resona/Pet/VoiceCore.swift" \
   "$ROOT/Sources/Resona/Pet/VoiceCore+TTSPolicy.swift" \
   "$ROOT/Sources/Resona/Session/RecordingStore.swift" \

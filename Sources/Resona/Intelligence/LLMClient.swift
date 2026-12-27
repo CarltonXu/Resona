@@ -670,6 +670,21 @@ final class LLMClient: LLMChatClient {
         reasoningEffort: String?,
         onDelta: (@Sendable (String) -> Void)?
     ) async throws -> AgentTurnResponse {
+        let payload = LLMResponsesCodec.buildPayload(
+            model: modelName,
+            system: system,
+            messages: messages,
+            tools: tools,
+            stream: true,
+            reasoningEffort: reasoningEffort
+        )
+        return try await executeResponsesPayload(payload, onDelta: onDelta)
+    }
+
+    private func executeResponsesPayload(
+        _ payload: [String: Any],
+        onDelta: (@Sendable (String) -> Void)?
+    ) async throws -> AgentTurnResponse {
         guard let url = LLMURLPolicy.endpointURL(
             baseURL: settings.translationBaseURL,
             apiProtocol: .openaiResponses
@@ -685,14 +700,6 @@ final class LLMClient: LLMChatClient {
         if !key.isEmpty {
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         }
-        let payload = LLMResponsesCodec.buildPayload(
-            model: modelName,
-            system: system,
-            messages: messages,
-            tools: tools,
-            stream: true,
-            reasoningEffort: reasoningEffort
-        )
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
         let (bytes, response) = try await perform {
@@ -872,6 +879,134 @@ final class LLMClient: LLMChatClient {
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         request.timeoutInterval = effectiveTimeout
         return (request, isAnthropic)
+    }
+
+    /// Multimodal completion accepting inline JPEG images for frame understanding.
+    /// Falls back cleanly to standard HTTP error so callers may degrade to OCR-only.
+    func chatWithImages(
+        system: String,
+        user: String,
+        images: [Data],
+        temperature: Double = 0.25
+    ) async throws -> String {
+        guard !images.isEmpty else {
+            return try await chat(system: system, user: user, temperature: temperature)
+        }
+        let encodedImages = images.map { $0.base64EncodedString() }
+        let proto = apiProtocol
+        if proto == .openaiResponses {
+            var contentBlocks: [[String: Any]] = [
+                ["type": "input_text", "text": user]
+            ]
+            for b64 in encodedImages {
+                contentBlocks.append([
+                    "type": "input_image",
+                    "image_url": "data:image/jpeg;base64,\(b64)",
+                ])
+            }
+            var payload: [String: Any] = [
+                "model": modelName,
+                "stream": true,
+                "input": [
+                    [
+                        "type": "message",
+                        "role": "user",
+                        "content": contentBlocks,
+                    ] as [String: Any]
+                ],
+            ]
+            if !system.isEmpty {
+                payload["instructions"] = system
+            }
+            if let effort = effectiveReasoningEffort, !effort.isEmpty, effort != "off" {
+                payload["reasoning"] = ["effort": effort]
+            }
+            let turn = try await executeResponsesPayload(payload, onDelta: nil)
+            return turn.text
+        }
+
+        let isAnthropic = proto == .anthropic
+        guard let url = LLMURLPolicy.endpointURL(
+            baseURL: settings.translationBaseURL,
+            apiProtocol: proto
+        ) else {
+            throw CaptureError.message(settings.l10n.t("error.aiBadURL"))
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = effectiveTimeout
+        let key = settings.apiKey
+
+        let payload: [String: Any]
+        if isAnthropic {
+            if !key.isEmpty { request.setValue(key, forHTTPHeaderField: "x-api-key") }
+            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            var blocks: [[String: Any]] = encodedImages.map { b64 in
+                [
+                    "type": "image",
+                    "source": [
+                        "type": "base64",
+                        "media_type": "image/jpeg",
+                        "data": b64,
+                    ],
+                ]
+            }
+            blocks.append(["type": "text", "text": user])
+            payload = [
+                "model": modelName,
+                "max_tokens": 4096,
+                "system": system,
+                "messages": [["role": "user", "content": blocks]],
+                "temperature": temperature,
+            ]
+        } else {
+            if !key.isEmpty { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+            var blocks: [[String: Any]] = [
+                ["type": "text", "text": user]
+            ]
+            for b64 in encodedImages {
+                blocks.append([
+                    "type": "image_url",
+                    "image_url": [
+                        "url": "data:image/jpeg;base64,\(b64)",
+                        "detail": "low",
+                    ],
+                ])
+            }
+            payload = [
+                "model": modelName,
+                "messages": [
+                    ["role": "system", "content": system],
+                    ["role": "user", "content": blocks],
+                ],
+                "temperature": temperature,
+            ]
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        let (data, response) = try await perform {
+            try await Self.session.data(for: request)
+        }
+        try validateHTTP(response: response, body: data)
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw CaptureError.message(settings.l10n.t("error.aiParse"))
+        }
+        if isAnthropic {
+            guard let content = object["content"] as? [[String: Any]],
+                  let text = content.first(where: { ($0["type"] as? String) == "text" })?["text"] as? String
+            else {
+                throw CaptureError.message(settings.l10n.t("error.aiParse"))
+            }
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            guard let choices = object["choices"] as? [[String: Any]],
+                  let message = choices.first?["message"] as? [String: Any],
+                  let content = message["content"] as? String
+            else {
+                throw CaptureError.message(settings.l10n.t("error.aiParse"))
+            }
+            return content.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
     }
 
     private func perform<T>(_ work: () async throws -> T) async throws -> T {

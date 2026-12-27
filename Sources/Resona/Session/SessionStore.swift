@@ -99,7 +99,10 @@ final class SessionStore: ObservableObject {
     var onImportFinished: ((Recording, [Segment], URL) -> Void)?
     var onImportAborted: ((String?) -> Void)?
     var onReTranscribeFinished: ((Recording, [Segment], URL) -> Void)?
-    private var lastSystemActiveAt: Date?
+    var suppressAutoPostProcessingOnStop = false
+    private var activeTrackOverride: CaptureTrackPlan?
+    private var activeCustomTitle: String?
+    var lastSystemActiveAt: Date?
 
     // MARK: - Dependencies (injected by the composition root)
     let settings: AppSettings
@@ -275,7 +278,12 @@ final class SessionStore: ObservableObject {
         if isRecording { pause() } else if isPaused { resume() }
     }
 
-    func start(kind: RecordingKind) {
+    func start(
+        kind: RecordingKind,
+        trackOverride: CaptureTrackPlan? = nil,
+        customTitle: String? = nil,
+        suppressAutoPostProcessing: Bool = false
+    ) {
         guard SessionPolicy.canStart(state: state, kind: kind,
                                      isImportingMedia: isImportingMedia) else { return }
         setup.refreshEngineReady()
@@ -288,6 +296,9 @@ final class SessionStore: ObservableObject {
             onError?(settings.l10n.t("error.noMicDevice"))
             return
         }
+        activeTrackOverride = trackOverride
+        activeCustomTitle = customTitle
+        suppressAutoPostProcessingOnStop = suppressAutoPostProcessing
         state = .starting
         currentKind = kind
         onError?(nil)
@@ -345,9 +356,10 @@ final class SessionStore: ObservableObject {
 
     /// Tracks for a kind (pure plan in SessionCore).
     private func captureTracks(for kind: RecordingKind) -> CaptureTrackPlan {
-        CaptureTrackPlan.plan(kind: kind, captureSystem: settings.captureSystem,
-                              captureMic: settings.captureMic,
-                              hasMicrophoneDevice: setup.hasMicrophoneDevice)
+        if let activeTrackOverride { return activeTrackOverride }
+        return CaptureTrackPlan.plan(kind: kind, captureSystem: settings.captureSystem,
+                                     captureMic: settings.captureMic,
+                                     hasMicrophoneDevice: setup.hasMicrophoneDevice)
     }
 
     private func beginCapture(kind: RecordingKind) {
@@ -356,7 +368,9 @@ final class SessionStore: ObservableObject {
             guard tracks.system || tracks.mic else {
                 throw CaptureError.message(settings.l10n.t("error.noTrack"))
             }
-            var (recording, directory) = try store.create(kind: kind)
+            var (recording, directory) = try store.create(kind: kind, title: activeCustomTitle)
+            activeTrackOverride = nil
+            activeCustomTitle = nil
             // Stamp the attached source (if any) onto the record:
             // recordings made while watching a window carry where
             // they came from. Detaching later does not erase it.
@@ -492,6 +506,16 @@ final class SessionStore: ObservableObject {
     /// its tail segment and every emitted callback has been applied.
     /// `state` stays `.stopping` meanwhile, which blocks starting a new
     /// session (see `start`) and hides the floating panel (not `isActive`).
+    /// Stop capture and await ASR drain + disk persistence cleanly.
+    func stopAndWait() async -> (recording: Recording, segments: [Segment], directory: URL)? {
+        if SessionPolicy.canStop(state) {
+            stop()
+        }
+        await finalizeTask?.value
+        guard let rec = currentRecording, let dir = currentDirectory else { return nil }
+        return (rec, segments, dir)
+    }
+
     func stop() {
         guard SessionPolicy.canStop(state) else { return }
         // beginCapture always mints an identity; the fallback only guards
@@ -632,6 +656,7 @@ final class SessionStore: ObservableObject {
             onSessionFinished?(rec, finishedSegments, dir,
                                whisperQuestion, selectedIDAtStop)
         }
+        suppressAutoPostProcessingOnStop = false
     }
 
     private func cleanupAfterFailure() {
@@ -646,6 +671,9 @@ final class SessionStore: ObservableObject {
         if hadMic {
             onMicCaptureActiveChanged?(false)
         }
+        activeTrackOverride = nil
+        activeCustomTitle = nil
+        suppressAutoPostProcessingOnStop = false
         activeSessionID = nil
         if let dir = currentDirectory, segments.isEmpty {
             try? FileManager.default.removeItem(at: dir)

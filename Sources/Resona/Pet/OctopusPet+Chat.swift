@@ -16,11 +16,7 @@ extension OctopusPetController {
     }
 
     static func chatContextKey(appState: AppState) -> String {
-        guard let att = appState.perception.attached else { return "" }
-        if let winID = appState.perception.attachedWindowIDValue {
-            return "\(att.appName)#\(winID)"
-        }
-        return att.sourceLabel
+        appState.currentPetChatContextKey
     }
 
     func openChat(appState: AppState) {
@@ -365,7 +361,8 @@ extension OctopusPetController {
                 .environmentObject(appState)
                 .environmentObject(appState.session)
                 .environmentObject(appState.settings)
-                .environmentObject(appState.intelligence))
+                .environmentObject(appState.intelligence)
+                .environmentObject(appState.videoWatch))
         hosting.sizingOptions = []
         hosting.translatesAutoresizingMaskIntoConstraints = true
         hosting.autoresizingMask = [.width, .height]

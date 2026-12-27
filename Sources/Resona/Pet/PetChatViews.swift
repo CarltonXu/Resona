@@ -107,6 +107,7 @@ private struct PetChatPalette {
 struct PetChatContainerView: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var intelligence: IntelligenceStore
+    @EnvironmentObject var videoWatch: VideoWatchCoordinator
     @ObservedObject var controller: OctopusPetController
     @ObservedObject var settings: AppSettings
     @ObservedObject var perception: PerceptionStore
@@ -167,6 +168,10 @@ struct PetChatContainerView: View {
             VStack(spacing: 0) {
                 header
                 Rectangle().fill(pal.divider).frame(height: 1)
+                if showsVideoWatchBar {
+                    videoWatchBar
+                    Rectangle().fill(pal.divider).frame(height: 1)
+                }
                 messageStream
                 if voice.continuousVoiceMode {
                     Rectangle().fill(pal.divider).frame(height: 1)
@@ -729,10 +734,116 @@ struct PetChatContainerView: View {
         .padding(.top, 6)
     }
 
+    private var showsVideoWatchBar: Bool {
+        if videoWatch.isActive { return true }
+        guard let att = perception.attached else { return false }
+        return BrowserWatchTargetPolicy.isBrowserOrVideoHost(
+            appName: att.appName, bundleID: att.bundleID)
+    }
+
+    private var videoWatchBar: some View {
+        HStack(spacing: 8) {
+            switch videoWatch.phase {
+            case .watching:
+                Circle()
+                    .fill(Color.red)
+                    .frame(width: 7, height: 7)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(l.tf("videoWatch.watchingStatus", videoWatch.keyframesCount))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(pal.primaryText)
+                        .lineLimit(1)
+                    if let countdown = videoWatch.silenceCountdownSeconds {
+                        Text(l.tf("videoWatch.countdown", countdown))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.orange)
+                    } else if let note = videoWatch.latestVisualNote, !note.isEmpty {
+                        Text(note)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(pal.secondaryText)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                Spacer(minLength: 4)
+                if videoWatch.silenceCountdownSeconds != nil {
+                    Button(l.t("videoWatch.keepWatching")) {
+                        videoWatch.dismissCountdown()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(pal.secondaryText)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(pal.chipFill, in: Capsule())
+                }
+                Button {
+                    Task { await videoWatch.stopAndAnalyze() }
+                } label: {
+                    Text(l.t("videoWatch.stopCTA"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color.orange, in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+            case .analyzing:
+                ProgressView()
+                    .controlSize(.small)
+                Text(l.t("videoWatch.statusAnalyzing"))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(pal.secondaryText)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+
+            default:
+                Image(systemName: "play.rectangle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(pal.accentText)
+                Text(l.t("videoWatch.startCTA"))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(pal.primaryText)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button {
+                    videoWatch.startVideoWatch(autoPlayIfSilent: true)
+                } label: {
+                    Image(systemName: "record.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(pal.sendFill, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(appState.session.isActive || appState.session.isFinalizing)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(pal.chipFill.opacity(0.5))
+    }
+
     private func send() {
         let question = draft.trimmingCharacters(
             in: .whitespacesAndNewlines)
         guard !question.isEmpty, !running else { return }
+        if perception.isAttached,
+           !videoWatch.isActive,
+           !appState.session.isActive,
+           !appState.session.isFinalizing,
+           BrowserWatchTargetPolicy.isWatchVideoIntent(question) {
+            let key = appState.currentPetChatContextKey
+            intelligence.appendPetChatUserMessage(question, contextKey: key)
+            intelligence.appendPetChatAssistantMessage(l.t("videoWatch.chatAck"), contextKey: key)
+            videoWatch.startVideoWatch(autoPlayIfSilent: true)
+            draft = ""
+            copiedID = nil
+            controller.focusChatInput()
+            return
+        }
         // Only clear the draft once the turn is accepted; a
         // busy Copilot used to silently swallow the question
         // after the input had already been wiped.

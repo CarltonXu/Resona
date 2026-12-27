@@ -30,6 +30,8 @@ final class AppState: ObservableObject {
     let session: SessionStore
     /// Perception (blueprint §2.9): attach binding + manual OCR.
     let perception: PerceptionStore
+    /// Automated browser video watching + audio-visual fusion analysis.
+    let videoWatch: VideoWatchCoordinator
     let updater = UpdateService()
     /// Presentation controllers, injected into their surfaces
     /// (blueprint §2.6 slice 5 — no singletons).
@@ -134,6 +136,14 @@ final class AppState: ObservableObject {
             settings: settings, setup: setup, store: store,
             eventBus: eventBus, voiceprints: voiceprints)
         perception = PerceptionStore(settings: settings)
+        videoWatch = VideoWatchCoordinator(
+            settings: settings,
+            session: session,
+            perception: perception,
+            intelligence: intelligence,
+            library: library,
+            store: store
+        )
         voice = PetVoiceStore(settings: settings)
         wireCrossDomainHooks()
         bindVoice()
@@ -368,8 +378,10 @@ final class AppState: ObservableObject {
             }
             self.eventBus.publish(.sessionFinished(
                 recording: recording, segments: segments, directory: directory))
-            self.intelligence.autoTitleAndSummarizeIfNeeded(
-                recording: recording, segments: segments, directory: directory)
+            if !self.session.suppressAutoPostProcessingOnStop {
+                self.intelligence.autoTitleAndSummarizeIfNeeded(
+                    recording: recording, segments: segments, directory: directory)
+            }
             self.handleMemoAutoPasteIfNeeded(
                 recording: recording, segments: segments, directory: directory)
             if let whisperQuestion {
@@ -653,9 +665,18 @@ final class AppState: ObservableObject {
     /// plus live transcript when recording; the answer lands
     /// in the chat stream + live/daily record. Suggestion
     /// only — never fills or sends anything.
+    var currentPetChatContextKey: String {
+        guard let att = perception.attached else { return "" }
+        if let winID = perception.attachedWindowIDValue {
+            return "\(att.appName)#\(winID)"
+        }
+        return att.sourceLabel
+    }
+
     @discardableResult
     func askPetAboutAttachedWindow(_ question: String) -> Bool {
         let live = session.isActive || session.isFinalizing
+        let contextKey = currentPetChatContextKey
         // Only a fresh frame of the currently attached window
         // counts as "current context" — never a stale frame
         // from a previous contact/window or before a pause.
@@ -672,15 +693,40 @@ final class AppState: ObservableObject {
                 record.startedAt, Date(), calendar: .current)
                 ? record.id : nil
         }
+
+        var targetSegments: [Segment] = live ? session.segments : []
+        var targetRecordingID: String? = live ? session.currentRecording?.id : todayDaily
+        if !live,
+           let watchedID = videoWatch.lastCompletedRecordingID,
+           videoWatch.lastCompletedContextKey == contextKey,
+           let rec = library.recordings.first(where: { $0.id == watchedID }) {
+            let dir = store.directory(for: rec)
+            let loadedSegs = store.loadSegments(in: dir)
+            if !loadedSegs.isEmpty {
+                targetSegments = loadedSegs
+                targetRecordingID = watchedID
+            }
+            if entry == nil {
+                let keyframes = store.loadVideoKeyframes(in: dir)
+                let timeline = VideoAnalysisComposer.formatKeyframeTimeline(
+                    keyframes, isChinese: settings.l10n.isChinese)
+                if !timeline.isEmpty {
+                    entry = ScreenTextEntry(
+                        capturedAt: Date(),
+                        appName: rec.sourceContext?.appName ?? rec.title,
+                        windowTitle: rec.title,
+                        text: timeline
+                    )
+                }
+            }
+        }
+
         return intelligence.askPetChat(
             question: question,
-            contextSegments: live ? session.segments : [],
-            recordingID: live ? session.currentRecording?.id
-                : todayDaily,
+            contextSegments: targetSegments,
+            recordingID: targetRecordingID,
             attachedScreenEntry: entry,
-            // A different attached window starts a fresh
-            // conversation; the old one's Q&A never carries.
-            contextKey: perception.attached?.sourceLabel ?? "")
+            contextKey: contextKey)
     }
 
     /// L2: Fill a drafted reply into the attached window's input box as an editable draft (never auto-sends).

@@ -194,6 +194,12 @@ extension OctopusPetController {
             whisperAvailable: appState.setup.hasMicrophoneDevice
                 && appState.intelligence.isConfigured,
             whisperListening: appState.session.isWhisperListening,
+            isVideoWatching: appState.videoWatch.phase == .watching,
+            isVideoAnalyzing: appState.videoWatch.phase == .analyzing,
+            isBrowserTarget: appState.perception.attached.map {
+                BrowserWatchTargetPolicy.isBrowserOrVideoHost(
+                    appName: $0.appName, bundleID: $0.bundleID)
+            } ?? false,
             hasMicrophone: appState.setup.hasMicrophoneDevice,
             canImport: appState.setup.engineReady
                 && !appState.session.isImportingMedia,

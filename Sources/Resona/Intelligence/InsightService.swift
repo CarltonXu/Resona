@@ -179,6 +179,89 @@ final class InsightService {
         return reply
     }
 
+    /// Multimodal keyframe understanding helper for Video Watch Mode.
+    func describeVideoKeyframe(
+        imageData: Data,
+        ocrText: String,
+        windowTitle: String,
+        isChinese: Bool
+    ) async throws -> String? {
+        guard let llm = client as? LLMClient else { return nil }
+        let system = isChinese
+            ? "你是视频关键帧视觉观察员。请用 1-2 句简洁客观的话概括这帧画面里展示的核心内容（如 PPT 标题、图表趋势、代码主题、演示步骤等）。不要废话。"
+            : "You are a concise video keyframe observer. Summarize what this frame visually shows (slide title, chart trend, code topic, demo step) in 1-2 brief factual sentences."
+        var user = isChinese ? "窗口标题：\(windowTitle)" : "Window title: \(windowTitle)"
+        let cleanOCR = ocrText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanOCR.isEmpty {
+            user += (isChinese ? "\n画面已识别文字：\n" : "\nOCR text:\n") + String(cleanOCR.prefix(500))
+        }
+        let reply = try await llm.chatWithImages(
+            system: system,
+            user: user,
+            images: [imageData],
+            temperature: 0.2
+        )
+        let trimmed = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Deep audio-visual fusion summary for a finished Video Watch session.
+    func generateVideoAnalysisMarkdown(
+        title: String,
+        appName: String,
+        pageURL: String?,
+        segments: [Segment],
+        keyframes: [VideoKeyframeNote],
+        isChinese: Bool,
+        onPartial: (@Sendable (String) -> Void)? = nil
+    ) async throws -> String {
+        let rawTranscript = Self.formatTranscriptForMinutes(segments)
+        let cappedTranscript = MinutesPlanner.cap(
+            rawTranscript,
+            budget: MinutesPlanner.transcriptCharBudget
+        )
+        let hasAudio = !cappedTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasFrames = !keyframes.isEmpty
+        guard hasAudio || hasFrames else {
+            throw CaptureError.message(isChinese ? "未采集到视频语音或画面内容，无法生成分析" : "No video audio or frames captured to analyze.")
+        }
+
+        let system = isChinese ? """
+        你是 Resona 的音画融合视频深度分析专家。你会收到视频的系统语音逐字稿以及按时间点采集的关键画面描述。
+        请输出一份结构清晰、信息密度高、真正省时间的 Markdown 视频分析报告（不要用 ```markdown 包裹整篇）：
+        1. 开头用 `> ` 引用块给出 **核心结论 / TL;DR**（2-3 句话说清视频讲了什么、最终结论是什么）。
+        2. 划分合理章节：`## 内容脉络与重点`、`## 关键画面与演示解析`（如有画面/PPT/代码对齐）、`## 核心收获与可落地建议`；无内容可省略。
+        3. 在关键结论、转折或画面要点后附带时间戳 `[mm:ss]`，方便用户点击跳转回听原声。
+        4. 忠实于语音与画面证据，不编造视频里未出现的内容。
+        """ : """
+        You are Resona's multimodal video analyst. You will receive the system audio transcript and timestamped visual keyframe timeline of a watched video.
+        Produce a high-signal Markdown analysis (do not wrap the entire output in ```markdown):
+        1. Start with a `> ` blockquote **TL;DR** (2-3 crisp sentences capturing the thesis and takeaways).
+        2. Organize clear sections: `## Key Themes & Breakdown`, `## Visuals, Slides & Demos` (aligning visual frames with audio), and `## Takeaways & Actionable Notes`.
+        3. Cite exact timestamps `[mm:ss]` next to key points so the user can click to jump back to that audio moment.
+        4. Stay strictly grounded in the transcript and frame timeline.
+        """
+        let user = VideoAnalysisComposer.buildAnalysisUserPrompt(
+            title: title,
+            appName: appName,
+            pageURL: pageURL,
+            transcript: cappedTranscript,
+            keyframes: keyframes,
+            isChinese: isChinese
+        )
+        let reply: String
+        if let onPartial {
+            let buf = LockedStreamBuffer()
+            reply = try await client.chatStream(system: system, user: user, temperature: 0.25) { delta in
+                let full = buf.append(delta)
+                onPartial(Self.stripOuterMarkdownFence(full, allowUnclosed: true))
+            }
+        } else {
+            reply = try await client.chat(system: system, user: user, temperature: 0.25)
+        }
+        return Self.stripOuterMarkdownFence(reply, allowUnclosed: false)
+    }
+
     /// Answer a question grounded in one recording's transcript.
     func ask(question: String, recording: Recording, segments: [Segment],
              source: AttachedWindowContext? = nil,

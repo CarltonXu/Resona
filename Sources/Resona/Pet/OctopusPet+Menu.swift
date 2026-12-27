@@ -96,6 +96,12 @@ extension OctopusPetController {
             return watchStatusTitle(appState: appState)
         case .askPet:
             return l.tf("askPet.menu", appState.voice.petName)
+        case .watchVideo:
+            switch appState.videoWatch.phase {
+            case .watching: return l.t("videoWatch.menuStop")
+            case .analyzing: return l.t("videoWatch.menuAnalyzing")
+            default: return l.t("videoWatch.menuStart")
+            }
         case .viewScreenRecord:
             return l.t("attach.viewRecord")
         case .perceptionDetails:
@@ -249,6 +255,9 @@ extension OctopusPetController {
         case .importMedia: symbol = "square.and.arrow.down"
         case .watchingHeader: symbol = "eye.fill"
         case .askPet: symbol = "bubble.left.and.text.bubble.right"
+        case .watchVideo:
+            symbol = appState.videoWatch.phase == .watching
+                ? "stop.circle.fill" : "play.rectangle.fill"
         case .viewScreenRecord: symbol = "doc.text.magnifyingglass"
         case .perceptionDetails: symbol = "info.circle"
         case .detailSummary, .detailPrivacy,
@@ -330,6 +339,11 @@ extension OctopusPetController {
             session.chooseAndImportMedia()
         case .askPet:
             toggleChat(appState: appState)
+        case .watchVideo:
+            appState.videoWatch.toggleVideoWatch()
+            if !chatOpen {
+                openChat(appState: appState)
+            }
         case .viewScreenRecord:
             // Window first, selection after: the user sees the
             // main window immediately, content swaps in place.

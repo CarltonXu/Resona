@@ -128,6 +128,30 @@ final class RecordingStore {
         return entries
     }
 
+    func keyframesDirectory(in directory: URL) -> URL {
+        directory.appendingPathComponent("keyframes", isDirectory: true)
+    }
+
+    func saveVideoKeyframes(_ notes: [VideoKeyframeNote], in directory: URL) throws {
+        try Self.encoder().encode(notes)
+            .write(to: directory.appendingPathComponent("video-keyframes.json"),
+                   options: .atomic)
+    }
+
+    func loadVideoKeyframes(in directory: URL) -> [VideoKeyframeNote] {
+        let url = directory.appendingPathComponent("video-keyframes.json")
+        guard let data = try? Data(contentsOf: url),
+              let notes = try? Self.decoder().decode([VideoKeyframeNote].self, from: data)
+        else { return [] }
+        return notes
+    }
+
+    func saveVideoKeyframeImageData(_ jpegData: Data, filename: String, in directory: URL) throws {
+        let kfDir = keyframesDirectory(in: directory)
+        try FileManager.default.createDirectory(at: kfDir, withIntermediateDirectories: true)
+        try jpegData.write(to: kfDir.appendingPathComponent(filename), options: .atomic)
+    }
+
     func saveMinutesMarkdown(_ markdown: String, in directory: URL) throws {
         try markdown.write(
             to: directory.appendingPathComponent("minutes.md"),

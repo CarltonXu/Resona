@@ -41,7 +41,7 @@ final class IntelligenceStore: ObservableObject {
     @Published private(set) var petChatMessages: [PetChatMessage] = []
     @Published var streamingPetChatAnswer: String?
     @Published var streamingCopilotAnswer: String?
-    private var petChatContextKey: String?
+    private(set) var petChatContextKey: String?
     private var petChatHistories: [String: [PetChatMessage]] = [:]
     private var loadedPetChatHistoryURL: URL?
     /// Chat panel open: suppresses the duplicate sprout bubble
@@ -728,6 +728,38 @@ final class IntelligenceStore: ObservableObject {
                        self.onPetChatFailed?(message)
                    })
         return true
+    }
+
+    func appendPetChatUserMessage(_ text: String, contextKey: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        syncPetChatContext(contextKey)
+        let existing = petChatHistories[contextKey] ?? (petChatContextKey == contextKey ? petChatMessages : [])
+        let updated = PetChatPolicy.capped(
+            existing + [PetChatMessage(role: .user, text: trimmed)]
+        )
+        savePetChatHistory(for: contextKey, messages: updated)
+        if petChatContextKey == contextKey {
+            petChatMessages = updated
+        }
+    }
+
+    func appendPetChatAssistantMessage(_ text: String, contextKey: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        loadPetChatHistoriesIfNeeded()
+        if petChatContextKey == contextKey {
+            streamingPetChatAnswer = nil
+        }
+        let existing = petChatHistories[contextKey] ?? (petChatContextKey == contextKey ? petChatMessages : [])
+        let updated = PetChatPolicy.capped(
+            existing + [PetChatMessage(role: .assistant, text: trimmed)]
+        )
+        savePetChatHistory(for: contextKey, messages: updated)
+        if petChatContextKey == contextKey {
+            petChatMessages = updated
+        }
+        onPetChatAnswer?(trimmed)
     }
 
     func reloadForStorageSwitch(currentPetChatContextKey: String) {
