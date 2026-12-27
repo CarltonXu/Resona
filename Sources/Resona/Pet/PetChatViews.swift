@@ -123,7 +123,7 @@ struct PetChatContainerView: View {
 
     private var l: L10n { settings.l10n }
     private var running: Bool {
-        intelligence.state(for: .petChat).isRunning
+        intelligence.state(for: .petChat).isRunning || desktopAutomation.isRunning
     }
     private var canSend: Bool {
         !running

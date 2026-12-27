@@ -76,6 +76,7 @@ final class PerceptionStore: ObservableObject {
     /// Latest OCR frame in full (for "问问它" context; the
     /// summary above is only a menu one-liner). Transient.
     @Published private(set) var latestScreenEntry: ScreenTextEntry?
+    private var cachedWindowFrameImage: (windowID: UInt32, image: CGImage, capturedAt: Date)?
     var lastGrabText = ""
     @Published private(set) var latestScreenTextAt: Date?
     /// Watch progress for the menu status line: frames read and
@@ -198,6 +199,17 @@ final class PerceptionStore: ObservableObject {
         }
     }
     func setLatestScreenEntry(_ entry: ScreenTextEntry?) { latestScreenEntry = entry }
+    func setCachedWindowFrame(windowID: UInt32, image: CGImage) {
+        cachedWindowFrameImage = (windowID, image, Date())
+    }
+    func recentCachedWindowFrame(for windowID: UInt32, maxAge: TimeInterval = 1.4) -> CGImage? {
+        guard !attachedOffSpace,
+              let cached = cachedWindowFrameImage,
+              cached.windowID == windowID,
+              Date().timeIntervalSince(cached.capturedAt) <= maxAge
+        else { return nil }
+        return cached.image
+    }
     func setLatestSummary(_ summary: String, at date: Date) {
         latestScreenSummary = summary
         latestScreenTextAt = date
@@ -427,6 +439,7 @@ final class PerceptionStore: ObservableObject {
         watchingPaused = false
         latestScreenSummary = nil
         latestScreenEntry = nil
+        cachedWindowFrameImage = nil
         lastGrabText = ""
         latestScreenTextAt = nil
         framesReadThisAttach = 0
@@ -501,6 +514,7 @@ final class PerceptionStore: ObservableObject {
         watchingPaused = false
         latestScreenSummary = nil
         latestScreenEntry = nil
+        cachedWindowFrameImage = nil
         lastGrabText = ""
         latestScreenTextAt = nil
         framesReadThisAttach = 0

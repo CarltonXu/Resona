@@ -106,6 +106,7 @@ enum DesktopCommand: Equatable {
     case scroll(direction: String, lines: Int)
     case wait(ms: Int)
     case watchVideo
+    case needAgent
     case say(String)
     case confirm(String)
     case done(String)
@@ -143,6 +144,8 @@ enum DesktopLineParser {
             return .attachBrowser
         case "watch_video":
             return .watchVideo
+        case "need_agent":
+            return .needAgent
         case "press_ax", "click", "press", "double", "double_click":
             if let num = parseElementID(arg) {
                 return .pressElement(num)

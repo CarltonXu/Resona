@@ -675,7 +675,8 @@ final class IntelligenceStore: ObservableObject {
     func askPetChat(question: String, contextSegments: [Segment],
                     recordingID: String?,
                     attachedScreenEntry: ScreenTextEntry?,
-                    contextKey: String) -> Bool {
+                    contextKey: String,
+                    skipAppendingUserMessage: Bool = false) -> Bool {
         let trimmed = question.trimmingCharacters(
             in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
@@ -688,10 +689,12 @@ final class IntelligenceStore: ObservableObject {
         let history = PetChatPolicy.history(
             messages: petChatMessages,
             screenContextAllowed: screenHistoryAllowed)
-        petChatMessages = PetChatPolicy.capped(
-            petChatMessages + [PetChatMessage(role: .user,
-                                              text: trimmed)])
-        savePetChatHistory(for: contextKey, messages: petChatMessages)
+        if !skipAppendingUserMessage {
+            petChatMessages = PetChatPolicy.capped(
+                petChatMessages + [PetChatMessage(role: .user,
+                                                  text: trimmed)])
+            savePetChatHistory(for: contextKey, messages: petChatMessages)
+        }
         let throttle = PartialStreamThrottle(interval: 0.08)
         let onPartialHandler: @Sendable (String) -> Void = { [weak self] partial in
             guard throttle.shouldEmit(partial) else { return }

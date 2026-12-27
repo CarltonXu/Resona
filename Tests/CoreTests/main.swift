@@ -5518,6 +5518,9 @@ do {
     checkEqual(DesktopLineParser.parse("double 400 260"),
                .doubleClickPoint(x: 400, y: 260),
                "desktopParser: parses double X Y command")
+    checkEqual(DesktopLineParser.parse("need_agent"),
+               .needAgent,
+               "desktopParser: parses need_agent single-stream escalation verb")
 
     let winBounds = PetRect(origin: PetPoint(x: 200, y: 100), size: PetSize(width: 1200, height: 800))
     let shotMap = DesktopShotMapping(shotWidth: 600, shotHeight: 400, windowCGFrame: winBounds)

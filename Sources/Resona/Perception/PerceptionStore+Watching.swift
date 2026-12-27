@@ -272,6 +272,7 @@ extension PerceptionStore {
                 windowID: windowID, maxWidth: 1600)
             guard isAttached, attachedWindowID == windowID,
                   !watchingPaused, !attachedOffSpace else { return }
+            setCachedWindowFrame(windowID: windowID, image: frame)
             let signature = WindowAttachService
                 .frameSignature(of: frame)
             let frameChanged = FrameDiffPolicy.isChanged(

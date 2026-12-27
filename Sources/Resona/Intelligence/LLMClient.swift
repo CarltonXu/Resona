@@ -295,7 +295,22 @@ final class LLMClient: LLMChatClient {
         let (request, isAnthropic) = try buildRequest(
             system: system, user: user, temperature: temperature, stream: true
         )
+        return try await streamTextRequest(
+            request,
+            isAnthropic: isAnthropic,
+            startedAt: startedAt,
+            logTag: isAnthropic ? "anthropic-stream" : "chat-stream",
+            onDelta: onDelta
+        )
+    }
 
+    private func streamTextRequest(
+        _ request: URLRequest,
+        isAnthropic: Bool,
+        startedAt: Date,
+        logTag: String,
+        onDelta: @escaping @Sendable (String) -> Void
+    ) async throws -> String {
         let (bytes, response) = try await perform {
             try await Self.session.bytes(for: request)
         }
@@ -375,7 +390,7 @@ final class LLMClient: LLMChatClient {
         guard !finalTrimmed.isEmpty else {
             throw CaptureError.message(settings.l10n.t("error.aiParse"))
         }
-        logSuccess(kind: isAnthropic ? "anthropic-stream" : "chat-stream", startedAt: startedAt, usage: nil)
+        logSuccess(kind: logTag, startedAt: startedAt, usage: nil)
         return finalTrimmed
     }
 
@@ -995,9 +1010,32 @@ final class LLMClient: LLMChatClient {
         images: [Data],
         temperature: Double = 0.25
     ) async throws -> String {
+        try await chatWithImagesStream(
+            system: system,
+            user: user,
+            images: images,
+            temperature: temperature,
+            onDelta: { _ in }
+        )
+    }
+
+    /// Streaming SSE multimodal completion accepting inline JPEG images across
+    /// OpenAI Chat, OpenAI Responses, and Anthropic Messages so line-by-line
+    /// execution begins on the first streamed line without waiting for full generation.
+    func chatWithImagesStream(
+        system: String,
+        user: String,
+        images: [Data],
+        temperature: Double = 0.25,
+        detail: String = "low",
+        onDelta: @escaping @Sendable (String) -> Void
+    ) async throws -> String {
         guard !images.isEmpty else {
-            return try await chat(system: system, user: user, temperature: temperature)
+            return try await chatStream(
+                system: system, user: user, temperature: temperature, onDelta: onDelta
+            )
         }
+        let startedAt = Date()
         let encodedImages = images.map { $0.base64EncodedString() }
         let proto = apiProtocol
         if proto == .openaiResponses {
@@ -1027,7 +1065,8 @@ final class LLMClient: LLMChatClient {
             if let effort = effectiveReasoningEffort, !effort.isEmpty, effort != "off" {
                 payload["reasoning"] = ["effort": effort]
             }
-            let turn = try await executeResponsesPayload(payload, onDelta: nil)
+            let turn = try await executeResponsesPayload(payload, onDelta: onDelta)
+            logSuccess(kind: "responses-vision-stream", startedAt: startedAt, usage: nil)
             return turn.text
         }
 
@@ -1041,6 +1080,7 @@ final class LLMClient: LLMChatClient {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
         request.timeoutInterval = effectiveTimeout
         let key = settings.apiKey
 
@@ -1062,6 +1102,7 @@ final class LLMClient: LLMChatClient {
             payload = [
                 "model": modelName,
                 "max_tokens": 4096,
+                "stream": true,
                 "system": system,
                 "messages": [["role": "user", "content": blocks]],
                 "temperature": temperature,
@@ -1076,12 +1117,13 @@ final class LLMClient: LLMChatClient {
                     "type": "image_url",
                     "image_url": [
                         "url": "data:image/jpeg;base64,\(b64)",
-                        "detail": "low",
+                        "detail": detail,
                     ],
                 ])
             }
             payload = [
                 "model": modelName,
+                "stream": true,
                 "messages": [
                     ["role": "system", "content": system],
                     ["role": "user", "content": blocks],
@@ -1090,29 +1132,13 @@ final class LLMClient: LLMChatClient {
             ]
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        let (data, response) = try await perform {
-            try await Self.session.data(for: request)
-        }
-        try validateHTTP(response: response, body: data)
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw CaptureError.message(settings.l10n.t("error.aiParse"))
-        }
-        if isAnthropic {
-            guard let content = object["content"] as? [[String: Any]],
-                  let text = content.first(where: { ($0["type"] as? String) == "text" })?["text"] as? String
-            else {
-                throw CaptureError.message(settings.l10n.t("error.aiParse"))
-            }
-            return text.trimmingCharacters(in: .whitespacesAndNewlines)
-        } else {
-            guard let choices = object["choices"] as? [[String: Any]],
-                  let message = choices.first?["message"] as? [String: Any],
-                  let content = message["content"] as? String
-            else {
-                throw CaptureError.message(settings.l10n.t("error.aiParse"))
-            }
-            return content.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
+        return try await streamTextRequest(
+            request,
+            isAnthropic: isAnthropic,
+            startedAt: startedAt,
+            logTag: isAnthropic ? "anthropic-vision-stream" : "chat-vision-stream",
+            onDelta: onDelta
+        )
     }
 
     private func perform<T>(_ work: () async throws -> T) async throws -> T {

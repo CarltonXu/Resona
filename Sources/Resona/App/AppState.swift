@@ -856,6 +856,50 @@ final class AppState: ObservableObject {
             }
         }
 
+        // Tier 1 (Freefall true single-stream priority): in builtIn mode, stream directly
+        // to the fast Vision+AX executor so line 1 clicks/replies immediately on first newline,
+        // avoiding 2 extra outer AgentRuntime hops. Only escalates to AgentRuntime if the LLM
+        // emits `need_agent` for external Skills/ChatsHub/MCP/history retrieval.
+        let useBuiltIn = (AgentExecutionMode(rawValue: settings.agentExecutionMode) ?? .builtIn) == .builtIn
+        if useBuiltIn && settings.translationConfigured && !trimmedGoal.isEmpty {
+            intelligence.syncPetChatContext(contextKey)
+            let screenText = entry?.text ?? ""
+            let history = PetChatPolicy.history(
+                messages: intelligence.petChatMessages,
+                screenContextAllowed: contextKey.isEmpty || (entry != nil && settings.screenTextToLLMEnabled)
+            )
+            var capList: [String] = []
+            if !targetSegments.isEmpty { capList.append("live/watched recording transcript") }
+            if settings.historySourceEnabled { capList.append("Resona past meetings") }
+            let enabledSkills = intelligence.agentHub.skillService.skills.filter(\.enabled)
+            if !enabledSkills.isEmpty {
+                capList.append("Skills(\(enabledSkills.map(\.name).joined(separator: ",")))")
+            }
+            if settings.activeExternalConnectorCount > 0 { capList.append("external connectors") }
+            let enabledMCP = intelligence.agentHub.mcpService.servers.filter(\.enabled)
+            if !enabledMCP.isEmpty { capList.append("MCP tools") }
+            let canHandoff = !capList.isEmpty
+
+            return desktopAutomation.executeUnifiedStream(
+                goal: trimmedGoal,
+                contextKey: contextKey,
+                canHandoffToAgent: canHandoff,
+                externalCapabilitiesHint: capList.joined(separator: ", "),
+                screenContextText: screenText,
+                history: history
+            ) { [weak self] in
+                guard let self else { return }
+                _ = self.intelligence.askPetChat(
+                    question: question,
+                    contextSegments: targetSegments,
+                    recordingID: targetRecordingID,
+                    attachedScreenEntry: entry,
+                    contextKey: contextKey,
+                    skipAppendingUserMessage: true
+                )
+            }
+        }
+
         return intelligence.askPetChat(
             question: question,
             contextSegments: targetSegments,

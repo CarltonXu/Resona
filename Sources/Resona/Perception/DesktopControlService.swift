@@ -190,10 +190,10 @@ enum DesktopControlService {
         var secureRects: [CGRect] = []
         var nextID = 1
         var visited = 0
-        let maxNodes = 1400
+        let maxNodes = 950
         let maxElements = 85
         let maxDepth = 42
-        let deadline = Date().addingTimeInterval(0.65)
+        let deadline = Date().addingTimeInterval(0.35)
 
         func readBatch(_ el: AXUIElement, _ attrs: [String]) -> [CFTypeRef?] {
             var out: CFArray?
