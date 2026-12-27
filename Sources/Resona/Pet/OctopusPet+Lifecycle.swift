@@ -34,11 +34,11 @@ extension OctopusPetController {
                 backing: .buffered,
                 defer: false
             )
-            panel.isFloatingPanel = true
-            // Tako's configure(): a floating panel otherwise
-            // hides when the app deactivates — clicking the
-            // attached app deactivates Resona, and a
-            // hide/show cycle there is a visible blink.
+            panel.isFloatingPanel = false
+            // Tako's configure(): keeping hidesOnDeactivate = false
+            // ensures clicking the attached app never flashes or hides
+            // the pet/border/aux panels; non-floating avoids AppKit
+            // interfering with .normal level & order(.above, relativeTo:).
             panel.hidesOnDeactivate = false
             panel.canHide = false
             // Level/collection behaviour are state-dependent

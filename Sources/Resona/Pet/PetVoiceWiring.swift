@@ -17,7 +17,9 @@ extension AppState {
                 self?.executeVoiceCommand(command)
             },
             ask: { [weak self] question in
-                guard let self, intelligence.canRunCopilotWithCurrentMode
+                guard let self,
+                      (intelligence.canRunCopilotWithCurrentMode
+                       || DesktopIntentClassifier.shouldHandleWithDesktopAgent(question))
                 else { return false }
                 pet.openChatFromVoice()
                 return askPetAboutAttachedWindow(question)
@@ -174,6 +176,17 @@ extension AppState {
                             perception.attached?.sourceLabel ?? "")
             }
             return l.t("voice.fb.attachHint")
+        case .watchVideo:
+            if !perception.isAttached {
+                let candidate = DesktopControlService.attachToActiveBrowser(
+                    perception: perception, focusApp: false
+                )
+                guard candidate != nil || perception.isAttached else {
+                    return l.t("voice.fb.notAttached")
+                }
+            }
+            videoWatch.startVideoWatch(autoPlayIfSilent: true)
+            return l.t("voice.fb.watchVideo")
         case .pauseWatching:
             guard perception.isAttached else {
                 return l.t("voice.fb.notAttached")

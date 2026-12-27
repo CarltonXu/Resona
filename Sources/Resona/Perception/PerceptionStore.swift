@@ -119,6 +119,10 @@ final class PerceptionStore: ObservableObject {
 
     /// Composition-root hooks (blueprint §2.8).
     var onBindingChanged: ((AttachedWindowContext?) -> Void)?
+    /// Fires synchronously after every attach/detach mutation once all
+    /// window metadata (`attachedWindowID`, `attachedWindowFrame`, `attachedPID`)
+    /// is committed, avoiding Combine `@Published` `willSet` stale reads.
+    let attachVisualDidChange = PassthroughSubject<UInt32?, Never>()
     /// Returns whether the entry was new (false = duplicate
     /// frame). Second argument: continuous-watching frame
     /// (manual look-once is false and never triggers the
@@ -379,7 +383,6 @@ final class PerceptionStore: ObservableObject {
            let axTitle = service.accessibilityTitle(for: candidate) {
             context = context.withTitle(axTitle)
         }
-        attached = context
         attachedEdge = placement.edge
         attachedSide = placement.side
         attachedWindowFrame = candidate.frame
@@ -395,7 +398,9 @@ final class PerceptionStore: ObservableObject {
         followHeld = false
         lastPresentAt = Date()
         alongRatio = placement.alongRatio
+        attached = context
         clearPreview()
+        attachVisualDidChange.send(candidate.windowID)
         // Leaf read only: the explicit starter at the end of
         // attach() owns loop creation, after pause/notice
         // state is reset below.
@@ -505,7 +510,6 @@ final class PerceptionStore: ObservableObject {
         lastContinuousText = ""
         lastFrameSignature = []
         staticHeartbeat.reset()
-        attached = nil
         attachedEdge = nil
         attachedSide = .outside
         attachedWindowFrame = nil
@@ -523,6 +527,7 @@ final class PerceptionStore: ObservableObject {
         frameGate.reset()
         followHeld = false
         lastPresentAt = nil
+        attached = nil
         clearPreview()
         switch reason {
         case .manual, .draggedAway:
@@ -533,6 +538,7 @@ final class PerceptionStore: ObservableObject {
             showNotice(l.t("attach.windowHidden"))
         }
         onBindingChanged?(nil)
+        attachVisualDidChange.send(nil)
     }
 
     // MARK: Follow poll (driven by the pet tick while attached)

@@ -362,7 +362,8 @@ extension OctopusPetController {
                 .environmentObject(appState.session)
                 .environmentObject(appState.settings)
                 .environmentObject(appState.intelligence)
-                .environmentObject(appState.videoWatch))
+                .environmentObject(appState.videoWatch)
+                .environmentObject(appState.desktopAutomation))
         hosting.sizingOptions = []
         hosting.translatesAutoresizingMaskIntoConstraints = true
         hosting.autoresizingMask = [.width, .height]

@@ -378,7 +378,11 @@ final class WindowAttachService {
     /// and floating panels (layer > 0) never break the
     /// border/pet adjacency to the target. Geometry/identity
     /// only, like the rest of this service.
-    func zOrderAbove(windowID: UInt32) -> [Int] {
+    func zOrderAbove(
+        windowID: UInt32,
+        intersectingCGFrame: CGRect? = nil,
+        ownWindowIDs: Set<Int> = []
+    ) -> [Int] {
         guard let info = CGWindowListCopyWindowInfo(
             [.optionOnScreenAboveWindow], windowID)
             as? [[String: Any]] else { return [] }
@@ -386,6 +390,24 @@ final class WindowAttachService {
             guard (dict[kCGWindowLayer as String] as? Int) == 0,
                   let number = dict[kCGWindowNumber as String] as? Int
             else { return nil }
+            if ownWindowIDs.contains(number) {
+                return number
+            }
+            let alpha = (dict[kCGWindowAlpha as String] as? Double) ?? 1.0
+            guard alpha > 0.05 else { return nil }
+            let owner = ((dict[kCGWindowOwnerName as String] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            if AttachGeometry.blockedOwnerNames.contains(owner) || owner.hasPrefix("wallpaper") {
+                return nil
+            }
+            if let boundsDict = dict[kCGWindowBounds as String] as? [String: Any],
+               let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) {
+                guard rect.width >= 20, rect.height >= 20 else { return nil }
+                if let targetRect = intersectingCGFrame, !rect.intersects(targetRect) {
+                    return nil
+                }
+            }
             return number
         }
     }

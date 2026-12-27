@@ -108,6 +108,7 @@ struct PetChatContainerView: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var intelligence: IntelligenceStore
     @EnvironmentObject var videoWatch: VideoWatchCoordinator
+    @EnvironmentObject var desktopAutomation: DesktopAutomationEngine
     @ObservedObject var controller: OctopusPetController
     @ObservedObject var settings: AppSettings
     @ObservedObject var perception: PerceptionStore
@@ -172,6 +173,10 @@ struct PetChatContainerView: View {
                     videoWatchBar
                     Rectangle().fill(pal.divider).frame(height: 1)
                 }
+                if desktopAutomation.isRunning || desktopAutomation.pendingConfirmation != nil {
+                    desktopAutomationBar
+                    Rectangle().fill(pal.divider).frame(height: 1)
+                }
                 messageStream
                 if voice.continuousVoiceMode {
                     Rectangle().fill(pal.divider).frame(height: 1)
@@ -201,7 +206,11 @@ struct PetChatContainerView: View {
             anchor: UnitPoint(x: 0.08, y: 0.05)
         )
         .opacity(controller.chatCardRevealed ? 1.0 : 0.0)
-        .onExitCommand { controller.closeChat() }
+        .onExitCommand {
+            if !desktopAutomation.isRunning {
+                controller.closeChat()
+            }
+        }
     }
 
     private var header: some View {
@@ -632,6 +641,80 @@ struct PetChatContainerView: View {
             return l.t("voice.continuousThinking")
         }
         return l.t("voice.continuousWaiting")
+    }
+
+    @ViewBuilder
+    private var desktopAutomationBar: some View {
+        if let pending = desktopAutomation.pendingConfirmation {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.shield.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
+                Text(pending.message)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(pal.primaryText)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                Button(l.t("desktop.cancelBtn")) {
+                    desktopAutomation.resolveConfirmation(approved: false)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(pal.secondaryText)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(pal.chipFill, in: Capsule())
+
+                Button(l.t("desktop.confirmBtn")) {
+                    desktopAutomation.resolveConfirmation(approved: true)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Color.orange, in: Capsule())
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Color.orange.opacity(0.10))
+        } else if desktopAutomation.isRunning {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(desktopAutomation.statusLine ?? l.t("desktop.running"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(pal.primaryText)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text(l.t("desktop.escHint"))
+                        .font(.system(size: 10))
+                        .foregroundStyle(pal.secondaryText)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Button {
+                    desktopAutomation.cancelActiveTask(announce: true)
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 9))
+                        Text("Esc×2")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.red.opacity(0.85), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(l.t("desktop.escHint"))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(pal.chipFill.opacity(0.65))
+        }
     }
 
     private var inputBar: some View {

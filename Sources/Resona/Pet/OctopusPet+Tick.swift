@@ -126,6 +126,10 @@ extension OctopusPetController {
         updateAttachFollow(appState: appState, panel: panel, now: now)
         updateBorderPanel(appState: appState)
         if appState.perception.attachedOffSpace, !isDragging {
+            hideAttachedPanelsForOffSpace()
+            if panel.isVisible {
+                updateClickThrough(panel: panel, appState: appState)
+            }
             ensureTickRate()
             return
         }
@@ -167,9 +171,9 @@ extension OctopusPetController {
             panelOnActiveSpace: panel.isOnActiveSpace)
         if wasOffSpace, !appState.perception.attachedOffSpace,
            appState.perception.isAttached {
-            // Switch-back resume: re-assert the exact stack
-            // above the target this tick, in place.
-            stackCheckForced = true
+            // Switch-back resume: restore ordered attach panels and
+            // re-assert the exact stack above the target this tick.
+            restoreAttachedPanelsFromOffSpace(appState: appState)
         }
         let allAttachedOnActiveSpace = panel.isOnActiveSpace
             && !(borderPanel?.isVisible == true && borderPanel?.isOnActiveSpace == false)
@@ -252,6 +256,7 @@ extension OctopusPetController {
             && !(chatOpen && chatPanel?.isVisible == true && chatPanel?.isOnActiveSpace == false)
         if case .follow = action, !isDragging,
            !isCrossScreenLatching,
+           !usesMultiScreenSpaces,
            AttachSpacePolicy.shouldRepinPanels(
                targetPresent: true,
                panelOnActiveSpace: attachPanelsOnActiveSpace,
@@ -334,7 +339,10 @@ extension OctopusPetController {
                 if isCrossScreenLatching {
                     isCrossScreenLatching = false
                     if let appState { applyPanelLevels(appState: appState) }
-                    if panel.isVisible { movePanelToActiveSpace(panel) }
+                    if !usesMultiScreenSpaces,
+                       panel.isVisible, !panel.isOnActiveSpace {
+                        movePanelToActiveSpace(panel)
+                    }
                     stackCheckForced = true
                     if let appState { updateAttachStack(appState: appState, now: Date()) }
                 }

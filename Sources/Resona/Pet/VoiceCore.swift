@@ -338,6 +338,7 @@ enum PetCommand: String, Equatable, CaseIterable {
     case showPet
     case detach
     case attachHint
+    case watchVideo
     case pauseWatching
     case resumeWatching
     case lookOnce
@@ -382,6 +383,8 @@ enum CommandRouter {
                              "screen record"]),
         (.lookOnce, ["看一眼", "看一下画面", "刷新画面",
                      "look once"]),
+        (.watchVideo, ["开始看视频", "看这个视频", "看视频总结", "帮我看视频", "看视频分析",
+                       "watch this video", "watch video"]),
         (.detach, ["摘下来", "摘下", "取下来", "解除吸附",
                    "detach"]),
         (.attachHint, ["吸附", "贴上去", "attach"]),

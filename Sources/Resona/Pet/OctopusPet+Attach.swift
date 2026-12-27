@@ -32,12 +32,15 @@ extension OctopusPetController {
         }
     }
 
+    var usesMultiScreenSpaces: Bool {
+        NSScreen.screens.count > 1 && NSScreen.screensHaveSeparateSpaces
+    }
+
     private func resolvedAttachedLevelKind(appState: AppState) -> AttachPanelLevel {
         guard appState.perception.isAttached,
               !isDragging,
               let targetID = appState.perception.attachedWindowIDValue,
-              let attachedPID = appState.perception.attachedPID,
-              let zOrder = appState.perception.attachedZOrder()
+              let attachedPID = appState.perception.attachedPID
         else { return .attachedNormal }
         let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         var ownIDs: Set<Int> = []
@@ -45,6 +48,16 @@ extension OctopusPetController {
         if let n = borderPanel?.windowNumber { ownIDs.insert(n) }
         if let n = auxPanel?.windowNumber { ownIDs.insert(n) }
         if let n = chatPanel?.windowNumber { ownIDs.insert(n) }
+        let targetCGFrame: CGRect? = appState.perception.attachedWindowFrame.map { wf in
+            let primaryH = AXWindowHelper.primaryScreenHeight
+            let cgY = primaryH > 0 ? (primaryH - wf.origin.y - wf.size.height) : wf.origin.y
+            return CGRect(x: wf.origin.x, y: cgY, width: wf.size.width, height: wf.size.height)
+        }
+        let zOrder = appState.perception.service.zOrderAbove(
+            windowID: targetID,
+            intersectingCGFrame: targetCGFrame,
+            ownWindowIDs: ownIDs
+        ) + [Int(targetID)]
         return AttachLevelPolicy.effectiveAttachedLevel(
             targetIsFrontmostApp: frontPID == attachedPID,
             zOrderFrontToBack: zOrder,
@@ -104,10 +117,16 @@ extension OctopusPetController {
         let attached = appState.perception.isAttached
         let attachedKind = resolvedAttachedLevelKind(appState: appState)
         let seatedDesktopChat = !attached && petChatSeated && chatOpen
+        let multiScreen = usesMultiScreenSpaces
         let petJoinsAll = AttachLevelPolicy.petJoinsAllSpaces(
             attached: attached,
             dragging: isDragging,
-            crossScreenLatching: isCrossScreenLatching)
+            crossScreenLatching: isCrossScreenLatching,
+            multiScreenSeparateSpaces: multiScreen)
+        let attachPanelsJoinAll = AttachLevelPolicy.petJoinsAllSpaces(
+            attached: attached,
+            dragging: isDragging,
+            multiScreenSeparateSpaces: multiScreen)
         if let panel {
             let kind: AttachPanelLevel
             if attached && !isDragging {
@@ -131,7 +150,7 @@ extension OctopusPetController {
                 borderPanel.level = level
             }
             let behavior = Self.collectionBehavior(
-                joinsAllSpaces: false)
+                joinsAllSpaces: multiScreen)
             if borderPanel.collectionBehavior != behavior {
                 borderPanel.collectionBehavior = behavior
             }
@@ -143,39 +162,74 @@ extension OctopusPetController {
                 for: stacked ? attachedKind : .floating)
             if auxPanel.level != level { auxPanel.level = level }
             let behavior = Self.collectionBehavior(
-                joinsAllSpaces: !stacked)
+                joinsAllSpaces: multiScreen || !stacked)
             if auxPanel.collectionBehavior != behavior {
                 auxPanel.collectionBehavior = behavior
             }
         }
         if let chatPanel {
             // Unattached desktop chat sits at normal desktop level (Tako SidePanel);
-            // attached chat shares the target's attachment level & Space.
+            // attached chat shares the target's attachment level & Space (or joins all
+            // across separate-Space multi-display setups, gated by offSpace visibility).
             let level = Self.level(
                 for: attached ? attachedKind : .attachedNormal)
             if chatPanel.level != level {
                 chatPanel.level = level
             }
             let behavior = Self.collectionBehavior(
-                joinsAllSpaces: AttachLevelPolicy.petJoinsAllSpaces(
-                    attached: attached, dragging: isDragging))
+                joinsAllSpaces: attachPanelsJoinAll)
             if chatPanel.collectionBehavior != behavior {
                 chatPanel.collectionBehavior = behavior
             }
         }
     }
 
-    /// Attach/detach flips levels at once (not next tick), so a
-    /// freshly freed pet never flashes behind a window and a
-    /// freshly attached one never stamps over the front window.
+    func hideAttachedPanelsForOffSpace() {
+        if borderPanel?.isVisible == true { borderPanel?.orderOut(nil) }
+        if chatOpen, chatPanel?.isVisible == true { chatPanel?.orderOut(nil) }
+        if auxPanel?.isVisible == true,
+           auxIsStacked(kind: auxKind, attached: true) {
+            auxPanel?.orderOut(nil)
+        }
+        if usesMultiScreenSpaces, panel?.isVisible == true, !isDragging {
+            panel?.orderOut(nil)
+        }
+    }
+
+    func restoreAttachedPanelsFromOffSpace(appState: AppState) {
+        guard appState.perception.isAttached,
+              !appState.perception.attachedOffSpace else { return }
+        applyPanelLevels(appState: appState)
+        if let panel, !panel.isVisible,
+           appState.settings.showOctopusPet,
+           appState.settings.hasCompletedOnboarding {
+            if let winID = appState.perception.attachedWindowIDValue {
+                panel.order(.above, relativeTo: Int(winID))
+            } else {
+                panel.orderFrontRegardless()
+            }
+        }
+        updateBorderPanel(appState: appState)
+        if chatOpen, let chatPanel, !chatPanel.isVisible {
+            if let winID = appState.perception.attachedWindowIDValue {
+                chatPanel.order(.above, relativeTo: Int(winID))
+            } else {
+                chatPanel.orderFront(nil)
+            }
+        }
+        stackCheckForced = true
+        updateAttachStack(appState: appState, now: Date())
+    }
+
+    /// Attach/detach flips levels at once post-mutation (not in `@Published`
+    /// `willSet`), so a freshly freed pet never flashes behind a window and a
+    /// freshly attached one immediately enters its stack cleanly.
     func observeAttach(appState: AppState) {
         guard !attachObserved else { return }
         attachObserved = true
-        appState.perception.$attached
-            .dropFirst()
-            .sink { [weak self, weak appState] _ in
+        appState.perception.attachVisualDidChange
+            .sink { [weak self, weak appState] currentWindowID in
                 guard let self, let appState else { return }
-                let currentWindowID = appState.perception.attachedWindowIDValue
                 let windowChanged = currentWindowID != self.lastCeremonyWindowID
 
                 self.stackCheckForced = true
@@ -183,7 +237,8 @@ extension OctopusPetController {
                     guard windowChanged else { return }
                     self.lastCeremonyWindowID = currentWindowID
                     self.lastAttachedWindowFrame = nil
-                    if let panel = self.panel,
+                    if !self.usesMultiScreenSpaces,
+                       let panel = self.panel,
                        let frame = appState.perception.attachedWindowFrame {
                         let winRect = NSRect(
                             x: frame.origin.x, y: frame.origin.y,
@@ -203,10 +258,16 @@ extension OctopusPetController {
                     // Attach ceremony (Tako Enchant): ink spreads
                     // from the grip, window picture jellies.
                     self.updateBorderPanel(appState: appState)
-                    if !self.isCrossScreenLatching,
-                       let panel = self.panel,
-                       panel.isVisible, !panel.isOnActiveSpace {
-                        self.movePanelToActiveSpace(panel)
+                    if let panel = self.panel,
+                       appState.settings.showOctopusPet,
+                       appState.settings.hasCompletedOnboarding {
+                        if !self.usesMultiScreenSpaces,
+                           !self.isCrossScreenLatching,
+                           panel.isVisible, !panel.isOnActiveSpace {
+                            self.movePanelToActiveSpace(panel)
+                        } else if !panel.isVisible {
+                            panel.order(.above, relativeTo: Int(currentWindowID))
+                        }
                     }
                     self.updateAttachStack(appState: appState, now: Date())
                     // Ink spreads NOW, at the attach instant;
@@ -241,7 +302,8 @@ extension OctopusPetController {
                 }
                 if !appState.perception.isAttached,
                    !self.petChatSeated,
-                   self.panel?.isVisible == true {
+                   appState.settings.showOctopusPet,
+                   appState.settings.hasCompletedOnboarding {
                     self.panel?.orderFrontRegardless()
                 }
                 self.ensureTickRate()
@@ -277,6 +339,15 @@ extension OctopusPetController {
         lastStackCheckAt = now
 
         let attachedKind = resolvedAttachedLevelKind(appState: appState)
+        if !isDragging,
+           let panel, !panel.isVisible,
+           appState.settings.showOctopusPet,
+           appState.settings.hasCompletedOnboarding {
+            let under = borderPanel?.isVisible == true
+                ? borderPanel!.windowNumber
+                : Int(targetID)
+            panel.order(.above, relativeTo: under)
+        }
         if attachedKind == .attachedFront {
             // Target is frontmost & unoccluded, so border/pet/aux/chat sit cleanly
             // at normal+1. Back-to-front (Tako Windows.swift): target -> chat -> border -> pet -> aux.
@@ -294,6 +365,7 @@ extension OctopusPetController {
             } else if borderPanel?.isVisible == true,
                       !isDragging, panel?.isVisible == true,
                       let borderID = borderPanel?.windowNumber {
+                borderPanel?.order(.above, relativeTo: Int(targetID))
                 panel?.order(.above, relativeTo: borderID)
             } else if !isDragging, panel?.isVisible == true {
                 panel?.order(.above, relativeTo: Int(targetID))

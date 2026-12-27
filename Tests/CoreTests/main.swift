@@ -5380,6 +5380,114 @@ do {
     let incompleteRec = Recording(id: "r1", kind: .meeting, title: "Test", startedAt: Date(), endedAt: Date(), directoryName: "r1")
     check(InterruptedRecordingRecoveryPolicy.needsRecovery(recording: incompleteRec, micPartFilenames: [], hasCheckpoints: true),
           "recovery: treats unmerged checkpoint files as needing recovery even when endedAt is set")
+
+    // 10. Freefall-inspired DesktopAgentCore + watchVideo CommandRouter tests.
+    checkEqual(DesktopLineParser.parse("open_url \"https://www.bilibili.com\""),
+               .openURL("https://www.bilibili.com"),
+               "desktopParser: parses open_url")
+    check(DesktopLineParser.parse("open_url \"file:///etc/passwd\"") == nil,
+          "desktopParser: blocks non-http/https schemes")
+    checkEqual(DesktopLineParser.parse("1. press #12"),
+               .pressElement(12),
+               "desktopParser: strips numbered list prefix and parses press #id")
+    checkEqual(DesktopLineParser.parse("click 320.5 480"),
+               .clickPoint(x: 320.5, y: 480),
+               "desktopParser: parses pixel click coordinates")
+    checkEqual(DesktopLineParser.parse("type #3 \"SwiftUI\\n\""),
+               .typeElement(elementID: 3, text: "SwiftUI\n"),
+               "desktopParser: parses type into element ID with unescaped newline")
+    checkEqual(DesktopLineParser.parse("scroll down 8"),
+               .scroll(direction: "down", lines: 8),
+               "desktopParser: parses scroll direction and lines")
+    checkEqual(DesktopLineParser.parse("watch_video"),
+               .watchVideo,
+               "desktopParser: parses watch_video verb")
+    checkEqual(DesktopLineParser.parse("confirm \"Delete draft\""),
+               .confirm("Delete draft"),
+               "desktopParser: parses confirm gate")
+    checkEqual(DesktopLineParser.parse("done \"Finished\""),
+               .done("Finished"),
+               "desktopParser: parses done summary")
+
+    let streamBuf = DesktopLineStreamBuffer()
+    let partial1 = streamBuf.push(delta: "open_app \"Saf")
+    check(partial1.isEmpty, "desktopStream: buffers incomplete line before newline")
+    let partial2 = streamBuf.push(delta: "ari\"\nattach_browser\nwait ")
+    checkEqual(partial2, [.openApp("Safari"), .attachBrowser],
+               "desktopStream: emits completed lines immediately as newline arrives")
+    let flushedTail = streamBuf.push(delta: "800") + streamBuf.finish()
+    checkEqual(flushedTail, [.wait(ms: 800)],
+               "desktopStream: flushes final partial command on finish")
+
+    let bilibiliPlan = InstantDesktopRouter.routeVideoSearchAndWatch("帮我搜一个关于 SwiftUI 并发的视频，自己看完并总结")
+    check(bilibiliPlan?.platform == .bilibili && bilibiliPlan?.wantsWatchAndSummarize == true,
+          "desktopRouter: routes CJK video search + watch intent to Bilibili")
+    checkEqual(bilibiliPlan?.query, "SwiftUI 并发",
+               "desktopRouter: extracts clean video topic query")
+    check(bilibiliPlan?.searchURL.hasPrefix("https://search.bilibili.com/all?keyword=") == true,
+          "desktopRouter: constructs Bilibili search URL")
+
+    let ytPlan = InstantDesktopRouter.routeVideoSearchAndWatch("search youtube for Rust async video and summarize")
+    check(ytPlan?.platform == .youtube && ytPlan?.wantsWatchAndSummarize == true,
+          "desktopRouter: routes YouTube search + watch intent")
+    checkEqual(ytPlan?.query, "Rust async",
+               "desktopRouter: cleans English YouTube search query")
+
+    checkEqual(InstantDesktopRouter.routeInstantCommand("打开 B站"),
+               [.openURL("https://www.bilibili.com"), .wait(ms: 1000), .attachBrowser, .done("已打开 b站")],
+               "desktopRouter: resolves 0-ms open site command")
+    checkEqual(InstantDesktopRouter.routeInstantCommand("帮我打开 Google Chrome"),
+               [.openApp("Google Chrome"), .done("已打开 Google Chrome")],
+               "desktopRouter: resolves 0-ms open app command")
+    checkEqual(InstantDesktopRouter.routeInstantCommand("帮我刷新页面"),
+               [.pressKey("cmd+r"), .done("")],
+               "desktopRouter: resolves browser reload shortcut")
+
+    check(DesktopIntentClassifier.shouldHandleWithDesktopAgent("帮我搜一个AI视频看完总结"),
+          "desktopClassifier: identifies video search+watch request")
+    check(!DesktopIntentClassifier.shouldHandleWithDesktopAgent("刚才会议里谁负责接口联调？"),
+          "desktopClassifier: leaves normal Q&A to regular pet chat")
+
+    let sampleEls = [
+        DesktopElementEntry(id: 1, role: "AXLink", name: "SwiftUI Async Tutorial", value: nil,
+                            x: 100, y: 200, width: 240, height: 40, isEnabled: true, isSecure: false, isInteractive: true),
+        DesktopElementEntry(id: 2, role: "AXTextField", name: "Password", value: "secret123",
+                            x: 100, y: 260, width: 200, height: 32, isEnabled: true, isSecure: true, isInteractive: true),
+        DesktopElementEntry(id: 3, role: "AXButton", name: "确认支付 $99", value: nil,
+                            x: 100, y: 310, width: 120, height: 32, isEnabled: true, isSecure: false, isInteractive: true),
+    ]
+    let compactTbl = DesktopElementTableFormatter.compactTable(elements: sampleEls)
+    check(compactTbl.contains("#1 [link] \"SwiftUI Async Tutorial\" @(220,220)"),
+          "desktopElements: formats compact AX table with center coords")
+    check(!compactTbl.contains("secret123"),
+          "desktopElements: redacts secure field values from prompt table")
+    check(DesktopSafetyGate.requiresConfirmation(command: .pressElement(3), targetElement: sampleEls[2]) != nil,
+          "desktopSafety: flags risky payment button click")
+    check(DesktopSafetyGate.requiresConfirmation(command: .typeElement(elementID: 2, text: "abc"), targetElement: sampleEls[1]) != nil,
+          "desktopSafety: flags typing into secure field")
+
+    var ks = DesktopKillSwitch(windowSeconds: 1.0)
+    check(!ks.onEscape(at: 10.0) && !ks.stopped,
+          "desktopKillSwitch: first Esc arms window without aborting")
+    check(!ks.onEscape(at: 12.0) && !ks.stopped,
+          "desktopKillSwitch: Esc after timeout resets rather than aborting")
+    check(ks.onEscape(at: 12.5) && ks.stopped,
+          "desktopKillSwitch: second Esc inside window triggers kill switch")
+
+    let voiceWatchCmd = CommandRouter.route("小章鱼 帮我看这个视频", petName: "小章鱼")
+    checkEqual(voiceWatchCmd.command, .watchVideo,
+               "voiceRouter: maps direct watch-this-video voice command to .watchVideo")
+
+    // 11. Multi-screen attach Space policy & non-browser app automation routing.
+    check(AttachLevelPolicy.petJoinsAllSpaces(
+        attached: true, dragging: false,
+        crossScreenLatching: false, multiScreenSeparateSpaces: true),
+          "stack: multi-display separate Spaces keeps .canJoinAllSpaces while attached")
+    checkEqual(InstantDesktopRouter.routeInstantCommand("打开备忘录"),
+               [.openApp("Notes"), .done("已打开 Notes")],
+               "desktopRouter: routes 0-ms Chinese app alias to Notes")
+    check(DesktopIntentClassifier.shouldHandleWithDesktopAgent("帮我在微信里发消息"),
+          "desktopClassifier: routes non-browser desktop app actions cleanly")
 }
 
 // MARK: - Result

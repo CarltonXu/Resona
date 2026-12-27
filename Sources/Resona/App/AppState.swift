@@ -41,6 +41,7 @@ final class AppState: ObservableObject {
     /// Pet voice domain (name / wake word / commands / TTS);
     /// wired in PetVoiceWiring.swift, state owned by the store.
     let voice: PetVoiceStore
+    let desktopAutomation: DesktopAutomationEngine
     var voiceCancellables: Set<AnyCancellable> = []
     /// SwiftUI openWindow(id:"main") captured by the scene, so
     /// the pet/Dock can recreate the main window after it was
@@ -149,6 +150,12 @@ final class AppState: ObservableObject {
             store: store
         )
         voice = PetVoiceStore(settings: settings)
+        desktopAutomation = DesktopAutomationEngine(
+            settings: settings,
+            perception: perception,
+            intelligence: intelligence,
+            videoWatch: videoWatch
+        )
         wireCrossDomainHooks()
         bindVoice()
         settings.applyAppearance()
@@ -752,6 +759,12 @@ final class AppState: ObservableObject {
     func askPetAboutAttachedWindow(_ question: String) -> Bool {
         let live = session.isActive || session.isFinalizing
         let contextKey = currentPetChatContextKey
+        let trimmedGoal = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedGoal.isEmpty,
+           DesktopIntentClassifier.shouldHandleWithDesktopAgent(trimmedGoal) {
+            desktopAutomation.execute(goal: trimmedGoal, contextKey: contextKey)
+            return true
+        }
         // Only a fresh frame of the currently attached window
         // counts as "current context" — never a stale frame
         // from a previous contact/window or before a pause.

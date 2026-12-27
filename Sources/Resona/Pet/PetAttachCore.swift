@@ -61,8 +61,10 @@ enum AttachLevelPolicy {
     /// everywhere.
     static func petJoinsAllSpaces(attached: Bool,
                                   dragging: Bool,
-                                  crossScreenLatching: Bool = false) -> Bool {
-        !(attached && !dragging && !crossScreenLatching)
+                                  crossScreenLatching: Bool = false,
+                                  multiScreenSeparateSpaces: Bool = false) -> Bool {
+        if multiScreenSeparateSpaces { return true }
+        return !(attached && !dragging && !crossScreenLatching)
     }
 }
 

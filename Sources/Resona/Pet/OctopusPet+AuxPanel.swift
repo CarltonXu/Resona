@@ -13,7 +13,7 @@ extension OctopusPetController {
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.nonactivatingPanel, .fullSizeContentView],
             backing: .buffered, defer: false)
-        panel.isFloatingPanel = true
+        panel.isFloatingPanel = false
         panel.hidesOnDeactivate = false
         panel.canHide = false
         panel.level = .floating
@@ -51,7 +51,7 @@ extension OctopusPetController {
             contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
             styleMask: [.nonactivatingPanel, .fullSizeContentView],
             backing: .buffered, defer: false)
-        panel.isFloatingPanel = true
+        panel.isFloatingPanel = false
         panel.hidesOnDeactivate = false
         panel.canHide = false
         // Ordinary level, target's Space only: the border is
@@ -59,7 +59,7 @@ extension OctopusPetController {
         // floated over everything (applyPanelLevels).
         panel.level = .normal
         panel.collectionBehavior = Self.collectionBehavior(
-            joinsAllSpaces: false)
+            joinsAllSpaces: usesMultiScreenSpaces)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
@@ -297,9 +297,13 @@ extension OctopusPetController {
             inwardEdges: borderLayout.inwardEdges)
         CATransaction.commit()
 
-        if !wasVisible || !borderPanel.isOnActiveSpace || crossedScreen {
+        if !wasVisible || (!usesMultiScreenSpaces && !borderPanel.isOnActiveSpace) || crossedScreen {
             lastBorderScreenNumber = nextScreenID
-            movePanelToActiveSpace(borderPanel)
+            if !usesMultiScreenSpaces && !borderPanel.isOnActiveSpace {
+                movePanelToActiveSpace(borderPanel)
+            } else if !wasVisible, let targetID = perception.attachedWindowIDValue {
+                borderPanel.order(.above, relativeTo: Int(targetID))
+            }
             if !wasVisible {
                 borderView.refreshAnimation()
             }
