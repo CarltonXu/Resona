@@ -39,10 +39,8 @@ extension OctopusPetController {
     private func resolvedAttachedLevelKind(appState: AppState) -> AttachPanelLevel {
         guard appState.perception.isAttached,
               !isDragging,
-              let targetID = appState.perception.attachedWindowIDValue,
-              let attachedPID = appState.perception.attachedPID
+              let targetID = appState.perception.attachedWindowIDValue
         else { return .attachedNormal }
-        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         var ownIDs: Set<Int> = []
         if let n = panel?.windowNumber { ownIDs.insert(n) }
         if let n = borderPanel?.windowNumber { ownIDs.insert(n) }
@@ -58,11 +56,8 @@ extension OctopusPetController {
             intersectingCGFrame: targetCGFrame,
             ownWindowIDs: ownIDs
         ) + [Int(targetID)]
-        return AttachLevelPolicy.effectiveAttachedLevel(
-            targetIsFrontmostApp: frontPID == attachedPID,
-            zOrderFrontToBack: zOrder,
-            target: Int(targetID),
-            ownWindowIDs: ownIDs)
+        let occluded = zOrder.contains { $0 != Int(targetID) && !ownIDs.contains($0) }
+        return occluded ? .attachedNormal : .attachedFront
     }
 
     /// Aux kinds that belong to the attachment stack (ordered
