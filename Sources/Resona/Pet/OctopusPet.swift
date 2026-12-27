@@ -215,6 +215,8 @@ final class OctopusPetController: NSObject, ObservableObject,
     /// Peel animation hold: border stays up 0.34 s after
     /// detach while the ink runs back to the grip (Tako).
     var borderPeelUntil: Date = .distantPast
+    var isCrossScreenLatching = false
+    var lastBorderScreenNumber: NSNumber?
     /// The sprite mouse catcher, for menu placement.
     weak var catcherView: NSView?
 

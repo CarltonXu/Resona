@@ -79,10 +79,35 @@ extension OctopusPetController {
         return behavior
     }
 
+    func screenID(for rect: NSRect) -> NSNumber? {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return nil }
+        let petRect = rect.petRect
+        guard let best = PresentationGeometry.bestScreen(
+            for: petRect, in: screens.map { $0.frame.petRect }),
+            let match = screens.first(where: { $0.frame.petRect == best })
+        else { return nil }
+        return match.deviceDescription[
+            NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+    }
+
+    func movePanelToActiveSpace(_ targetPanel: NSPanel) {
+        let restore = targetPanel.collectionBehavior
+        targetPanel.collectionBehavior = [
+            .moveToActiveSpace, .transient,
+            .ignoresCycle, .fullScreenAuxiliary]
+        targetPanel.orderFrontRegardless()
+        targetPanel.collectionBehavior = restore
+    }
+
     func applyPanelLevels(appState: AppState) {
         let attached = appState.perception.isAttached
         let attachedKind = resolvedAttachedLevelKind(appState: appState)
         let seatedDesktopChat = !attached && petChatSeated && chatOpen
+        let petJoinsAll = AttachLevelPolicy.petJoinsAllSpaces(
+            attached: attached,
+            dragging: isDragging,
+            crossScreenLatching: isCrossScreenLatching)
         if let panel {
             let kind: AttachPanelLevel
             if attached && !isDragging {
@@ -95,8 +120,7 @@ extension OctopusPetController {
             let level = Self.level(for: kind)
             if panel.level != level { panel.level = level }
             let behavior = Self.collectionBehavior(
-                joinsAllSpaces: AttachLevelPolicy.petJoinsAllSpaces(
-                    attached: attached, dragging: isDragging))
+                joinsAllSpaces: petJoinsAll)
             if panel.collectionBehavior != behavior {
                 panel.collectionBehavior = behavior
             }
@@ -159,20 +183,37 @@ extension OctopusPetController {
                     guard windowChanged else { return }
                     self.lastCeremonyWindowID = currentWindowID
                     self.lastAttachedWindowFrame = nil
+                    if let panel = self.panel,
+                       let frame = appState.perception.attachedWindowFrame {
+                        let winRect = NSRect(
+                            x: frame.origin.x, y: frame.origin.y,
+                            width: frame.size.width, height: frame.size.height)
+                        self.isCrossScreenLatching = self.latchTo != nil
+                            && self.screenID(for: panel.frame)
+                                != self.screenID(for: winRect)
+                    } else {
+                        self.isCrossScreenLatching = false
+                    }
                     self.applyPanelLevels(appState: appState)
-                    // Attach ceremony (Tako Enchant): ink spreads
-                    // from the grip, window picture jellies.
-                    self.updateBorderPanel(appState: appState)
-                    self.updateAttachStack(appState: appState, now: Date())
                     let g = PetAttachCeremony.gripPoint(
                         edge: appState.perception.attachedEdge ?? .left,
                         along: appState.perception.attachedAlongRatio)
                     let grip = CGPoint(x: g.x, y: g.y)
+                    self.borderView?.prepareCeremony(grip: grip)
+                    // Attach ceremony (Tako Enchant): ink spreads
+                    // from the grip, window picture jellies.
+                    self.updateBorderPanel(appState: appState)
+                    if !self.isCrossScreenLatching,
+                       let panel = self.panel,
+                       panel.isVisible, !panel.isOnActiveSpace {
+                        self.movePanelToActiveSpace(panel)
+                    }
+                    self.updateAttachStack(appState: appState, now: Date())
                     // Ink spreads NOW, at the attach instant;
                     // the jelly picture joins when capture
                     // lands (still attached, still fresh).
                     self.borderView?.startCeremony(
-                        grip: grip, image: nil)
+                        grip: grip, image: nil, keepSeed: true)
                     Task { @MainActor [weak self, weak appState] in
                         let image = await appState?.perception
                             .captureAttachedImage()
@@ -185,6 +226,8 @@ extension OctopusPetController {
                 } else {
                     self.lastCeremonyWindowID = nil
                     self.lastAttachedWindowFrame = nil
+                    self.isCrossScreenLatching = false
+                    self.lastBorderScreenNumber = nil
                     self.applyPanelLevels(appState: appState)
                     self.borderPeelUntil = Date()
                         .addingTimeInterval(0.34)

@@ -59,10 +59,19 @@ struct PetRect: Equatable {
     var midX: Double { origin.x + size.width / 2 }
     var midY: Double { origin.y + size.height / 2 }
 
+    func intersection(_ other: PetRect) -> PetRect {
+        let x0 = max(minX, other.minX)
+        let y0 = max(minY, other.minY)
+        let x1 = min(maxX, other.maxX)
+        let y1 = min(maxY, other.maxY)
+        return PetRect(
+            origin: PetPoint(x: x0, y: y0),
+            size: PetSize(width: max(0, x1 - x0), height: max(0, y1 - y0)))
+    }
+
     func intersectionArea(with other: PetRect) -> Double {
-        let w = min(maxX, other.maxX) - max(minX, other.minX)
-        let h = min(maxY, other.maxY) - max(minY, other.minY)
-        return (w > 0 && h > 0) ? w * h : 0
+        let inter = intersection(other)
+        return inter.size.width * inter.size.height
     }
 
     func contains(_ point: PetPoint) -> Bool {

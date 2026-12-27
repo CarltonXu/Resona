@@ -171,7 +171,10 @@ extension OctopusPetController {
             // above the target this tick, in place.
             stackCheckForced = true
         }
-        if panel.isOnActiveSpace { repinAttempted = false }
+        let allAttachedOnActiveSpace = panel.isOnActiveSpace
+            && !(borderPanel?.isVisible == true && borderPanel?.isOnActiveSpace == false)
+            && !(chatOpen && chatPanel?.isVisible == true && chatPanel?.isOnActiveSpace == false)
+        if allAttachedOnActiveSpace { repinAttempted = false }
         if let frame = appState.perception.attachedWindowFrame,
            frame != lastAttachedWindowFrame {
             lastAttachedWindowFrame = frame
@@ -240,15 +243,18 @@ extension OctopusPetController {
                 physics.position = PetPoint(x: origin.x, y: origin.y)
             }
         }
-        // Target present here but the pet panel stayed on the
-        // old desktop (window carried across Spaces, or it joins
-        // all Spaces itself): bring the attach panels to this
-        // Space once, then let the stack keeper re-assert exact
-        // adjacency above the target.
+        // Target present here but an attach panel stayed on the
+        // old desktop/display (window carried across Spaces, or
+        // display Space binding lagged): bring all attach panels
+        // to this Space once, then re-assert stack adjacency.
+        let attachPanelsOnActiveSpace = panel.isOnActiveSpace
+            && !(borderPanel?.isVisible == true && borderPanel?.isOnActiveSpace == false)
+            && !(chatOpen && chatPanel?.isVisible == true && chatPanel?.isOnActiveSpace == false)
         if case .follow = action, !isDragging,
+           !isCrossScreenLatching,
            AttachSpacePolicy.shouldRepinPanels(
                targetPresent: true,
-               panelOnActiveSpace: panel.isOnActiveSpace,
+               panelOnActiveSpace: attachPanelsOnActiveSpace,
                secondsSinceSpaceChange: lastSpaceChangeAt.map {
                    now.timeIntervalSince($0)
                },
@@ -286,6 +292,7 @@ extension OctopusPetController {
         }
         if chatOpen { chatPanel?.makeKeyAndOrderFront(nil) }
         stackCheckForced = true
+        if let appState { updateAttachStack(appState: appState, now: Date()) }
     }
 
     private func updateDragSpring(dt: Double, panel: NSPanel) {
@@ -323,8 +330,17 @@ extension OctopusPetController {
             latchFrom = nil; latchTo = nil; latchStart = nil
             if petChatSeated {
                 ensurePetAboveChatPanel()
-            } else if appState?.perception.isAttached != true {
-                saveCurrentOrigin()
+            } else {
+                if isCrossScreenLatching {
+                    isCrossScreenLatching = false
+                    if let appState { applyPanelLevels(appState: appState) }
+                    if panel.isVisible { movePanelToActiveSpace(panel) }
+                    stackCheckForced = true
+                    if let appState { updateAttachStack(appState: appState, now: Date()) }
+                }
+                if appState?.perception.isAttached != true {
+                    saveCurrentOrigin()
+                }
             }
             return
         }

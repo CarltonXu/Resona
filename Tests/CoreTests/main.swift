@@ -2446,12 +2446,14 @@ do {
                          size: PetSize(width: 640, height: 400))
     checkEqual(side(.left, sliver), .inside,
                "side: 60pt sliver is not outside room")
-    // Adjacent display counts as room (cross-screen follow).
+    // Shared monitor seam stays on the target window's display:
+    // never push the pet onto the neighbouring monitor just because
+    // another display touches that edge.
     let neighbour = PetRect(origin: PetPoint(x: 1440, y: 0),
                             size: PetSize(width: 1280, height: 900))
     checkEqual(side(.right, flushRight, screens: [screen, neighbour]),
-               .outside,
-               "side: neighbouring display is outside room")
+               .inside,
+               "side: shared monitor seam keeps pet inside target display")
     // Hysteresis: near-threshold gap keeps the previous side.
     let borderline = PetRect(origin: PetPoint(x: 100, y: 250),
                              size: PetSize(width: 640, height: 400))
@@ -4975,6 +4977,107 @@ do {
     let rewritten = FuzzyGlossaryMatcher.apply(compiledGlossary, to: "今天张山测试融灾演练")
     checkEqual(rewritten, "今天张三测试容灾演练",
                "fuzzyGlossary: precompiled matcher rewrites exact and fuzzy homophones")
+    // MARK: - Multi-screen attach, occlusion & flush border guards
+
+    let screen1 = PetRect(origin: .zero, size: PetSize(width: 1440, height: 900))
+    let visible1 = PetRect(origin: .zero, size: PetSize(width: 1440, height: 875))
+    let screen2 = PetRect(origin: PetPoint(x: 1440, y: 0), size: PetSize(width: 1920, height: 1080))
+    let visible2 = PetRect(origin: PetPoint(x: 1440, y: 0), size: PetSize(width: 1920, height: 1055))
+    let attachSprite = PetSize(width: 160, height: 140)
+
+    // 1. Invisible alpha=0 and macOS system windows are never attachable.
+    let hiddenOverlay = WindowCandidate(
+        windowID: 501, pid: 101, appName: "Chrome", bundleID: nil,
+        title: "Hidden", frame: PetRect(origin: PetPoint(x: 100, y: 100),
+                                        size: PetSize(width: 800, height: 600)),
+        layer: 0, isOnScreen: true, zIndex: 0, alpha: 0)
+    check(!AttachGeometry.isAttachable(hiddenOverlay, ownPID: 999),
+          "attachFilter: transparent alpha=0 window excluded")
+
+    let dockOverlay = WindowCandidate(
+        windowID: 502, pid: 102, appName: "Dock", bundleID: "com.apple.dock",
+        title: "", frame: PetRect(origin: .zero, size: PetSize(width: 1440, height: 900)),
+        layer: 0, isOnScreen: true, zIndex: 0, alpha: 1)
+    check(!AttachGeometry.isAttachable(dockOverlay, ownPID: 999),
+          "attachFilter: Dock compositor window excluded")
+
+    // 2. Occluded background window cannot steal snap behind front window.
+    let frontApp = WindowCandidate(
+        windowID: 601, pid: 201, appName: "Chrome", bundleID: nil,
+        title: "Front", frame: PetRect(origin: PetPoint(x: 50, y: 50),
+                                       size: PetSize(width: 1000, height: 800)),
+        layer: 0, isOnScreen: true, zIndex: 0, alpha: 1)
+    let occludedBg = WindowCandidate(
+        windowID: 602, pid: 202, appName: "Finder", bundleID: nil,
+        title: "Behind", frame: PetRect(origin: PetPoint(x: 150, y: 100),
+                                        size: PetSize(width: 400, height: 600)),
+        layer: 0, isOnScreen: true, zIndex: 1, alpha: 1)
+    let overFrontSprite = PetRect(origin: PetPoint(x: 550 - 80, y: 330), size: attachSprite)
+    check(AttachGeometry.bestSnap(spriteFrame: overFrontSprite,
+                                  candidates: [frontApp, occludedBg],
+                                  ownPID: 999) == nil,
+          "attachOcclusion: occluded background edge behind front window never steals snap")
+
+    // Adjacent split-screen windows do NOT occlude each other along the shared seam.
+    let leftTile = WindowCandidate(
+        windowID: 603, pid: 203, appName: "Left", bundleID: nil,
+        title: "", frame: PetRect(origin: .zero, size: PetSize(width: 720, height: 875)),
+        layer: 0, isOnScreen: true, zIndex: 0, alpha: 1)
+    let rightTile = WindowCandidate(
+        windowID: 604, pid: 204, appName: "Right", bundleID: nil,
+        title: "", frame: PetRect(origin: PetPoint(x: 720, y: 0), size: PetSize(width: 720, height: 875)),
+        layer: 0, isOnScreen: true, zIndex: 1, alpha: 1)
+    let seamSprite = PetRect(origin: PetPoint(x: 720 - 80, y: 350), size: attachSprite)
+    let seamSnap = AttachGeometry.bestSnap(
+        spriteFrame: seamSprite, candidates: [leftTile, rightTile],
+        ownPID: 999, screens: [screen1])
+    checkEqual(seamSnap?.windowID, 603,
+               "attachOcclusion: adjacent split-screen front tile still snaps cleanly")
+
+    // 3. Dual-monitor flush window keeps pet + border on host screen.
+    let maxWinOn1 = PetRect(origin: .zero, size: PetSize(width: 1440, height: 875))
+    let sideDual = AttachGeometry.placementSide(
+        edge: .right, ratio: 0.5, spriteSize: attachSprite,
+        window: maxWinOn1, screens: [screen1, screen2])
+    checkEqual(sideDual, .inside,
+               "dualScreen: maximized window right edge perches inside Display 1")
+    let followedDual = AttachGeometry.followOrigin(
+        edge: .right, side: sideDual, ratio: 0.5, spriteSize: attachSprite,
+        window: maxWinOn1, screens: [screen1, screen2])
+    check(followedDual.x < 1440,
+          "dualScreen: follow origin stays on Display 1 instead of jumping to Display 2")
+
+    // Genuinely spanning window reaching well onto Display 2 (>24pt) picks Display 2 for right edge.
+    let spanningWin = PetRect(origin: PetPoint(x: 600, y: 100),
+                              size: PetSize(width: 1400, height: 600))
+    checkEqual(AttachGeometry.targetScreen(forEdge: .right, ratio: 0.5,
+                                           window: spanningWin,
+                                           screens: [screen1, screen2]),
+               screen2,
+               "dualScreen: wide spanning window uses Display 2 for right edge")
+
+    // 4. AttachBorderGeometry clamps outsets at monitor seams & marks flush edges inward.
+    let borderMax1 = AttachBorderGeometry.layout(
+        outlineRect: maxWinOn1,
+        screens: [screen1, screen2],
+        visibleScreens: [visible1, visible2])
+    check(borderMax1.panelFrame.maxX <= 1440.001 && borderMax1.panelFrame.minX >= -0.001,
+          "attachBorder: maximized Display 1 window never spills onto Display 2")
+    checkEqual(borderMax1.windowRectInPanel.origin, .zero,
+               "attachBorder: zero outset keeps local window rect aligned to origin")
+    checkEqual(borderMax1.inwardEdges, [.left, .right, .top, .bottom],
+               "attachBorder: flush edges tuck ink inward cleanly")
+
+    let floatingWin = PetRect(origin: PetPoint(x: 1600, y: 150),
+                              size: PetSize(width: 800, height: 600))
+    let borderFloat2 = AttachBorderGeometry.layout(
+        outlineRect: floatingWin,
+        screens: [screen1, screen2],
+        visibleScreens: [visible1, visible2])
+    checkEqual(borderFloat2.inwardEdges, [],
+               "attachBorder: floating window on Display 2 keeps outward ink band")
+    checkEqual(borderFloat2.windowRectInPanel.origin, PetPoint(x: 16, y: 16),
+               "attachBorder: floating window preserves 16pt outset margin")
 }
 
 // MARK: - Result

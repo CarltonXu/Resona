@@ -63,6 +63,7 @@ extension OctopusPetController {
             petChatSeated = false
         }
         latchFrom = nil; latchTo = nil; latchStart = nil
+        isCrossScreenLatching = false
         splatUntil = nil
         standingPlatform = nil
         strandDetached = false

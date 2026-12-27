@@ -58,7 +58,7 @@ final class WindowMakeRoomService {
         else { return false }
         let homeCG = effectiveHomeCG ?? liveCG
 
-        let primaryHeight = Double(NSScreen.screens.first?.frame.height ?? 0)
+        let primaryHeight = AXWindowHelper.primaryScreenHeight
         guard primaryHeight > 0 else { return false }
 
         let visibleCG = PetRect(
@@ -169,7 +169,7 @@ final class WindowMakeRoomService {
     // MARK: - AX helpers
 
     private func matchingAXWindow(pid: Int32, expectedAppKitFrame: CGRect) -> AXUIElement? {
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let primaryHeight = CGFloat(AXWindowHelper.primaryScreenHeight)
         guard primaryHeight > 0 else { return nil }
         let expectedCG = CGRect(
             x: expectedAppKitFrame.minX,

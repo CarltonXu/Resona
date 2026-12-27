@@ -29,6 +29,8 @@ final class AttachBorderView: NSView {
     private let wipe = CAShapeLayer()
     private let runner = CAShapeLayer()
     private let jelly = CALayer()
+    private var windowRectInBounds: CGRect?
+    private var inwardEdges: AttachFlushEdges = []
     private var jellyTimer: Timer?
     private var jellyStart: CFTimeInterval = 0
     private var jellyImageSize = CGSize.zero
@@ -90,6 +92,28 @@ final class AttachBorderView: NSView {
         runner.strokeColor = ink.cgColor
     }
 
+    private func applyBackingScale() {
+        let scale = window?.backingScaleFactor
+            ?? NSScreen.main?.backingScaleFactor
+            ?? 2.0
+        layer?.contentsScale = scale
+        inkBand.contentsScale = scale
+        wipe.contentsScale = scale
+        runner.contentsScale = scale
+    }
+
+    func configureGeometry(windowRect: CGRect,
+                           inwardEdges: AttachFlushEdges) {
+        let changed = windowRectInBounds != windowRect
+            || self.inwardEdges != inwardEdges
+        windowRectInBounds = windowRect
+        self.inwardEdges = inwardEdges
+        if changed {
+            needsLayout = true
+            layoutSubtreeIfNeeded()
+        }
+    }
+
     func setMode(_ newMode: AttachBorderMode) {
         guard newMode != mode else { return }
         mode = newMode
@@ -104,7 +128,13 @@ final class AttachBorderView: NSView {
             wipe.path = nil
             return
         }
-        let rect = bounds.insetBy(dx: 16, dy: 16)
+        let rect = windowRectInBounds ?? bounds.insetBy(dx: 16, dy: 16)
+        guard rect.width > 16, rect.height > 16 else {
+            runner.path = nil
+            inkBand.path = nil
+            wipe.path = nil
+            return
+        }
         let gripPoint = CGPoint(
             x: rect.minX + grip.x * rect.width,
             y: rect.minY + grip.y * rect.height)
@@ -112,21 +142,44 @@ final class AttachBorderView: NSView {
         // round the perimeter) so the wipe spread/peel run
         // both ways from the grip at fraction 0.5, exactly
         // Tako's startFraction construction generalized to
-        // all four edges.
-        let path = Self.edgePath(rect: rect, grip: gripPoint)
+        // all four edges. Flush screen edges tuck runner
+        // inward slightly so it never clips off-screen or
+        // behind the menu bar.
+        let wipePath = Self.edgePath(rect: rect, grip: gripPoint)
+        let runnerRect = Self.insetRect(rect, inward: inwardEdges, amount: 1.5)
+        let runnerGrip = CGPoint(
+            x: runnerRect.minX + grip.x * runnerRect.width,
+            y: runnerRect.minY + grip.y * runnerRect.height)
+        let runnerPath = Self.edgePath(rect: runnerRect, grip: runnerGrip)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        applyBackingScale()
         runner.frame = bounds
-        runner.path = path
+        runner.path = runnerPath
         inkBand.frame = bounds
         inkBand.path = Self.inkedBand(rect: rect,
                                       seed: ceremonySeed,
-                                      grip: gripPoint)
+                                      grip: gripPoint,
+                                      inward: inwardEdges)
         wipe.frame = bounds
-        wipe.path = path
+        wipe.path = wipePath
         jelly.frame = rect
         CATransaction.commit()
         updateAnimation()
+    }
+
+    static func insetRect(_ rect: CGRect,
+                          inward: AttachFlushEdges,
+                          amount: CGFloat) -> CGRect {
+        let left = inward.contains(.left) ? amount : 0
+        let right = inward.contains(.right) ? amount : 0
+        let bottom = inward.contains(.bottom) ? amount : 0
+        let top = inward.contains(.top) ? amount : 0
+        return CGRect(
+            x: rect.minX + left,
+            y: rect.minY + bottom,
+            width: max(16, rect.width - left - right),
+            height: max(16, rect.height - bottom - top))
     }
 
     /// Rounded-rect perimeter (radius 11, Tako) as one open
@@ -220,9 +273,12 @@ final class AttachBorderView: NSView {
 
     /// Tako inkedBand: uneven brush width, swelling by the
     /// grip, drips hanging off the bottom, seeded so one
-    /// window keeps its marks while resized.
+    /// window keeps its marks while resized. Flush edges tuck
+    /// ink inward so borders never disappear off-screen or
+    /// bleed across multi-monitor seams.
     static func inkedBand(rect: CGRect, seed: UInt64,
-                          grip: CGPoint) -> CGPath {
+                          grip: CGPoint,
+                          inward: AttachFlushEdges = []) -> CGPath {
         var state = seed &* 2_654_435_761 &+ 1
         func next() -> Double {
             state = state &* 6_364_136_223_846_793_005
@@ -257,8 +313,14 @@ final class AttachBorderView: NSView {
                 }
             }
             width = max(1.4, width)
-            outer.append(CGPoint(x: p.x + n.x * width,
-                                 y: p.y + n.y * width))
+            let effNx = (n.x < -0.2 && inward.contains(.left))
+                || (n.x > 0.2 && inward.contains(.right))
+                ? -n.x : n.x
+            let effNy = (n.y < -0.2 && inward.contains(.bottom))
+                || (n.y > 0.2 && inward.contains(.top))
+                ? -n.y : n.y
+            outer.append(CGPoint(x: p.x + effNx * width,
+                                 y: p.y + effNy * width))
             inner.append(p)
         }
         let path = CGMutablePath()
@@ -313,13 +375,24 @@ final class AttachBorderView: NSView {
         runner.strokeEnd = 1
     }
 
+    func prepareCeremony(grip: CGPoint) {
+        self.grip = grip
+        self.ceremonySeed = UInt64.random(in: 1...99_999)
+        self.onDark = nil
+        applyInk()
+        needsLayout = true
+    }
+
     /// Attach ceremony (Tako attach+shudder): ink spreads
     /// both ways from the grip over 0.75 s; the window's
     /// real picture ripples out from the grip. No picture
     /// (un-authorized) = ink only, visibly degraded.
-    func startCeremony(grip: CGPoint, image: CGImage?) {
+    func startCeremony(grip: CGPoint, image: CGImage?,
+                       keepSeed: Bool = false) {
         self.grip = grip
-        ceremonySeed = UInt64.random(in: 1...99_999)
+        if !keepSeed {
+            ceremonySeed = UInt64.random(in: 1...99_999)
+        }
         if let image, let dark = Self.sampleDark(image: image,
                                                   grip: grip) {
             onDark = dark
@@ -448,6 +521,13 @@ final class AttachBorderView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        applyBackingScale()
         updateAnimation(force: true)
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        applyBackingScale()
+        needsLayout = true
     }
 }

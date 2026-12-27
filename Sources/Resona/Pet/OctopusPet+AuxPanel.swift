@@ -258,20 +258,45 @@ extension OctopusPetController {
         if chatOpen, let chatPanel, chatPanel.isVisible, chatUserOffset == nil {
             outlineRect = outlineRect.union(chatPanel.frame)
         }
-        let frame = outlineRect.insetBy(dx: -16, dy: -16)
+        let screens = NSScreen.screens
+        let borderLayout = AttachBorderGeometry.layout(
+            outlineRect: outlineRect.petRect,
+            screens: screens.map { $0.frame.petRect },
+            visibleScreens: screens.map { $0.visibleFrame.petRect })
+        let frame = NSRect(
+            x: borderLayout.panelFrame.minX,
+            y: borderLayout.panelFrame.minY,
+            width: borderLayout.panelFrame.size.width,
+            height: borderLayout.panelFrame.size.height)
+        let localWindowRect = CGRect(
+            x: borderLayout.windowRectInPanel.minX,
+            y: borderLayout.windowRectInPanel.minY,
+            width: borderLayout.windowRectInPanel.size.width,
+            height: borderLayout.windowRectInPanel.size.height)
+        let nextScreenID = screenID(for: frame)
+        let crossedScreen = lastBorderScreenNumber != nextScreenID
+        let wasVisible = borderPanel.isVisible
+
+        // Same-frame follow: exact frame, implicit layer animations
+        // disabled (Tako Enchant.sync), so the border never trails
+        // and flushes cleanly onto screen-edge / multi-monitor seams.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         if borderPanel.frame != frame {
-            // Same-frame follow: exact frame, implicit layer
-            // animations disabled (Tako's Enchant.sync), so the
-            // border never trails or eases after the window.
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            borderPanel.setFrame(frame, display: false)
+            borderPanel.setFrame(frame, display: true)
             borderView.frame = NSRect(origin: .zero, size: frame.size)
-            CATransaction.commit()
         }
-        if !borderPanel.isVisible {
-            borderPanel.orderFront(nil)
-            borderView.refreshAnimation()
+        borderView.configureGeometry(
+            windowRect: localWindowRect,
+            inwardEdges: borderLayout.inwardEdges)
+        CATransaction.commit()
+
+        if !wasVisible || !borderPanel.isOnActiveSpace || crossedScreen {
+            lastBorderScreenNumber = nextScreenID
+            movePanelToActiveSpace(borderPanel)
+            if !wasVisible {
+                borderView.refreshAnimation()
+            }
             stackCheckForced = true
         }
     }

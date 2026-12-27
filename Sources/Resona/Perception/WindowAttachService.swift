@@ -30,6 +30,12 @@ enum PerceptionServiceError: Error {
 }
 
 enum AXWindowHelper {
+    static var primaryScreenHeight: Double {
+        let primary = NSScreen.screens.first(where: { $0.frame.origin == .zero })
+            ?? NSScreen.screens.first
+        return Double(primary?.frame.height ?? 0)
+    }
+
     static func string(_ element: AXUIElement, _ attribute: String) -> String? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(
@@ -293,7 +299,8 @@ final class WindowAttachService {
     ) {
         guard accessibilityTrusted, !minimizedRefreshInFlight.contains(windowID) else { return }
         minimizedRefreshInFlight.insert(windowID)
-        let primaryHeight = Double(NSScreen.screens.first?.frame.height ?? 900)
+        let primaryHeight = AXWindowHelper.primaryScreenHeight > 0
+            ? AXWindowHelper.primaryScreenHeight : 900
         Self.axMinimizedQueue.async { [weak self] in
             let value = Self.queryMinimizedStateSync(
                 pid: pid, title: title, appName: appName,
@@ -396,18 +403,20 @@ final class WindowAttachService {
         let title = (dict[kCGWindowName as String] as? String) ?? ""
         let layer = (dict[kCGWindowLayer as String] as? Int) ?? 0
         let isOnScreen = (dict[kCGWindowIsOnscreen as String] as? Bool) ?? false
-        let primaryHeight = NSScreen.screens.first?.frame.height
-            ?? cgRect.maxY
+        let alpha = (dict[kCGWindowAlpha as String] as? Double) ?? 1.0
+        let primaryHeight = AXWindowHelper.primaryScreenHeight > 0
+            ? AXWindowHelper.primaryScreenHeight : Double(cgRect.maxY)
         let frame = AttachGeometry.appKitFrame(
             fromCG: PetRect(origin: PetPoint(x: cgRect.origin.x,
                                              y: cgRect.origin.y),
                             size: PetSize(width: cgRect.width,
                                           height: cgRect.height)),
-            primaryHeight: Double(primaryHeight))
+            primaryHeight: primaryHeight)
         return WindowCandidate(
             windowID: windowID, pid: pid, appName: appName,
             bundleID: bundleID(forPID: pid), title: title, frame: frame,
-            layer: layer, isOnScreen: isOnScreen, zIndex: zIndex)
+            layer: layer, isOnScreen: isOnScreen, zIndex: zIndex,
+            alpha: alpha)
     }
 
     private func bundleID(forPID pid: Int32) -> String? {
@@ -429,7 +438,7 @@ final class WindowAttachService {
             app, kAXWindowsAttribute as CFString, &windowsValue) == .success,
               let windows = windowsValue as? [AXUIElement]
         else { return nil }
-        let primaryHeight = Double(NSScreen.screens.first?.frame.height ?? 0)
+        let primaryHeight = AXWindowHelper.primaryScreenHeight
         var best: (title: String, score: Double)?
         for window in windows {
             guard let title = AXWindowHelper.string(window, kAXTitleAttribute),
@@ -671,7 +680,7 @@ final class WindowAttachService {
     @MainActor
     func readAccessibilitySnapshot(pid: Int32, windowFrame: PetRect?) async -> AXWindowSnapshot {
         let isFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
-        let primaryHeight = Double(NSScreen.screens.first?.frame.height ?? 0)
+        let primaryHeight = AXWindowHelper.primaryScreenHeight
         return await readAccessibilitySnapshot(
             pid: pid,
             windowFrame: windowFrame,
@@ -697,7 +706,7 @@ final class WindowAttachService {
 
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
-        let primaryHeight = Double(NSScreen.screens.first?.frame.height ?? 0)
+        let primaryHeight = AXWindowHelper.primaryScreenHeight
         guard let targetWindow = Self.locateAXWindow(
             app: app, windowFrame: windowFrame, primaryHeight: primaryHeight
         ) else {

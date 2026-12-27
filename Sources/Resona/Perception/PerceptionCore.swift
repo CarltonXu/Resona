@@ -87,6 +87,7 @@ struct WindowCandidate: Equatable {
     var layer: Int
     var isOnScreen: Bool
     var zIndex: Int
+    var alpha: Double = 1.0
 
     var context: AttachedWindowContext {
         AttachedWindowContext(appName: appName, bundleID: bundleID,
@@ -219,14 +220,108 @@ enum AttachGeometry {
                 size: cg.size)
     }
 
+    static let blockedOwnerNames: Set<String> = [
+        "window server", "windowserver", "dock", "程序坞",
+        "windowmanager", "wallpaper", "wallpapervideoextension",
+        "wallpaperimageextension", "controlcenter", "控制中心",
+        "notificationcenter", "通知中心", "systemuiserver",
+        "spotlight", "聚焦", "usernotificationcenter",
+        "coreservicesuiagent", "securityagent", "loginwindow",
+        "autofill", "screensaverengine", "universalcontrol",
+        "screenshot", "screencaptureui", "截屏"
+    ]
+
+    static let blockedBundlePrefixes: [String] = [
+        "com.apple.dock",
+        "com.apple.WindowManager",
+        "com.apple.wallpaper",
+        "com.apple.controlcenter",
+        "com.apple.notificationcenterui",
+        "com.apple.Spotlight",
+        "com.apple.systemuiserver",
+        "com.apple.screencaptureui",
+        "com.apple.SecurityAgent",
+        "com.apple.loginwindow",
+        "com.apple.UserNotificationCenter",
+        "com.apple.universalcontrol",
+        "com.apple.screensaver"
+    ]
+
+    static func isSystemWindow(_ candidate: WindowCandidate) -> Bool {
+        let owner = WindowMatching.cleaned(candidate.appName).lowercased()
+        if blockedOwnerNames.contains(owner) { return true }
+        if owner.hasPrefix("wallpaper") { return true }
+        if let bundle = candidate.bundleID?.lowercased(),
+           blockedBundlePrefixes.contains(where: { bundle.hasPrefix($0.lowercased()) }) {
+            return true
+        }
+        return false
+    }
+
     static func isAttachable(_ candidate: WindowCandidate,
                              ownPID: Int32) -> Bool {
         candidate.layer == 0
             && candidate.isOnScreen
+            && candidate.alpha > 0.05
             && candidate.pid != ownPID
             && candidate.frame.size.width >= minWindowWidth
             && candidate.frame.size.height >= minWindowHeight
             && !WindowMatching.cleaned(candidate.appName).isEmpty
+            && !isSystemWindow(candidate)
+    }
+
+    private static func isOccludingWindow(_ front: WindowCandidate,
+                                          ownPID: Int32) -> Bool {
+        front.layer == 0
+            && front.isOnScreen
+            && front.alpha > 0.05
+            && front.pid != ownPID
+            && !isSystemWindow(front)
+            && front.frame.size.width >= 80
+            && front.frame.size.height >= 80
+    }
+
+    /// Nearest point on `edge` of `window` to `spriteFrame`'s centre,
+    /// nudged 3 pt into `window`'s interior so adjacent tiled windows
+    /// do not occlude each other while covered windows behind a front
+    /// app are rejected where the user tries to grab them.
+    static func inwardGripTestPoint(spriteFrame: PetRect,
+                                    edge: AttachEdge,
+                                    of window: PetRect) -> PetPoint {
+        let inset = 3.0
+        switch edge {
+        case .left:
+            let y = min(max(spriteFrame.midY, window.minY + inset),
+                        max(window.minY + inset, window.maxY - inset))
+            return PetPoint(x: min(window.minX + inset, window.midX), y: y)
+        case .right:
+            let y = min(max(spriteFrame.midY, window.minY + inset),
+                        max(window.minY + inset, window.maxY - inset))
+            return PetPoint(x: max(window.maxX - inset, window.midX), y: y)
+        case .top:
+            let x = min(max(spriteFrame.midX, window.minX + inset),
+                        max(window.minX + inset, window.maxX - inset))
+            return PetPoint(x: x, y: max(window.maxY - inset, window.midY))
+        case .bottom:
+            let x = min(max(spriteFrame.midX, window.minX + inset),
+                        max(window.minX + inset, window.maxX - inset))
+            return PetPoint(x: x, y: min(window.minY + inset, window.midY))
+        }
+    }
+
+    static func isEdgePointOccluded(candidate: WindowCandidate,
+                                    edge: AttachEdge,
+                                    spriteFrame: PetRect,
+                                    candidates: [WindowCandidate],
+                                    ownPID: Int32) -> Bool {
+        let probe = inwardGripTestPoint(spriteFrame: spriteFrame,
+                                        edge: edge, of: candidate.frame)
+        return candidates.contains { front in
+            front.windowID != candidate.windowID
+                && front.zIndex < candidate.zIndex
+                && isOccludingWindow(front, ownPID: ownPID)
+                && front.frame.contains(probe)
+        }
     }
 
     /// Best snap for the sprite at its current frame, or nil when no
@@ -242,6 +337,10 @@ enum AttachGeometry {
                 let distance = distanceFromCentre(of: spriteFrame,
                                                   to: edge, of: candidate.frame)
                 guard distance <= snapThreshold else { continue }
+                guard !isEdgePointOccluded(
+                    candidate: candidate, edge: edge,
+                    spriteFrame: spriteFrame, candidates: candidates,
+                    ownPID: ownPID) else { continue }
                 let score = distance + Double(candidate.zIndex) * zIndexPenalty
                 if let current = best, score >= current.score { continue }
                 let ratio = alongRatio(spriteFrame: spriteFrame,
@@ -362,25 +461,70 @@ enum AttachGeometry {
         }
     }
 
-    /// Inside/outside decision for one edge. The outside
-    /// placement is used only when (nearly) all of it would be
-    /// visible on some screen — a window flush with the screen
-    /// edge, or with only a sliver of desktop beside it, puts
-    /// the pet inside instead. Adjacent displays count: an
-    /// outside placement landing on the neighbouring screen is
-    /// visible and stays outside. `previous` adds hysteresis
-    /// while following a moving window so the pet does not
-    /// flip sides when the gap hovers at the threshold.
+    /// Resolve the single screen that owns `(edge, ratio)` of `window`.
+    /// Prevents a window flush with one monitor's shared seam from
+    /// perching the pet `.outside` onto the neighboring display; only
+    /// when a window genuinely spans well into another display (> 24 pt
+    /// past `bestScreen`) does the edge switch to that display.
+    static func targetScreen(forEdge edge: AttachEdge,
+                             ratio: Double,
+                             window: PetRect,
+                             screens: [PetRect]) -> PetRect? {
+        guard !screens.isEmpty else { return nil }
+        let primary = PresentationGeometry.bestScreen(
+            for: window, in: screens)
+        let r = min(max(ratio, 0), 1)
+        let inset = 1.0
+        let edgeProbe: PetPoint
+        switch edge {
+        case .left:
+            edgeProbe = PetPoint(
+                x: min(window.minX + inset, window.midX),
+                y: window.minY + r * window.size.height)
+        case .right:
+            edgeProbe = PetPoint(
+                x: max(window.maxX - inset, window.midX),
+                y: window.minY + r * window.size.height)
+        case .top:
+            edgeProbe = PetPoint(
+                x: window.minX + r * window.size.width,
+                y: max(window.maxY - inset, window.midY))
+        case .bottom:
+            edgeProbe = PetPoint(
+                x: window.minX + r * window.size.width,
+                y: min(window.minY + inset, window.midY))
+        }
+        if let primary {
+            let dx = max(primary.minX - edgeProbe.x,
+                         max(0, edgeProbe.x - primary.maxX))
+            let dy = max(primary.minY - edgeProbe.y,
+                         max(0, edgeProbe.y - primary.maxY))
+            if hypot(dx, dy) > 24,
+               let edgeScreen = screens.first(where: { $0.contains(edgeProbe) }) {
+                return edgeScreen
+            }
+            return primary
+        }
+        return screens.first(where: { $0.contains(edgeProbe) })
+    }
+
+    /// Inside/outside decision for one edge. Evaluated against the
+    /// target window's own display so a window flush with a shared
+    /// multi-monitor edge perches `.inside` on that window instead of
+    /// spilling onto the neighboring display.
     static func placementSide(edge: AttachEdge, ratio: Double,
                               spriteSize: PetSize, window: PetRect,
                               screens: [PetRect],
                               previous: AttachSide? = nil) -> AttachSide {
         guard !screens.isEmpty else { return .outside }
+        let hostScreen = targetScreen(forEdge: edge, ratio: ratio,
+                                      window: window, screens: screens)
+        let activeScreens = hostScreen.map { [$0] } ?? screens
         let outsideOrigin = origin(edge: edge, side: .outside,
                                    ratio: ratio,
                                    spriteSize: spriteSize, window: window)
         let frame = PetRect(origin: outsideOrigin, size: spriteSize)
-        let visible = screens.reduce(0) {
+        let visible = activeScreens.reduce(0) {
             $0 + frame.intersectionArea(with: $1)
         }
         let fraction = visible
@@ -397,8 +541,9 @@ enum AttachGeometry {
     }
 
     /// Follow position: edge origin for the window's current frame,
-    /// clamped into the visible screens so a window dragged partly
-    /// off-screen never takes the pet fully off-screen with it.
+    /// clamped into the target display so a window near a monitor seam
+    /// or dragged partly off-screen keeps the pet visible on the
+    /// target's screen.
     static func followOrigin(edge: AttachEdge,
                              side: AttachSide = .outside,
                              ratio: Double,
@@ -413,16 +558,19 @@ enum AttachGeometry {
         if side == .inside, edge == .top { return raw }
         guard !screens.isEmpty else { return raw }
         let frame = PetRect(origin: raw, size: spriteSize)
+        let hostScreen = targetScreen(forEdge: edge, ratio: ratio,
+                                      window: window, screens: screens)
+        let activeScreens = hostScreen.map { [$0] } ?? screens
         // The sprite may hang past a screen edge by design; only
         // rescue it when it would be mostly lost (less than a
-        // third visible on any screen — e.g. the grip-only
+        // third visible on its host screen — e.g. the grip-only
         // overhang on a full-screen window's edge, which clamps
         // to just inside the screen, still hugging the edge).
-        let visible = screens.map { frame.intersectionArea(with: $0) }.max() ?? 0
+        let visible = activeScreens.map { frame.intersectionArea(with: $0) }.max() ?? 0
         if visible >= spriteSize.width * spriteSize.height / 3 {
             return raw
         }
-        return PresentationGeometry.clamp(frame: frame, into: screens,
+        return PresentationGeometry.clamp(frame: frame, into: activeScreens,
                                           margin: 4).origin
     }
 

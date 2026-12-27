@@ -60,8 +60,9 @@ enum AttachLevelPolicy {
     /// canJoinAllSpaces while attached); free it is on the glass
     /// everywhere.
     static func petJoinsAllSpaces(attached: Bool,
-                                  dragging: Bool) -> Bool {
-        !(attached && !dragging)
+                                  dragging: Bool,
+                                  crossScreenLatching: Bool = false) -> Bool {
+        !(attached && !dragging && !crossScreenLatching)
     }
 }
 
@@ -384,6 +385,117 @@ enum AttachBorderPolicy {
         -> (start: Double, end: Double) {
         let head = t - floor(t)
         return (start: head - tail, end: head)
+    }
+}
+
+struct AttachFlushEdges: OptionSet, Equatable {
+    let rawValue: Int
+    static let left = AttachFlushEdges(rawValue: 1 << 0)
+    static let right = AttachFlushEdges(rawValue: 1 << 1)
+    static let top = AttachFlushEdges(rawValue: 1 << 2)
+    static let bottom = AttachFlushEdges(rawValue: 1 << 3)
+}
+
+struct AttachBorderLayout: Equatable {
+    var panelFrame: PetRect
+    var windowRectInPanel: PetRect
+    var inwardEdges: AttachFlushEdges
+}
+
+enum AttachBorderGeometry {
+    static let outsetMargin: Double = 16
+    static let flushThreshold: Double = 10
+
+    static func layout(
+        outlineRect: PetRect,
+        screens: [PetRect],
+        visibleScreens: [PetRect] = []
+    ) -> AttachBorderLayout {
+        guard !screens.isEmpty else {
+            let panel = PetRect(
+                origin: PetPoint(x: outlineRect.minX - outsetMargin,
+                                 y: outlineRect.minY - outsetMargin),
+                size: PetSize(width: outlineRect.size.width + outsetMargin * 2,
+                              height: outlineRect.size.height + outsetMargin * 2))
+            return AttachBorderLayout(
+                panelFrame: panel,
+                windowRectInPanel: PetRect(
+                    origin: PetPoint(x: outsetMargin, y: outsetMargin),
+                    size: outlineRect.size),
+                inwardEdges: [])
+        }
+        let pairs: [(screen: PetRect, visible: PetRect)] = screens.enumerated().map { idx, s in
+            let v = idx < visibleScreens.count ? visibleScreens[idx] : s
+            return (s, v)
+        }
+        let overlapping = pairs.filter { pair in
+            let inter = outlineRect.intersection(pair.screen)
+            return inter.size.width > 24 && inter.size.height > 24
+        }
+        let activePairs: [(screen: PetRect, visible: PetRect)]
+        if !overlapping.isEmpty {
+            activePairs = overlapping
+        } else if let best = PresentationGeometry.bestScreen(
+            for: outlineRect, in: screens),
+            let match = pairs.first(where: { $0.screen == best }) {
+            activePairs = [match]
+        } else {
+            activePairs = [pairs[0]]
+        }
+
+        func hostPair(forPoint p: PetPoint) -> (screen: PetRect, visible: PetRect) {
+            if let hit = activePairs.first(where: { $0.screen.contains(p) }) {
+                return hit
+            }
+            return activePairs.min { a, b in
+                let da = hypot(p.x - a.screen.midX, p.y - a.screen.midY)
+                let db = hypot(p.x - b.screen.midX, p.y - b.screen.midY)
+                return da < db
+            } ?? activePairs[0]
+        }
+
+        let leftRoom = outlineRect.minX
+            - hostPair(forPoint: PetPoint(
+                x: min(outlineRect.minX + 1, outlineRect.midX),
+                y: outlineRect.midY)).visible.minX
+        let rightRoom = hostPair(forPoint: PetPoint(
+                x: max(outlineRect.maxX - 1, outlineRect.midX),
+                y: outlineRect.midY)).visible.maxX
+            - outlineRect.maxX
+        let bottomRoom = outlineRect.minY
+            - hostPair(forPoint: PetPoint(
+                x: outlineRect.midX,
+                y: min(outlineRect.minY + 1, outlineRect.midY))).visible.minY
+        let topRoom = hostPair(forPoint: PetPoint(
+                x: outlineRect.midX,
+                y: max(outlineRect.maxY - 1, outlineRect.midY))).visible.maxY
+            - outlineRect.maxY
+
+        var inward: AttachFlushEdges = []
+        func sideOutset(_ room: Double, _ edge: AttachFlushEdges) -> Double {
+            if room < flushThreshold {
+                inward.insert(edge)
+                return max(0, min(outsetMargin, floor(room)))
+            }
+            return outsetMargin
+        }
+        let leftOut = sideOutset(leftRoom, .left)
+        let rightOut = sideOutset(rightRoom, .right)
+        let bottomOut = sideOutset(bottomRoom, .bottom)
+        let topOut = sideOutset(topRoom, .top)
+
+        let panel = PetRect(
+            origin: PetPoint(x: outlineRect.minX - leftOut,
+                             y: outlineRect.minY - bottomOut),
+            size: PetSize(width: outlineRect.size.width + leftOut + rightOut,
+                          height: outlineRect.size.height + bottomOut + topOut))
+        let localRect = PetRect(
+            origin: PetPoint(x: leftOut, y: bottomOut),
+            size: outlineRect.size)
+        return AttachBorderLayout(
+            panelFrame: panel,
+            windowRectInPanel: localRect,
+            inwardEdges: inward)
     }
 }
 
