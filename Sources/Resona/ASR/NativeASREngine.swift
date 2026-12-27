@@ -139,7 +139,9 @@ final class NativeASREngine: ASREngine {
                 embedding = Array(UnsafeBufferPointer(start: embPtr, count: Int(segment.embedding_dim)))
             }
             resona_asr_free_segment(&segment)
-            let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = CrossTrackEchoFilter.toSimplified(
+                rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
             guard !Self.isHallucination(trimmed, duration: end - start) else { continue }
             let decoded = Segment(
                 track: track,

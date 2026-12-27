@@ -693,7 +693,9 @@ final class IntelligenceStore: ObservableObject {
         let onPartialHandler: @Sendable (String) -> Void = { [weak self] partial in
             guard throttle.shouldEmit(partial) else { return }
             Task { @MainActor [weak self] in
-                guard let self, self.petChatContextKey == contextKey else { return }
+                guard let self,
+                      self.petChatContextKey == contextKey,
+                      self.streamingPetChatAnswer != nil else { return }
                 self.streamingPetChatAnswer = partial.isEmpty ? "" : partial
             }
         }

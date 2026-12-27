@@ -659,6 +659,19 @@ final class SessionStore: ObservableObject {
             sessionID: sessionID, activeSessionID: activeSessionID, state: state
         ), isActive || state == .stopping else { return }
         var segment = segment
+        if segment.track == .mic {
+            let systemActiveRecently = lastSystemActiveAt.map {
+                Date().timeIntervalSince($0) < SpeakerphoneEchoGate.systemActiveWindowSeconds
+            } ?? false
+            if SpeakerphoneEchoGate.shouldSuppressMicPreview(
+                systemActiveRecently: systemActiveRecently,
+                micLevel: meter.micLevel,
+                systemLevel: meter.systemLevel
+            ) {
+                partialSegments[.mic] = nil
+                return
+            }
+        }
         if segment.track == .mic, let wakeStripper {
             guard let cleaned = wakeStripper(segment.text) else {
                 partialSegments[segment.track] = nil
@@ -715,6 +728,19 @@ final class SessionStore: ObservableObject {
             sessionID: sessionID, activeSessionID: activeSessionID, state: state
         ) else { return }
         var segment = segment
+        if segment.track == .mic {
+            let systemActiveRecently = lastSystemActiveAt.map {
+                Date().timeIntervalSince($0) < SpeakerphoneEchoGate.systemActiveWindowSeconds
+            } ?? false
+            if SpeakerphoneEchoGate.shouldSuppressMicPreview(
+                systemActiveRecently: systemActiveRecently,
+                micLevel: meter.micLevel,
+                systemLevel: meter.systemLevel
+            ) {
+                partialSegments[.mic] = nil
+                return
+            }
+        }
         if segment.track == .mic, let wakeStripper {
             guard let cleaned = wakeStripper(segment.text) else {
                 partialSegments[segment.track] = nil

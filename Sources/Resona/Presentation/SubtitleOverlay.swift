@@ -110,6 +110,7 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
                 rootView: FloatingPanelView(settings: appState.settings)
                     .environmentObject(appState)
                     .environmentObject(appState.session)
+                    .environmentObject(appState.settings)
                     .environmentObject(appState.intelligence)
             )
             // Prevent SwiftUI intrinsic size changes from shifting NSPanel origin/width.
