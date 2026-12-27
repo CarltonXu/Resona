@@ -35,6 +35,9 @@ extension OctopusPetController {
 
         if appState.perception.isAttached {
             petChatSeated = true
+            chatUserOffset = nil
+            needsMakeRoomResettle = false
+            lastMakeRoomAt = Date()
             configureChatPanelMask(chatPanel, attached: true)
             applyMakeRoomForAttached(appState: appState)
             applyPanelLevels(appState: appState)
@@ -121,6 +124,7 @@ extension OctopusPetController {
         chatOpen = false
         petChatSeated = false
         chatUserOffset = nil
+        needsMakeRoomResettle = false
         appState?.intelligence.petChatOpen = false
         withAnimation(.easeIn(duration: 0.16)) {
             chatCardRevealed = false
@@ -209,6 +213,7 @@ extension OctopusPetController {
     /// the seated octopus synchronously inside one runloop turn, or adjusts attached offset.
     func dragChatBy(dx: Double, dy: Double) {
         guard let chatPanel, chatOpen else { return }
+        guard appState?.perception.isAttached != true else { return }
         let rawOrigin = NSPoint(
             x: chatPanel.frame.origin.x + dx,
             y: chatPanel.frame.origin.y + dy
@@ -307,6 +312,8 @@ extension OctopusPetController {
         let contextKey = Self.chatContextKey(appState: appState)
         appState.intelligence.syncPetChatContext(contextKey)
         chatUserOffset = nil
+        needsMakeRoomResettle = false
+        lastMakeRoomAt = Date()
 
         petChatSeated = true
         configureChatPanelMask(chatPanel, attached: true)
@@ -402,6 +409,22 @@ extension OctopusPetController {
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
     }
 
+    func resettleAttachedLayoutAfterWindowResize(appState: AppState) {
+        guard chatOpen, appState.perception.isAttached, let chatPanel else { return }
+        chatUserOffset = nil
+        lastMakeRoomAt = Date()
+        applyMakeRoomForAttached(appState: appState)
+        positionAttachedChatPanel(appState: appState, chatPanel: chatPanel)
+        updateBorderPanel(appState: appState)
+        if petChatSeated, let petPanel = panel, !isDragging, latchTo == nil {
+            let seat = seatOriginForChatPanel(chatPanel)
+            petPanel.setFrameOrigin(seat)
+            physics.position = PetPoint(x: seat.x, y: seat.y)
+        }
+        ensurePetAboveChatPanel()
+        stackCheckForced = true
+    }
+
     private func applyMakeRoomForAttached(appState: AppState) {
         guard let attached = appState.perception.attached,
               let pid = appState.perception.attachedPID,
@@ -421,10 +444,13 @@ extension OctopusPetController {
             preferredChatWidth: attachedChatWidth
         )
         if moved {
+            lastMakeRoomAt = Date()
             _ = appState.perception.refreshAttachedGeometryNow(
                 spriteSize: PetSize(width: Double(Self.spriteWidth), height: Double(Self.spriteHeight)),
                 screens: petScreens()
             )
+            lastAttachedWindowFrame = appState.perception.attachedWindowFrame
+            needsMakeRoomResettle = false
             updateBorderPanel(appState: appState)
         }
     }
@@ -439,15 +465,10 @@ extension OctopusPetController {
         )
     }
 
-    private func positionAttachedChatPanel(appState: AppState, chatPanel: NSPanel) {
-        guard var cardRect = attachedSideCardFrame() else { return }
-        if let offset = chatUserOffset {
-            cardRect.origin.x += offset.width
-            cardRect.origin.y += offset.height
-            let screens = NSScreen.screens.map { $0.visibleFrame.petRect }
-            cardRect = PresentationGeometry.clamp(
-                frame: cardRect, into: screens, margin: 0
-            )
+    func positionAttachedChatPanel(appState: AppState, chatPanel: NSPanel) {
+        guard let cardRect = attachedSideCardFrame() else { return }
+        if chatUserOffset != nil {
+            chatUserOffset = nil
         }
         let targetPanelFrame = NSRect(
             x: cardRect.origin.x,
@@ -455,13 +476,18 @@ extension OctopusPetController {
             width: cardRect.size.width,
             height: cardRect.size.height
         )
+        let sizeChanged = abs(chatPanel.frame.width - targetPanelFrame.width) > 0.5
+            || abs(chatPanel.frame.height - targetPanelFrame.height) > 0.5
         if abs(chatPanel.frame.origin.x - targetPanelFrame.origin.x) > 0.5
             || abs(chatPanel.frame.origin.y - targetPanelFrame.origin.y) > 0.5
-            || abs(chatPanel.frame.width - targetPanelFrame.width) > 0.5
-            || abs(chatPanel.frame.height - targetPanelFrame.height) > 0.5 {
+            || sizeChanged {
             isProgrammaticChatMove = true
             chatPanel.setFrame(targetPanelFrame, display: true)
             isProgrammaticChatMove = false
+            if chatPanel.isVisible, let winID = appState.perception.attachedWindowIDValue {
+                chatPanel.order(.above, relativeTo: Int(winID))
+                stackCheckForced = true
+            }
         }
     }
 

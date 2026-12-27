@@ -124,6 +124,24 @@ extension OctopusPetController {
         updateLatch(panel: panel)
         updatePeek(appState: appState)
         updateAttachFollow(appState: appState, panel: panel, now: now)
+        if !appState.perception.attachedOffSpace {
+            if needsMakeRoomResettle,
+               chatOpen,
+               appState.perception.isAttached,
+               !wasPressed,
+               !appState.perception.followHeld,
+               now.timeIntervalSince(lastAttachedFrameChangedAt) >= 0.08,
+               now.timeIntervalSince(lastMakeRoomAt) > 0.7 {
+                needsMakeRoomResettle = false
+                resettleAttachedLayoutAfterWindowResize(appState: appState)
+            }
+            if chatOpen,
+               let chatPanel, chatPanel.isVisible,
+               appState.perception.isAttached,
+               !appState.perception.followHeld {
+                positionAttachedChatPanel(appState: appState, chatPanel: chatPanel)
+            }
+        }
         updateBorderPanel(appState: appState)
         if appState.perception.attachedOffSpace, !isDragging {
             hideAttachedPanelsForOffSpace()
@@ -182,6 +200,10 @@ extension OctopusPetController {
         if let frame = appState.perception.attachedWindowFrame,
            frame != lastAttachedWindowFrame {
             lastAttachedWindowFrame = frame
+            lastAttachedFrameChangedAt = now
+            if chatOpen && now.timeIntervalSince(lastMakeRoomAt) > 0.7 {
+                needsMakeRoomResettle = true
+            }
             attachBusyUntil = now.addingTimeInterval(
                 AttachFollowPolicy.busyTail)
             ensureTickRate()

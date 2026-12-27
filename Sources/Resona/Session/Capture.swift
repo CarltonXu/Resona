@@ -78,9 +78,16 @@ final class MicrophoneRecorder {
             }
         }
         if enableHardwareAEC {
-            // Enable Apple VoiceProcessingIO AEC when capturing speakers + mic;
-            // fall back transparently if the hardware/aggregate rejects it.
+            // Enable Apple VoiceProcessingIO AEC only when explicitly requested;
+            // fall back transparently if the hardware/aggregate rejects it, and keep
+            // media ducking at minimum so other apps' audio isn't strongly attenuated.
             try? input.setVoiceProcessingEnabled(true)
+            if #available(macOS 14.0, *) {
+                input.voiceProcessingOtherAudioDuckingConfiguration = .init(
+                    enableAdvancedDucking: false,
+                    duckingLevel: .min
+                )
+            }
         }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {

@@ -35,18 +35,13 @@ final class WindowMakeRoomService {
         preferredChatWidth: Double = PetMakeRoomPlanner.defaultPreferredChatWidth
     ) -> Bool {
         guard AXIsProcessTrusted() else { return false }
-        var effectiveHomeCG: CGRect?
+        var effectiveHorizontalHome: (x: Double, width: Double)?
         if let existing = currentRecord {
             if existing.pid == attachedPID,
                let win = matchingAXWindow(pid: attachedPID, expectedAppKitFrame: attachedFrameAppKit),
                let currentCG = AXWindowHelper.cgFrame(of: win),
                PetMakeRoomPlanner.isStillWherePut(current: currentCG.petRect, record: existing) {
-                effectiveHomeCG = CGRect(
-                    x: existing.homeX,
-                    y: existing.homeY,
-                    width: existing.homeWidth,
-                    height: existing.homeHeight
-                )
+                effectiveHorizontalHome = (existing.homeX, existing.homeWidth)
             } else {
                 moveBack()
             }
@@ -56,7 +51,11 @@ final class WindowMakeRoomService {
               !AXWindowHelper.isFullscreen(win),
               let liveCG = AXWindowHelper.cgFrame(of: win)
         else { return false }
-        let homeCG = effectiveHomeCG ?? liveCG
+        let homeCG: CGRect = if let horiz = effectiveHorizontalHome {
+            CGRect(x: horiz.x, y: Double(liveCG.origin.y), width: horiz.width, height: Double(liveCG.size.height))
+        } else {
+            liveCG
+        }
 
         let primaryHeight = AXWindowHelper.primaryScreenHeight
         guard primaryHeight > 0 else { return false }
@@ -154,11 +153,12 @@ final class WindowMakeRoomService {
         if let win = matchingAXWindowCG(pid: record.pid, expectedCGFrame: putFrameCG),
            let currentCG = AXWindowHelper.cgFrame(of: win),
            PetMakeRoomPlanner.isStillWherePut(current: currentCG.petRect, record: record) {
+            // Preserve any manual vertical resize the user performed while chat was open.
             let homeFrameCG = CGRect(
                 x: record.homeX,
-                y: record.homeY,
+                y: Double(currentCG.origin.y),
                 width: record.homeWidth,
-                height: record.homeHeight
+                height: Double(currentCG.size.height)
             )
             AXWindowHelper.setFrame(win, frame: homeFrameCG)
         }

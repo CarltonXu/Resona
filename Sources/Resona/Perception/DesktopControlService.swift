@@ -30,6 +30,11 @@ enum DesktopControlService {
         "AXButton", "AXLink", "AXTextField", "AXSearchField", "AXTextArea",
         "AXComboBox", "AXTab", "AXMenuItem", "AXCheckBox", "AXRadioButton",
         "AXPopUpButton", "AXDisclosureTriangle", "AXMenuButton",
+        "AXSwitch", "AXRow", "AXOutlineRow", "AXCell", "AXSlider", "AXSegmentedControl",
+    ]
+    private static let webClickPreferredRoles: Set<String> = [
+        "AXLink", "AXRow", "AXOutlineRow", "AXCell", "AXStaticText",
+        "AXHeading", "AXImage", "AXGroup",
     ]
     private static let contentCardRoles: Set<String> = [
         "AXHeading", "AXStaticText",
@@ -185,8 +190,10 @@ enum DesktopControlService {
         var secureRects: [CGRect] = []
         var nextID = 1
         var visited = 0
-        let maxNodes = 550
-        let deadline = Date().addingTimeInterval(0.32)
+        let maxNodes = 1400
+        let maxElements = 85
+        let maxDepth = 42
+        let deadline = Date().addingTimeInterval(0.65)
 
         func readBatch(_ el: AXUIElement, _ attrs: [String]) -> [CFTypeRef?] {
             var out: CFArray?
@@ -221,72 +228,167 @@ enum DesktopControlService {
             kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue",
             kAXValueAttribute, kAXEnabledAttribute, kAXChildrenAttribute
         ]
+        let labelAttrs = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXChildrenAttribute]
 
-        func walk(_ el: AXUIElement, depth: Int, inWebArea: Bool) {
-            guard visited < maxNodes, depth <= 20, Date() < deadline, elements.count < 60 else { return }
-            visited += 1
-
-            let b1 = readBatch(el, firstAttrs)
-            let role = (b1[0] as? String) ?? ""
-            let subrole = (b1[1] as? String) ?? ""
-            let rect = cgRect(pos: b1[2], size: b1[3])
-
-            if role == "AXScrollBar" || role == "AXMenuBar" {
-                return
-            }
-            let isSecure = subrole == "AXSecureTextField" || role == "AXSecureTextField"
-            if isSecure {
-                if let rect { secureRects.append(rect) }
-                // Never inspect children or read values of password fields!
-                if let rect {
-                    elements.append(DesktopElementEntry(
-                        id: nextID, role: role, name: "Password Field", value: nil,
-                        x: rect.minX, y: rect.minY, width: rect.width, height: rect.height,
-                        isEnabled: true, isSecure: true, isInteractive: true
-                    ))
-                    elementRefs[nextID] = el
-                    nextID += 1
+        func firstReadableChildText(in rootChildren: [AXUIElement], depth: Int) -> String {
+            guard depth <= 2 else { return "" }
+            for child in rootChildren.prefix(5) {
+                let lb = readBatch(child, labelAttrs)
+                let t = (lb[0] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { return t }
+                let d = (lb[1] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !d.isEmpty { return d }
+                if let v = lb[2] as? String {
+                    let vt = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !vt.isEmpty { return vt }
                 }
-                return
-            }
-
-            let b2 = readBatch(el, detailAttrs)
-            let title = (b2[0] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let desc = (b2[1] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let placeholder = (b2[2] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let value = (b2[3] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let enabled = (b2[4] as? NSNumber)?.boolValue ?? true
-            let children = (b2[5] as? [AXUIElement]) ?? []
-
-            let bestName = [title, desc, placeholder, value ?? ""].first { !$0.isEmpty } ?? ""
-            let web = inWebArea || role == "AXWebArea"
-
-            let isListedInteractive = interactiveRoles.contains(role)
-            let isUsefulWebText = web && contentCardRoles.contains(role) && bestName.count >= 4
-            if (isListedInteractive || isUsefulWebText),
-               let rect, !bestName.isEmpty || role == "AXTextField" || role == "AXSearchField" {
-                // Skip elements off-window or tiny 1px trackers
-                let inWindow = winFrame.map { $0.intersects(rect.insetBy(dx: 2, dy: 2)) } ?? true
-                if inWindow {
-                    let entry = DesktopElementEntry(
-                        id: nextID, role: role, name: bestName, value: value,
-                        x: rect.minX, y: rect.minY, width: rect.width, height: rect.height,
-                        isEnabled: enabled, isSecure: false, isInteractive: isListedInteractive
-                    )
-                    elements.append(entry)
-                    elementRefs[nextID] = el
-                    nextID += 1
+                if let nested = lb[3] as? [AXUIElement], !nested.isEmpty {
+                    let sub = firstReadableChildText(in: nested, depth: depth + 1)
+                    if !sub.isEmpty { return sub }
                 }
             }
+            return ""
+        }
 
-            let ordered = children.count > 50 ? Array(children.prefix(50)) : children
-            for child in ordered {
-                if visited >= maxNodes || elements.count >= 60 { break }
-                walk(child, depth: depth + 1, inWebArea: web)
+        func findWebAreas(from root: AXUIElement) -> [AXUIElement] {
+            var found: [AXUIElement] = []
+            var queue: [(el: AXUIElement, depth: Int)] = [(root, 0)]
+            var idx = 0
+            var probeCount = 0
+            let probeDeadline = Date().addingTimeInterval(0.18)
+            while idx < queue.count, probeCount < 320, Date() < probeDeadline {
+                let item = queue[idx]
+                idx += 1
+                probeCount += 1
+                let b1 = readBatch(item.el, [kAXRoleAttribute, kAXChildrenAttribute, kAXPositionAttribute, kAXSizeAttribute])
+                let role = (b1[0] as? String) ?? ""
+                if role == "AXScrollBar" || role == "AXMenuBar" { continue }
+                if role == "AXWebArea" {
+                    let areaRect = cgRect(pos: b1[2], size: b1[3])
+                    let inWin = areaRect.flatMap { r in winFrame.map { $0.intersects(r) } } ?? true
+                    if inWin { found.append(item.el) }
+                    continue
+                }
+                guard item.depth < 16, let kids = b1[1] as? [AXUIElement] else { continue }
+                for child in kids.prefix(40) {
+                    queue.append((child, item.depth + 1))
+                }
+            }
+            return found
+        }
+
+        func walkBFS(
+            starts: [(el: AXUIElement, depth: Int, inWebArea: Bool)],
+            elementLimit: Int,
+            skipWebAreas: Bool
+        ) {
+            var queue = starts
+            var head = 0
+            while head < queue.count,
+                  visited < maxNodes,
+                  elements.count < elementLimit,
+                  Date() < deadline {
+                let item = queue[head]
+                head += 1
+                guard item.depth <= maxDepth else { continue }
+                visited += 1
+
+                let b1 = readBatch(item.el, firstAttrs)
+                let role = (b1[0] as? String) ?? ""
+                let subrole = (b1[1] as? String) ?? ""
+                let rect = cgRect(pos: b1[2], size: b1[3])
+
+                if role == "AXScrollBar" || role == "AXMenuBar" {
+                    continue
+                }
+                if skipWebAreas && role == "AXWebArea" {
+                    continue
+                }
+                let isSecure = subrole == "AXSecureTextField" || role == "AXSecureTextField"
+                if isSecure {
+                    if let rect {
+                        secureRects.append(rect)
+                        elements.append(DesktopElementEntry(
+                            id: nextID, role: role, name: "Password Field", value: nil,
+                            x: rect.minX, y: rect.minY, width: rect.width, height: rect.height,
+                            isEnabled: true, isSecure: true, isInteractive: true
+                        ))
+                        elementRefs[nextID] = item.el
+                        nextID += 1
+                    }
+                    continue
+                }
+
+                let b2 = readBatch(item.el, detailAttrs)
+                let title = (b2[0] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let desc = (b2[1] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let placeholder = (b2[2] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let value = (b2[3] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let enabled = (b2[4] as? NSNumber)?.boolValue ?? true
+                let children = (b2[5] as? [AXUIElement]) ?? []
+
+                let web = item.inWebArea || role == "AXWebArea"
+                var bestName = [title, desc, placeholder, value ?? ""].first { !$0.isEmpty } ?? ""
+                let isListedInteractive = interactiveRoles.contains(role)
+                if bestName.isEmpty && isListedInteractive && !children.isEmpty {
+                    bestName = firstReadableChildText(in: children, depth: 0)
+                }
+
+                let isTextInput = role == "AXTextField" || role == "AXSearchField" || role == "AXTextArea"
+                let isUsefulWebText = web && contentCardRoles.contains(role) && bestName.count >= 2
+                let isNamedRow = (role == "AXRow" || role == "AXOutlineRow" || role == "AXCell")
+                let allowInteractive = isListedInteractive && (!isNamedRow || !bestName.isEmpty)
+                if (allowInteractive || isUsefulWebText),
+                   let rect, (!bestName.isEmpty || isTextInput) {
+                    let inWindow = winFrame.map { $0.intersects(rect.insetBy(dx: 2, dy: 2)) } ?? true
+                    if inWindow {
+                        let entry = DesktopElementEntry(
+                            id: nextID, role: role, name: bestName, value: value,
+                            x: rect.minX, y: rect.minY, width: rect.width, height: rect.height,
+                            isEnabled: enabled, isSecure: false, isInteractive: isListedInteractive
+                        )
+                        elements.append(entry)
+                        elementRefs[nextID] = item.el
+                        nextID += 1
+                    }
+                }
+
+                let childCap = skipWebAreas && role == "AXTabGroup" ? 12 : 120
+                for child in children.prefix(childCap) {
+                    if queue.count >= maxNodes * 2 { break }
+                    queue.append((child, item.depth + 1, web))
+                }
             }
         }
 
-        walk(rootWindow, depth: 0, inWebArea: false)
+        let isBrowser = isBrowserBundleOrName(bundleID: bundleLower, appName: resolvedAppName)
+        var webAreas = findWebAreas(from: rootWindow)
+        if webAreas.isEmpty && isBrowser {
+            Thread.sleep(forTimeInterval: 0.05)
+            webAreas = findWebAreas(from: rootWindow)
+        }
+        if !webAreas.isEmpty {
+            let webBudget = min(maxElements, 70)
+            walkBFS(
+                starts: webAreas.map { ($0, 1, true) },
+                elementLimit: webBudget,
+                skipWebAreas: false
+            )
+            // Also index top browser chrome (address bar, nav controls) with remaining budget.
+            if elements.count < maxElements {
+                walkBFS(
+                    starts: [(rootWindow, 0, false)],
+                    elementLimit: maxElements,
+                    skipWebAreas: true
+                )
+            }
+        } else {
+            walkBFS(
+                starts: [(rootWindow, 0, false)],
+                elementLimit: maxElements,
+                skipWebAreas: false
+            )
+        }
         return DesktopWindowSnapshot(
             pid: pid, windowID: windowID, appName: resolvedAppName,
             windowTitle: liveTitle, cgFrame: winFrame,
@@ -376,29 +478,69 @@ enum DesktopControlService {
         return false
     }
 
+    private static func activateIfNeeded(pid: pid_t?) {
+        guard let pid, pid > 0, let app = NSRunningApplication(processIdentifier: pid) else { return }
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
+            app.activate(options: [])
+            Thread.sleep(forTimeInterval: 0.055)
+        }
+    }
+
+    private static func supportsAXPress(_ el: AXUIElement) -> Bool {
+        var namesRef: CFArray?
+        guard AXUIElementCopyActionNames(el, &namesRef) == .success,
+              let names = namesRef as? [String] else { return false }
+        return names.contains(kAXPressAction as String)
+    }
+
     static func pressElement(id: Int, in snapshot: DesktopWindowSnapshot) -> Bool {
-        guard let el = snapshot.elementRefs[id] else { return false }
-        if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
+        let el = snapshot.elementRefs[id]
+        let entry = snapshot.elements.first(where: { $0.id == id })
+        let bundleID = snapshot.pid > 0 ? NSRunningApplication(processIdentifier: snapshot.pid)?.bundleIdentifier : nil
+        let isBrowser = isBrowserBundleOrName(bundleID: bundleID, appName: snapshot.appName)
+        let role = entry?.role ?? ""
+        let preferCoordinateClick = isBrowser || webClickPreferredRoles.contains(role)
+
+        if preferCoordinateClick, let entry,
+           clickPoint(x: entry.centerX, y: entry.centerY, pid: snapshot.pid) {
             return true
         }
-        guard let entry = snapshot.elements.first(where: { $0.id == id }) else { return false }
+        if let el, supportsAXPress(el) {
+            activateIfNeeded(pid: snapshot.pid > 0 ? snapshot.pid : nil)
+            if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
+                return true
+            }
+        }
+        guard let entry else { return false }
         return clickPoint(x: entry.centerX, y: entry.centerY, pid: snapshot.pid)
     }
 
-    static func clickPoint(x: Double, y: Double, pid: pid_t? = nil) -> Bool {
+    static func clickPoint(x: Double, y: Double, pid: pid_t? = nil, clicks: Int = 1) -> Bool {
         guard AXIsProcessTrusted() else { return false }
-        if let pid, let app = NSRunningApplication(processIdentifier: pid) {
-            app.activate(options: [])
-        }
+        activateIfNeeded(pid: pid)
         let pt = CGPoint(x: x, y: y)
+        let tapCount = max(1, min(2, clicks))
         guard let src = CGEventSource(stateID: .hidSystemState),
-              let move = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left),
-              let down = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left),
-              let up = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left)
+              let move = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)
         else { return false }
-        for ev in [move, down, up] {
-            ev.setIntegerValueField(.eventSourceUserData, value: eventTag)
-            ev.post(tap: .cghidEventTap)
+        move.setIntegerValueField(.eventSourceUserData, value: eventTag)
+        move.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.014)
+
+        for clickState in 1...tapCount {
+            guard let down = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left),
+                  let up = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left)
+            else { return false }
+            down.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
+            up.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
+            down.setIntegerValueField(.eventSourceUserData, value: eventTag)
+            up.setIntegerValueField(.eventSourceUserData, value: eventTag)
+            down.post(tap: .cghidEventTap)
+            Thread.sleep(forTimeInterval: 0.018)
+            up.post(tap: .cghidEventTap)
+            if clickState < tapCount {
+                Thread.sleep(forTimeInterval: 0.025)
+            }
         }
         return true
     }
@@ -407,6 +549,7 @@ enum DesktopControlService {
         let wantsEnter = text.hasSuffix("\n")
         let cleanText = wantsEnter ? String(text.dropLast()) : text
         if let elementID, let el = snapshot.elementRefs[elementID] {
+            activateIfNeeded(pid: snapshot.pid > 0 ? snapshot.pid : nil)
             _ = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
             if AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, cleanText as CFString) == .success {
                 if wantsEnter { _ = pressKey("return", pid: snapshot.pid) }
@@ -417,9 +560,7 @@ enum DesktopControlService {
                 Thread.sleep(forTimeInterval: 0.08)
             }
         }
-        if snapshot.pid > 0, let app = NSRunningApplication(processIdentifier: snapshot.pid) {
-            app.activate(options: [])
-        }
+        activateIfNeeded(pid: snapshot.pid > 0 ? snapshot.pid : nil)
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(cleanText, forType: .string)
@@ -432,8 +573,26 @@ enum DesktopControlService {
         return pasted
     }
 
-    static func scroll(direction: String, lines: Int) -> Bool {
+    static func scroll(
+        direction: String,
+        lines: Int,
+        targetFrameCG: CGRect? = nil,
+        pid: pid_t? = nil
+    ) -> Bool {
         guard AXIsProcessTrusted() else { return false }
+        activateIfNeeded(pid: pid)
+        if let frame = targetFrameCG, frame.width > 10, frame.height > 10,
+           let src = CGEventSource(stateID: .hidSystemState),
+           let move = CGEvent(
+               mouseEventSource: src,
+               mouseType: .mouseMoved,
+               mouseCursorPosition: CGPoint(x: frame.midX, y: frame.midY),
+               mouseButton: .left
+           ) {
+            move.setIntegerValueField(.eventSourceUserData, value: eventTag)
+            move.post(tap: .cghidEventTap)
+            Thread.sleep(forTimeInterval: 0.015)
+        }
         let delta: Int32 = direction == "up" ? Int32(lines) : -Int32(lines)
         guard let ev = CGEvent(
             scrollWheelEvent2Source: CGEventSource(stateID: .hidSystemState),
@@ -450,9 +609,7 @@ enum DesktopControlService {
 
     static func pressKey(_ chord: String, pid: pid_t? = nil) -> Bool {
         guard AXIsProcessTrusted() else { return false }
-        if let pid, let app = NSRunningApplication(processIdentifier: pid) {
-            app.activate(options: [])
-        }
+        activateIfNeeded(pid: pid)
         let parts = chord.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }
         guard let keyName = parts.last, let code = keyCode(for: keyName) else { return false }
         var flags: CGEventFlags = []

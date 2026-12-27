@@ -113,11 +113,11 @@ enum BrowserWatchService {
     }
 
     /// Resizes `image` so its longest side is <= `maxDimension` and encodes as JPEG Data.
-    static func encodeJPEG(
+    static func encodeJPEGWithDimensions(
         from image: CGImage,
         maxDimension: CGFloat = 1024,
         quality: CGFloat = 0.72
-    ) -> Data? {
+    ) -> (data: Data, width: Int, height: Int)? {
         let w = CGFloat(image.width)
         let h = CGFloat(image.height)
         guard w > 0, h > 0 else { return nil }
@@ -154,6 +154,14 @@ enum BrowserWatchService {
         let opts = [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
         CGImageDestinationAddImage(dest, finalImage, opts)
         guard CGImageDestinationFinalize(dest) else { return nil }
-        return mutable as Data
+        return (mutable as Data, finalImage.width, finalImage.height)
+    }
+
+    static func encodeJPEG(
+        from image: CGImage,
+        maxDimension: CGFloat = 1024,
+        quality: CGFloat = 0.72
+    ) -> Data? {
+        encodeJPEGWithDimensions(from: image, maxDimension: maxDimension, quality: quality)?.data
     }
 }

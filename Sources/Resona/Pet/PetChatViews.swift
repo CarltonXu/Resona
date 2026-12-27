@@ -1095,6 +1095,7 @@ private struct PetChatHeaderDragArea: NSViewRepresentable {
         }
 
         override func mouseDragged(with event: NSEvent) {
+            guard controller?.appState?.perception.isAttached != true else { return }
             let current = NSEvent.mouseLocation
             let dx = current.x - lastMouse.x
             let dy = current.y - lastMouse.y

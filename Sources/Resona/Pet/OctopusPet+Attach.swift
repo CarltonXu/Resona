@@ -36,24 +36,49 @@ extension OctopusPetController {
         NSScreen.screens.count > 1 && NSScreen.screensHaveSeparateSpaces
     }
 
-    private func resolvedAttachedLevelKind(appState: AppState) -> AttachPanelLevel {
+    func resolvedAttachedLevelKind(appState: AppState) -> AttachPanelLevel {
         guard appState.perception.isAttached,
               !isDragging,
               let targetID = appState.perception.attachedWindowIDValue
         else { return .attachedNormal }
+        // Only elevate 1pt above .normal while the attached app itself (or Resona's
+        // key attached chat drawer) owns focus; once the user switches to any other
+        // app/window, drop immediately to .attachedNormal so newly focused windows
+        // cleanly cover the pet, border, chat, and sprouted bubbles.
+        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let chatFocused = NSApp.isActive && chatOpen && (chatPanel?.isKeyWindow == true)
+        if frontPID != appState.perception.attachedPID && !chatFocused {
+            return .attachedNormal
+        }
         var ownIDs: Set<Int> = []
         if let n = panel?.windowNumber { ownIDs.insert(n) }
         if let n = borderPanel?.windowNumber { ownIDs.insert(n) }
         if let n = auxPanel?.windowNumber { ownIDs.insert(n) }
         if let n = chatPanel?.windowNumber { ownIDs.insert(n) }
-        let targetCGFrame: CGRect? = appState.perception.attachedWindowFrame.map { wf in
-            let primaryH = AXWindowHelper.primaryScreenHeight
-            let cgY = primaryH > 0 ? (primaryH - wf.origin.y - wf.size.height) : wf.origin.y
-            return CGRect(x: wf.origin.x, y: cgY, width: wf.size.width, height: wf.size.height)
+        let primaryH = AXWindowHelper.primaryScreenHeight
+        func toCGRect(_ appKitRect: CGRect) -> CGRect {
+            let cgY = primaryH > 0 ? (primaryH - appKitRect.origin.y - appKitRect.size.height) : appKitRect.origin.y
+            return CGRect(x: appKitRect.origin.x, y: cgY, width: appKitRect.size.width, height: appKitRect.size.height)
+        }
+        var checkCGFrame: CGRect? = appState.perception.attachedWindowFrame.map { wf in
+            toCGRect(CGRect(x: wf.origin.x, y: wf.origin.y, width: wf.size.width, height: wf.size.height))
+        }
+        if let base = checkCGFrame {
+            var expanded = base
+            if let aux = auxPanel, aux.isVisible, auxIsStacked(kind: auxKind, attached: true) {
+                expanded = expanded.union(toCGRect(aux.frame))
+            }
+            if let pet = panel, pet.isVisible {
+                expanded = expanded.union(toCGRect(pet.frame))
+            }
+            if chatOpen, let chat = chatPanel, chat.isVisible {
+                expanded = expanded.union(toCGRect(chat.frame))
+            }
+            checkCGFrame = expanded
         }
         let zOrder = appState.perception.service.zOrderAbove(
             windowID: targetID,
-            intersectingCGFrame: targetCGFrame,
+            intersectingCGFrame: checkCGFrame,
             ownWindowIDs: ownIDs,
             excludingSamePID: appState.perception.attachedPID
         ) + [Int(targetID)]
@@ -61,12 +86,25 @@ extension OctopusPetController {
         return occluded ? .attachedNormal : .attachedFront
     }
 
+    func auxStackAnchorWindowNumber(appState: AppState) -> Int? {
+        if !isDragging, panel?.isVisible == true {
+            return panel?.windowNumber
+        }
+        if borderPanel?.isVisible == true {
+            return borderPanel?.windowNumber
+        }
+        if chatOpen, chatPanel?.isVisible == true {
+            return chatPanel?.windowNumber
+        }
+        return appState.perception.attachedWindowIDValue.map { Int($0) }
+    }
+
     /// Aux kinds that belong to the attachment stack (ordered
     /// above the pet) vs transient alerts that float.
     func auxIsStacked(kind: PetAuxKind,
                               attached: Bool) -> Bool {
         attached && (kind == .chipWatching || kind == .chipNotice
-                         || kind == .replyBubble)
+                         || kind == .replyBubble || kind == .bubble)
     }
 
     /// Map the pure panel-behaviour policy to AppKit flags.

@@ -410,14 +410,18 @@ final class WindowAttachService {
                     if !rect.intersects(targetRect) {
                         return nil
                     }
-                    // Ignore same-app floating toolbars/popovers/auxiliary overlays unless
-                    // a distinct same-app window covers most of the target window.
+                    // Ignore small same-app toolbars/popovers/dropdowns, while counting
+                    // real peer windows of the same app (e.g. second browser window)
+                    // or overlays covering most of the attached stack.
                     if let excludingSamePID, ownerPID == excludingSamePID {
-                        let inter = rect.intersection(targetRect)
-                        let targetArea = max(1, targetRect.width * targetRect.height)
-                        let coverRatio = (inter.width * inter.height) / targetArea
-                        if coverRatio < 0.65 {
-                            return nil
+                        let isSmallTransient = rect.width < 260 || rect.height < 180
+                        if isSmallTransient {
+                            let inter = rect.intersection(targetRect)
+                            let targetArea = max(1, targetRect.width * targetRect.height)
+                            let coverRatio = (inter.width * inter.height) / targetArea
+                            if coverRatio < 0.65 {
+                                return nil
+                            }
                         }
                     }
                 }

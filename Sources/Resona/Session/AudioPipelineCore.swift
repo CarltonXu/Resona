@@ -208,20 +208,23 @@ enum HardwareAECMode: String, CaseIterable, Equatable {
 }
 
 enum AudioOutputRoutePolicy {
+    /// Keep Apple VoiceProcessingIO off in `.auto` mode: enabling
+    /// `setVoiceProcessingEnabled(true)` switches macOS speaker HAL into
+    /// voice-chat mode and ducks other apps' video/media output volume while
+    /// offering no cross-app AEC reference for `CATapDescription` system audio
+    /// (echo dedup is handled cleanly by `CrossTrackEchoFilter` + `MicAudioDSP`).
     static func shouldEnableHardwareAEC(
         mode: HardwareAECMode,
         outputTransport: AudioOutputTransportKind,
         captureSystem: Bool
     ) -> Bool {
+        _ = outputTransport
+        _ = captureSystem
         switch mode {
-        case .off:
+        case .off, .auto:
             return false
         case .on:
             return true
-        case .auto:
-            guard captureSystem else { return false }
-            return outputTransport == .builtInSpeaker
-                || outputTransport == .externalSpeakerOrDisplay
         }
     }
 }

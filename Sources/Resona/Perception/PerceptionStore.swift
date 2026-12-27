@@ -561,6 +561,8 @@ final class PerceptionStore: ObservableObject {
     /// Force an immediate geometry poll (e.g. right after MakeRoom moves the target window).
     @discardableResult
     func refreshAttachedGeometryNow(spriteSize: PetSize, screens: [PetRect]) -> FollowAction {
+        frameGate.reset()
+        followHeld = false
         lastPollAt = .distantPast
         return pollFollow(spriteSize: spriteSize, screens: screens, busy: true)
     }

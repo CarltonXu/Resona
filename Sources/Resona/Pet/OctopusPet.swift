@@ -108,6 +108,8 @@ final class OctopusPetController: NSObject, ObservableObject,
     var lastCeremonyWindowID: UInt32?
     var lastMakeRoomAt: Date = .distantPast
     var pendingMakeRoomWork: DispatchWorkItem?
+    var needsMakeRoomResettle = false
+    var lastAttachedFrameChangedAt: Date = .distantPast
     var restoredLeftoverMakeRoom = false
     /// Bumped to (re)focus the chat input without activating
     /// the app (nonactivating panel takes key status only).

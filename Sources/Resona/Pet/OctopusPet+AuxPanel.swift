@@ -127,9 +127,13 @@ extension OctopusPetController {
             kind = .none
             contentSize = PetAuxContentSize.chip
         }
-        if auxKind != kind { auxKind = kind }
+        let kindChanged = auxKind != kind
+        if kindChanged { auxKind = kind }
         guard kind != .none else {
-            if auxPanel.isVisible { auxPanel.orderOut(nil) }
+            if auxPanel.isVisible {
+                auxPanel.orderOut(nil)
+                if kindChanged { applyPanelLevels(appState: appState) }
+            }
             return
         }
         let sprite = spriteScreenFrame(panel: panel)
@@ -163,15 +167,21 @@ extension OctopusPetController {
         if auxPanel.ignoresMouseEvents != clickThrough {
             auxPanel.ignoresMouseEvents = clickThrough
         }
-        if !auxPanel.isVisible {
+        let wasVisible = auxPanel.isVisible
+        if kindChanged || !wasVisible {
+            applyPanelLevels(appState: appState)
+        }
+        if !wasVisible || (kindChanged && perception.isAttached) {
             if auxIsStacked(kind: kind,
                             attached: perception.isAttached) {
-                // Into the attach stack, not over everything:
-                // order in provisionally, the stack keeper
-                // asserts exact adjacency this same tick.
-                auxPanel.orderFront(nil)
+                if !wasVisible {
+                    auxPanel.orderFront(nil)
+                }
+                if let anchor = auxStackAnchorWindowNumber(appState: appState) {
+                    auxPanel.order(.above, relativeTo: anchor)
+                }
                 stackCheckForced = true
-            } else {
+            } else if !wasVisible {
                 auxPanel.orderFrontRegardless()
             }
         }

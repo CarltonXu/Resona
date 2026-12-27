@@ -25,10 +25,49 @@ struct DesktopElementEntry: Equatable, Identifiable {
     var centerY: Double { y + height / 2.0 }
 }
 
-enum DesktopElementTableFormatter {
-    static let maxPromptElements = 45
+struct DesktopShotMapping: Equatable {
+    let shotWidth: Int
+    let shotHeight: Int
+    let windowCGFrame: PetRect
 
-    static func compactTable(elements: [DesktopElementEntry]) -> String {
+    /// Maps screenshot pixel `(shotX, shotY)` (top-left origin) into Quartz global points
+    /// (modeled directly after Freefall `Mapping.to_global`).
+    func toGlobalCG(shotX: Double, shotY: Double) -> PetPoint {
+        guard shotWidth > 0, shotHeight > 0,
+              windowCGFrame.size.width > 0, windowCGFrame.size.height > 0
+        else {
+            return PetPoint(x: shotX, y: shotY)
+        }
+        let cx = min(max(shotX, 0), Double(shotWidth - 1))
+        let cy = min(max(shotY, 0), Double(shotHeight - 1))
+        let gx = windowCGFrame.origin.x + (cx + 0.5) * windowCGFrame.size.width / Double(shotWidth)
+        let gy = windowCGFrame.origin.y + (cy + 0.5) * windowCGFrame.size.height / Double(shotHeight)
+        return PetPoint(x: (gx * 10).rounded() / 10, y: (gy * 10).rounded() / 10)
+    }
+
+    /// Maps Quartz global point into screenshot pixel coordinates, or `nil` if outside `windowCGFrame`.
+    func toShotPoint(globalX: Double, globalY: Double) -> PetPoint? {
+        guard shotWidth > 0, shotHeight > 0,
+              windowCGFrame.size.width > 0, windowCGFrame.size.height > 0
+        else { return nil }
+        let lx = globalX - windowCGFrame.origin.x
+        let ly = globalY - windowCGFrame.origin.y
+        guard lx >= 0, lx <= windowCGFrame.size.width,
+              ly >= 0, ly <= windowCGFrame.size.height
+        else { return nil }
+        let sx = min(Double(shotWidth - 1), max(0, (lx * Double(shotWidth) / windowCGFrame.size.width).rounded()))
+        let sy = min(Double(shotHeight - 1), max(0, (ly * Double(shotHeight) / windowCGFrame.size.height).rounded()))
+        return PetPoint(x: sx, y: sy)
+    }
+}
+
+enum DesktopElementTableFormatter {
+    static let maxPromptElements = 75
+
+    static func compactTable(
+        elements: [DesktopElementEntry],
+        mapping: DesktopShotMapping? = nil
+    ) -> String {
         guard !elements.isEmpty else { return "" }
         var lines: [String] = []
         for el in elements.prefix(maxPromptElements) {
@@ -44,7 +83,11 @@ enum DesktopElementTableFormatter {
                !val.isEmpty, val != cleanName {
                 desc += " val=\"\(String(val.prefix(40)))\""
             }
-            desc += " @(\(Int(el.centerX.rounded())),\(Int(el.centerY.rounded())))"
+            if let mapping, let shotPt = mapping.toShotPoint(globalX: el.centerX, globalY: el.centerY) {
+                desc += " @(\(Int(shotPt.x)),\(Int(shotPt.y)))"
+            } else {
+                desc += " @(\(Int(el.centerX.rounded())),\(Int(el.centerY.rounded())))"
+            }
             lines.append(desc)
         }
         return lines.joined(separator: "\n")
@@ -57,6 +100,7 @@ enum DesktopCommand: Equatable {
     case attachBrowser
     case pressElement(Int)
     case clickPoint(x: Double, y: Double)
+    case doubleClickPoint(x: Double, y: Double)
     case typeElement(elementID: Int?, text: String)
     case pressKey(String)
     case scroll(direction: String, lines: Int)
@@ -99,14 +143,17 @@ enum DesktopLineParser {
             return .attachBrowser
         case "watch_video":
             return .watchVideo
-        case "press_ax", "click", "press":
+        case "press_ax", "click", "press", "double", "double_click":
             if let num = parseElementID(arg) {
-                return verb == "press" || verb == "press_ax" || verb == "click"
-                    ? .pressElement(num) : nil
+                return .pressElement(num)
             }
             let tokens = arg.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-            if verb == "click", tokens.count >= 2,
+            if (verb == "click" || verb == "double" || verb == "double_click"),
+               tokens.count >= 2,
                let x = Double(tokens[0]), let y = Double(tokens[1]) {
+                if verb == "double" || verb == "double_click" || tokens.contains("x2") {
+                    return .doubleClickPoint(x: x, y: y)
+                }
                 return .clickPoint(x: x, y: y)
             }
             if verb == "press", !arg.isEmpty {
@@ -218,11 +265,28 @@ enum DesktopIntentClassifier {
     private static let explicitActionMarkers = [
         "打开", "搜一下", "搜索", "找一个", "找个", "帮我搜", "帮我找",
         "去搜", "去打开", "自己看", "看完并总结", "看完总结", "看完帮我总结",
-        "点开", "点击", "点击第", "向下滚", "向上滚", "往下翻", "往上翻",
-        "刷新页面", "新建标签", "下一个标签", "上一个标签", "吸附浏览器", "自动看",
+        "点开", "点击", "点击第", "点一下", "点这个", "点那个", "点进", "帮我点", "按一下", "按下",
+        "选中", "选一下", "选择", "勾选", "取消勾选", "进入", "切换", "切换到", "切到",
+        "开启", "关闭", "关掉", "调大", "调小", "调高", "调低",
+        "向下滚", "向上滚", "往下翻", "往上翻", "往下", "往上", "向下", "向上", "滚动", "滑动", "滚到底", "回到顶部",
+        "刷新页面", "刷新", "新建标签", "下一个标签", "上一个标签", "返回上一页", "后退", "前进",
+        "吸附浏览器", "自动看", "播放", "暂停", "全屏", "点赞", "收藏", "关注",
         "在微信", "在飞书", "在访达", "在终端", "在备忘录", "在系统设置",
-        "发消息", "发给", "发送", "输入", "新建",
-        "open ", "search ", "youtube", "bilibili", "click ", "scroll ", "type ",
+        "发消息", "发给", "发送", "输入", "填写", "填入", "新建", "帮我操作", "帮我开启", "帮我关",
+        "open ", "search ", "youtube", "bilibili", "click ", "tap ", "press ",
+        "select ", "switch to ", "turn on ", "turn off ", "toggle ", "scroll ", "type ", "fill ", "close ",
+    ]
+
+    private static let strongPassiveQuestionMarkers = [
+        "讲了什么", "说了什么", "聊什么", "什么意思", "怎么回复", "回复他", "回复她",
+        "起草", "拟一个", "拟条", "帮我回", "为什么", "为何", "是谁", "负责人", "解释一下",
+    ]
+
+    private static let strongUIImperativeMarkers = [
+        "点开", "点击", "点一下", "点这个", "点进", "帮我点", "按一下", "按下",
+        "打开", "关闭", "关掉", "开启", "切换", "切到", "勾选", "取消勾选", "选中",
+        "输入", "填写", "填入", "滚动", "滑动", "往下", "往上", "刷新", "播放", "暂停",
+        "click ", "tap ", "press ", "toggle ", "turn on ", "turn off ", "switch to ", "scroll ", "type ", "fill ",
     ]
 
     /// True when the spoken/typed utterance requests desktop/browser action or video search+watch
@@ -233,7 +297,27 @@ enum DesktopIntentClassifier {
         let lower = trimmed.lowercased()
         if InstantDesktopRouter.routeVideoSearchAndWatch(trimmed) != nil { return true }
         if InstantDesktopRouter.routeInstantCommand(trimmed) != nil { return true }
-        return explicitActionMarkers.contains { lower.contains($0) }
+
+        let hasStrongUIImperative = strongUIImperativeMarkers.contains { lower.contains($0) }
+        if !hasStrongUIImperative && strongPassiveQuestionMarkers.contains(where: { lower.contains($0) }) {
+            return false
+        }
+        if explicitActionMarkers.contains(where: { lower.contains($0) }) {
+            return true
+        }
+        if trimmed.range(
+            of: #"(把|将).{1,24}?(打开|关闭|关掉|关了|开启|开了|勾选|选上|点开|点击|切换|调大|调小|调高|调低|删掉|删除)"#,
+            options: .regularExpression
+        ) != nil {
+            return true
+        }
+        if trimmed.range(
+            of: #"^(点|按|选|搜|找|填|关|开|切|刷|播|停|发)"#,
+            options: .regularExpression
+        ) != nil && !trimmed.hasSuffix("?") && !trimmed.hasSuffix("？") {
+            return true
+        }
+        return false
     }
 }
 

@@ -5259,13 +5259,14 @@ do {
     checkEqual(acc.flush()?.count, 80, "audioPipeline: flush returns remaining tail bytes")
     check(acc.flush() == nil, "audioPipeline: second flush returns nil")
 
-    // 5. Smart hardware AEC route policy enables AEC on speakers when capturing system audio, disables on headphones.
-    check(AudioOutputRoutePolicy.shouldEnableHardwareAEC(
+    // 5. Smart hardware AEC route policy avoids macOS VoiceProcessingIO ducking in .auto mode
+    // so video/media playback volume stays untouched during meeting recording.
+    check(!AudioOutputRoutePolicy.shouldEnableHardwareAEC(
         mode: .auto, outputTransport: .builtInSpeaker, captureSystem: true),
-          "audioPipeline: auto AEC enabled on built-in speakers with system capture")
-    check(AudioOutputRoutePolicy.shouldEnableHardwareAEC(
+          "audioPipeline: auto AEC disabled on built-in speakers to prevent media ducking")
+    check(!AudioOutputRoutePolicy.shouldEnableHardwareAEC(
         mode: .auto, outputTransport: .externalSpeakerOrDisplay, captureSystem: true),
-          "audioPipeline: auto AEC enabled on external display/speakers with system capture")
+          "audioPipeline: auto AEC disabled on external speakers to prevent media ducking")
     check(!AudioOutputRoutePolicy.shouldEnableHardwareAEC(
         mode: .auto, outputTransport: .wiredHeadphones, captureSystem: true),
           "audioPipeline: auto AEC disabled on wired headphones")
@@ -5500,6 +5501,48 @@ do {
         layer: 0, isOnScreen: true, zIndex: 0)
     check(AttachGeometry.isSystemWindow(wechatIME),
           "attachSystem: blocks localized WeChat input method overlay")
+
+    // 12. Natural-language desktop/browser automation routing, VLM screenshot mapping,
+    // and attached chat resize MakeRoom alignment.
+    check(DesktopIntentClassifier.shouldHandleWithDesktopAgent("帮我点一下右上角的登录按钮"),
+          "desktopClassifier: routes natural Chinese click instruction")
+    check(DesktopIntentClassifier.shouldHandleWithDesktopAgent("把深色模式开启"),
+          "desktopClassifier: routes ba-construction system settings toggle instruction")
+    check(DesktopIntentClassifier.shouldHandleWithDesktopAgent("点击第一个搜索结果"),
+          "desktopClassifier: routes browser page click instruction")
+    check(DesktopIntentClassifier.shouldHandleWithDesktopAgent("click the Sign In button"),
+          "desktopClassifier: routes English click imperative")
+    check(!DesktopIntentClassifier.shouldHandleWithDesktopAgent("这个网页主要讲了什么？"),
+          "desktopClassifier: keeps passive page Q&A out of desktop agent")
+    check(!DesktopIntentClassifier.shouldHandleWithDesktopAgent("为什么提交按钮是灰色的？"),
+          "desktopClassifier: keeps explanation question out of desktop agent")
+
+    checkEqual(DesktopLineParser.parse("double 400 260"),
+               .doubleClickPoint(x: 400, y: 260),
+               "desktopParser: parses double X Y command")
+
+    let winBounds = PetRect(origin: PetPoint(x: 200, y: 100), size: PetSize(width: 1200, height: 800))
+    let shotMap = DesktopShotMapping(shotWidth: 600, shotHeight: 400, windowCGFrame: winBounds)
+    let centerCG = shotMap.toGlobalCG(shotX: 300, shotY: 200)
+    check(abs(centerCG.x - 801.0) < 0.05 && abs(centerCG.y - 501.0) < 0.05,
+          "shotMapping: maps screenshot pixels to Quartz global points proportionally")
+    let mappedTbl = DesktopElementTableFormatter.compactTable(elements: [
+        DesktopElementEntry(id: 1, role: "AXButton", name: "Submit", value: nil,
+                            x: 780, y: 480, width: 40, height: 40, isEnabled: true, isSecure: false, isInteractive: true)
+    ], mapping: shotMap)
+    check(mappedTbl.contains("@(300,200)"),
+          "desktopElements: renders element coords in screenshot pixel space when mapping active")
+
+    let resettleScreen = PetRect(origin: PetPoint(x: 0, y: 0), size: PetSize(width: 1440, height: 875))
+    let widenedWindow = PetRect(origin: PetPoint(x: 0, y: 40), size: PetSize(width: 1120, height: 800))
+    let resizeResettle = PetMakeRoomPlanner.plan(targetFrame: widenedWindow, visibleScreen: resettleScreen, preferredChatWidth: 420)
+    check(resizeResettle.changed
+          && resettleScreen.maxX - resizeResettle.putFrame.maxX >= 419,
+          "makeRoom: reserves full preferredChatWidth even when room falls between minWidth and preferredWidth")
+    let shortWin = PetRect(origin: PetPoint(x: 100, y: 650), size: PetSize(width: 600, height: 150))
+    let shortSide = PetDesktopChatPlacement.sideAttachedFrame(windowFrame: shortWin, visibleScreen: resettleScreen)
+    check(abs(shortSide.maxY - shortWin.maxY) < 0.01 && shortSide.size.height >= 200,
+          "petChat: keeps top edge welded flush to attached window even when height clamps to minimum 200pt")
 }
 
 // MARK: - Result

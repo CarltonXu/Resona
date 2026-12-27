@@ -659,8 +659,8 @@ enum PetDesktopChatPlacement {
     }
 
     /// Attached right-side chat frame welded flush to `windowFrame.maxX` (`gap = 0`), matching
-    /// `windowFrame.minY` and `windowFrame.height` (`Tako Windows.placeSide`). Only clamps vertically
-    /// if the attached window itself overflows outside `visibleScreen`.
+    /// `windowFrame.minY` and `windowFrame.height` (`Tako Windows.placeSide`). Keeps top edge
+    /// locked to `windowFrame.maxY` even if a window is shorter than 200pt.
     static func sideAttachedFrame(
         windowFrame: PetRect,
         visibleScreen: PetRect,
@@ -672,9 +672,9 @@ enum PetDesktopChatPlacement {
             : max(visibleScreen.minX, visibleScreen.maxX - attachedMinWidth)
         let maxAvailW = max(attachedMinWidth, visibleScreen.maxX - x)
         let width = min(preferredWidth, maxAvailW)
-        let topY = min(windowFrame.maxY, visibleScreen.maxY)
-        let botY = max(windowFrame.minY, visibleScreen.minY)
-        let height = max(200.0, topY - botY)
+        let topY = windowFrame.maxY
+        let height = max(200.0, windowFrame.size.height)
+        let botY = topY - height
         return PetRect(origin: PetPoint(x: x, y: botY), size: PetSize(width: width, height: height))
     }
 }

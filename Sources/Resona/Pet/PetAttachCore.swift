@@ -136,7 +136,7 @@ enum PetMakeRoomPlanner {
 
     /// Compute desired AX target window frame (horizontal slide / narrow in CG coordinates
     /// matching AppKit horizontal X/width identically). `changed` is false when the right side
-    /// already fits `minChatWidth` cleanly.
+    /// already fits the reserved drawer width cleanly.
     static func plan(
         targetFrame: PetRect,
         visibleScreen: PetRect,
@@ -144,12 +144,13 @@ enum PetMakeRoomPlanner {
         minChatWidth: Double = defaultMinChatWidth,
         gap: Double = defaultGap
     ) -> (putFrame: PetRect, changed: Bool) {
-        let rightRoom = visibleScreen.maxX - targetFrame.maxX - gap
-        guard rightRoom < minChatWidth else {
-            return (targetFrame, false)
-        }
         let maxShareableChat = max(minChatWidth, visibleScreen.size.width - minimumSharedTargetWidth - gap)
         let reservedRight = min(preferredChatWidth, maxShareableChat)
+        let requiredRight = max(minChatWidth, reservedRight)
+        let rightRoom = visibleScreen.maxX - targetFrame.maxX - gap
+        guard rightRoom < requiredRight - 1 else {
+            return (targetFrame, false)
+        }
         let desiredTargetMaxX = visibleScreen.maxX - reservedRight - gap
 
         // Step 1: slide left as far as screen margin allows while keeping width.
@@ -177,7 +178,7 @@ enum PetMakeRoomPlanner {
     static func isStillWherePut(
         current: PetRect,
         record: MovedWindowRecord,
-        tolerance: Double = 24
+        tolerance: Double = 8
     ) -> Bool {
         abs(current.origin.x - record.putX) <= tolerance
             && abs(current.size.width - record.putWidth) <= tolerance
