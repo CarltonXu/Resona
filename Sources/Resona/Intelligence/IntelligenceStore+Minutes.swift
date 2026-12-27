@@ -8,10 +8,13 @@ extension IntelligenceStore {
                                   segments: [Segment], directory: URL) {
         // Continuous watching can mint an entry every ~10s;
         // the deterministic screen-text section refreshes every
-        // time, but an LLM minutes pass at most once a minute
-        // from screen changes alone.
-        if isConfigured, settings.autoMinutesOnStop, segments.count >= 4,
-           Date().timeIntervalSince(lastScreenMinutesLLMAt) >= 60 {
+        // time, while a calm background incremental LLM pass runs
+        // at most once every 90s when new speech has arrived.
+        if isConfigured, settings.autoMinutesOnStop,
+           segments.count >= 4,
+           segments.count > lastMinutesSegmentCount,
+           !state(for: .minutes).isRunning,
+           Date().timeIntervalSince(lastScreenMinutesLLMAt) >= 90 {
             lastScreenMinutesLLMAt = Date()
             lastMinutesSegmentCount = segments.count
             lastMinutesUpdateAt = Date()
@@ -32,8 +35,9 @@ extension IntelligenceStore {
     }
 
     /// Live rolling minutes: first pass after >= 4 segments, then
-    /// every >= 6 new segments and >= 25 s. Incremental — only the
-    /// delta since the cursor is sent with the capped draft.
+    /// every >= 10 new segments and >= 45 s. Incremental passes append
+    /// only new delta points without erasing/rewriting existing text;
+    /// ending the session (`isFinal == true`) consolidates everything once.
     func maybeUpdateLiveMinutes(recording: Recording, segments: [Segment], directory: URL) {
         guard settings.autoMinutesOnStop, isConfigured,
               !state(for: .minutes).isRunning else { return }
@@ -41,7 +45,7 @@ extension IntelligenceStore {
         let elapsedSince = Date().timeIntervalSince(lastMinutesUpdateAt)
         let shouldTrigger = lastMinutesSegmentCount == 0
             ? newCount >= 4
-            : (newCount >= 6 && elapsedSince >= 25)
+            : (newCount >= 10 && elapsedSince >= 45)
         guard shouldTrigger else { return }
         lastMinutesSegmentCount = segments.count
         lastMinutesUpdateAt = Date()
@@ -104,9 +108,13 @@ extension IntelligenceStore {
             }
             return
         }
+        let existingBody = MinutesSourceComposer.strippingManaged(from: existing)
+        // Only reuse the locked live draft during active recording updates;
+        // on stop (`isFinal == true`), consolidate the full meeting into one clean draft.
         let reuseSameSessionDraft = sameSession
+            && !isFinal
             && (!manual || live)
-            && !MinutesSourceComposer.strippingManaged(from: existing).isEmpty
+            && !existingBody.isEmpty
         let plan = MinutesPlanner.plan(
             segments: segments,
             existingDraft: reuseSameSessionDraft ? existing : "",
@@ -145,11 +153,16 @@ extension IntelligenceStore {
         let shouldStreamToLive = live && generation == sessionGeneration
         let shouldStreamToSelected = !live && library.selectedRecordingID == recording.id
         let existingArg = plan.mode == .incremental
-            ? MinutesSourceComposer.strippingManaged(from: existing)
+            ? existingBody
             : ""
         let allowedScreenTexts = settings.screenTextToLLMEnabled ? texts : []
+        // Only stream character-by-character when generating onto a blank page!
+        // When minutes already exist on screen (incremental delta append, post-stop
+        // consolidation, or manual regenerate), keep the readable draft intact in place
+        // and swap/append atomically once ready — zero screen wipe or jump.
+        let allowLivePartialStream = existingBody.isEmpty && (shouldStreamToLive || shouldStreamToSelected)
         let onPartialHandler: (@Sendable (String) -> Void)?
-        if shouldStreamToLive || shouldStreamToSelected {
+        if allowLivePartialStream {
             onPartialHandler = { [weak self] partial in
                 guard throttle.shouldEmit(partial) else { return }
                 Task { @MainActor [weak self] in
@@ -244,8 +257,26 @@ extension IntelligenceStore {
             guard !rawMD.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw CaptureError.message(settings.l10n.t("minutes.emptyReply"))
             }
+            if plan.mode == .incremental && MinutesIncrementalComposer.isNoOpDelta(rawMD) {
+                if live, generation == sessionGeneration,
+                   liveRecordingIDProvider() == nil
+                    || liveRecordingIDProvider() == recording.id {
+                    minutesCursorID = plan.newCursorID
+                }
+                if generation == sessionGeneration {
+                    transition(.minutes, .succeed)
+                }
+                activeTaskHandles.removeValue(forKey: AITaskDescriptor.minutes.id)
+                return
+            }
+            let mergedBody = plan.mode == .incremental
+                ? MinutesIncrementalComposer.mergeDelta(
+                    existingBody: existingArg,
+                    deltaMarkdown: rawMD,
+                    isChinese: isChinese)
+                : rawMD
             let md = MinutesSourceComposer.applyingPrepared(
-                source: source, cleanedScreenTexts: cleanedTexts, to: rawMD,
+                source: source, cleanedScreenTexts: cleanedTexts, to: mergedBody,
                 isChinese: isChinese)
             try store.saveMinutesMarkdown(md, in: directory)
             if let updatedCache {

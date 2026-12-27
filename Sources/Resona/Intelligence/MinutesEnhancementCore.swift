@@ -100,6 +100,38 @@ enum TimestampCitationPolicy {
             return nil
         }
     }
+
+    /// Resolves the best transcript segment matching a clicked timestamp (seconds),
+    /// preferring committed segments over partials and working identically during live
+    /// capture or without an audio playback track.
+    static func findNearestSegmentID(at seconds: Double, in segments: [Segment]) -> UUID? {
+        guard !segments.isEmpty else { return nil }
+        let committed = segments.filter { !$0.isPartial }
+        let candidates = (committed.isEmpty ? segments : committed).sorted { $0.start < $1.start }
+
+        let covering = candidates.filter { seg in
+            let segEnd = max(seg.end, seg.start)
+            return seconds >= seg.start - 0.35 && seconds <= segEnd + 0.35
+        }
+        if let bestCover = covering.min(by: { lhs, rhs in
+            let lhsMid = (lhs.start + max(lhs.end, lhs.start)) / 2.0
+            let rhsMid = (rhs.start + max(rhs.end, rhs.start)) / 2.0
+            return abs(lhsMid - seconds) < abs(rhsMid - seconds)
+        }) {
+            return bestCover.id
+        }
+
+        return candidates.min(by: { lhs, rhs in
+            let lhsEnd = max(lhs.end, lhs.start)
+            let rhsEnd = max(rhs.end, rhs.start)
+            let lhsDist = max(0.0, max(lhs.start - seconds, seconds - lhsEnd))
+            let rhsDist = max(0.0, max(rhs.start - seconds, seconds - rhsEnd))
+            if abs(lhsDist - rhsDist) > 0.01 {
+                return lhsDist < rhsDist
+            }
+            return lhs.start < rhs.start
+        })?.id
+    }
 }
 
 // MARK: - Custom JSON Prompt Templates & Language Translation Cache (Meetily-inspired)

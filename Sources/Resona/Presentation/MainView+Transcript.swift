@@ -576,51 +576,105 @@ extension MainView {
                 Divider().opacity(0.45)
             }
             ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 6) {
-                        ForEach(visibleSegments) { segment in
-                            SegmentRow(segment: segment).id(segment.id)
+                ZStack(alignment: .bottomTrailing) {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 6) {
+                            ForEach(visibleSegments) { segment in
+                                SegmentRow(segment: segment).id(segment.id)
+                            }
+                            if visibleSegments.isEmpty {
+                                emptyState
+                            }
                         }
-                        if visibleSegments.isEmpty {
-                            emptyState
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 14)
+                    }
+                    .onChange(of: appState.displayedSegments.count) {
+                        if session.isActive && !appState.liveAutoScrollPausedByJump {
+                            scrollToBottom(proxy)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 14)
-                }
-                .onChange(of: appState.displayedSegments.count) {
-                    if session.isActive { scrollToBottom(proxy) }
-                }
-                .onChange(of: session.partialSegments.values.first?.text) {
-                    if session.isActive { scrollToBottom(proxy) }
-                }
-                .onChange(of: library.activePlaybackSegmentID) {
-                    guard !session.isActive,
-                          library.playback.isPlaying,
-                          let id = library.activePlaybackSegmentID
-                    else { return }
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        proxy.scrollTo(id, anchor: .center)
+                    .onChange(of: session.partialSegments.values.first?.text) {
+                        if session.isActive && !appState.liveAutoScrollPausedByJump {
+                            scrollToBottom(proxy)
+                        }
                     }
-                }
-                .onAppear {
-                    syncPlaybackFilter(
-                        speakers: speakers,
-                        visibleSegments: visibleSegments
-                    )
-                }
-                .onChange(of: speakerFilterKey) {
-                    syncPlaybackFilter(
-                        speakers: speakers,
-                        visibleSegments: visibleSegments
-                    )
-                }
-                .onChange(of: visibleSegments.map(\.id)) {
-                    syncPlaybackFilter(
-                        speakers: speakers,
-                        visibleSegments: visibleSegments
-                    )
+                    .onChange(of: appState.jumpScrollToken) {
+                        guard let targetID = appState.jumpedSegmentID else { return }
+                        if speakerFilterKey != nil,
+                           !visibleSegments.contains(where: { $0.id == targetID }) {
+                            speakerFilterKey = nil
+                        }
+                        DispatchQueue.main.async {
+                            withAnimation(.easeInOut(duration: 0.28)) {
+                                proxy.scrollTo(targetID, anchor: .center)
+                            }
+                        }
+                    }
+                    .onChange(of: appState.liveAutoScrollPausedByJump) {
+                        if !appState.liveAutoScrollPausedByJump && session.isActive {
+                            DispatchQueue.main.async {
+                                scrollToBottom(proxy)
+                            }
+                        }
+                    }
+                    .onChange(of: library.activePlaybackSegmentID) {
+                        guard !session.isActive,
+                              library.playback.isPlaying,
+                              let id = library.activePlaybackSegmentID
+                        else { return }
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            proxy.scrollTo(id, anchor: .center)
+                        }
+                    }
+                    .onAppear {
+                        syncPlaybackFilter(
+                            speakers: speakers,
+                            visibleSegments: visibleSegments
+                        )
+                        if let targetID = appState.jumpedSegmentID {
+                            if speakerFilterKey != nil,
+                               !visibleSegments.contains(where: { $0.id == targetID }) {
+                                speakerFilterKey = nil
+                            }
+                            DispatchQueue.main.async {
+                                withAnimation(.easeInOut(duration: 0.28)) {
+                                    proxy.scrollTo(targetID, anchor: .center)
+                                }
+                            }
+                        }
+                    }
+                    .onChange(of: speakerFilterKey) {
+                        syncPlaybackFilter(
+                            speakers: speakers,
+                            visibleSegments: visibleSegments
+                        )
+                    }
+                    .onChange(of: visibleSegments.map(\.id)) {
+                        syncPlaybackFilter(
+                            speakers: speakers,
+                            visibleSegments: visibleSegments
+                        )
+                    }
+
+                    if session.isActive && session.viewingLiveSession && appState.liveAutoScrollPausedByJump {
+                        Button {
+                            appState.resumeLiveAutoScroll()
+                        } label: {
+                            Label(l.t("transcript.resumeLiveScroll"), systemImage: "arrow.down.circle.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(Theme.accent, in: Capsule())
+                                .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, 16)
+                        .padding(.bottom, 14)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
                 }
             }
         }

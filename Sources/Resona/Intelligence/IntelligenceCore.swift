@@ -254,6 +254,50 @@ enum MinutesPlanner {
     }
 }
 
+/// Composes true incremental live-minutes deltas onto a locked base draft without
+/// wiping or rewriting existing content mid-recording.
+enum MinutesIncrementalComposer {
+    static let liveUpdatesMarker = "<!-- resona:live-updates -->"
+
+    static func isNoOpDelta(_ reply: String) -> Bool {
+        let normalized = reply
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+            .lowercased()
+        if normalized.isEmpty { return true }
+        return ["no_update", "noupdate", "none", "无新增要点", "无实质新增", "无更新", "暂无新增"]
+            .contains(normalized)
+    }
+
+    static func mergeDelta(
+        existingBody: String,
+        deltaMarkdown: String,
+        isChinese: Bool
+    ) -> String {
+        let base = existingBody.trimmingCharacters(in: .whitespacesAndNewlines)
+        let delta = deltaMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !delta.isEmpty, !isNoOpDelta(delta) else { return base }
+        guard !base.isEmpty else { return delta }
+
+        if base.contains(liveUpdatesMarker) {
+            return base + "\n" + delta
+        }
+        let heading = isChinese ? "## 实时增量记录" : "## Live Updates"
+        return """
+        \(base)
+
+        \(liveUpdatesMarker)
+        \(heading)
+
+        \(delta)
+        """.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func strippingLiveUpdatesMarker(from markdown: String) -> String {
+        markdown.replacingOccurrences(of: liveUpdatesMarker + "\n", with: "")
+            .replacingOccurrences(of: liveUpdatesMarker, with: "")
+    }
+}
+
 // MARK: - Connector outcomes (P1-6: failure is distinguishable)
 
 /// Why a connector search failed. Rendered to the user via L10n keys

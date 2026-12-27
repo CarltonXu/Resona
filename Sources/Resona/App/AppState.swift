@@ -68,7 +68,13 @@ final class AppState: ObservableObject {
     /// Floating panel collapsed/expanded + detail tab (presentation state).
     @Published var overlayCollapsed: Bool = false
     @Published var overlayExpanded: Bool = false
-    @Published var detailTab: String = "transcript" // "minutes" | "transcript"
+    @Published var detailTab: String = "transcript" // "minutes" | "transcript" | "split"
+    /// Highlighted target segment when locating a minutes timestamp inside transcript.
+    @Published var jumpedSegmentID: UUID?
+    @Published var jumpScrollToken: Int = 0
+    /// True while inspecting an earlier timestamp during live recording so auto-scroll
+    /// does not snap back to the bottom on subsequent partial speech chunks.
+    @Published var liveAutoScrollPausedByJump: Bool = false
     /// Selected settings section (custom static sidebar navigation).
     @Published var settingsTab: String = "general"
     @Published var taggingSegment: Segment?
@@ -270,6 +276,8 @@ final class AppState: ObservableObject {
         library.onSelectionChanged = { [weak self] in
             guard let self else { return }
             self.session.viewingLiveSession = false
+            self.jumpedSegmentID = nil
+            self.liveAutoScrollPausedByJump = false
             self.intelligence.selectionChanged()
         }
         library.onError = { [weak self] message in
@@ -298,6 +306,8 @@ final class AppState: ObservableObject {
         }
         session.onSessionBegan = { [weak self] in
             guard let self else { return }
+            self.jumpedSegmentID = nil
+            self.liveAutoScrollPausedByJump = false
             self.liveCopilotOpen = false
             self.copilotDismissedSproutCount = 0
             self.complianceNoticeDismissedThisSession = false

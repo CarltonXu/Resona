@@ -14,7 +14,10 @@ struct SegmentRow: View {
     private var isActiveLine: Bool {
         library.activePlaybackSegmentID == segment.id
     }
-        private var trackColor: Color {
+    private var isJumpedTarget: Bool {
+        appState.jumpedSegmentID == segment.id
+    }
+    private var trackColor: Color {
         Theme.speakerColor(for: segment)
     }
 
@@ -71,6 +74,26 @@ struct SegmentRow: View {
                         Image(systemName: "speaker.wave.2.fill")
                             .font(.caption2)
                             .foregroundStyle(Theme.accent)
+                    }
+                    if isJumpedTarget {
+                        Button {
+                            appState.clearJumpedSegmentHighlight()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "scope")
+                                    .font(.caption2.weight(.bold))
+                                Text(l.t("transcript.locatedBadge"))
+                                    .font(.caption2.weight(.semibold))
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .opacity(0.75)
+                            }
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.16), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
                 if settings.showOriginal {
@@ -129,12 +152,27 @@ struct SegmentRow: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .background(
-            isActiveLine ? Theme.accentTint : Color.clear,
+            isJumpedTarget
+                ? Color.orange.opacity(0.14)
+                : (isActiveLine ? Theme.accentTint : Color.clear),
             in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
+        .overlay(alignment: .leading) {
+            if isJumpedTarget {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(Color.orange)
+                    .frame(width: 4)
+                    .padding(.vertical, 4)
+            }
+        }
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(isActiveLine ? Theme.accentBorder : Color.clear, lineWidth: 1)
+                .stroke(
+                    isJumpedTarget
+                        ? Color.orange.opacity(0.8)
+                        : (isActiveLine ? Theme.accentBorder : Color.clear),
+                    lineWidth: isJumpedTarget ? 1.5 : 1
+                )
         )
         .contentShape(Rectangle())
         .onTapGesture {

@@ -135,26 +135,50 @@ extension AppState {
 
     // MARK: - Timestamp & Cross-Recording Deep Links
 
+    func locateTranscriptTimestamp(_ seconds: Double) {
+        let targetID = TimestampCitationPolicy.findNearestSegmentID(at: seconds, in: displayedSegments)
+        jumpedSegmentID = targetID
+        jumpScrollToken += 1
+        if session.isActive && session.viewingLiveSession {
+            liveAutoScrollPausedByJump = true
+        } else if !session.isActive && library.playback.hasAudio {
+            library.playback.seek(to: seconds)
+        }
+    }
+
+    func resumeLiveAutoScroll() {
+        liveAutoScrollPausedByJump = false
+        jumpedSegmentID = nil
+    }
+
+    func clearJumpedSegmentHighlight() {
+        jumpedSegmentID = nil
+    }
+
     func handleResonaDeepLink(_ link: ResonaDeepLink) {
         switch link {
         case .seek(let seconds):
-            detailTab = "transcript"
-            if !session.isActive && library.playback.hasAudio {
-                library.playback.seek(to: seconds)
+            // Preserve Split view ("split") so right-hand minutes stay open while
+            // the left transcript column scrolls to and highlights the cited line.
+            if detailTab != "split" {
+                detailTab = "transcript"
             }
+            locateTranscriptTimestamp(seconds)
         case .recording(let id, let seconds):
             guard library.recordings.contains(where: { $0.id == id }) else { return }
             if session.isActive && session.viewingLiveSession {
                 session.viewingLiveSession = false
             }
             library.select(id: id)
-            detailTab = "transcript"
+            if detailTab != "split" {
+                detailTab = "transcript"
+            }
             if let seconds {
                 Task { @MainActor [weak self] in
                     for _ in 0..<25 {
                         guard let self, self.library.selectedRecordingID == id else { return }
-                        if !self.library.isLoadingSelection && self.library.playback.hasAudio {
-                            self.library.playback.seek(to: seconds)
+                        if !self.library.isLoadingSelection {
+                            self.locateTranscriptTimestamp(seconds)
                             return
                         }
                         try? await Task.sleep(for: .milliseconds(80))

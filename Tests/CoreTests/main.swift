@@ -5541,6 +5541,44 @@ do {
     let shortSide = PetDesktopChatPlacement.sideAttachedFrame(windowFrame: shortWin, visibleScreen: resettleScreen)
     check(abs(shortSide.maxY - shortWin.maxY) < 0.01 && shortSide.size.height >= 200,
           "petChat: keeps top edge welded flush to attached window even when height clamps to minimum 200pt")
+
+    // 13. Locked-body incremental live minutes & timestamp citation segment resolution.
+    check(MinutesIncrementalComposer.isNoOpDelta("NO_UPDATE."),
+          "minutesIncremental: recognizes NO_UPDATE reply as no-op delta")
+    check(MinutesIncrementalComposer.isNoOpDelta("无新增要点。"),
+          "minutesIncremental: recognizes localized no-op delta")
+    let baseDraft = "> 核心结论\n\n## 核心议题\n- 确定接口协议"
+    let firstDelta = MinutesIncrementalComposer.mergeDelta(
+        existingBody: baseDraft,
+        deltaMarkdown: "- **[部署节奏]** 预计周五发布 [03:15]",
+        isChinese: true
+    )
+    check(firstDelta.hasPrefix(baseDraft) && firstDelta.contains("实时增量记录") && firstDelta.contains("周五发布"),
+          "minutesIncremental: preserves locked existing draft verbatim while appending first delta")
+    let secondDelta = MinutesIncrementalComposer.mergeDelta(
+        existingBody: firstDelta,
+        deltaMarkdown: "- [ ] 确认压测报告 — 张三 [05:20]",
+        isChinese: true
+    )
+    check(secondDelta.hasPrefix(firstDelta) && secondDelta.contains("压测报告"),
+          "minutesIncremental: appends subsequent delta cleanly without duplicating live-updates header")
+    let noOpMerge = MinutesIncrementalComposer.mergeDelta(
+        existingBody: secondDelta,
+        deltaMarkdown: "NO_UPDATE",
+        isChinese: true
+    )
+    checkEqual(noOpMerge, secondDelta,
+               "minutesIncremental: leaves draft untouched on NO_UPDATE")
+
+    let ts1 = final("第一段", start: 5, end: 18)
+    let ts2 = final("第二段", start: 40, end: 52)
+    let tsPartial = partial("识别中…", start: 60, end: 64)
+    checkEqual(TimestampCitationPolicy.findNearestSegmentID(at: 44, in: [ts1, ts2, tsPartial]),
+               ts2.id,
+               "timestampLocate: matches exact segment covering cited timestamp")
+    checkEqual(TimestampCitationPolicy.findNearestSegmentID(at: 26, in: [ts1, ts2, tsPartial]),
+               ts1.id,
+               "timestampLocate: falls back to nearest committed segment outside bounds")
 }
 
 // MARK: - Result
