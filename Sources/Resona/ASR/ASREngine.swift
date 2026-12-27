@@ -62,9 +62,20 @@ enum NativeASRLibrary {
 
 /// Engine selection: native when its library is present, Python sidecar
 /// otherwise; the user can force either in settings.
+struct ASRRunOverrides: Equatable {
+    var modelFamily: String? = nil
+    var languageHint: String? = nil
+}
+
 enum ASREngineFactory {
-    static func make(settings: AppSettings, enableVoiceprint: Bool = true) throws -> ASREngine {
-        if settings.asrModelFamily == "whisper" && !NativeASRLibrary.isAvailable {
+    static func make(
+        settings: AppSettings,
+        enableVoiceprint: Bool = true,
+        batchMode: Bool = false,
+        overrides: ASRRunOverrides = ASRRunOverrides()
+    ) throws -> ASREngine {
+        let effectiveFamily = overrides.modelFamily ?? settings.asrModelFamily
+        if effectiveFamily == "whisper" && !NativeASRLibrary.isAvailable {
             throw CaptureError.message(settings.l10n.t("error.whisperRequiresNative"))
         }
         switch settings.asrEngineMode {
@@ -72,12 +83,21 @@ enum ASREngineFactory {
             guard NativeASRLibrary.isAvailable else {
                 throw CaptureError.message(settings.l10n.t("engine.libMissing"))
             }
-            return NativeASREngine(enableVoiceprint: enableVoiceprint)
+            return NativeASREngine(
+                enableVoiceprint: enableVoiceprint,
+                batchMode: batchMode,
+                overrides: overrides
+            )
         case "python":
-            return ASRSidecar()
+            return ASRSidecar(batchMode: batchMode)
         default:  // auto
             return NativeASRLibrary.isAvailable
-                ? NativeASREngine(enableVoiceprint: enableVoiceprint) : ASRSidecar()
+                ? NativeASREngine(
+                    enableVoiceprint: enableVoiceprint,
+                    batchMode: batchMode,
+                    overrides: overrides
+                )
+                : ASRSidecar(batchMode: batchMode)
         }
     }
 

@@ -16,6 +16,11 @@ final class ASRSidecar: ASREngine {
     private let writeQueue = DispatchQueue(label: "resona.asr.write")
     private let readQueue = DispatchQueue(label: "resona.asr.read")
     private var stdoutBuffer = Data()
+    private let batchMode: Bool
+
+    init(batchMode: Bool = false) {
+        self.batchMode = batchMode
+    }
 
     func start(settings: AppSettings) throws {
         let python = settings.pythonPath.isEmpty ? "/usr/bin/python3" : settings.pythonPath
@@ -40,6 +45,9 @@ final class ASRSidecar: ASREngine {
             "--glossary", glossary,
             "--user-glossary", userGlossary,
         ]
+        if batchMode {
+            process.arguments?.append("--batch")
+        }
 
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()

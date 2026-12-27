@@ -5183,6 +5183,205 @@ do {
           "videoWatch: attached browser menu includes watchVideo action")
 }
 
+// MARK: - Audio Pipeline Core (Meetily-inspired DSP, Gap Alignment, 30ms VAD Chunking, Smart AEC Policy)
+
+do {
+    // 1. 80 Hz Butterworth high-pass filter removes DC / low-frequency rumble while passing 1 kHz voice band.
+    var hpf = BiquadHighPassFilter(sampleRate: 48_000, cutoffHz: 80.0)
+    var rumble = (0..<2400).map { i -> Float in
+        0.4 + 0.3 * sinf(Float(i) * 2.0 * .pi * 25.0 / 48_000.0)
+    }
+    rumble.withUnsafeMutableBufferPointer { buf in
+        hpf.processInPlace(buf.baseAddress!, count: buf.count)
+    }
+    let tailRumbleRMS = sqrt(rumble.suffix(960).reduce(0.0) { $0 + Double($1 * $1) } / 960.0)
+    check(tailRumbleRMS < 0.05, "audioPipeline: 80Hz HPF suppresses DC and 25Hz rumble")
+
+    hpf.reset()
+    var voice = (0..<2400).map { i -> Float in
+        0.25 * sinf(Float(i) * 2.0 * .pi * 1000.0 / 48_000.0)
+    }
+    voice.withUnsafeMutableBufferPointer { buf in
+        hpf.processInPlace(buf.baseAddress!, count: buf.count)
+    }
+    let tailVoiceRMS = sqrt(voice.suffix(960).reduce(0.0) { $0 + Double($1 * $1) } / 960.0)
+    check(tailVoiceRMS > 0.16, "audioPipeline: 80Hz HPF preserves 1kHz speech energy")
+
+    // 2. Noise-gated AGC boosts quiet speech without boosting room noise, and limits peaks safely.
+    var dsp = MicAudioDSP(sampleRate: 48_000, channels: 1)
+    for _ in 0..<8 {
+        var quietSpeech = (0..<960).map { i -> Float in
+            0.03 * sinf(Float(i) * 2.0 * .pi * 1000.0 / 48_000.0)
+        }
+        quietSpeech.withUnsafeMutableBufferPointer { buf in
+            dsp.processPlanar(channels: [buf.baseAddress!], frameCount: buf.count)
+        }
+    }
+    check(dsp.currentGain > 1.8, "audioPipeline: AGC boosts quiet speech above noise gate")
+
+    for _ in 0..<16 {
+        var noiseFloor = (0..<960).map { i -> Float in
+            0.002 * sinf(Float(i) * 2.0 * .pi * 1000.0 / 48_000.0)
+        }
+        noiseFloor.withUnsafeMutableBufferPointer { buf in
+            dsp.processPlanar(channels: [buf.baseAddress!], frameCount: buf.count)
+        }
+    }
+    check(dsp.currentGain < 1.15, "audioPipeline: AGC decays gain back near unity on room noise")
+    checkEqual(MicAudioDSP.softLimit(0.5), 0.5, "audioPipeline: softLimit leaves normal peaks untouched")
+    check(MicAudioDSP.softLimit(3.0) <= MicAudioDSP.hardCeiling
+          && MicAudioDSP.softLimit(-3.0) >= -MicAudioDSP.hardCeiling,
+          "audioPipeline: softLimit caps extreme peaks below hardCeiling")
+
+    // 3. Gap alignment detects drop/pause gaps (>=0.25s) and clamps fill duration at 3s.
+    var aligner = AudioGapAligner()
+    checkEqual(aligner.silenceFramesBeforeBuffer(sampleRate: 48_000, frameCount: 4800, nowSeconds: 10.0), 0,
+               "audioPipeline: gap aligner inserts 0 frames on initial buffer")
+    checkEqual(aligner.silenceFramesBeforeBuffer(sampleRate: 48_000, frameCount: 4800, nowSeconds: 10.12), 0,
+               "audioPipeline: gap aligner ignores normal jitter < 0.25s")
+    checkEqual(aligner.silenceFramesBeforeBuffer(sampleRate: 16_000, frameCount: 1600, nowSeconds: 10.72), 8000,
+               "audioPipeline: gap aligner pads 0.5s gap with 8000 frames @ 16kHz")
+    checkEqual(aligner.silenceFramesBeforeBuffer(sampleRate: 16_000, frameCount: 1600, nowSeconds: 25.0), 48_000,
+               "audioPipeline: gap aligner clamps huge gap at 3.0s (48000 frames @ 16kHz)")
+    aligner.reset()
+    checkEqual(aligner.silenceFramesBeforeBuffer(sampleRate: 16_000, frameCount: 1600, nowSeconds: 30.0), 0,
+               "audioPipeline: gap aligner reset clears anchor")
+
+    // 4. Fixed 30ms chunk accumulator aligns arbitrary buffers to 960-byte (480-sample @ 16kHz) frames.
+    var acc = FixedPCMChunkAccumulator()
+    checkEqual(acc.append(Data(repeating: 1, count: 500)).count, 0,
+               "audioPipeline: chunker holds <960B remainder")
+    let firstEmit = acc.append(Data(repeating: 2, count: 500))
+    checkEqual(firstEmit.count, 1, "audioPipeline: chunker emits 1 exact 30ms frame across boundary")
+    checkEqual(firstEmit.first?.count, 960, "audioPipeline: emitted frame is 960 bytes (480 samples)")
+    let secondEmit = acc.append(Data(repeating: 3, count: 1000))
+    checkEqual(secondEmit.count, 1, "audioPipeline: chunker carries 40B remainder into next 960B frame")
+    checkEqual(acc.flush()?.count, 80, "audioPipeline: flush returns remaining tail bytes")
+    check(acc.flush() == nil, "audioPipeline: second flush returns nil")
+
+    // 5. Smart hardware AEC route policy enables AEC on speakers when capturing system audio, disables on headphones.
+    check(AudioOutputRoutePolicy.shouldEnableHardwareAEC(
+        mode: .auto, outputTransport: .builtInSpeaker, captureSystem: true),
+          "audioPipeline: auto AEC enabled on built-in speakers with system capture")
+    check(AudioOutputRoutePolicy.shouldEnableHardwareAEC(
+        mode: .auto, outputTransport: .externalSpeakerOrDisplay, captureSystem: true),
+          "audioPipeline: auto AEC enabled on external display/speakers with system capture")
+    check(!AudioOutputRoutePolicy.shouldEnableHardwareAEC(
+        mode: .auto, outputTransport: .wiredHeadphones, captureSystem: true),
+          "audioPipeline: auto AEC disabled on wired headphones")
+    check(!AudioOutputRoutePolicy.shouldEnableHardwareAEC(
+        mode: .auto, outputTransport: .bluetooth, captureSystem: true),
+          "audioPipeline: auto AEC disabled on bluetooth audio")
+    check(!AudioOutputRoutePolicy.shouldEnableHardwareAEC(
+        mode: .auto, outputTransport: .builtInSpeaker, captureSystem: false),
+          "audioPipeline: auto AEC disabled for mic-only session")
+    check(AudioOutputRoutePolicy.shouldEnableHardwareAEC(
+        mode: .on, outputTransport: .wiredHeadphones, captureSystem: false),
+          "audioPipeline: forced .on AEC overrides route")
+    check(!AudioOutputRoutePolicy.shouldEnableHardwareAEC(
+        mode: .off, outputTransport: .builtInSpeaker, captureSystem: true),
+          "audioPipeline: forced .off AEC overrides route")
+}
+
+// MARK: - Meetily-Inspired Intelligence, Templates, Reasoning Guard, Checkpoints & Whisper Cleanup
+
+do {
+    // 1. ReasoningSanitizer strips closed think/thinking blocks, outer fences, and flags dangling markers.
+    let closedThink = "<think>internal thought\nstep 2</think>\n```markdown\n> TL;DR\n\n## Decisions\n- Ship v1\n```"
+    let cleaned = ReasoningSanitizer.cleanMarkdown(closedThink, allowUnclosed: false)
+    checkEqual(cleaned.markdown, "> TL;DR\n\n## Decisions\n- Ship v1",
+               "reasoningSanitizer: strips closed <think> and outer markdown fence")
+    check(cleaned.strippedReasoning && !cleaned.hasUnterminatedReasoning,
+          "reasoningSanitizer: reports clean closure after stripping think block")
+
+    let danglingFinal = "> Partial header\n<think>incomplete thoughts"
+    let flagged = ReasoningSanitizer.cleanMarkdown(danglingFinal, allowUnclosed: false)
+    check(flagged.hasUnterminatedReasoning,
+          "reasoningSanitizer: detects unclosed <think> on finalization")
+    let hiddenLive = ReasoningSanitizer.cleanMarkdown(danglingFinal, allowUnclosed: true)
+    checkEqual(hiddenLive.markdown, "> Partial header",
+               "reasoningSanitizer: hides open <think> during streaming")
+
+    // 2. LLMContextEstimator: CJK + Latin estimation and overlapping sentence-boundary chunking.
+    let sampleLong = (1...60).map { "第 \($0) 条会议讨论：关于网关超时的方案对比与灰度计划。" }.joined(separator: " ")
+    let estTokens = LLMContextEstimator.roughTokenCount(sampleLong)
+    check(estTokens > 600, "contextEstimator: estimates substantial tokens for long CJK text")
+    let chunks = LLMContextEstimator.chunkText(sampleLong, maxTokens: 280, overlapTokens: 40)
+    check(chunks.count >= 3, "contextEstimator: splits oversized text into multiple overlapping chunks")
+    check(chunks.allSatisfy { !$0.isEmpty }, "contextEstimator: produces non-empty chunks")
+
+    // 3. OllamaContextParser reads context_length and num_ctx cleanly.
+    let ollamaJSON = #"{"model_info":{"qwen2.context_length":32768},"parameters":"temperature 0.7\nnum_ctx 16384"}"#.data(using: .utf8)!
+    checkEqual(OllamaContextParser.extractContextLength(fromJSONData: ollamaJSON, modelName: "qwen2.5:7b"), 32768,
+               "ollamaContext: extracts model_info.*.context_length")
+    let numCtxJSON = #"{"parameters":"num_ctx 8192"}"#.data(using: .utf8)!
+    checkEqual(OllamaContextParser.extractContextLength(fromJSONData: numCtxJSON, modelName: "custom-model"), 8192,
+               "ollamaContext: extracts PARAMETER num_ctx fallback")
+
+    // 4. DominantLanguageDetector detects Chinese, English, Japanese, and tie cases.
+    let zhSegs = [Segment(track: .system, start: 0, end: 2, language: "", rawText: "", text: "今天我们重点对齐下季度的研发排期和发布节奏")]
+    let zhDet = DominantLanguageDetector.detect(segments: zhSegs)
+    checkEqual(zhDet.language, .zhHans, "langDetect: detects Simplified Chinese")
+
+    let enSegs = [Segment(track: .system, start: 0, end: 2, language: "", rawText: "", text: "Let us finalize the deployment rollout timeline for next sprint.")]
+    let enDet = DominantLanguageDetector.detect(segments: enSegs)
+    checkEqual(enDet.language, .en, "langDetect: detects English")
+
+    let jaSegs = [Segment(track: .system, start: 0, end: 2, language: "", rawText: "", text: "次回のリリース計画について確認しましょう。")]
+    let jaDet = DominantLanguageDetector.detect(segments: jaSegs)
+    checkEqual(jaDet.language, .ja, "langDetect: detects Japanese")
+
+    // 5. CustomTemplateStore parses valid JSON templates and rejects empty names.
+    let validTpl = CustomTemplateStore.sampleTemplateJSON().data(using: .utf8)!
+    let parsedTpl = try? CustomTemplateStore.decodeAndValidate(data: validTpl)
+    check(parsedTpl?.sections.count == 3 && parsedTpl?.sections[2].format == .table,
+          "customTemplates: validates JSON schema and snake_case item_format")
+    let badTpl = #"{"name":"","sections":[]}"#.data(using: .utf8)!
+    check((try? CustomTemplateStore.decodeAndValidate(data: badTpl)) == nil,
+          "customTemplates: rejects empty template name/sections")
+
+    // 6. MinutesTranslationCache deterministic fingerprinting.
+    let fp1 = MinutesTranslationCache.fingerprint(transcript: "abc", templateID: "default", focusPrompt: "", model: "gpt-4o")
+    let fp2 = MinutesTranslationCache.fingerprint(transcript: "abc", templateID: "default", focusPrompt: "focus", model: "gpt-4o")
+    check(fp1 != fp2, "minutesCache: fingerprint changes when focusPrompt changes")
+
+    // 7. WhisperHallucinationFilter cleans known boilerplate and repeat loops.
+    checkEqual(WhisperHallucinationFilter.clean("Thank you for watching."), "",
+               "whisperFilter: drops common end-card hallucination")
+    checkEqual(WhisperHallucinationFilter.clean("okay okay okay okay okay okay"), "okay okay",
+               "whisperFilter: collapses excessive repeated tokens")
+    checkEqual(WhisperHallucinationFilter.clean("我们下周三发布 2.0 版本"), "我们下周三发布 2.0 版本",
+               "whisperFilter: preserves genuine speech intact")
+
+    // 8. LLMURLPolicy resolves Ollama & OpenAI model listing endpoints cleanly.
+    checkEqual(
+        LLMURLPolicy.modelsListingURL(baseURL: "http://localhost:11434/v1", provider: "ollama")?.absoluteString,
+        "http://localhost:11434/api/tags",
+        "llmURL: resolves Ollama /api/tags URL"
+    )
+    checkEqual(
+        LLMURLPolicy.ollamaShowURL(baseURL: "http://127.0.0.1:11434/v1/chat/completions")?.absoluteString,
+        "http://127.0.0.1:11434/api/show",
+        "llmURL: resolves Ollama /api/show URL"
+    )
+    checkEqual(
+        LLMURLPolicy.modelsListingURL(baseURL: "https://agione.pro/hyperone/xapi/api", provider: "custom")?.absoluteString,
+        "https://agione.pro/hyperone/xapi/api/v1/models",
+        "llmURL: resolves OpenAI-compat /v1/models URL"
+    )
+
+    // 9. RollingCheckpointPolicy sorts checkpoint chunks numerically.
+    let sortedCkpts = RollingCheckpointPolicy.sortedChunkFilenames(
+        ["mic-ckpt-010.m4a", "mic-ckpt-002.m4a", "mic-ckpt-000.m4a", "system-ckpt-001.m4a"],
+        prefix: "mic"
+    )
+    checkEqual(sortedCkpts, ["mic-ckpt-000.m4a", "mic-ckpt-002.m4a", "mic-ckpt-010.m4a"],
+               "checkpoints: sorts prefix checkpoint chunks numerically and filters other tracks")
+    let incompleteRec = Recording(id: "r1", kind: .meeting, title: "Test", startedAt: Date(), endedAt: Date(), directoryName: "r1")
+    check(InterruptedRecordingRecoveryPolicy.needsRecovery(recording: incompleteRec, micPartFilenames: [], hasCheckpoints: true),
+          "recovery: treats unmerged checkpoint files as needing recovery even when endedAt is set")
+}
+
 // MARK: - Result
 
 if failures.isEmpty {

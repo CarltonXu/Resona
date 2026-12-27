@@ -182,9 +182,13 @@ enum MicDeviceChangePolicy {
 /// (process killed / crashed mid-session leaving `endedAt == nil` or
 /// unmerged `mic-part*.m4a` recovery slices).
 enum InterruptedRecordingRecoveryPolicy {
-    static func needsRecovery(recording: Recording, micPartFilenames: [String]) -> Bool {
+    static func needsRecovery(
+        recording: Recording,
+        micPartFilenames: [String],
+        hasCheckpoints: Bool = false
+    ) -> Bool {
         guard recording.kind.isLiveCaptureKind else { return false }
-        return recording.endedAt == nil || !micPartFilenames.isEmpty
+        return recording.endedAt == nil || !micPartFilenames.isEmpty || hasCheckpoints
     }
 
     /// Sort `mic.m4a`, `mic-part2.m4a`, ..., `mic-part10.m4a` in chronological part order.

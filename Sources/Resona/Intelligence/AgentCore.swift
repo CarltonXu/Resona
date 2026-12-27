@@ -598,13 +598,63 @@ enum LLMURLPolicy {
         return last.range(of: #"^v[0-9]+[a-z0-9_-]*$"#, options: .regularExpression) != nil
     }
 
-    private static func validatedURL(_ raw: String) -> URL? {
+    static func validatedURL(_ raw: String) -> URL? {
         guard let url = URL(string: raw),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
               url.host != nil
         else { return nil }
         return url
+    }
+
+    /// True when the configured Base URL targets a local Ollama daemon or `provider == "ollama"`.
+    static func isLikelyOllama(baseURL: String, provider: String = "") -> Bool {
+        if provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "ollama" {
+            return true
+        }
+        guard let url = URL(string: baseURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            return false
+        }
+        return url.port == 11434
+    }
+
+    /// Root server URL for Ollama `/api/...` routes (`http://localhost:11434`).
+    static func ollamaRootURL(baseURL: String) -> URL? {
+        var trimmed = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ \n\t"))
+        guard !trimmed.isEmpty else { return nil }
+        for suffix in ["/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1", "/api/chat", "/api"] {
+            if trimmed.lowercased().hasSuffix(suffix) {
+                trimmed = String(trimmed.dropLast(suffix.count))
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+                break
+            }
+        }
+        return validatedURL(trimmed)
+    }
+
+    static func ollamaShowURL(baseURL: String) -> URL? {
+        ollamaRootURL(baseURL: baseURL)?.appendingPathComponent("api/show")
+    }
+
+    /// Model-listing endpoint: Ollama `/api/tags` when Ollama, otherwise OpenAI-compat `<root>/v1/models`.
+    static func modelsListingURL(baseURL: String, provider: String = "") -> URL? {
+        if isLikelyOllama(baseURL: baseURL, provider: provider) {
+            return ollamaRootURL(baseURL: baseURL)?.appendingPathComponent("api/tags")
+        }
+        let trimmed = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ \n\t"))
+        guard !trimmed.isEmpty else { return nil }
+        var root = trimmed
+        for suffix in knownEndpoints {
+            if root.lowercased().hasSuffix(suffix) {
+                root = String(root.dropLast(suffix.count))
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+                break
+            }
+        }
+        if hasVersionOrOpenAISuffix(root) {
+            return validatedURL(root + "/models")
+        }
+        return validatedURL(root + "/v1/models")
     }
 }
 

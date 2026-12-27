@@ -118,13 +118,23 @@ extension SessionStore {
         let partURL = outputURL.deletingLastPathComponent()
             .appendingPathComponent("mic-part\(micPartURLs.count + 2).m4a")
         let recorder = MicrophoneRecorder(handler: handler)
+        let enableAEC = AudioOutputRoutePolicy.shouldEnableHardwareAEC(
+            mode: .auto,
+            outputTransport: AudioRouteInspector.currentOutputTransportKind(),
+            captureSystem: systemRecorder != nil)
         do {
-            try recorder.start(outputURL: partURL)
-            micPartURLs.append(partURL)
-            micPartOffsets.append(currentCaptureElapsed)
+            let boundUID = try recorder.start(
+                outputURL: persistAudioFilesToDisk ? partURL : nil,
+                preferredDeviceUID: settings.preferredMicUID,
+                enableHardwareAEC: enableAEC
+            )
+            if persistAudioFilesToDisk {
+                micPartURLs.append(partURL)
+                micPartOffsets.append(currentCaptureElapsed)
+            }
             recorder.isPaused = state == .paused
             micRecorder = recorder
-            activeMicDeviceID = MicrophoneRecorder.defaultInputDeviceUID()
+            activeMicDeviceID = boundUID ?? MicrophoneRecorder.defaultInputDeviceUID()
             micRestartInFlight = false
             micTrackInterrupted = false
             deviceNotice = settings.l10n.t("session.micDeviceRecovered")
@@ -159,20 +169,50 @@ extension SessionStore {
     }
 
     /// Recover non-empty recordings interrupted by an unexpected crash/kill:
-    /// merges leftover `mic-part*.m4a` slices and backfills `endedAt`.
-    func recoverInterruptedRecordingsIfNeeded() async -> Int {
+    /// rescues rolling `.checkpoints/*.m4a` chunks for system & mic, merges
+    /// leftover `mic-part*.m4a` slices, backfills `endedAt`, and returns
+    /// recovered recording titles for user notification.
+    func recoverInterruptedRecordingsIfNeeded() async -> [String] {
         let store = self.store
         return await Task.detached(priority: .utility) {
             let candidates = store.interruptedRecordingsNeedingRecovery()
-            guard !candidates.isEmpty else { return 0 }
+            guard !candidates.isEmpty else { return [] }
             let fm = FileManager.default
-            var recoveredCount = 0
+            var recoveredTitles: [String] = []
             for (var recording, dir, micParts) in candidates {
-                let partFiles = micParts.filter { $0.lastPathComponent.hasPrefix("mic-part") }
+                // Step 1: Rescue closed 30s checkpoints for system and mic tracks.
+                let sysURL = dir.appendingPathComponent("system.m4a")
+                _ = try? CheckpointM4AAudioWriter.finalizeCheckpoints(
+                    in: dir, prefix: "system", into: sysURL, quarantineCorrupted: true)
+                let ckptDir = RollingCheckpointPolicy.checkpointDirectory(in: dir)
+                if let ckptNames = try? fm.contentsOfDirectory(atPath: ckptDir.path) {
+                    let prefixes = Set(ckptNames.compactMap { name -> String? in
+                        guard let range = name.range(of: "-ckpt-") else { return nil }
+                        return String(name[..<range.lowerBound])
+                    })
+                    for prefix in prefixes where prefix != "system" {
+                        let dst = dir.appendingPathComponent("\(prefix).m4a")
+                        _ = try? CheckpointM4AAudioWriter.finalizeCheckpoints(
+                            in: dir, prefix: prefix, into: dst, quarantineCorrupted: true)
+                    }
+                }
+
+                // Refresh mic parts after checkpoint rescue.
+                let refreshedContents = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+                let refreshedMicNames = refreshedContents.filter {
+                    ($0.hasPrefix("mic-part") && $0.hasSuffix(".m4a")) || $0 == "mic.m4a"
+                }
+                let effectiveMicParts = refreshedMicNames.isEmpty
+                    ? micParts
+                    : InterruptedRecordingRecoveryPolicy
+                        .sortMicPartFilenames(refreshedMicNames)
+                        .map { dir.appendingPathComponent($0) }
+
+                let partFiles = effectiveMicParts.filter { $0.lastPathComponent.hasPrefix("mic-part") }
                 if !partFiles.isEmpty {
                     let micURL = dir.appendingPathComponent("mic.m4a")
                     var healthyParts: [URL] = []
-                    for part in micParts {
+                    for part in effectiveMicParts {
                         let size = (try? part.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
                         if size > 512, (try? AVAudioFile(forReading: part)) != nil {
                             healthyParts.append(part)
@@ -228,9 +268,9 @@ extension SessionStore {
                     )
                     try? store.save(recording: recording, segments: segments, in: dir)
                 }
-                recoveredCount += 1
+                recoveredTitles.append(recording.title)
             }
-            return recoveredCount
+            return recoveredTitles
         }.value
     }
 }

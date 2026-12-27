@@ -174,7 +174,15 @@ extension MainView {
     }
 
     var transcriptCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let currentCustomTemplates = Self.loadCustomTemplates()
+        let activeTemplateTitle = currentCustomTemplates.first(where: { $0.id == settings.minutesTemplate })?.name
+            ?? l.t(MinutesTemplate.from(settings.minutesTemplate).titleKey)
+        let activeLang = SummaryLanguageOption.from(
+            (session.isActive && session.viewingLiveSession
+                ? session.currentRecording?.summaryLanguage
+                : library.selectedRecording?.summaryLanguage) ?? settings.summaryLanguage
+        )
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 HStack(spacing: 3) {
                     detailTabButton(
@@ -187,6 +195,11 @@ extension MainView {
                         icon: "text.quote",
                         title: l.t("tab.transcript")
                     )
+                    detailTabButton(
+                        id: "split",
+                        icon: "rectangle.split.2x1",
+                        title: l.t("tab.split")
+                    )
                 }
                 .padding(3)
                 .background(Theme.subtleFill,
@@ -198,7 +211,7 @@ extension MainView {
 
                 Spacer()
 
-                if appState.detailTab == "minutes" {
+                if appState.detailTab == "minutes" || appState.detailTab == "split" {
                     Menu {
                         ForEach(MinutesTemplate.allCases) { tpl in
                             Button {
@@ -211,11 +224,31 @@ extension MainView {
                                 }
                             }
                         }
+                        if !currentCustomTemplates.isEmpty {
+                            Divider()
+                            ForEach(currentCustomTemplates) { customTpl in
+                                Button {
+                                    settings.minutesTemplate = customTpl.id
+                                } label: {
+                                    if settings.minutesTemplate == customTpl.id {
+                                        Label(customTpl.name, systemImage: "checkmark")
+                                    } else {
+                                        Text(customTpl.name)
+                                    }
+                                }
+                            }
+                        }
+                        Divider()
+                        Button {
+                            Self.openCustomTemplatesFolder()
+                        } label: {
+                            Label(l.t("minutes.openTemplatesFolder"), systemImage: "folder")
+                        }
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "text.badge.star")
                                 .font(.caption2)
-                            Text(l.t(MinutesTemplate.from(settings.minutesTemplate).titleKey))
+                            Text(activeTemplateTitle)
                                 .font(.caption2.weight(.medium))
                                 .lineLimit(1)
                         }
@@ -225,6 +258,59 @@ extension MainView {
                         .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
                     }
                     .menuStyle(.borderlessButton)
+                    .fixedSize()
+
+                    Menu {
+                        ForEach(SummaryLanguageOption.allCases) { lang in
+                            Button {
+                                appState.setSummaryLanguage(lang.rawValue)
+                            } label: {
+                                if activeLang == lang {
+                                    Label(lang.displayName(l), systemImage: "checkmark")
+                                } else {
+                                    Text(lang.displayName(l))
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "globe")
+                                .font(.caption2)
+                            Text(activeLang.displayName(l))
+                                .font(.caption2.weight(.medium))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Theme.subtleFill, in: Capsule())
+                        .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            focusPromptExpanded.toggle()
+                        }
+                    } label: {
+                        Label(l.t("minutes.focus"), systemImage: focusPromptText.isEmpty ? "scope" : "scope")
+                            .font(.caption2.weight(focusPromptText.isEmpty ? .medium : .semibold))
+                            .foregroundStyle(focusPromptText.isEmpty ? .secondary : Theme.accent)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(
+                                focusPromptText.isEmpty ? Theme.subtleFill : Theme.accentTint,
+                                in: Capsule()
+                            )
+                            .overlay(
+                                Capsule().stroke(
+                                    focusPromptText.isEmpty ? Theme.hairline : Theme.accentBorder,
+                                    lineWidth: 1
+                                )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
                     .fixedSize()
 
                     if !appState.displayedMinutesMarkdown.isEmpty {
@@ -342,111 +428,203 @@ extension MainView {
 
             Divider().opacity(0.6)
 
+            if (appState.detailTab == "minutes" || appState.detailTab == "split") && focusPromptExpanded {
+                HStack(spacing: 8) {
+                    Image(systemName: "scope")
+                        .font(.caption)
+                        .foregroundStyle(Theme.accent)
+                    TextField(l.t("minutes.focusPlaceholder"), text: focusPromptBinding)
+                        .textFieldStyle(.plain)
+                        .font(.callout)
+                    if !focusPromptText.isEmpty {
+                        Button {
+                            updateFocusPrompt("")
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Theme.subtleFill)
+                Divider().opacity(0.45)
+            }
+
             if appState.detailTab == "minutes" {
                 SmartMinutesView(
                     markdown: appState.displayedMinutesMarkdown)
+            } else if appState.detailTab == "split" {
+                HSplitView {
+                    transcriptPane
+                        .frame(minWidth: 280, idealWidth: 380)
+                    SmartMinutesView(
+                        markdown: appState.displayedMinutesMarkdown)
+                        .frame(minWidth: 320)
+                }
+                .frame(maxHeight: .infinity)
             } else {
-                let speakers = VoiceprintTagPlanner.summarizeSpeakers(
-                    in: appState.displayedSegments,
-                    embeddingsBySegmentID: session.isActive && session.viewingLiveSession
-                        ? session.currentSessionEmbeddings
-                        : library.selectedEmbeddings,
-                    profiles: appState.voiceprints.profiles,
-                    isChinese: settings.l10n.isChinese
-                )
-                let visibleSegments: [Segment] = {
-                    guard let filterKey = speakerFilterKey,
-                          speakers.contains(where: { $0.id == filterKey })
-                    else { return appState.displayedSegments }
-                    return appState.displayedSegments.filter {
-                        ($0.speakerID ?? "__track_\($0.track.rawValue)") == filterKey
-                    }
-                }()
-                if !speakers.isEmpty {
-                    SpeakerSummaryBar(
-                        speakers: speakers,
-                        displayedSegments: appState.displayedSegments,
-                        speakerFilterKey: $speakerFilterKey,
-                        l: l,
-                        onTag: { seg in appState.taggingSegment = seg },
-                        onMerge: { sources, target in
-                            appState.mergeRecordingSpeakers(from: sources, to: target)
-                            if let activeKey = speakerFilterKey,
-                               sources.contains(where: { $0.id == activeKey }) {
-                                speakerFilterKey = target.id
-                            }
-                        },
-                        onRecluster: session.isActive ? nil : {
-                            _ = appState.reclusterSelectedRecording()
-                        }
-                    )
-                    if let notice = appState.speakerActionNotice {
-                        HStack(spacing: 6) {
-                            Image(systemName: "info.circle.fill")
-                                .font(.caption2)
-                                .foregroundStyle(Theme.accent)
-                            Text(notice)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 6)
-                    }
-                    Divider().opacity(0.45)
-                }
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 6) {
-                            ForEach(visibleSegments) { segment in
-                                SegmentRow(segment: segment).id(segment.id)
-                            }
-                            if visibleSegments.isEmpty {
-                                emptyState
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 14)
-                    }
-                    .onChange(of: appState.displayedSegments.count) {
-                        if session.isActive { scrollToBottom(proxy) }
-                    }
-                    .onChange(of: session.partialSegments.values.first?.text) {
-                        if session.isActive { scrollToBottom(proxy) }
-                    }
-                    .onChange(of: library.activePlaybackSegmentID) {
-                        guard !session.isActive,
-                              library.playback.isPlaying,
-                              let id = library.activePlaybackSegmentID
-                        else { return }
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            proxy.scrollTo(id, anchor: .center)
-                        }
-                    }
-                    .onAppear {
-                        syncPlaybackFilter(
-                            speakers: speakers,
-                            visibleSegments: visibleSegments
-                        )
-                    }
-                    .onChange(of: speakerFilterKey) {
-                        syncPlaybackFilter(
-                            speakers: speakers,
-                            visibleSegments: visibleSegments
-                        )
-                    }
-                    .onChange(of: visibleSegments.map(\.id)) {
-                        syncPlaybackFilter(
-                            speakers: speakers,
-                            visibleSegments: visibleSegments
-                        )
-                    }
-                }
+                transcriptPane
             }
         }
         .frame(maxHeight: .infinity)
         .cardStyle()
+    }
+
+    private var activeMinutesDirectory: URL? {
+        if session.isActive && session.viewingLiveSession {
+            return session.currentDirectory
+        }
+        if let rec = library.selectedRecording {
+            return appState.store.directory(for: rec)
+        }
+        return nil
+    }
+
+    private var focusPromptText: String {
+        guard let dir = activeMinutesDirectory else { return "" }
+        if !focusPromptLoadedPath.isEmpty && focusPromptLoadedPath == dir.path {
+            return focusPromptDraft
+        }
+        return appState.store.loadFocusPrompt(in: dir)
+    }
+
+    private var focusPromptBinding: Binding<String> {
+        Binding(
+            get: { focusPromptText },
+            set: { updateFocusPrompt($0) }
+        )
+    }
+
+    private func updateFocusPrompt(_ text: String) {
+        focusPromptDraft = text
+        if let dir = activeMinutesDirectory {
+            focusPromptLoadedPath = dir.path
+            appState.store.saveFocusPrompt(text, in: dir)
+        }
+    }
+
+    private static func loadCustomTemplates() -> [CustomTemplateSpec] {
+        CustomTemplateStore.loadValidated(from: DataStoragePaths.templatesURL()).templates
+    }
+
+    private static func openCustomTemplatesFolder() {
+        let dir = DataStoragePaths.templatesURL()
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let contents = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+        if !contents.contains(where: { $0.hasSuffix(".json") }) {
+            let sample = dir.appendingPathComponent("architecture-review.json")
+            try? CustomTemplateStore.sampleTemplateJSON()
+                .write(to: sample, atomically: true, encoding: .utf8)
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([dir])
+    }
+
+    @ViewBuilder
+    private var transcriptPane: some View {
+        let speakers = VoiceprintTagPlanner.summarizeSpeakers(
+            in: appState.displayedSegments,
+            embeddingsBySegmentID: session.isActive && session.viewingLiveSession
+                ? session.currentSessionEmbeddings
+                : library.selectedEmbeddings,
+            profiles: appState.voiceprints.profiles,
+            isChinese: settings.l10n.isChinese
+        )
+        let visibleSegments: [Segment] = {
+            guard let filterKey = speakerFilterKey,
+                  speakers.contains(where: { $0.id == filterKey })
+            else { return appState.displayedSegments }
+            return appState.displayedSegments.filter {
+                ($0.speakerID ?? "__track_\($0.track.rawValue)") == filterKey
+            }
+        }()
+        VStack(alignment: .leading, spacing: 0) {
+            if !speakers.isEmpty {
+                SpeakerSummaryBar(
+                    speakers: speakers,
+                    displayedSegments: appState.displayedSegments,
+                    speakerFilterKey: $speakerFilterKey,
+                    l: l,
+                    onTag: { seg in appState.taggingSegment = seg },
+                    onMerge: { sources, target in
+                        appState.mergeRecordingSpeakers(from: sources, to: target)
+                        if let activeKey = speakerFilterKey,
+                           sources.contains(where: { $0.id == activeKey }) {
+                            speakerFilterKey = target.id
+                        }
+                    },
+                    onRecluster: session.isActive ? nil : {
+                        _ = appState.reclusterSelectedRecording()
+                    }
+                )
+                if let notice = appState.speakerActionNotice {
+                    HStack(spacing: 6) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.accent)
+                        Text(notice)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
+                }
+                Divider().opacity(0.45)
+            }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        ForEach(visibleSegments) { segment in
+                            SegmentRow(segment: segment).id(segment.id)
+                        }
+                        if visibleSegments.isEmpty {
+                            emptyState
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 14)
+                }
+                .onChange(of: appState.displayedSegments.count) {
+                    if session.isActive { scrollToBottom(proxy) }
+                }
+                .onChange(of: session.partialSegments.values.first?.text) {
+                    if session.isActive { scrollToBottom(proxy) }
+                }
+                .onChange(of: library.activePlaybackSegmentID) {
+                    guard !session.isActive,
+                          library.playback.isPlaying,
+                          let id = library.activePlaybackSegmentID
+                    else { return }
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(id, anchor: .center)
+                    }
+                }
+                .onAppear {
+                    syncPlaybackFilter(
+                        speakers: speakers,
+                        visibleSegments: visibleSegments
+                    )
+                }
+                .onChange(of: speakerFilterKey) {
+                    syncPlaybackFilter(
+                        speakers: speakers,
+                        visibleSegments: visibleSegments
+                    )
+                }
+                .onChange(of: visibleSegments.map(\.id)) {
+                    syncPlaybackFilter(
+                        speakers: speakers,
+                        visibleSegments: visibleSegments
+                    )
+                }
+            }
+        }
+        .frame(maxHeight: .infinity)
     }
 
     private func syncPlaybackFilter(

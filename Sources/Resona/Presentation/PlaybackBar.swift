@@ -19,7 +19,6 @@ struct PlaybackBar: View {
     @State private var summaryDraft = ""
     @FocusState private var summaryFocused: Bool
     @State private var isHoveringSummary = false
-    @State private var confirmRetranscribe = false
 
     private var l: L10n { settings.l10n }
     private var kindColor: Color {
@@ -296,11 +295,7 @@ struct PlaybackBar: View {
                         if recording.kind != .screenWatch && player.hasAudio {
                             Divider()
                             Button {
-                                if library.selectedSegments.isEmpty {
-                                    appState.requestRetranscribe(recording)
-                                } else {
-                                    confirmRetranscribe = true
-                                }
+                                appState.requestRetranscribe(recording)
                             } label: {
                                 Label(l.t("action.retranscribe"), systemImage: "arrow.triangle.2.circlepath")
                             }
@@ -322,18 +317,6 @@ struct PlaybackBar: View {
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
-                    .confirmationDialog(
-                        l.t("retranscribe.confirmTitle"),
-                        isPresented: $confirmRetranscribe,
-                        titleVisibility: .visible
-                    ) {
-                        Button(l.t("retranscribe.confirmAction")) {
-                            appState.requestRetranscribe(recording)
-                        }
-                        Button(l.t("action.cancel"), role: .cancel) {}
-                    } message: {
-                        Text(l.t("retranscribe.confirmBody"))
-                    }
                 }
             }
 
@@ -427,6 +410,17 @@ struct PlaybackBar: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
                             .background(Theme.accentTint, in: Capsule())
+                            .fixedSize()
+                    }
+                    if player.hasAudio && AudioRouteInspector.currentOutputTransportKind() == .bluetooth {
+                        Label(l.t("playback.bluetoothHint"),
+                              systemImage: "headphones")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.orange.opacity(0.10), in: Capsule())
+                            .help(l.t("playback.bluetoothHelp"))
                             .fixedSize()
                     }
                     if player.hasAudio {

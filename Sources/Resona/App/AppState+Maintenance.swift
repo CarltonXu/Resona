@@ -17,7 +17,12 @@ extension AppState {
             lastError = settings.l10n.t("playback.noAudio")
             return
         }
-        session.retranscribeRecording(recording)
+        retranscribeTargetRecording = recording
+    }
+
+    func confirmRetranscribe(_ recording: Recording, overrides: ASRRunOverrides) {
+        retranscribeTargetRecording = nil
+        session.retranscribeRecording(recording, overrides: overrides)
     }
 
     /// Re-run voiceprint matching & same-track cluster merging on the selected recording.

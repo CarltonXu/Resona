@@ -61,28 +61,43 @@ final class MenuBarStatusController: NSObject, NSMenuDelegate {
         let session = appState.session
         let l = appState.settings.l10n
 
-        let meetingTitle = (session.isActive && session.currentKind == .meeting)
-            ? l.t("session.stopMeeting")
-            : l.t("session.startMeeting")
+        let isTransitioning = session.state == .starting || session.state == .stopping
+        let meetingTitle: String
+        if session.state == .starting && session.currentKind == .meeting {
+            meetingTitle = "⏳ " + l.t("session.starting")
+        } else if session.state == .stopping && session.currentKind == .meeting {
+            meetingTitle = "⏹ " + l.t("session.stopping")
+        } else {
+            meetingTitle = (session.isActive && session.currentKind == .meeting)
+                ? l.t("session.stopMeeting")
+                : l.t("session.startMeeting")
+        }
         let meetingItem = NSMenuItem(
             title: meetingTitle,
             action: #selector(handleToggleMeeting),
             keyEquivalent: ""
         )
         meetingItem.target = self
-        meetingItem.isEnabled = !(session.isFinalizing || (session.isActive && session.currentKind == .memo))
+        meetingItem.isEnabled = !(isTransitioning || session.isFinalizing || (session.isActive && session.currentKind == .memo))
         menu.addItem(meetingItem)
 
-        let memoTitle = (session.isActive && session.currentKind == .memo)
-            ? l.t("session.stopMemo")
-            : l.t("session.startMemo")
+        let memoTitle: String
+        if session.state == .starting && session.currentKind == .memo {
+            memoTitle = "⏳ " + l.t("session.starting")
+        } else if session.state == .stopping && session.currentKind == .memo {
+            memoTitle = "⏹ " + l.t("session.stopping")
+        } else {
+            memoTitle = (session.isActive && session.currentKind == .memo)
+                ? l.t("session.stopMemo")
+                : l.t("session.startMemo")
+        }
         let memoItem = NSMenuItem(
             title: memoTitle,
             action: #selector(handleToggleMemo),
             keyEquivalent: ""
         )
         memoItem.target = self
-        memoItem.isEnabled = !(session.isFinalizing || (session.isActive && session.currentKind == .meeting))
+        memoItem.isEnabled = !(isTransitioning || session.isFinalizing || (session.isActive && session.currentKind == .meeting))
         menu.addItem(memoItem)
 
         if session.isActive {
@@ -109,6 +124,14 @@ final class MenuBarStatusController: NSObject, NSMenuDelegate {
         settingsItem.target = self
         menu.addItem(settingsItem)
 
+        let updateItem = NSMenuItem(
+            title: l.t("update.checkNow"),
+            action: #selector(handleCheckUpdates),
+            keyEquivalent: ""
+        )
+        updateItem.target = self
+        menu.addItem(updateItem)
+
         let quitItem = NSMenuItem(
             title: l.t("menu.quit"),
             action: #selector(handleQuit),
@@ -132,6 +155,12 @@ final class MenuBarStatusController: NSObject, NSMenuDelegate {
 
     @objc private func handleOpenSettings() {
         appState?.openSettingsWindow()
+    }
+
+    @objc private func handleCheckUpdates() {
+        appState?.checkForUpdates(manual: true)
+        appState?.showUpdateSheet = true
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     @objc private func handleQuit() {

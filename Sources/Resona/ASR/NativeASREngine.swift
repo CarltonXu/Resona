@@ -17,8 +17,17 @@ final class NativeASREngine: ASREngine {
     private var compiledGlossary = FuzzyGlossaryMatcher.compile([])
     private let enableVoiceprint: Bool
 
-    init(enableVoiceprint: Bool = true) {
+    private let batchMode: Bool
+    private let overrides: ASRRunOverrides
+
+    init(
+        enableVoiceprint: Bool = true,
+        batchMode: Bool = false,
+        overrides: ASRRunOverrides = ASRRunOverrides()
+    ) {
         self.enableVoiceprint = enableVoiceprint
+        self.batchMode = batchMode
+        self.overrides = overrides
     }
 
     func start(settings: AppSettings) throws {
@@ -31,14 +40,16 @@ final class NativeASREngine: ASREngine {
         }
         compiledGlossary = FuzzyGlossaryMatcher.compile(ASRGlossary.load())
 
-        let threads = Int32(min(2, max(1, ProcessInfo.processInfo.activeProcessorCount / 4)))
+        let threads = Int32(min(4, max(2, ProcessInfo.processInfo.activeProcessorCount / 2)))
         var err = [CChar](repeating: 0, count: 512)
         let created: OpaquePointer?
+        let effectiveFamily = overrides.modelFamily ?? settings.asrModelFamily
+        let effectiveLang = overrides.languageHint ?? settings.asrLanguageHint
 
-        if settings.asrModelFamily == "whisper",
+        if effectiveFamily == "whisper",
            !settings.whisperModelDir.isEmpty,
            let files = SetupStore.whisperModelFiles(in: URL(fileURLWithPath: settings.whisperModelDir)) {
-            let lang = settings.asrLanguageHint == "auto" ? "" : settings.asrLanguageHint
+            let lang = effectiveLang == "auto" ? "" : effectiveLang
             created = libDir.withCString { lib in
                 files.encoder.withCString { enc in
                     files.decoder.withCString { dec in
@@ -82,6 +93,9 @@ final class NativeASREngine: ASREngine {
         guard let created else {
             throw CaptureError.message(
                 "原生 ASR 初始化失败：\(String(cString: err))")
+        }
+        if batchMode {
+            resona_asr_set_batch_mode(created, 1)
         }
         if enableVoiceprint && settings.voiceprintEnabled,
            !settings.speakerModelPath.isEmpty,
@@ -139,8 +153,10 @@ final class NativeASREngine: ASREngine {
                 embedding = Array(UnsafeBufferPointer(start: embPtr, count: Int(segment.embedding_dim)))
             }
             resona_asr_free_segment(&segment)
-            let trimmed = CrossTrackEchoFilter.toSimplified(
-                rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = WhisperHallucinationFilter.clean(
+                CrossTrackEchoFilter.toSimplified(
+                    rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+                )
             )
             guard !Self.isHallucination(trimmed, duration: end - start) else { continue }
             let decoded = Segment(

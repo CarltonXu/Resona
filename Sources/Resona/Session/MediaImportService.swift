@@ -13,13 +13,46 @@ import UniformTypeIdentifiers
 /// Library/intelligence side effects go through the composition
 /// root hooks on SessionStore.
 extension SessionStore {
+    nonisolated static let ffmpegOnlyExtensions: Set<String> = [
+        "mkv", "webm", "wma", "ogg", "opus"
+    ]
+
     nonisolated static let supportedImportExtensions: Set<String> = [
         "m4a", "mp3", "wav", "aac", "flac", "caf", "aiff", "aif",
-        "mp4", "mov", "m4v"
+        "mp4", "mov", "m4v",
+        "mkv", "webm", "wma", "ogg", "opus"
     ]
 
     static var supportedImportContentTypes: [UTType] {
-        [.audio, .movie, .mpeg4Movie, .quickTimeMovie, .mp3, .wav, .mpeg4Audio, .aiff]
+        var types: [UTType] = [.audio, .movie, .mpeg4Movie, .quickTimeMovie, .mp3, .wav, .mpeg4Audio, .aiff]
+        for ext in ffmpegOnlyExtensions {
+            if let ut = UTType(filenameExtension: ext) {
+                types.append(ut)
+            }
+        }
+        return types
+    }
+
+    nonisolated static func ffmpegExecutableURL() -> URL? {
+        for candidate in [
+            "/opt/homebrew/bin/ffmpeg",
+            "/usr/local/bin/ffmpeg",
+            "/usr/bin/ffmpeg",
+        ] {
+            if FileManager.default.isExecutableFile(atPath: candidate) {
+                return URL(fileURLWithPath: candidate)
+            }
+        }
+        let paths = (ProcessInfo.processInfo.environment["PATH"] ?? "")
+            .split(separator: ":")
+            .map(String.init)
+        for dir in paths {
+            let p = (dir as NSString).appendingPathComponent("ffmpeg")
+            if FileManager.default.isExecutableFile(atPath: p) {
+                return URL(fileURLWithPath: p)
+            }
+        }
+        return nil
     }
 
     func chooseAndImportMedia() {
@@ -125,9 +158,47 @@ extension SessionStore {
         var createdRecording: Recording?
         var engine: ASREngine?
         var acceptsSegments = true
+        var tempTranscodedURL: URL?
+        defer {
+            if let tempTranscodedURL {
+                try? fm.removeItem(at: tempTranscodedURL)
+            }
+        }
 
         do {
-            let asset = AVURLAsset(url: sourceURL)
+            let ext = sourceURL.pathExtension.lowercased()
+            let readableURL: URL
+            if Self.ffmpegOnlyExtensions.contains(ext) {
+                guard let ffmpeg = Self.ffmpegExecutableURL() else {
+                    throw CaptureError.message(settings.l10n.tf("import.ffmpegRequired", ext))
+                }
+                let scratch = fm.temporaryDirectory
+                    .appendingPathComponent("resona-import-\(UUID().uuidString).m4a")
+                try await Task.detached(priority: .userInitiated) {
+                    let proc = Process()
+                    proc.executableURL = ffmpeg
+                    proc.arguments = [
+                        "-y", "-i", sourceURL.path,
+                        "-vn", "-ac", "2", "-ar", "48000",
+                        "-c:a", "aac", "-b:a", "128k",
+                        scratch.path
+                    ]
+                    let errPipe = Pipe()
+                    proc.standardError = errPipe
+                    proc.standardOutput = Pipe()
+                    try proc.run()
+                    proc.waitUntilExit()
+                    guard proc.terminationStatus == 0 else {
+                        throw CaptureError.message("FFmpeg failed converting .\(ext) media")
+                    }
+                }.value
+                tempTranscodedURL = scratch
+                readableURL = scratch
+            } else {
+                readableURL = sourceURL
+            }
+
+            let asset = AVURLAsset(url: readableURL)
             let audioTracks = try await asset.loadTracks(withMediaType: .audio)
             guard let audioTrack = audioTracks.first else {
                 throw CaptureError.message(settings.l10n.t("import.noAudioTrack"))
@@ -138,7 +209,7 @@ extension SessionStore {
                 throw CaptureError.message(settings.l10n.t("import.tooShort"))
             }
             let videoTracks = try await asset.loadTracks(withMediaType: .video)
-            let isPureM4A = sourceURL.pathExtension.lowercased() == "m4a" && videoTracks.isEmpty
+            let isPureM4A = readableURL.pathExtension.lowercased() == "m4a" && videoTracks.isEmpty
 
             let (recording, directory) = try store.create(kind: .imported, title: title)
             createdRecording = recording
@@ -146,10 +217,10 @@ extension SessionStore {
 
             let systemM4AURL = directory.appendingPathComponent("system.m4a")
             if isPureM4A {
-                try fm.copyItem(at: sourceURL, to: systemM4AURL)
+                try fm.copyItem(at: readableURL, to: systemM4AURL)
             }
 
-            let asr = try ASREngineFactory.make(settings: settings)
+            let asr = try ASREngineFactory.make(settings: settings, batchMode: true)
             engine = asr
 
             let importTracker = SessionSpeakerTracker()
@@ -234,7 +305,7 @@ extension SessionStore {
                     throw reader.error ?? CaptureError.message("Failed to start reading media")
                 }
 
-                let converter = PCM16Converter()
+                let converter = PCM16Converter(alignToVADFrames: true)
                 var writer: M4AAudioWriter?
                 var lastReportAt = Date.distantPast
                 var processedFramesSinceYield: AVAudioFrameCount = 0
@@ -276,6 +347,10 @@ extension SessionStore {
                         let statusText = "\(Int(pct * 100))% · \(curLabel) / \(durationLabel)"
                         await onProgress(pct, statusText)
                     }
+                }
+
+                if let remainder = converter.flushRemainder() {
+                    asr.feed(track: .system, pcm16: remainder)
                 }
 
                 if reader.status == .failed {

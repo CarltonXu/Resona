@@ -160,6 +160,31 @@ final class RecordingStore {
         )
     }
 
+    func saveMinutesCache(_ cache: MinutesTranslationCache, in directory: URL) {
+        try? Self.encoder().encode(cache)
+            .write(to: directory.appendingPathComponent("minutes-cache.json"), options: .atomic)
+    }
+
+    func loadMinutesCache(in directory: URL) -> MinutesTranslationCache? {
+        let url = directory.appendingPathComponent("minutes-cache.json")
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? Self.decoder().decode(MinutesTranslationCache.self, from: data)
+    }
+
+    func saveFocusPrompt(_ focus: String, in directory: URL) {
+        let url = directory.appendingPathComponent("minutes-focus.txt")
+        let trimmed = focus.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            try? FileManager.default.removeItem(at: url)
+        } else {
+            try? focus.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+
+    func loadFocusPrompt(in directory: URL) -> String {
+        (try? String(contentsOf: directory.appendingPathComponent("minutes-focus.txt"), encoding: .utf8)) ?? ""
+    }
+
     func saveScratchpad(_ notes: String, in directory: URL) {
         let url = directory.appendingPathComponent("scratchpad.txt")
         let trimmed = notes.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -302,14 +327,20 @@ final class RecordingStore {
                 let minBytes = url.pathExtension.lowercased() == "m4a" ? 512 : 4096
                 return size > minBytes
             }
-            if !hasAudioData {
+            let ckptDir = RollingCheckpointPolicy.checkpointDirectory(in: dir)
+            let hasCheckpoints = ((try? fm.contentsOfDirectory(at: ckptDir, includingPropertiesForKeys: [.fileSizeKey])) ?? [])
+                .contains { url in
+                    url.pathExtension.lowercased() == "m4a"
+                        && ((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) > 512
+                }
+            if !hasAudioData && !hasCheckpoints {
                 try? fm.removeItem(at: dir)
             }
         }
     }
 
     /// Find non-empty live recordings left unfinished (`endedAt == nil`) or
-    /// carrying unmerged `mic-part*.m4a` files after a crash/force-quit.
+    /// carrying unmerged `mic-part*.m4a` or `.checkpoints/*.m4a` files after a crash/force-quit.
     func interruptedRecordingsNeedingRecovery() -> [(recording: Recording, directory: URL, micParts: [URL])] {
         let fm = FileManager.default
         var results: [(Recording, URL, [URL])] = []
@@ -319,8 +350,13 @@ final class RecordingStore {
             let partNames = contents.filter {
                 $0.hasPrefix("mic-part") && $0.hasSuffix(".m4a")
             }
+            let ckptDir = RollingCheckpointPolicy.checkpointDirectory(in: dir)
+            let ckptNames = (try? fm.contentsOfDirectory(atPath: ckptDir.path)) ?? []
+            let hasCheckpoints = ckptNames.contains { $0.hasSuffix(".m4a") }
             guard InterruptedRecordingRecoveryPolicy.needsRecovery(
-                recording: recording, micPartFilenames: partNames
+                recording: recording,
+                micPartFilenames: partNames,
+                hasCheckpoints: hasCheckpoints
             ) else { continue }
             var allMicNames = partNames
             if contents.contains("mic.m4a") {
@@ -521,6 +557,10 @@ enum DataStoragePaths {
         root.appendingPathComponent("agent", isDirectory: true)
     }
 
+    static func templatesURL(root: URL = currentRootURL) -> URL {
+        root.appendingPathComponent("templates", isDirectory: true)
+    }
+
     static func inspectUserContent(at root: URL) -> (recordingCount: Int, totalBytes: Int64) {
         let tempStore = RecordingStore(
             rootURL: recordingsURL(root: root),
@@ -541,7 +581,7 @@ enum DataStoragePaths {
         try fm.createDirectory(at: dst, withIntermediateDirectories: true)
         var copiedItems = 0
 
-        for subdir in ["recordings", "meetings", "digests", "skills", "agent"] {
+        for subdir in ["recordings", "meetings", "digests", "skills", "agent", "templates"] {
             let srcSub = src.appendingPathComponent(subdir, isDirectory: true)
             guard fm.fileExists(atPath: srcSub.path) else { continue }
             let dstSub = dst.appendingPathComponent(subdir, isDirectory: true)

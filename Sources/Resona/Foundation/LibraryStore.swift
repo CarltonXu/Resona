@@ -530,6 +530,14 @@ final class LibraryStore: ObservableObject {
             .map { (title: $0.title, snippet: $0.snippet) }
     }
 
+    func searchSnippet(for recordingID: String) -> String? {
+        let terms = LibrarySearch.terms(from: searchQuery)
+        guard !terms.isEmpty, let item = historyIndex[recordingID] else { return nil }
+        guard LibrarySearch.matchCount(index: item.entry, terms: terms) > 0 else { return nil }
+        let snip = LibrarySearch.snippet(from: item.snippetSource, terms: terms, maxLength: 90)
+        return snip.isEmpty ? nil : snip
+    }
+
     // MARK: - Manage
 
     func beginRename(_ recording: Recording) {

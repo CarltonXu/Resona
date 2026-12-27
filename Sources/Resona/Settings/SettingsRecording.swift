@@ -18,6 +18,7 @@ struct SettingsRecordingPage: View {
     @State private var localJump: SettingsScrollRequest?
     @State private var localJumpNonce = 0
     @State private var localHighlightID: String?
+    @State private var availableMicDevices: [AudioInputDeviceInfo] = []
 
     private var l: L10n { settings.l10n }
     private var activeHighlightID: String? { highlightID ?? localHighlightID }
@@ -114,6 +115,45 @@ struct SettingsRecordingPage: View {
 
                 SettingsRowDivider()
 
+                SettingsControlRow(title: l.t("settings.micDevice")) {
+                    HStack(spacing: 8) {
+                        Picker("", selection: $settings.preferredMicUID) {
+                            Text(l.t("settings.micDefault")).tag("")
+                            ForEach(availableMicDevices) { dev in
+                                Text(dev.isDefault ? "\(dev.name) (\(l.t("settings.micDefaultTag")))" : dev.name)
+                                    .tag(dev.uid)
+                            }
+                            if !settings.preferredMicUID.isEmpty,
+                               !availableMicDevices.contains(where: { $0.uid == settings.preferredMicUID }) {
+                                Text(settings.preferredMicUID).tag(settings.preferredMicUID)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 220, alignment: .trailing)
+
+                        Button {
+                            availableMicDevices = AudioDeviceCatalog.inputDevices()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.caption)
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .controlSize(.small)
+                    }
+                }
+                .settingsAnchor("recording.micDevice", highlightID: highlightID)
+
+                SettingsRowDivider()
+
+                SettingsControlRow(title: l.t("settings.saveAudioFiles")) {
+                    Toggle("", isOn: $settings.saveAudioFiles)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
+                .settingsAnchor("recording.saveAudioFiles", highlightID: highlightID)
+
+                SettingsRowDivider()
+
                 SettingsControlRow(title: l.t("settings.silenceAlert")) {
                     Toggle("", isOn: $settings.silenceAlertEnabled)
                         .labelsHidden()
@@ -129,6 +169,24 @@ struct SettingsRecordingPage: View {
                         .toggleStyle(.switch)
                 }
                 .settingsAnchor("recording.meetingAlert", highlightID: highlightID)
+
+                SettingsRowDivider()
+
+                SettingsControlRow(title: l.t("settings.osNotifications")) {
+                    Toggle("", isOn: $settings.osNotificationsEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
+                .settingsAnchor("recording.osNotifications", highlightID: highlightID)
+
+                SettingsRowDivider()
+
+                SettingsControlRow(title: l.t("settings.compliancePrompt")) {
+                    Toggle("", isOn: $settings.recordingCompliancePromptEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
+                .settingsAnchor("recording.compliancePrompt", highlightID: highlightID)
 
                 Text(l.t("settings.captureHint"))
                     .font(.caption)
@@ -582,7 +640,10 @@ struct SettingsRecordingPage: View {
                     fallbackHighlightIDs: Self.advancedIDs)
             }
         }
-        .onAppear { setup.refreshEngineReady() }
+        .onAppear {
+            setup.refreshEngineReady()
+            availableMicDevices = AudioDeviceCatalog.inputDevices()
+        }
         .confirmationDialog(
             l.t("voiceprint.deleteConfirmTitle"),
             isPresented: Binding(

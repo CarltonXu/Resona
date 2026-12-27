@@ -142,6 +142,7 @@ final class SessionStore: ObservableObject {
     // which device the mic track is on, and how to rebuild it.
     var micDesired = false
     var systemDesired = false
+    var persistAudioFilesToDisk = true
     var activeMicDeviceID: String?
     var pcmHandler: PCMHandler?
     var micOutputURL: URL?
@@ -330,7 +331,7 @@ final class SessionStore: ObservableObject {
         let status = AVCaptureDevice.authorizationStatus(for: .audio)
         switch status {
         case .authorized:
-            beginCapture(kind: kind)
+            wakeThenBeginCapture(kind: kind)
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
                 Task { @MainActor in
@@ -341,7 +342,7 @@ final class SessionStore: ObservableObject {
                         self.onError?(self.settings.l10n.t("error.micDenied"))
                         return
                     }
-                    self.beginCapture(kind: kind)
+                    self.wakeThenBeginCapture(kind: kind)
                 }
             }
         case .denied, .restricted:
@@ -351,6 +352,20 @@ final class SessionStore: ObservableObject {
         @unknown default:
             state = .idle
             onError?(settings.l10n.t("error.micDenied"))
+        }
+    }
+
+    private func wakeThenBeginCapture(kind: RecordingKind) {
+        if AudioRouteInspector.currentOutputTransportKind() == .bluetooth {
+            Task.detached(priority: .userInitiated) {
+                AudioConnectionWaker.wakeOutputStream(durationMs: 180)
+                await MainActor.run { [weak self] in
+                    guard let self, self.state == .starting else { return }
+                    self.beginCapture(kind: kind)
+                }
+            }
+        } else {
+            beginCapture(kind: kind)
         }
     }
 
@@ -443,26 +458,42 @@ final class SessionStore: ObservableObject {
                 }
             }
 
-            converters = [.system: PCM16Converter(), .mic: PCM16Converter()]
+            converters = [
+                .system: PCM16Converter(alignToVADFrames: true),
+                .mic: PCM16Converter(alignToVADFrames: true),
+            ]
 
             micDesired = tracks.mic
             systemDesired = tracks.system
+            persistAudioFilesToDisk = settings.saveAudioFiles
             pcmHandler = handler
             micOutputURL = directory.appendingPathComponent("mic.m4a")
+
+            let enableHardwareAEC = AudioOutputRoutePolicy.shouldEnableHardwareAEC(
+                mode: .auto,
+                outputTransport: AudioRouteInspector.currentOutputTransportKind(),
+                captureSystem: tracks.system
+            )
 
             // Start microphone first so Bluetooth headsets settle into HFP
             // before SystemTapRecorder queries the active output format.
             if tracks.mic {
                 onMicCaptureActiveChanged?(true)
                 let micRecorder = MicrophoneRecorder(handler: handler)
-                try micRecorder.start(outputURL: micOutputURL!)
+                let boundUID = try micRecorder.start(
+                    outputURL: persistAudioFilesToDisk ? micOutputURL : nil,
+                    preferredDeviceUID: settings.preferredMicUID,
+                    enableHardwareAEC: enableHardwareAEC
+                )
                 self.micRecorder = micRecorder
-                activeMicDeviceID = MicrophoneRecorder.defaultInputDeviceUID()
+                activeMicDeviceID = boundUID ?? MicrophoneRecorder.defaultInputDeviceUID()
             }
             if tracks.system {
                 let systemRecorder = SystemTapRecorder(handler: handler)
                 try systemRecorder.start(
-                    outputURL: directory.appendingPathComponent("system.m4a")
+                    outputURL: persistAudioFilesToDisk
+                        ? directory.appendingPathComponent("system.m4a")
+                        : nil
                 )
                 self.systemRecorder = systemRecorder
             }
@@ -538,6 +569,14 @@ final class SessionStore: ObservableObject {
         }
         let engine = asrEngine
         asrEngine = nil
+        if let engine {
+            if let tailSys = converters[.system]?.flushRemainder() {
+                engine.feed(track: .system, pcm16: tailSys)
+            }
+            if let tailMic = converters[.mic]?.flushRemainder() {
+                engine.feed(track: .mic, pcm16: tailMic)
+            }
+        }
         let gate = callbackGate
         let selectedIDAtStop = selectedRecordingIDProvider?()
         // Whisper listening stays on during the drain so the tail of the
@@ -608,29 +647,52 @@ final class SessionStore: ObservableObject {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !question.isEmpty { whisperQuestion = question }
         }
-        // Merge mic recovery parts back into mic.m4a before the
-        // record is published. Failure keeps the part files in the
-        // folder and says so; the transcript is unaffected.
-        if !micPartURLs.isEmpty, let micURL = micOutputURL {
-            var timedParts = [MicPartMerger.TimedPart(url: micURL, startOffset: 0)]
-            for (idx, partURL) in micPartURLs.enumerated() {
-                let offset = idx < micPartOffsets.count ? micPartOffsets[idx] : -1
-                timedParts.append(MicPartMerger.TimedPart(url: partURL, startOffset: offset))
-            }
-            let mergedURL = micURL.deletingLastPathComponent()
-                .appendingPathComponent("mic-merged.m4a")
+        // Finalize rolling 30s checkpoints and merge any mic recovery parts back into
+        // system.m4a / mic.m4a before the record is published.
+        let partURLsSnapshot = micPartURLs
+        let partOffsetsSnapshot = micPartOffsets
+        if persistAudioFilesToDisk, let directory = finishedDirectory {
+            let sysURL = directory.appendingPathComponent("system.m4a")
+            let micTargetURL = micOutputURL ?? directory.appendingPathComponent("mic.m4a")
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    try MicPartMerger.merge(timedParts: timedParts, into: mergedURL)
+                    _ = try CheckpointM4AAudioWriter.finalizeCheckpoints(
+                        in: directory, prefix: "system", into: sysURL)
+                    _ = try CheckpointM4AAudioWriter.finalizeCheckpoints(
+                        in: directory, prefix: "mic", into: micTargetURL)
+                    for partURL in partURLsSnapshot {
+                        let prefix = partURL.deletingPathExtension().lastPathComponent
+                        _ = try CheckpointM4AAudioWriter.finalizeCheckpoints(
+                            in: directory, prefix: prefix, into: partURL)
+                    }
+                    if !partURLsSnapshot.isEmpty {
+                        let fm = FileManager.default
+                        var timedParts: [MicPartMerger.TimedPart] = []
+                        if fm.fileExists(atPath: micTargetURL.path) {
+                            timedParts.append(MicPartMerger.TimedPart(url: micTargetURL, startOffset: 0))
+                        }
+                        for (idx, partURL) in partURLsSnapshot.enumerated() where fm.fileExists(atPath: partURL.path) {
+                            let offset = idx < partOffsetsSnapshot.count ? partOffsetsSnapshot[idx] : -1
+                            timedParts.append(MicPartMerger.TimedPart(url: partURL, startOffset: offset))
+                        }
+                        if timedParts.count > 1 {
+                            let mergedURL = directory.appendingPathComponent("mic-merged.m4a")
+                            try MicPartMerger.merge(timedParts: timedParts, into: mergedURL)
+                            try? fm.removeItem(at: micTargetURL)
+                            try fm.moveItem(at: mergedURL, to: micTargetURL)
+                            for part in partURLsSnapshot { try? fm.removeItem(at: part) }
+                        } else if let sole = timedParts.first, sole.url != micTargetURL {
+                            try? fm.removeItem(at: micTargetURL)
+                            try fm.moveItem(at: sole.url, to: micTargetURL)
+                        }
+                    }
                 }.value
-                let fm = FileManager.default
-                try fm.removeItem(at: micURL)
-                try fm.moveItem(at: mergedURL, to: micURL)
-                for part in micPartURLs { try? fm.removeItem(at: part) }
             } catch {
-                try? FileManager.default.removeItem(at: mergedURL)
                 onError?(settings.l10n.t("session.micMergeFailed"))
             }
+            micPartURLs = []
+            micPartOffsets = []
+        } else if !micPartURLs.isEmpty {
             micPartURLs = []
             micPartOffsets = []
         }

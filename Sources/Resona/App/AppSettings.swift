@@ -104,9 +104,33 @@ final class AppSettings: ObservableObject {
     @Published var silenceAlertEnabled: Bool {
         didSet { UserDefaults.standard.set(silenceAlertEnabled, forKey: "silenceAlertEnabled") }
     }
-    /// Smart Minutes template preset: "default" | "weekly" | "customer" | "interview" | "memoDigest".
+    /// Smart Minutes template preset: "default" | "weekly" | "customer" | "interview" | "memoDigest" | "custom:<id>".
     @Published var minutesTemplate: String {
         didSet { UserDefaults.standard.set(minutesTemplate, forKey: "minutesTemplate") }
+    }
+    /// Preferred output language for Smart Minutes & digests ("auto", "zh-Hans", "en", "ja", "ko", "fr", "de", "es").
+    @Published var summaryLanguage: String {
+        didSet { UserDefaults.standard.set(summaryLanguage, forKey: "summaryLanguage") }
+    }
+    /// Side-by-side Transcript + Smart Minutes split layout on wide desktop windows.
+    @Published var minutesSplitLayout: Bool {
+        didSet { UserDefaults.standard.set(minutesSplitLayout, forKey: "minutesSplitLayout") }
+    }
+    /// Explicit CoreAudio microphone UID override; empty follows system default input.
+    @Published var preferredMicUID: String {
+        didSet { UserDefaults.standard.set(preferredMicUID, forKey: "preferredMicUID") }
+    }
+    /// Persist captured audio `.m4a` tracks on disk (false = transcript-only privacy mode).
+    @Published var saveAudioFiles: Bool {
+        didSet { UserDefaults.standard.set(saveAudioFiles, forKey: "saveAudioFiles") }
+    }
+    /// Native macOS notifications (`UNUserNotificationCenter`) when window is backgrounded.
+    @Published var osNotificationsEnabled: Bool {
+        didSet { UserDefaults.standard.set(osNotificationsEnabled, forKey: "osNotificationsEnabled") }
+    }
+    /// Show gentle participant-notification compliance reminder toast on meeting start.
+    @Published var recordingCompliancePromptEnabled: Bool {
+        didSet { UserDefaults.standard.set(recordingCompliancePromptEnabled, forKey: "recordingCompliancePromptEnabled") }
     }
     /// Days to keep raw audio files before cleaning audio (0 = keep forever; transcripts/minutes always kept).
     @Published var audioRetentionDays: Int {
@@ -398,6 +422,12 @@ final class AppSettings: ObservableObject {
         memoAutoPolishEnabled = defaults.object(forKey: "memoAutoPolishEnabled") as? Bool ?? false
         silenceAlertEnabled = defaults.object(forKey: "silenceAlertEnabled") as? Bool ?? true
         minutesTemplate = defaults.string(forKey: "minutesTemplate") ?? "default"
+        summaryLanguage = defaults.string(forKey: "summaryLanguage") ?? "auto"
+        minutesSplitLayout = defaults.object(forKey: "minutesSplitLayout") as? Bool ?? false
+        preferredMicUID = defaults.string(forKey: "preferredMicUID") ?? ""
+        saveAudioFiles = defaults.object(forKey: "saveAudioFiles") as? Bool ?? true
+        osNotificationsEnabled = defaults.object(forKey: "osNotificationsEnabled") as? Bool ?? true
+        recordingCompliancePromptEnabled = defaults.object(forKey: "recordingCompliancePromptEnabled") as? Bool ?? false
         audioRetentionDays = defaults.object(forKey: "audioRetentionDays") != nil
             ? defaults.integer(forKey: "audioRetentionDays")
             : 0

@@ -434,3 +434,304 @@ struct TentacleRegistryState: Equatable {
 
     func contains(id: String) -> Bool { ids.contains(id) }
 }
+
+// MARK: - Reasoning Sanitizer, Token Estimation & Long-Transcript Chunking (Meetily-inspired)
+
+/// Sanitizes LLM outputs against leaked `<think>` / `<thinking>` chain-of-thought
+/// envelopes and outer Markdown code fences while supporting streaming updates.
+enum ReasoningSanitizer {
+    struct Result: Equatable {
+        let markdown: String
+        let strippedReasoning: Bool
+        let hasUnterminatedReasoning: Bool
+    }
+
+    private static let envelopePatterns = [
+        #"(?is)<think(?:\s+[^>]*)?>.*?</think\s*>"#,
+        #"(?is)<thinking(?:\s+[^>]*)?>.*?</thinking\s*>"#,
+    ]
+    private static let openMarkerPattern = #"(?is)<think(?:ing)?(?:\s+[^>]*)?>"#
+    private static let anyMarkerPattern = #"(?is)</?think(?:ing)?(?:\s+[^>]*)?>"#
+
+    static func cleanMarkdown(_ raw: String, allowUnclosed: Bool) -> Result {
+        var working = raw
+        var stripped = false
+        for pattern in envelopePatterns {
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                let range = NSRange(working.startIndex..<working.endIndex, in: working)
+                let replaced = regex.stringByReplacingMatches(in: working, range: range, withTemplate: "")
+                if replaced != working {
+                    stripped = true
+                    working = replaced
+                }
+            }
+        }
+        // If streaming is still inside an unclosed `<think>` / `<thinking>` block, hide the in-progress block.
+        if allowUnclosed,
+           let regex = try? NSRegularExpression(pattern: openMarkerPattern),
+           let match = regex.firstMatch(
+               in: working,
+               range: NSRange(working.startIndex..<working.endIndex, in: working)
+           ),
+           let range = Range(match.range, in: working) {
+            working = String(working[..<range.lowerBound])
+            stripped = true
+        }
+
+        var trimmed = working.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["```markdown\r\n", "```markdown\n", "```\r\n", "```\n"] {
+            if trimmed.hasPrefix(prefix) {
+                trimmed = String(trimmed.dropFirst(prefix.count))
+                if !allowUnclosed && trimmed.hasSuffix("```") {
+                    trimmed = String(trimmed.dropLast(3))
+                }
+                trimmed = trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+        }
+        if allowUnclosed && trimmed.hasSuffix("```") {
+            trimmed = String(trimmed.dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        let hasDangling = containsReasoningMarker(trimmed)
+        return Result(
+            markdown: trimmed,
+            strippedReasoning: stripped,
+            hasUnterminatedReasoning: hasDangling
+        )
+    }
+
+    static func containsReasoningMarker(_ text: String) -> Bool {
+        guard let regex = try? NSRegularExpression(pattern: anyMarkerPattern) else {
+            return false
+        }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.firstMatch(in: text, range: range) != nil
+    }
+}
+
+/// CJK + Latin aware token estimator & boundary-preserving text chunker for
+/// hierarchical Map-Reduce summarization of ultra-long meetings.
+enum LLMContextEstimator {
+    /// Conservative token estimate: CJK unified ideographs count as ~0.65 tokens/char
+    /// (since BPE often uses 1-2 bytes/token depending on tokenizer); Latin/digits/symbols
+    /// count as ~0.35 tokens/char.
+    static func roughTokenCount(_ text: String) -> Int {
+        guard !text.isEmpty else { return 0 }
+        var score: Double = 0
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if (0x4E00...0x9FFF).contains(v)
+                || (0x3400...0x4DBF).contains(v)
+                || (0x3040...0x30FF).contains(v)
+                || (0xAC00...0xD7AF).contains(v) {
+                score += 0.65
+            } else {
+                score += 0.35
+            }
+        }
+        return max(1, Int(ceil(score)))
+    }
+
+    /// Approximate characters fitting cleanly inside `targetTokens` for this text's script mix.
+    static func estimatedCharLimit(for text: String, targetTokens: Int) -> Int {
+        guard targetTokens > 0, !text.isEmpty else { return 0 }
+        let sampleTokens = max(1, roughTokenCount(text))
+        let charsPerToken = Double(text.count) / Double(sampleTokens)
+        return max(200, Int(Double(targetTokens) * charsPerToken))
+    }
+
+    /// Splits `text` into overlapping chunks bounded by `maxTokens`, snapping
+    /// cleanly to paragraph breaks, sentence terminators (`。？！.?!`), or spaces.
+    static func chunkText(
+        _ text: String,
+        maxTokens: Int,
+        overlapTokens: Int = 120
+    ) -> [String] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, maxTokens > 0 else { return [] }
+        if roughTokenCount(trimmed) <= maxTokens {
+            return [trimmed]
+        }
+
+        let chars = Array(trimmed)
+        let totalChars = chars.count
+        let totalTokens = max(1, roughTokenCount(trimmed))
+        let charsPerToken = min(3.2, max(1.2, Double(totalChars) / Double(totalTokens)))
+        let chunkChars = max(400, Int(Double(maxTokens) * charsPerToken))
+        let overlapChars = min(chunkChars / 3, max(0, Int(Double(overlapTokens) * charsPerToken)))
+
+        var chunks: [String] = []
+        var start = 0
+        while start < totalChars {
+            var end = min(start + chunkChars, totalChars)
+            if end < totalChars {
+                if let boundary = findCleanBoundary(in: chars, start: start, targetEnd: end, minAdvance: max(overlapChars + 80, chunkChars / 3)) {
+                    end = boundary
+                }
+            }
+            let slice = String(chars[start..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !slice.isEmpty {
+                chunks.append(slice)
+            }
+            if end >= totalChars { break }
+            let nextStart = max(start + 1, end - overlapChars)
+            start = nextStart
+        }
+        return chunks
+    }
+
+    private static func findCleanBoundary(
+        in chars: [Character],
+        start: Int,
+        targetEnd: Int,
+        minAdvance: Int
+    ) -> Int? {
+        let minIdx = min(targetEnd, start + minAdvance)
+        guard targetEnd > minIdx else { return nil }
+        // 1. Prefer newline boundary
+        for i in stride(from: targetEnd - 1, through: minIdx, by: -1) {
+            if chars[i] == "\n" { return i + 1 }
+        }
+        // 2. Prefer sentence terminators
+        let terminators: Set<Character> = ["。", "？", "！", ".", "?", "!"]
+        for i in stride(from: targetEnd - 1, through: minIdx, by: -1) {
+            let ch = chars[i]
+            if terminators.contains(ch) {
+                if ch == "." {
+                    let prevDigit = i > start && chars[i - 1].isNumber
+                    let nextDigit = i + 1 < targetEnd && chars[i + 1].isNumber
+                    if prevDigit && nextDigit { continue }
+                }
+                return i + 1
+            }
+        }
+        // 3. Space boundary
+        for i in stride(from: targetEnd - 1, through: minIdx, by: -1) {
+            if chars[i].isWhitespace { return i + 1 }
+        }
+        return nil
+    }
+}
+
+/// Parses Ollama `/api/show` JSON metadata for `context_length` and `num_ctx`,
+/// falling back to well-known family defaults when metadata omits them.
+enum OllamaContextParser {
+    static func extractContextLength(fromJSONData data: Data, modelName: String) -> Int? {
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let modelInfo = json["model_info"] as? [String: Any] {
+                for (key, value) in modelInfo where key.hasSuffix(".context_length") {
+                    if let num = value as? Int, num >= 512 { return num }
+                    if let num = value as? NSNumber, num.intValue >= 512 { return num.intValue }
+                }
+            }
+            if let params = json["parameters"] as? String {
+                let pattern = #"(?m)num_ctx\s+(\d+)"#
+                if let regex = try? NSRegularExpression(pattern: pattern),
+                   let match = regex.firstMatch(in: params, range: NSRange(params.startIndex..<params.endIndex, in: params)),
+                   let r = Range(match.range(at: 1), in: params),
+                   let parsed = Int(params[r]), parsed >= 512 {
+                    return parsed
+                }
+            }
+        }
+        return fallbackContextLength(for: modelName)
+    }
+
+    static func fallbackContextLength(for modelName: String) -> Int? {
+        let lower = modelName.lowercased()
+        if lower.contains("qwen3") || lower.contains("qwen2.5") { return 32_768 }
+        if lower.contains("gemma3") || lower.contains("gemma2") { return 8_192 }
+        if lower.contains("llama3.1") || lower.contains("llama3.2") || lower.contains("llama3.3") { return 32_768 }
+        if lower.contains("llama") { return 8_192 }
+        if lower.contains("deepseek") { return 32_768 }
+        if lower.contains("mistral") { return 16_384 }
+        return nil
+    }
+}
+
+/// Summary language presets independent from ASR source language.
+enum SummaryLanguageOption: String, CaseIterable, Identifiable, Equatable {
+    case auto = "auto"
+    case zhHans = "zh-Hans"
+    case en = "en"
+    case ja = "ja"
+    case ko = "ko"
+    case fr = "fr"
+    case de = "de"
+    case es = "es"
+
+    var id: String { rawValue }
+
+    static func from(_ raw: String) -> SummaryLanguageOption {
+        SummaryLanguageOption(rawValue: raw) ?? .auto
+    }
+
+    func displayName(_ l: L10n) -> String {
+        switch self {
+        case .auto: return l.isChinese ? "跟随逐字稿主语言" : "Auto (Match Transcript)"
+        case .zhHans: return "简体中文"
+        case .en: return "English"
+        case .ja: return "日本語"
+        case .ko: return "한국어"
+        case .fr: return "Français"
+        case .de: return "Deutsch"
+        case .es: return "Español"
+        }
+    }
+
+    var promptLanguageName: String {
+        switch self {
+        case .auto: return "the dominant language of the transcript"
+        case .zhHans: return "Simplified Chinese (简体中文)"
+        case .en: return "English"
+        case .ja: return "Japanese (日本語)"
+        case .ko: return "Korean (한국어)"
+        case .fr: return "French"
+        case .de: return "German"
+        case .es: return "Spanish"
+        }
+    }
+}
+
+/// Deterministic weighted dominant-language detector over transcript segments
+/// (Pure Foundation, replacing external crate dependencies cleanly).
+enum DominantLanguageDetector {
+    struct Detection: Equatable {
+        let language: SummaryLanguageOption
+        let confidence: Double
+        let isTie: Bool
+    }
+
+    static func detect(segments: [Segment]) -> Detection {
+        var counts: [SummaryLanguageOption: Int] = [:]
+        for seg in segments {
+            let text = seg.text
+            for scalar in text.unicodeScalars {
+                let v = scalar.value
+                if (0x3040...0x30FF).contains(v) {
+                    counts[.ja, default: 0] += 2
+                } else if (0xAC00...0xD7AF).contains(v) {
+                    counts[.ko, default: 0] += 2
+                } else if (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v) {
+                    counts[.zhHans, default: 0] += 2
+                } else if (0x0041...0x005A).contains(v) || (0x0061...0x007A).contains(v) {
+                    counts[.en, default: 0] += 1
+                }
+            }
+        }
+        // If Japanese kana present alongside Hanzi, attribute Hanzi weight to Japanese.
+        if (counts[.ja] ?? 0) >= 6, let zh = counts[.zhHans] {
+            counts[.ja, default: 0] += zh
+            counts[.zhHans] = 0
+        }
+        let sorted = counts.filter { $0.value > 0 }.sorted { $0.value > $1.value }
+        let total = sorted.reduce(0) { $0 + $1.value }
+        guard total >= 16, let top = sorted.first else {
+            return Detection(language: .auto, confidence: 0, isTie: false)
+        }
+        let conf = Double(top.value) / Double(total)
+        let isTie = sorted.count >= 2 && Double(sorted[1].value) >= Double(top.value) * 0.72
+        return Detection(language: top.key, confidence: conf, isTie: isTie)
+    }
+}

@@ -37,6 +37,7 @@ final class AppState: ObservableObject {
     /// (blueprint §2.6 slice 5 — no singletons).
     let overlay = SubtitleOverlayController()
     let pet = OctopusPetController()
+    let notifications = NotificationService()
     /// Pet voice domain (name / wake word / commands / TTS);
     /// wired in PetVoiceWiring.swift, state owned by the store.
     let voice: PetVoiceStore
@@ -77,6 +78,9 @@ final class AppState: ObservableObject {
     @Published var liveCopilotOpen: Bool = false
     @Published var copilotDismissedSproutCount: Int = 0
     @Published var speakerActionNotice: String?
+    @Published var recoveredSessionsNotice: (count: Int, latestTitle: String, latestID: String?)?
+    @Published var retranscribeTargetRecording: Recording?
+    @Published var complianceNoticeDismissedThisSession: Bool = false
 
     var isLiveCopilotVisible: Bool {
         liveCopilotOpen
@@ -154,9 +158,19 @@ final class AppState: ObservableObject {
             await Task.detached(priority: .utility) {
                 store.pruneEmptyInterruptedRecordings()
             }.value
-            let recovered = await self.session.recoverInterruptedRecordingsIfNeeded()
-            if recovered > 0 {
+            let recoveredTitles = await self.session.recoverInterruptedRecordingsIfNeeded()
+            if !recoveredTitles.isEmpty {
                 self.library.refresh()
+                let latestTitle = recoveredTitles[0]
+                let latestID = self.library.recordings.first(where: { $0.title == latestTitle })?.id
+                self.recoveredSessionsNotice = (recoveredTitles.count, latestTitle, latestID)
+                if self.settings.osNotificationsEnabled {
+                    self.notifications.notifyRecovery(
+                        count: recoveredTitles.count,
+                        latestTitle: latestTitle,
+                        isChinese: self.settings.l10n.isChinese
+                    )
+                }
             }
         }
         setup.onMicPermissionGranted = { [weak self] in
@@ -213,8 +227,22 @@ final class AppState: ObservableObject {
         }
         scheduleStartupRetentionCleanup()
         meetingMonitor.onDetected = { [weak self] appName in
-            self?.detectedMeetingApp = appName
+            guard let self else { return }
+            self.detectedMeetingApp = appName
+            if self.settings.osNotificationsEnabled {
+                self.notifications.notifyMeetingDetected(
+                    appName: appName,
+                    isChinese: self.settings.l10n.isChinese
+                )
+            }
         }
+        session.$silenceNotice
+            .compactMap { $0 }
+            .sink { [weak self] _ in
+                guard let self, self.settings.osNotificationsEnabled else { return }
+                self.notifications.notifySilenceAlert(isChinese: self.settings.l10n.isChinese)
+            }
+            .store(in: &cancellables)
         meetingMonitor.onCleared = { [weak self] in
             self?.detectedMeetingApp = nil
         }
@@ -264,6 +292,7 @@ final class AppState: ObservableObject {
             guard let self else { return }
             self.liveCopilotOpen = false
             self.copilotDismissedSproutCount = 0
+            self.complianceNoticeDismissedThisSession = false
             self.intelligence.beginSession()
             // OCR taken just before starting (attached, then record)
             // joins this session instead of being dropped.
@@ -411,6 +440,13 @@ final class AppState: ObservableObject {
             self.intelligence.autoTitleAndSummarizeIfNeeded(
                 recording: recording, segments: segments, directory: directory,
                 live: false)
+            if self.settings.osNotificationsEnabled {
+                let isZh = self.settings.l10n.isChinese
+                self.notifications.notifyTaskCompleted(
+                    title: isZh ? "媒体导入完成" : "Media Import Finished",
+                    body: recording.title
+                )
+            }
         }
         session.onImportAborted = { [weak self] recordingID in
             guard let self else { return }
@@ -642,6 +678,45 @@ final class AppState: ObservableObject {
         guard session.isActive || !library.isLoadingSelection
         else { return }
         intelligence.copyMinutes(displayedMinutesMarkdown)
+    }
+
+    func saveEditedMinutes(_ markdown: String) {
+        if session.isActive && session.viewingLiveSession,
+           let dir = session.currentDirectory {
+            try? store.saveMinutesMarkdown(markdown, in: dir)
+            intelligence.liveMinutesMarkdown = markdown
+            if let rec = session.currentRecording {
+                library.upsertRecord(rec, segments: session.segments, minutes: markdown)
+            }
+            return
+        }
+        guard let rec = library.selectedRecording else { return }
+        let dir = store.directory(for: rec)
+        try? store.saveMinutesMarkdown(markdown, in: dir)
+        library.applyMinutes(markdown, for: rec.id)
+        library.upsertRecord(rec, segments: library.selectedSegments, minutes: markdown)
+    }
+
+    func setSummaryLanguage(_ code: String) {
+        settings.summaryLanguage = code
+        if session.isActive && session.viewingLiveSession,
+           var rec = session.currentRecording,
+           let dir = session.currentDirectory {
+            rec.summaryLanguage = code
+            try? store.saveMetadataOnly(recording: rec, in: dir)
+            library.upsertRecord(rec)
+            return
+        }
+        if var rec = library.selectedRecording {
+            rec.summaryLanguage = code
+            let dir = store.directory(for: rec)
+            try? store.saveMetadataOnly(recording: rec, in: dir)
+            library.upsertRecord(rec)
+        }
+    }
+
+    func dismissRecoveredSessionsNotice() {
+        recoveredSessionsNotice = nil
     }
 
     func askCopilot(_ question: String) {

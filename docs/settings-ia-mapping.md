@@ -25,8 +25,12 @@
 | 12 | `general.license` | about | general | `about.openSource` | `about.license` | `只读 MIT License` | 本地 |
 | 13 | `recording.captureSystem` | capture | recording | `settings.captureSources` | `settings.captureSystem` | `$settings.captureSystem` | 本地 |
 | 14 | `recording.captureMic` | capture | recording | `settings.captureSources` | `settings.captureMic` | `$settings.captureMic` | 本地 |
+| 115 | `recording.micDevice` | 新增 | recording | `settings.captureSources` | `settings.micDevice` | `$settings.preferredMicUID` | 本地 |
+| 116 | `recording.saveAudioFiles` | 新增 | recording | `settings.captureSources` | `settings.saveAudioFiles` | `$settings.saveAudioFiles` | 本地 |
 | 101 | `recording.silenceAlert` | 新增 | recording | `settings.captureSources` | `settings.silenceAlert` | `$settings.silenceAlertEnabled` | 本地 |
 | 102 | `recording.meetingAlert` | 新增 | recording | `settings.captureSources` | `settings.meetingAlert` | `$settings.meetingAlertEnabled` | 本地 |
+| 117 | `recording.osNotifications` | 新增 | recording | `settings.captureSources` | `settings.osNotifications` | `$settings.osNotificationsEnabled` | 本地 |
+| 118 | `recording.compliancePrompt` | 新增 | recording | `settings.captureSources` | `settings.compliancePrompt` | `$settings.recordingCompliancePromptEnabled` | 本地 |
 | 15 | `recording.memoHotKeyEnabled` | general | recording | `settings.memoSection` | `settings.memoHotKey` | `$settings.memoHotKeyEnabled` | 本地 |
 | 16 | `recording.memoHotKeyRecord` | general | recording | `settings.memoSection` | `hotkey.label` | `appState.toggleHotKeyRecording() / settings.resetMemoHotKey()` | 本地 |
 | 103 | `recording.memoHotKeyMode` | 新增 | recording | `settings.memoSection` | `hotkey.mode` | `$settings.memoHotKeyMode` | 本地 |
@@ -68,6 +72,7 @@
 | 48 | `ai.autoTitle` | ai | ai | `settings.aiAutomation` | `settings.autoTitle` | `$settings.autoTitleOnStop` | 视配置 |
 | 49 | `ai.autoSummary` | ai | ai | `settings.aiAutomation` | `settings.autoSummary` | `$settings.autoSummaryOnStop` | 视配置 |
 | 50 | `ai.autoMinutes` | ai | ai | `settings.aiAutomation` | `settings.autoMinutes` | `$settings.autoMinutesOnStop` | 视配置 |
+| 119 | `ai.summaryLanguage` | 新增 | ai | `settings.aiAutomation` | `settings.summaryLanguage` | `$settings.summaryLanguage` | 本地 |
 | 51 | `ai.scout` | connectors | ai | `settings.scoutSection` | `connectors.proactiveScout` | `$settings.proactiveScoutEnabled` | 视配置(逐字稿发LLM) |
 | 52 | `ai.replySprout` | general(桌宠区) | ai | `settings.scoutSection` | `settings.replySprout` | `$settings.replySproutEnabled` | 视配置(画面文字总闸约束) |
 | 108 | `connectors.agentMode` | 新增 | connectors | `agent.modeSection` | `agent.modeTitle` | `$settings.agentExecutionMode` | 视配置 |

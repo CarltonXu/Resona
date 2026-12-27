@@ -66,9 +66,12 @@ typedef struct SegmentNode {
 // Streaming partials: keep a rolling window of recent audio per track
 // so the in-progress utterance is re-decoded every ~0.6 s (capped at 8 s).
 #define kHistorySeconds 14
-#define kPartialIntervalSamples 9600   // 0.6 s at 16 kHz
-#define kPartialMinSamples 8000        // don't preview < 0.5 s of speech
-#define kPartialMaxSamples 128000      // cap preview window at 8 s
+#define kPartialIntervalSamples 6400   // SenseVoice default: 0.4 s at 16 kHz
+#define kPartialMinSamples 6400        // don't preview < 0.4 s of speech
+#define kPartialMaxSamples 128000      // cap SenseVoice preview window at 8 s
+#define kWhisperPartialIntervalSamples 28800  // Whisper CPU protection: 1.8 s
+#define kWhisperPartialMinSamples 16000       // don't preview < 1.0 s for Whisper
+#define kWhisperPartialMaxSamples 64000       // cap Whisper preview window at 4 s
 
 typedef struct TrackState {
   const SherpaOnnxVoiceActivityDetector *vad;
@@ -95,7 +98,13 @@ struct ResonaASR {
   GetResultFn get_result;
   DestroyResultFn destroy_result;
   DestroyRecognizerFn destroy_recognizer;
+  CreateVadFn create_vad;
   DestroyVadFn destroy_vad;
+  char *vad_model;
+  int32_t batch_mode;
+  int32_t partial_interval_samples;
+  int32_t partial_min_samples;
+  int32_t partial_max_samples;
   VadAcceptFn vad_accept;
   VadEmptyFn vad_empty;
   VadDetectedFn vad_detected;
@@ -211,18 +220,24 @@ static void decode_segment(ResonaASR *asr, TrackState *track,
 
 // Re-decode the still-open utterance from the rolling history.
 static void maybe_partial(ResonaASR *asr, TrackState *track) {
+  if (asr->batch_mode) return;
   if (!asr->vad_detected || !asr->vad_detected(track->vad)) return;
-  if (track->total_samples - track->last_partial_at <
-      kPartialIntervalSamples) {
+  int32_t partial_interval = asr->partial_interval_samples > 0
+      ? asr->partial_interval_samples : kPartialIntervalSamples;
+  if (track->total_samples - track->last_partial_at < partial_interval) {
     return;
   }
   int64_t start = track->last_final_end;
   if (start < track->history_start) start = track->history_start;
   int64_t available = track->total_samples - start;
-  if (available < kPartialMinSamples) return;
-  if (available > kPartialMaxSamples) {
-    start = track->total_samples - kPartialMaxSamples;
-    available = kPartialMaxSamples;
+  int32_t partial_min = asr->partial_min_samples > 0
+      ? asr->partial_min_samples : kPartialMinSamples;
+  int32_t partial_max = asr->partial_max_samples > 0
+      ? asr->partial_max_samples : kPartialMaxSamples;
+  if (available < partial_min) return;
+  if (available > partial_max) {
+    start = track->total_samples - partial_max;
+    available = partial_max;
   }
   int32_t offset = (int32_t)(start - track->history_start);
   if (offset < 0 || offset + available > track->history_count) return;
@@ -276,6 +291,25 @@ static void drain_vad(ResonaASR *asr, TrackState *track) {
     asr->vad_pop(track->vad);
     if (segment) asr->destroy_segment(segment);
   }
+}
+
+static const SherpaOnnxVoiceActivityDetector *create_track_vad(
+    ResonaASR *asr, int track_index, int32_t batch_mode) {
+  if (!asr || !asr->create_vad || !asr->vad_model) return NULL;
+  SherpaOnnxVadModelConfig vad_config;
+  memset(&vad_config, 0, sizeof(vad_config));
+  vad_config.silero_vad.model = asr->vad_model;
+  // Track 0 (system) needs higher sensitivity for attenuated meeting audio;
+  // Track 1 (mic) uses a stricter threshold to ignore muted-mic clicks.
+  vad_config.silero_vad.threshold = (track_index == 0) ? 0.40f : 0.52f;
+  vad_config.silero_vad.min_silence_duration = batch_mode ? 1.2f : 0.42f;
+  vad_config.silero_vad.min_speech_duration = (track_index == 0) ? 0.25f : 0.30f;
+  vad_config.silero_vad.window_size = kWindow;
+  vad_config.silero_vad.max_speech_duration = batch_mode ? 18.0f : 10.0f;
+  vad_config.sample_rate = kSampleRate;
+  vad_config.num_threads = 1;
+  vad_config.provider = "cpu";
+  return asr->create_vad(&vad_config, 120.0f);
 }
 
 static ResonaASR *resona_asr_create_with_config(
@@ -353,21 +387,15 @@ static ResonaASR *resona_asr_create_with_config(
     return NULL;
   }
 
+  asr->create_vad = create_vad;
+  asr->vad_model = vad_model ? strdup(vad_model) : NULL;
+  asr->batch_mode = 0;
+  asr->partial_interval_samples = kPartialIntervalSamples;
+  asr->partial_min_samples = kPartialMinSamples;
+  asr->partial_max_samples = kPartialMaxSamples;
+
   for (int i = 0; i < kTracks; i++) {
-    SherpaOnnxVadModelConfig vad_config;
-    memset(&vad_config, 0, sizeof(vad_config));
-    vad_config.silero_vad.model = vad_model;
-    // Track 0 (system) needs higher sensitivity for attenuated meeting audio;
-    // Track 1 (mic) uses a stricter threshold to ignore muted-mic noise/clicks.
-    vad_config.silero_vad.threshold = (i == 0) ? 0.35f : 0.55f;
-    vad_config.silero_vad.min_silence_duration = 0.28f;
-    vad_config.silero_vad.min_speech_duration = (i == 0) ? 0.2f : 0.3f;
-    vad_config.silero_vad.window_size = kWindow;
-    vad_config.silero_vad.max_speech_duration = 7.0f;
-    vad_config.sample_rate = kSampleRate;
-    vad_config.num_threads = 1;
-    vad_config.provider = "cpu";
-    asr->tracks[i].vad = create_vad(&vad_config, 120.0f);
+    asr->tracks[i].vad = create_track_vad(asr, i, 0);
     if (!asr->tracks[i].vad) {
       set_err(err, err_len, "failed to create Silero VAD");
       resona_asr_destroy(asr);
@@ -375,6 +403,23 @@ static ResonaASR *resona_asr_create_with_config(
     }
   }
   return asr;
+}
+
+void resona_asr_set_batch_mode(ResonaASR *asr, int32_t batch_mode) {
+  if (!asr) return;
+  int32_t normalized = batch_mode ? 1 : 0;
+  if (asr->batch_mode == normalized) return;
+  asr->batch_mode = normalized;
+  if (!asr->create_vad || !asr->vad_model || !asr->destroy_vad) return;
+  for (int i = 0; i < kTracks; i++) {
+    const SherpaOnnxVoiceActivityDetector *replacement =
+        create_track_vad(asr, i, normalized);
+    if (replacement) {
+      if (asr->tracks[i].vad) asr->destroy_vad(asr->tracks[i].vad);
+      asr->tracks[i].vad = replacement;
+      asr->tracks[i].pending_count = 0;
+    }
+  }
 }
 
 ResonaASR *resona_asr_create(const char *lib_dir, const char *model,
@@ -412,7 +457,13 @@ ResonaASR *resona_asr_create_whisper(
   config.model_config.num_threads = num_threads > 0 ? num_threads : 2;
   config.model_config.provider = "cpu";
   config.decoding_method = "greedy_search";
-  return resona_asr_create_with_config(lib_dir, &config, vad_model, err, err_len);
+  ResonaASR *asr = resona_asr_create_with_config(lib_dir, &config, vad_model, err, err_len);
+  if (asr) {
+    asr->partial_interval_samples = kWhisperPartialIntervalSamples;
+    asr->partial_min_samples = kWhisperPartialMinSamples;
+    asr->partial_max_samples = kWhisperPartialMaxSamples;
+  }
+  return asr;
 }
 
 void resona_asr_feed(ResonaASR *asr, int32_t track_id, const int16_t *pcm,
@@ -546,6 +597,7 @@ void resona_asr_destroy(ResonaASR *asr) {
   if (asr->recognizer && asr->destroy_recognizer) {
     asr->destroy_recognizer(asr->recognizer);
   }
+  free(asr->vad_model);
   if (asr->handle) dlclose(asr->handle);
   free(asr);
 }

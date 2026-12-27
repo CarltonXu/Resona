@@ -1,0 +1,102 @@
+import AppKit
+import Foundation
+import UserNotifications
+
+/// Native macOS notification delivery (`UNUserNotificationCenter`) for backgrounded
+/// meeting detection, silence warnings, crash recovery reports, and completed tasks.
+/// Safe to construct inside CLI/test harnesses: skips `UNUserNotificationCenter` when
+/// not running inside an `.app` bundle.
+@MainActor
+final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
+    private var center: UNUserNotificationCenter? {
+        guard Bundle.main.bundleURL.pathExtension.lowercased() == "app" else { return nil }
+        return UNUserNotificationCenter.current()
+    }
+
+    private var didConfigureDelegate = false
+    private var didRequestAuth = false
+
+    private func ensureReady() async -> UNUserNotificationCenter? {
+        guard let center else { return nil }
+        if !didConfigureDelegate {
+            didConfigureDelegate = true
+            center.delegate = self
+        }
+        if !didRequestAuth {
+            didRequestAuth = true
+            _ = try? await center.requestAuthorization(options: [.alert, .sound])
+        }
+        return center
+    }
+
+    func notifyMeetingDetected(appName: String, isChinese: Bool) {
+        let title = isChinese ? "检测到会议音频：\(appName)" : "Meeting Audio Detected: \(appName)"
+        let body = isChinese
+            ? "点击切回 Resona 并一键开始会议录制与实时转写。"
+            : "Click to switch to Resona and start recording with live transcription."
+        post(identifier: "resona.meeting.\(appName)", title: title, body: body, respectForeground: true)
+    }
+
+    func notifySilenceAlert(isChinese: Bool) {
+        let title = isChinese ? "长时间静音提醒" : "Extended Silence Alert"
+        let body = isChinese
+            ? "当前录音已持续静音超过 5 分钟，请检查麦克风或会议是否已结束。"
+            : "No audio detected for over 5 minutes. Check your microphone or stop recording."
+        post(identifier: "resona.silence", title: title, body: body, respectForeground: true)
+    }
+
+    func notifyRecovery(count: Int, latestTitle: String, isChinese: Bool) {
+        let title = isChinese
+            ? "已恢复 \(count) 条异常中断的录音"
+            : "Recovered \(count) Interrupted Recording(s)"
+        let body = isChinese
+            ? "已从本地安全检查点抢救「\(latestTitle)」等记录。"
+            : "Restored audio checkpoints and transcript for \"\(latestTitle)\"."
+        post(identifier: "resona.recovery", title: title, body: body, respectForeground: false)
+    }
+
+    func notifyTaskCompleted(title: String, body: String) {
+        post(identifier: "resona.done.\(UUID().uuidString)", title: title, body: body, respectForeground: true)
+    }
+
+    private func post(identifier: String, title: String, body: String, respectForeground: Bool) {
+        if respectForeground && NSApp.isActive {
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self, let center = await self.ensureReady() else { return }
+            let settings = await center.notificationSettings()
+            guard settings.authorizationStatus == .authorized
+                    || settings.authorizationStatus == .provisional else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            let request = UNNotificationRequest(
+                identifier: identifier,
+                content: content,
+                trigger: nil
+            )
+            try? await center.add(request)
+        }
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        Task { @MainActor in
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        completionHandler()
+    }
+}

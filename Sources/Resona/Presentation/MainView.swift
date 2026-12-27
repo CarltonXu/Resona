@@ -24,6 +24,10 @@ struct MainView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var wasNarrowWindow: Bool?
     @State var speakerFilterKey: String?
+    @State var focusPromptExpanded = false
+    @State var focusPromptDraft = ""
+    @State var focusPromptLoadedPath = ""
+    @State private var isDropTargeted = false
 
     var l: L10n { settings.l10n }
 
@@ -73,8 +77,15 @@ struct MainView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
-        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             session.handleDroppedMediaProviders(providers)
+        }
+        .overlay {
+            if isDropTargeted {
+                ImportDropOverlayView(l: l)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
         }
         .onChange(of: library.selectedRecordingID) {
             speakerFilterKey = nil
@@ -91,6 +102,15 @@ struct MainView: View {
             SpeakerTagSheet(segment: seg)
                 .environmentObject(appState)
                 .environmentObject(session)
+        }
+        .sheet(item: $appState.retranscribeTargetRecording) { rec in
+            RetranscribeOptionsSheet(
+                recording: rec,
+                settings: settings,
+                l: l
+            ) { overrides in
+                appState.confirmRetranscribe(rec, overrides: overrides)
+            }
         }
         .alert(l.t("action.rename"), isPresented: renamePresented) {
             TextField(l.t("action.rename"), text: $library.renameDraft)
@@ -147,6 +167,11 @@ struct MainView: View {
                 HStack(spacing: 14) {
                     VStack(spacing: 14) {
                         StatusCard(settings: settings, setup: setup)
+                        if session.isRecording && session.currentKind == .meeting
+                            && settings.recordingCompliancePromptEnabled
+                            && !appState.complianceNoticeDismissedThisSession {
+                            complianceNoticeBanner
+                        }
                         transcriptCard
                         if let notice = session.deviceNotice {
                             deviceNoticeBanner(notice)
@@ -195,6 +220,9 @@ struct MainView: View {
                 HStack(spacing: 14) {
                     VStack(spacing: 14) {
                         topActionHeader
+                        if let recovery = appState.recoveredSessionsNotice {
+                            recoveredSessionsBanner(recovery)
+                        }
                         if let meetingApp = appState.detectedMeetingApp {
                             meetingAlertBanner(meetingApp)
                         }
@@ -235,6 +263,9 @@ struct MainView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 16) {
+                        if let recovery = appState.recoveredSessionsNotice {
+                            recoveredSessionsBanner(recovery)
+                        }
                         if let meetingApp = appState.detectedMeetingApp {
                             meetingAlertBanner(meetingApp)
                         }
@@ -604,6 +635,165 @@ private struct PlaybackSpaceKeyMonitor: NSViewRepresentable {
 
         deinit {
             remove()
+        }
+    }
+}
+
+// MARK: - Drop Overlay, Recovery Banner, Compliance Notice & Per-Job Retranscribe Sheet
+
+extension MainView {
+    func recoveredSessionsBanner(_ info: (count: Int, latestTitle: String, latestID: String?)) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.counterclockwise.circle.fill")
+            Text(l.tf("recovery.bannerText", info.count, info.latestTitle))
+                .font(.callout)
+            Spacer()
+            if let id = info.latestID {
+                Button(l.t("recovery.openLatest")) {
+                    library.select(id: id)
+                    appState.dismissRecoveredSessionsNotice()
+                }
+                .buttonStyle(PrimaryPillButtonStyle())
+                .controlSize(.small)
+            }
+            Button {
+                appState.dismissRecoveredSessionsNotice()
+            } label: {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.plain)
+        }
+        .foregroundStyle(Theme.accent)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.accent.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Theme.accentBorder, lineWidth: 1)
+        )
+    }
+
+    var complianceNoticeBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "hand.raised.fill")
+            Text(l.t("compliance.bannerText"))
+                .font(.callout)
+            Spacer()
+            Button(l.t("compliance.confirm")) {
+                appState.complianceNoticeDismissedThisSession = true
+            }
+            .buttonStyle(SoftButtonStyle())
+            .controlSize(.small)
+            Button(l.t("compliance.dontShowAgain")) {
+                settings.recordingCompliancePromptEnabled = false
+                appState.complianceNoticeDismissedThisSession = true
+            }
+            .buttonStyle(.plain)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .foregroundStyle(Theme.accent)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.accentTint,
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+private struct ImportDropOverlayView: View {
+    let l: L10n
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.32)
+            VStack(spacing: 12) {
+                Image(systemName: "square.and.arrow.down.fill")
+                    .font(.system(size: 36, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
+                Text(l.t("import.dropTitle"))
+                    .font(.headline)
+                Text(l.t("import.dropSubtitle"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(28)
+            .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(Theme.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+            )
+        }
+    }
+}
+
+private struct RetranscribeOptionsSheet: View {
+    let recording: Recording
+    let settings: AppSettings
+    let l: L10n
+    let onStart: (ASRRunOverrides) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedModelFamily: String = ""
+    @State private var selectedLanguageHint: String = "auto"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(l.t("retranscribe.confirmTitle"))
+                .font(.title3.weight(.bold))
+            Text(l.tf("retranscribe.sheetSubtitle", recording.title))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+
+            SettingsControlRow(title: l.t("settings.asrModelFamily")) {
+                Picker("", selection: $selectedModelFamily) {
+                    Text(l.t("retranscribe.followGlobal")).tag("")
+                    Text(l.t("settings.modelSenseVoice")).tag("sensevoice")
+                    Text(l.t("settings.modelWhisper")).tag("whisper")
+                }
+                .labelsHidden()
+                .frame(maxWidth: 230, alignment: .trailing)
+            }
+
+            if (selectedModelFamily.isEmpty ? settings.asrModelFamily : selectedModelFamily) == "whisper" {
+                SettingsControlRow(title: l.t("settings.asrLanguageHint")) {
+                    Picker("", selection: $selectedLanguageHint) {
+                        Text(l.t("settings.asrLangAuto")).tag("auto")
+                        Text("中文").tag("zh")
+                        Text("English").tag("en")
+                        Text("Español").tag("es")
+                        Text("ภาษาไทย").tag("th")
+                        Text("日本語").tag("ja")
+                        Text("한국어").tag("ko")
+                        Text("Français").tag("fr")
+                        Text("Deutsch").tag("de")
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 200, alignment: .trailing)
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button(l.t("action.cancel")) { dismiss() }
+                    .buttonStyle(SoftButtonStyle())
+                Button(l.t("retranscribe.confirmAction")) {
+                    let overrides = ASRRunOverrides(
+                        modelFamily: selectedModelFamily.isEmpty ? nil : selectedModelFamily,
+                        languageHint: selectedLanguageHint == "auto" ? nil : selectedLanguageHint
+                    )
+                    dismiss()
+                    onStart(overrides)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.accent)
+            }
+        }
+        .padding(22)
+        .frame(width: 460)
+        .onAppear {
+            selectedModelFamily = ""
+            selectedLanguageHint = settings.asrLanguageHint
         }
     }
 }

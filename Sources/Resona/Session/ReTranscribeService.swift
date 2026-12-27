@@ -6,7 +6,10 @@ import Foundation
 /// `segments.json` and voiceprint embeddings using the currently configured ASR engine,
 /// model family, and glossary rules.
 extension SessionStore {
-    func retranscribeRecording(_ recording: Recording) {
+    func retranscribeRecording(
+        _ recording: Recording,
+        overrides: ASRRunOverrides = ASRRunOverrides()
+    ) {
         guard state == .idle, !isImportingMedia else {
             onError?(settings.l10n.t("retranscribe.busy"))
             return
@@ -37,7 +40,8 @@ extension SessionStore {
             await self?.performReTranscribe(
                 recording: recording,
                 directory: directory,
-                trackURLs: trackURLs
+                trackURLs: trackURLs,
+                overrides: overrides
             )
         }
     }
@@ -45,13 +49,18 @@ extension SessionStore {
     private func performReTranscribe(
         recording: Recording,
         directory: URL,
-        trackURLs: [(Track, URL)]
+        trackURLs: [(Track, URL)],
+        overrides: ASRRunOverrides
     ) async {
         var engine: ASREngine?
         var acceptsSegments = true
 
         do {
-            let asr = try ASREngineFactory.make(settings: settings)
+            let asr = try ASREngineFactory.make(
+                settings: settings,
+                batchMode: true,
+                overrides: overrides
+            )
             engine = asr
 
             var trackAssets: [(track: Track, asset: AVURLAsset, audioTrack: AVAssetTrack, duration: Double)] = []
@@ -155,7 +164,7 @@ extension SessionStore {
                         throw reader.error ?? CaptureError.message("Failed to start reading media")
                     }
 
-                    let converter = PCM16Converter()
+                    let converter = PCM16Converter(alignToVADFrames: true)
                     var lastReportAt = Date.distantPast
                     var processedFramesSinceYield: AVAudioFrameCount = 0
 
@@ -183,6 +192,10 @@ extension SessionStore {
                             let curLabel = Self.formatMediaTime(overall)
                             await onProgress(pct, "\(Int(pct * 100))% · \(curLabel) / \(totalLabel)")
                         }
+                    }
+
+                    if let remainder = converter.flushRemainder() {
+                        asr.feed(track: track, pcm16: remainder)
                     }
 
                     if reader.status == .failed {

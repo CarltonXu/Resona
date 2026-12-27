@@ -42,6 +42,10 @@ ResonaASR *resona_asr_create_whisper(
 int32_t resona_asr_set_speaker_model(ResonaASR *asr, const char *spk_model,
                                      int32_t num_threads);
 
+// Switch between live conversational VAD/partials (batch_mode = 0) and
+// offline media/re-transcribe batch segmentation (batch_mode = 1).
+void resona_asr_set_batch_mode(ResonaASR *asr, int32_t batch_mode);
+
 // Feed PCM16 mono 16 kHz. track: 0 = system, 1 = microphone.
 // Decoded segments queue internally; drain with resona_asr_poll.
 void resona_asr_feed(ResonaASR *asr, int32_t track, const int16_t *pcm,

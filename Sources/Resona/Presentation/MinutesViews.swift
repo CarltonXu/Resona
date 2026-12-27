@@ -18,6 +18,9 @@ struct SmartMinutesView: View {
     @State private var scratchpadText = ""
     @State private var scratchpadLoadedKey = ""
     @State private var scratchpadSaveTask: Task<Void, Never>?
+    @State private var isEditingMinutes = false
+    @State private var minutesDraft = ""
+    @State private var loadedMinutesEditKey = ""
 
     private var activeDirectory: URL? {
         if session.isActive && session.viewingLiveSession {
@@ -74,6 +77,12 @@ struct SmartMinutesView: View {
         }
     }
 
+    private func commitMinutesEdit() {
+        guard isEditingMinutes else { return }
+        appState.saveEditedMinutes(minutesDraft)
+        isEditingMinutes = false
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
@@ -81,10 +90,63 @@ struct SmartMinutesView: View {
                 if timeline == nil, activeDirectory != nil {
                     scratchpadCard
                 }
+                if timeline == nil,
+                   md.contains(where: { !$0.isWhitespace }) {
+                    HStack(spacing: 8) {
+                        Spacer()
+                        if isEditingMinutes {
+                            Button {
+                                minutesDraft = md
+                                isEditingMinutes = false
+                            } label: {
+                                Text(l.t("action.cancel"))
+                            }
+                            .buttonStyle(SoftButtonStyle())
+                            .controlSize(.small)
+
+                            Button {
+                                commitMinutesEdit()
+                            } label: {
+                                Label(l.t("action.save"), systemImage: "checkmark")
+                            }
+                            .buttonStyle(PrimaryPillButtonStyle())
+                            .controlSize(.small)
+                        } else {
+                            Button {
+                                minutesDraft = md
+                                loadedMinutesEditKey = activeDirectory?.path ?? ""
+                                isEditingMinutes = true
+                            } label: {
+                                Label(l.t("minutes.edit"), systemImage: "pencil")
+                                    .font(.caption2.weight(.medium))
+                            }
+                            .buttonStyle(SoftButtonStyle())
+                            .controlSize(.small)
+                            .disabled(intelligence.state(for: .minutes).isRunning)
+                        }
+                    }
+                }
                 // No trimmingCharacters here: it copies the whole
                 // (possibly hundreds-of-KB) document per body eval.
                 if let timeline, timelineCount == md.utf8.count {
                     SeenTimelineView(timeline: timeline, l: l)
+                } else if isEditingMinutes {
+                    VStack(alignment: .leading, spacing: 6) {
+                        TextEditor(text: $minutesDraft)
+                            .font(.system(.callout, design: .monospaced))
+                            .frame(minHeight: 340)
+                            .scrollContentBackground(.hidden)
+                            .padding(10)
+                            .background(Theme.surface,
+                                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(Theme.accentBorder, lineWidth: 1)
+                            )
+                        Text(l.t("minutes.editHint"))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 } else if md.contains(where: { !$0.isWhitespace }) {
                     RichMarkdownView(markdown: md)
                 } else if library.isLoadingSelection {
@@ -131,8 +193,18 @@ struct SmartMinutesView: View {
         }
         .frame(maxHeight: .infinity)
         .onAppear { loadScratchpadIfNeeded() }
-        .onDisappear { flushScratchpad() }
-        .onChange(of: activeDirectory?.path) { loadScratchpadIfNeeded() }
+        .onDisappear {
+            flushScratchpad()
+            if isEditingMinutes {
+                commitMinutesEdit()
+            }
+        }
+        .onChange(of: activeDirectory?.path) {
+            if isEditingMinutes {
+                commitMinutesEdit()
+            }
+            loadScratchpadIfNeeded()
+        }
         .onChange(of: markdown) {
             timeline = MinutesTimelineCache.shared
                 .timeline(for: markdown)

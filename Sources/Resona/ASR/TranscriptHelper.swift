@@ -649,3 +649,103 @@ enum SpeakerphoneEchoGate {
         return micLevel < nearFieldThreshold
     }
 }
+
+/// Cleans common Whisper hallucinations and infinite phrase repetition loops
+/// while leaving normal speech untouched (adapted from Meetily whisper_engine).
+enum WhisperHallucinationFilter {
+    private static let meaninglessExact: Set<String> = [
+        "thank you", "thank you.", "thanks", "thanks.",
+        "thank you for watching", "thank you for watching.",
+        "thanks for watching", "thanks for watching.",
+        "please subscribe", "bye", "bye.", "bye-bye", "goodbye",
+        "you", "okay", "ok", "um", "uh", "hmm", "ah", "oh",
+        "字幕由", "字幕提供", "字幕制作", "谢谢观看", "感谢观看", "感谢收看",
+        "请不吝点赞 订阅 转发 打赏支持明镜与点点栏目",
+        "subtitle by", "subtitles by", "amara.org",
+    ]
+
+    static func clean(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let lowered = trimmed.lowercased()
+        if meaninglessExact.contains(lowered) {
+            return ""
+        }
+        for boilerplate in ["amara.org", "subtitles by", "subtitle by", "由amara.org提供字幕"] {
+            if lowered.contains(boilerplate) && trimmed.count < 80 {
+                return ""
+            }
+        }
+        return collapseRepetitiveTokens(trimmed)
+    }
+
+    /// Collapse loops where a short token or phrase repeats >= 4 consecutive times
+    /// (e.g., "对对对对对" or "okay okay okay okay okay" or "谢谢 谢谢 谢谢 谢谢").
+    static func collapseRepetitiveTokens(_ text: String) -> String {
+        let words = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        if words.count >= 4 {
+            var deduped: [String] = []
+            var repeatCount = 0
+            for w in words {
+                if let prev = deduped.last, prev.lowercased() == w.lowercased() {
+                    repeatCount += 1
+                    if repeatCount < 2 {
+                        deduped.append(w)
+                    }
+                } else {
+                    repeatCount = 0
+                    deduped.append(w)
+                }
+            }
+            let collapsedWords = deduped.joined(separator: " ")
+            // Also collapse repeated 2-word phrases (>= 3 times).
+            let collapsedPhrases = collapseRepeatedBiGrams(collapsedWords)
+            if collapsedPhrases != text {
+                return collapsedPhrases
+            }
+        }
+        // Collapse >= 5 consecutive identical CJK characters (e.g. "啊啊啊啊啊")
+        var result = ""
+        var lastChar: Character?
+        var charRun = 0
+        for ch in text {
+            if ch == lastChar, !ch.isNumber, !ch.isPunctuation {
+                charRun += 1
+                if charRun < 3 {
+                    result.append(ch)
+                }
+            } else {
+                lastChar = ch
+                charRun = 0
+                result.append(ch)
+            }
+        }
+        return result
+    }
+
+    private static func collapseRepeatedBiGrams(_ text: String) -> String {
+        let words = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard words.count >= 6 else { return text }
+        var out: [String] = []
+        var i = 0
+        while i < words.count {
+            if i + 3 < words.count {
+                let p1 = words[i].lowercased() + " " + words[i + 1].lowercased()
+                let p2 = words[i + 2].lowercased() + " " + words[i + 3].lowercased()
+                if p1 == p2 {
+                    out.append(words[i])
+                    out.append(words[i + 1])
+                    i += 2
+                    while i + 1 < words.count,
+                          (words[i].lowercased() + " " + words[i + 1].lowercased()) == p1 {
+                        i += 2
+                    }
+                    continue
+                }
+            }
+            out.append(words[i])
+            i += 1
+        }
+        return out.joined(separator: " ")
+    }
+}

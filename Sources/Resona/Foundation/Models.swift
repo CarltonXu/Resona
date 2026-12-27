@@ -154,6 +154,8 @@ struct Recording: Identifiable, Codable {
     var directoryName: String
     var isFavorite: Bool = false
     var summary: String?
+    /// Per-recording Smart Minutes output language override (e.g. "auto", "zh-Hans", "en").
+    var summaryLanguage: String?
     /// Window the pet was attached to for this recording
     /// (blueprint §2.9). Optional: records written before the
     /// perception prototype decode as nil, and older builds ignore
@@ -163,6 +165,7 @@ struct Recording: Identifiable, Codable {
     init(id: String, kind: RecordingKind, title: String,
          startedAt: Date, endedAt: Date?, directoryName: String,
          summary: String? = nil,
+         summaryLanguage: String? = nil,
          sourceContext: AttachedWindowContext? = nil) {
         self.id = id
         self.kind = kind
@@ -171,6 +174,7 @@ struct Recording: Identifiable, Codable {
         self.endedAt = endedAt
         self.directoryName = directoryName
         self.summary = summary
+        self.summaryLanguage = summaryLanguage
         self.sourceContext = sourceContext
     }
 
@@ -187,6 +191,7 @@ struct Recording: Identifiable, Codable {
         directoryName = try container.decode(String.self, forKey: .directoryName)
         isFavorite = try container.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
         summary = try container.decodeIfPresent(String.self, forKey: .summary)
+        summaryLanguage = try container.decodeIfPresent(String.self, forKey: .summaryLanguage)
         sourceContext = try container.decodeIfPresent(
             AttachedWindowContext.self, forKey: .sourceContext)
     }

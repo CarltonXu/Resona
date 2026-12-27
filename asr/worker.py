@@ -64,7 +64,8 @@ def load_glossary(path: Path | None) -> list[tuple[str, str]]:
 
 
 class TrackPipeline:
-    def __init__(self, name: str, vad_model: Path, recognizer, glossary):
+    def __init__(self, name: str, vad_model: Path, recognizer, glossary, batch_mode: bool = False):
+        self.batch_mode = batch_mode
         import sherpa_onnx
 
         self.name = name
@@ -72,10 +73,10 @@ class TrackPipeline:
         self.glossary = glossary
         config = sherpa_onnx.VadModelConfig()
         config.silero_vad.model = str(vad_model)
-        config.silero_vad.threshold = 0.42 if name == "system" else 0.55
-        config.silero_vad.min_silence_duration = 0.45
-        config.silero_vad.min_speech_duration = 0.25 if name == "system" else 0.3
-        config.silero_vad.max_speech_duration = 12.0
+        config.silero_vad.threshold = 0.40 if name == "system" else 0.52
+        config.silero_vad.min_silence_duration = 1.2 if batch_mode else 0.42
+        config.silero_vad.min_speech_duration = 0.25 if name == "system" else 0.30
+        config.silero_vad.max_speech_duration = 18.0 if batch_mode else 10.0
         config.sample_rate = 16000
         self.vad = sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=120)
         self.pending = np.zeros(0, dtype=np.float32)
@@ -118,14 +119,16 @@ class TrackPipeline:
             self.history_start += drop
 
     def _maybe_partial(self) -> None:
+        if self.batch_mode:
+            return
         detected = getattr(self.vad, "is_speech_detected", None)
         if detected is None or not detected():
             return
-        if self.total_samples - self.last_partial_at < 9600:
+        if self.total_samples - self.last_partial_at < 6400:
             return
         start = max(self.last_final_end, self.history_start)
         available = self.total_samples - start
-        if available < 8000:
+        if available < 6400:
             return
         if available > 192000:
             start = self.total_samples - 192000
@@ -192,6 +195,7 @@ def main() -> int:
     parser.add_argument("--glossary", type=Path, default=None)
     parser.add_argument("--user-glossary", type=Path, default=None)
     parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--batch", action="store_true")
     args = parser.parse_args()
 
     try:
@@ -221,7 +225,7 @@ def main() -> int:
         user_keys = {src for src, _ in user_pairs}
         glossary = [p for p in glossary if p[0] not in user_keys] + user_pairs
     pipelines = {
-        track_id: TrackPipeline(name, args.vad_model, recognizer, glossary)
+        track_id: TrackPipeline(name, args.vad_model, recognizer, glossary, batch_mode=args.batch)
         for track_id, name in TRACK_NAMES.items()
     }
 

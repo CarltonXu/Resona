@@ -11,6 +11,10 @@ struct SettingsAIPage: View {
     let onScrollConsumed: (Int) -> Void
     let navigate: SettingsNavigate
 
+    @State private var fetchedModels: [String] = []
+    @State private var fetchingModels = false
+    @State private var fetchModelsError: String?
+
     private var l: L10n { settings.l10n }
 
     private var llmBadge: SettingsPrivacyKind {
@@ -112,6 +116,69 @@ struct SettingsAIPage: View {
                         monospaced: true
                     )
                     .settingsAnchor("ai.fastModel", highlightID: highlightID)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            fetchingModels = true
+                            fetchModelsError = nil
+                            let s = settings
+                            Task {
+                                do {
+                                    let models = try await LLMClient(settings: s).fetchAvailableModels()
+                                    await MainActor.run {
+                                        fetchedModels = models
+                                        fetchingModels = false
+                                        if models.isEmpty {
+                                            fetchModelsError = l.t("ai.modelsEmpty")
+                                        }
+                                    }
+                                } catch {
+                                    await MainActor.run {
+                                        fetchingModels = false
+                                        fetchModelsError = error.localizedDescription
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                if fetchingModels {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                }
+                                Text(fetchingModels ? l.t("ai.fetchingModels") : l.t("ai.fetchModels"))
+                            }
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .controlSize(.small)
+                        .disabled(fetchingModels || settings.translationProvider == "none"
+                                  || settings.translationBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        if !fetchedModels.isEmpty {
+                            Menu(l.t("ai.pickPrimaryModel")) {
+                                ForEach(fetchedModels, id: \.self) { m in
+                                    Button(m) { settings.translationModel = m }
+                                }
+                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
+
+                            Menu(l.t("ai.pickFastModel")) {
+                                ForEach(fetchedModels, id: \.self) { m in
+                                    Button(m) { settings.translationFastModel = m }
+                                }
+                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
+                        }
+                        Spacer()
+                    }
+                    if let err = fetchModelsError {
+                        Text(err)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
 
                     if LLMAPIProtocol.from(settings.translationAPIProtocol) == .openaiResponses {
                         SettingsRowDivider()
@@ -233,6 +300,19 @@ struct SettingsAIPage: View {
                             .toggleStyle(.switch)
                     }
                     .settingsAnchor("ai.autoMinutes", highlightID: highlightID)
+
+                    SettingsRowDivider()
+
+                    SettingsControlRow(title: l.t("settings.summaryLanguage")) {
+                        Picker("", selection: $settings.summaryLanguage) {
+                            ForEach(SummaryLanguageOption.allCases) { opt in
+                                Text(opt.displayName(l)).tag(opt.rawValue)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 220, alignment: .trailing)
+                    }
+                    .settingsAnchor("ai.summaryLanguage", highlightID: highlightID)
 
                     Text(l.t("settings.autoHint"))
                         .font(.caption)

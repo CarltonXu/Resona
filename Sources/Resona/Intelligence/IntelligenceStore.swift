@@ -526,8 +526,11 @@ final class IntelligenceStore: ObservableObject {
                     }
                 }.value
                 try Task.checkCancellation()
+                let summaryLang = SummaryLanguageOption.from(self.settings.summaryLanguage)
                 let body = try await self.insightService.digest(
-                    periodLabel: label, entries: entries)
+                    periodLabel: label,
+                    entries: entries,
+                    summaryLanguage: summaryLang)
                 let dir = DataStoragePaths.digestsURL()
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 let name = "\(weekly ? "weekly" : "daily")-\(formatter.string(from: Date())).md"

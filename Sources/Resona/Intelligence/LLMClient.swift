@@ -21,6 +21,7 @@ protocol LLMChatClient: AnyObject {
         temperature: Double,
         onDelta: @escaping @Sendable (String) -> Void
     ) async throws -> String
+    func resolveContextTokenBudget() async -> Int
 }
 
 extension LLMChatClient {
@@ -34,6 +35,30 @@ extension LLMChatClient {
         let full = try await chat(system: system, user: user, temperature: temperature)
         if !full.isEmpty { onDelta(full) }
         return full
+    }
+
+    func resolveContextTokenBudget() async -> Int { 18_000 }
+}
+
+private final class OllamaMetadataCache: @unchecked Sendable {
+    static let shared = OllamaMetadataCache()
+    private let lock = NSLock()
+    private var entries: [String: (contextTokens: Int, fetchedAt: Date)] = [:]
+    private let ttl: TimeInterval = 300
+
+    func get(key: String) -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let item = entries[key], Date().timeIntervalSince(item.fetchedAt) < ttl else {
+            return nil
+        }
+        return item.contextTokens
+    }
+
+    func set(key: String, contextTokens: Int) {
+        lock.lock()
+        entries[key] = (contextTokens, Date())
+        lock.unlock()
     }
 }
 
@@ -102,6 +127,87 @@ final class LLMClient: LLMChatClient {
         let start = Date()
         _ = try await chat(system: "Reply with OK only.", user: "ping", temperature: 0)
         return max(1, Int(Date().timeIntervalSince(start) * 1000))
+    }
+
+    /// Resolves per-model effective transcript token budget before Map-Reduce chunking kicks in.
+    /// Queries Ollama `/api/show` (5-min cached) so small local 4K–8K models never overflow silently.
+    func resolveContextTokenBudget() async -> Int {
+        let isOllama = LLMURLPolicy.isLikelyOllama(
+            baseURL: settings.translationBaseURL,
+            provider: settings.translationProvider
+        )
+        guard isOllama else { return 18_000 }
+        let model = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !model.isEmpty else { return 6_000 }
+        let cacheKey = "\(settings.translationBaseURL)|\(model)"
+        if let cached = OllamaMetadataCache.shared.get(key: cacheKey) {
+            return cached
+        }
+        if let showURL = LLMURLPolicy.ollamaShowURL(baseURL: settings.translationBaseURL) {
+            var req = URLRequest(url: showURL)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.timeoutInterval = 4.0
+            req.httpBody = try? JSONSerialization.data(withJSONObject: [
+                "name": model,
+                "verbose": true,
+            ])
+            if let (data, resp) = try? await Self.session.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode),
+               let ctxLen = OllamaContextParser.extractContextLength(fromJSONData: data, modelName: model) {
+                let budget = min(20_000, max(2_048, ctxLen - 1_200))
+                OllamaMetadataCache.shared.set(key: cacheKey, contextTokens: budget)
+                return budget
+            }
+        }
+        let fallback = OllamaContextParser.fallbackContextLength(for: model)
+            .map { min(20_000, max(2_048, $0 - 1_200)) } ?? 6_000
+        OllamaMetadataCache.shared.set(key: cacheKey, contextTokens: fallback)
+        return fallback
+    }
+
+    /// Queries the active provider (`/api/tags` on Ollama or `/v1/models` on OpenAI-compatible APIs)
+    /// for selectable model IDs.
+    func fetchAvailableModels() async throws -> [String] {
+        guard let url = LLMURLPolicy.modelsListingURL(
+            baseURL: settings.translationBaseURL,
+            provider: settings.translationProvider
+        ) else {
+            throw CaptureError.message(settings.l10n.t("error.aiBadURL"))
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 8.0
+        let key = settings.apiKey
+        if !key.isEmpty {
+            if apiProtocol == .anthropic {
+                req.setValue(key, forHTTPHeaderField: "x-api-key")
+                req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            } else {
+                req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            }
+        }
+        let (data, resp) = try await perform {
+            try await Self.session.data(for: req)
+        }
+        try validateHTTP(response: resp, body: data)
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return []
+        }
+        var names: [String] = []
+        if let models = obj["models"] as? [[String: Any]] {
+            // Ollama /api/tags
+            names = models.compactMap { ($0["name"] as? String) ?? ($0["model"] as? String) }
+        } else if let dataArr = obj["data"] as? [[String: Any]] {
+            // OpenAI / Anthropic /v1/models
+            names = dataArr.compactMap { $0["id"] as? String }
+        }
+        var seen: Set<String> = []
+        return names
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+            .sorted()
     }
 
     var apiProtocol: LLMAPIProtocol { LLMAPIProtocol.from(settings.translationAPIProtocol) }

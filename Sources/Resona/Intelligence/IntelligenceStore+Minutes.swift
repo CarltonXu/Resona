@@ -172,19 +172,75 @@ extension IntelligenceStore {
             onPartialHandler = nil
         }
 
+        let backupMarkdown = existing
         do {
-            let template = MinutesTemplate.from(settings.minutesTemplate)
+            let templateID = settings.minutesTemplate
+            let template = MinutesTemplate.from(templateID)
+            let customTemplate = Self.resolveCustomTemplate(id: templateID)
+            let focusPrompt = store.loadFocusPrompt(in: directory)
             let scratchpad = store.loadScratchpad(in: directory)
-            let rawMD = try await insightService.generateMinutesMarkdown(
-                recording: recording,
-                segments: delta,
-                existingMarkdown: existingArg,
-                isFinal: isFinal,
-                template: template,
-                scratchpad: scratchpad,
-                source: source,
-                screenTexts: allowedScreenTexts,
-                onPartial: onPartialHandler)
+            let targetLanguage = SummaryLanguageOption.from(
+                recording.summaryLanguage ?? settings.summaryLanguage
+            )
+
+            let formattedTranscript = InsightService.formatTranscriptForMinutes(segments)
+            let fp = MinutesTranslationCache.fingerprint(
+                transcript: formattedTranscript,
+                templateID: templateID,
+                focusPrompt: focusPrompt,
+                model: settings.translationModel
+            )
+
+            let rawMD: String
+            var updatedCache = store.loadMinutesCache(in: directory)
+
+            if manual, plan.mode == .full,
+               let cached = updatedCache,
+               cached.sourceFingerprint == fp,
+               !cached.baseMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if targetLanguage.rawValue == cached.baseLanguage {
+                    rawMD = cached.baseMarkdown
+                } else if let hit = cached.translations[targetLanguage.rawValue],
+                          !hit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    rawMD = hit
+                } else if targetLanguage != .auto {
+                    rawMD = try await insightService.translateMarkdown(
+                        cached.baseMarkdown,
+                        to: targetLanguage,
+                        onPartial: onPartialHandler
+                    )
+                    updatedCache?.translations[targetLanguage.rawValue] = rawMD
+                } else {
+                    rawMD = cached.baseMarkdown
+                }
+            } else {
+                rawMD = try await insightService.generateMinutesMarkdown(
+                    recording: recording,
+                    segments: delta,
+                    existingMarkdown: existingArg,
+                    isFinal: isFinal,
+                    template: template,
+                    customTemplate: customTemplate,
+                    focusPrompt: focusPrompt,
+                    summaryLanguage: targetLanguage,
+                    scratchpad: scratchpad,
+                    source: source,
+                    screenTexts: allowedScreenTexts,
+                    onPartial: onPartialHandler)
+                if plan.mode == .full && (isFinal || !live) {
+                    var fresh = MinutesTranslationCache(
+                        sourceFingerprint: fp,
+                        baseLanguage: targetLanguage.rawValue,
+                        baseMarkdown: rawMD,
+                        translations: [:]
+                    )
+                    if targetLanguage != .auto {
+                        fresh.translations[targetLanguage.rawValue] = rawMD
+                    }
+                    updatedCache = fresh
+                }
+            }
+
             guard !rawMD.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw CaptureError.message(settings.l10n.t("minutes.emptyReply"))
             }
@@ -192,6 +248,9 @@ extension IntelligenceStore {
                 source: source, cleanedScreenTexts: cleanedTexts, to: rawMD,
                 isChinese: isChinese)
             try store.saveMinutesMarkdown(md, in: directory)
+            if let updatedCache {
+                store.saveMinutesCache(updatedCache, in: directory)
+            }
             if live, generation == sessionGeneration,
                liveRecordingIDProvider() == nil
                 || liveRecordingIDProvider() == recording.id {
@@ -205,15 +264,39 @@ extension IntelligenceStore {
                 transition(.minutes, .succeed)
             }
         } catch is CancellationError {
+            // Preserve prior minutes on cancellation instead of leaving streamed partials behind.
+            if !backupMarkdown.isEmpty {
+                try? store.saveMinutesMarkdown(backupMarkdown, in: directory)
+                if shouldStreamToLive && sessionGeneration == generation {
+                    liveMinutesMarkdown = backupMarkdown
+                } else if shouldStreamToSelected && library.selectedRecordingID == recording.id {
+                    library.applyMinutes(backupMarkdown, for: recording.id)
+                }
+            }
             if generation == sessionGeneration {
                 transition(.minutes, .reset)
             }
         } catch {
+            // Preserve prior minutes on failure / reasoning leak guard.
+            if !backupMarkdown.isEmpty {
+                try? store.saveMinutesMarkdown(backupMarkdown, in: directory)
+                if shouldStreamToLive && sessionGeneration == generation {
+                    liveMinutesMarkdown = backupMarkdown
+                } else if shouldStreamToSelected && library.selectedRecordingID == recording.id {
+                    library.applyMinutes(backupMarkdown, for: recording.id)
+                }
+            }
             if generation == sessionGeneration {
                 transition(.minutes, .fail("\(error)"))
             }
         }
         activeTaskHandles.removeValue(forKey: AITaskDescriptor.minutes.id)
+    }
+
+    static func resolveCustomTemplate(id: String) -> CustomTemplateSpec? {
+        let dir = DataStoragePaths.templatesURL()
+        let (specs, _) = CustomTemplateStore.loadValidated(from: dir)
+        return specs.first { $0.id == id }
     }
 
     func copyMinutes(_ markdown: String) {

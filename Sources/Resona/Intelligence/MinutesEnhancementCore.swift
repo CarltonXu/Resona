@@ -101,3 +101,168 @@ enum TimestampCitationPolicy {
         }
     }
 }
+
+// MARK: - Custom JSON Prompt Templates & Language Translation Cache (Meetily-inspired)
+
+enum TemplateSectionFormat: String, Codable, Equatable {
+    case paragraph
+    case list
+    case table
+}
+
+struct CustomTemplateSection: Codable, Equatable {
+    var title: String
+    var instruction: String
+    var format: TemplateSectionFormat
+    var itemFormat: String?
+}
+
+struct CustomTemplateSpec: Codable, Identifiable, Equatable {
+    var id: String
+    var name: String
+    var description: String
+    var sections: [CustomTemplateSection]
+
+    var promptGuidance: String {
+        var lines: [String] = ["模板「\(name)」：\(description)"]
+        for section in sections {
+            var entry = "- 章节『\(section.title)』(\(section.format.rawValue))：\(section.instruction)"
+            if let item = section.itemFormat?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !item.isEmpty {
+                entry += "\n  格式示范：\n  \(item)"
+            }
+            lines.append(entry)
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+enum CustomTemplateStore {
+    static func loadValidated(from directory: URL) -> (templates: [CustomTemplateSpec], errors: [String]) {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return ([], [])
+        }
+        var loaded: [CustomTemplateSpec] = []
+        var errors: [String] = []
+        for url in urls.filter({ $0.pathExtension.lowercased() == "json" }).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            do {
+                let data = try Data(contentsOf: url)
+                let spec = try decodeAndValidate(data: data, fallbackID: url.deletingPathExtension().lastPathComponent)
+                loaded.append(spec)
+            } catch {
+                errors.append("\(url.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+        return (loaded, errors)
+    }
+
+    static func decodeAndValidate(data: Data, fallbackID: String = "custom") throws -> CustomTemplateSpec {
+        struct RawSpec: Codable {
+            var id: String?
+            var name: String
+            var description: String?
+            var sections: [RawSection]
+        }
+        struct RawSection: Codable {
+            var title: String
+            var instruction: String
+            var format: String?
+            var itemFormat: String?
+            var item_format: String?
+        }
+
+        let raw = try JSONDecoder().decode(RawSpec.self, from: data)
+        let name = raw.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            throw NSError(domain: "CustomTemplateStore", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Template 'name' must not be empty"])
+        }
+        guard !raw.sections.isEmpty else {
+            throw NSError(domain: "CustomTemplateStore", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "Template '\(name)' must define at least one section"])
+        }
+        let sections: [CustomTemplateSection] = try raw.sections.map { s in
+            let title = s.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let instr = s.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty, !instr.isEmpty else {
+                throw NSError(domain: "CustomTemplateStore", code: 3,
+                              userInfo: [NSLocalizedDescriptionKey: "Every section requires non-empty 'title' and 'instruction'"])
+            }
+            let fmt = TemplateSectionFormat(rawValue: (s.format ?? "paragraph").lowercased()) ?? .paragraph
+            let itemFmt = s.itemFormat ?? s.item_format
+            return CustomTemplateSection(title: title, instruction: instr, format: fmt, itemFormat: itemFmt)
+        }
+        let resolvedID = (raw.id?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? "custom:\(fallbackID)"
+        return CustomTemplateSpec(
+            id: resolvedID,
+            name: name,
+            description: (raw.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            sections: sections
+        )
+    }
+
+    static func sampleTemplateJSON() -> String {
+        """
+        {
+          "id": "custom:architecture-review",
+          "name": "技术方案评审",
+          "description": "面向架构评审与技术方案讨论，输出结构化结论与行动项表。",
+          "sections": [
+            {
+              "title": "背景与目标",
+              "instruction": "简明概括核心技术问题、约束条件与评审目标。",
+              "format": "paragraph"
+            },
+            {
+              "title": "关键技术决策",
+              "instruction": "列出已拍板的架构选型、原因与取舍依据。",
+              "format": "list"
+            },
+            {
+              "title": "行动项排期",
+              "instruction": "列出负责人、具体改动与预期完成时间。",
+              "format": "table",
+              "item_format": "| 负责人 | 事项 | 截止时间 | 时间点 |\\n| --- | --- | --- | --- |"
+            }
+          ]
+        }
+        """
+    }
+}
+
+/// Persisted base summary + translated variants per output language so switching
+/// output language translates cached markdown rather than re-summarizing.
+struct MinutesTranslationCache: Codable, Equatable {
+    var sourceFingerprint: String
+    var baseLanguage: String
+    var baseMarkdown: String
+    var translations: [String: String] = [:]
+
+    static func fingerprint(
+        transcript: String,
+        templateID: String,
+        focusPrompt: String,
+        model: String
+    ) -> String {
+        // Stable FNV-1a 64-bit fingerprint (deterministic across launches).
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        let mix = { (s: String) in
+            for b in s.utf8 {
+                hash ^= UInt64(b)
+                hash &*= 1_099_511_628_211
+            }
+            hash ^= 0xFF
+            hash &*= 1_099_511_628_211
+        }
+        mix(transcript)
+        mix(templateID)
+        mix(focusPrompt)
+        mix(model)
+        return String(hash, radix: 16)
+    }
+}

@@ -362,6 +362,7 @@ extension MainView {
     private func recordingRow(_ recording: Recording, in group: LibraryGroup) -> some View {
         let iconColor = recording.kind.accentColor
         let timeLabel = Self.rowTimeLabel(recording, in: group)
+        let matchSnippet = library.searchSnippet(for: recording.id)
         return HStack(spacing: 10) {
             ZStack {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -379,6 +380,13 @@ extension MainView {
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                if let matchSnippet {
+                    Text(matchSnippet)
+                        .font(.caption2)
+                        .foregroundStyle(Theme.accent.opacity(0.9))
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                }
             }
             Spacer(minLength: 0)
             if recording.isFavorite {
