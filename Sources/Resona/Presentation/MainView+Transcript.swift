@@ -212,75 +212,9 @@ extension MainView {
 
                 Spacer()
 
+                detailSearchControl
+
                 if appState.detailTab == "minutes" || appState.detailTab == "split" {
-                    detailSearchControl
-
-                    Menu {
-                        Menu(l.t("minutes.templateMenu")) {
-                            ForEach(MinutesTemplate.allCases) { tpl in
-                                Button {
-                                    settings.minutesTemplate = tpl.rawValue
-                                } label: {
-                                    if settings.minutesTemplate == tpl.rawValue {
-                                        Label(l.t(tpl.titleKey), systemImage: "checkmark")
-                                    } else {
-                                        Text(l.t(tpl.titleKey))
-                                    }
-                                }
-                            }
-                            if !currentCustomTemplates.isEmpty {
-                                Divider()
-                                ForEach(currentCustomTemplates) { customTpl in
-                                    Button {
-                                        settings.minutesTemplate = customTpl.id
-                                    } label: {
-                                        if settings.minutesTemplate == customTpl.id {
-                                            Label(customTpl.name, systemImage: "checkmark")
-                                        } else {
-                                            Text(customTpl.name)
-                                        }
-                                    }
-                                }
-                            }
-                            Divider()
-                            Button {
-                                Self.openCustomTemplatesFolder()
-                            } label: {
-                                Label(l.t("minutes.openTemplatesFolder"), systemImage: "folder")
-                            }
-                        }
-                        Menu(l.t("minutes.languageMenu")) {
-                            ForEach(SummaryLanguageOption.allCases) { lang in
-                                Button {
-                                    appState.setSummaryLanguage(lang.rawValue)
-                                } label: {
-                                    if activeLang == lang {
-                                        Label(lang.displayName(l), systemImage: "checkmark")
-                                    } else {
-                                        Text(lang.displayName(l))
-                                    }
-                                }
-                            }
-                        }
-                        Divider()
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.16)) {
-                                focusPromptExpanded.toggle()
-                            }
-                        } label: {
-                            Label(
-                                l.t("minutes.focus"),
-                                systemImage: focusPromptText.isEmpty ? "scope" : "checkmark.circle.fill"
-                            )
-                        }
-                    } label: {
-                        Image(systemName: "gearshape")
-                            .font(.caption.weight(.medium))
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .help(l.t("minutes.settingsMenu"))
-
                     if !appState.displayedMinutesMarkdown.isEmpty {
                         Button {
                             appState.copyMinutes()
@@ -309,7 +243,7 @@ extension MainView {
                         }
                     } else if appState.displayedMinutesMarkdown.isEmpty {
                         Button {
-                            appState.generateMinutes()
+                            showRegeneratePopover = true
                         } label: {
                             Label(l.t("minutes.generate"), systemImage: "sparkles")
                                 .font(.caption.weight(.medium))
@@ -319,9 +253,12 @@ extension MainView {
                         .controlSize(.small)
                         .fixedSize()
                         .focusEffectDisabled()
+                        .popover(isPresented: $showRegeneratePopover, arrowEdge: .bottom) {
+                            regenerateOptionsPopover()
+                        }
                     } else {
                         Button {
-                            appState.generateMinutes()
+                            showRegeneratePopover = true
                         } label: {
                             Label(l.t("minutes.regenerate"), systemImage: "arrow.clockwise")
                                 .font(.caption.weight(.medium))
@@ -331,6 +268,9 @@ extension MainView {
                         .controlSize(.small)
                         .fixedSize()
                         .focusEffectDisabled()
+                        .popover(isPresented: $showRegeneratePopover, arrowEdge: .bottom) {
+                            regenerateOptionsPopover()
+                        }
                     }
                 } else {
                     if !session.isActive
@@ -408,7 +348,7 @@ extension MainView {
 
             Divider().opacity(0.6)
 
-            if (appState.detailTab == "minutes" || appState.detailTab == "split") && detailSearchExpanded && detailSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if detailSearchExpanded && detailSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 HStack(spacing: 6) {
                     Text(l.t("detail.searchSuggestions"))
                         .font(.caption)
@@ -1250,5 +1190,64 @@ extension MainView {
         detailSearchMatchIndex = next
         appState.jumpedSegmentID = ids[next]
         appState.jumpScrollToken += 1
+    }
+
+    @ViewBuilder
+    func regenerateOptionsPopover() -> some View {
+        let currentCustomTemplates = Self.loadCustomTemplates()
+        VStack(alignment: .leading, spacing: 12) {
+            Text(l.t("minutes.regenerate"))
+                .font(.headline)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(l.t("minutes.templateMenu"))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Picker("", selection: $settings.minutesTemplate) {
+                    ForEach(MinutesTemplate.allCases) { tpl in
+                        Text(l.t(tpl.titleKey)).tag(tpl.rawValue)
+                    }
+                    ForEach(currentCustomTemplates, id: \.id) { customTpl in
+                        Text(customTpl.name).tag(customTpl.id)
+                    }
+                }
+                .labelsHidden()
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(l.t("minutes.languageMenu"))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Picker("", selection: Binding(
+                    get: { settings.summaryLanguage },
+                    set: { appState.setSummaryLanguage($0) }
+                )) {
+                    ForEach(SummaryLanguageOption.allCases) { lang in
+                        Text(lang.displayName(l)).tag(lang.rawValue)
+                    }
+                }
+                .labelsHidden()
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(l.t("minutes.focus"))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                TextField(l.t("minutes.focusPlaceholder"), text: $focusPromptDraft)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            HStack {
+                Spacer()
+                Button(l.t("minutes.generate")) {
+                    showRegeneratePopover = false
+                    appState.generateMinutes()
+                }
+                .buttonStyle(PrimaryPillButtonStyle())
+                .controlSize(.small)
+            }
+        }
+        .padding(14)
+        .frame(width: 280)
     }
 }

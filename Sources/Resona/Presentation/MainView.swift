@@ -30,6 +30,7 @@ struct MainView: View {
     @State var detailSearchExpanded = false
     @State var detailSearchQuery = ""
     @State var detailSearchMatchIndex = 0
+    @State var showRegeneratePopover = false
     @State private var isDropTargeted = false
 
     var l: L10n { settings.l10n }
