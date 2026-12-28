@@ -402,11 +402,13 @@ extension MainView {
 
             if appState.detailTab == "minutes" {
                 SmartMinutesView(
-                    markdown: appState.displayedMinutesMarkdown)
+                    markdown: appState.displayedMinutesMarkdown,
+                    searchQuery: detailSearchQuery)
             } else if appState.detailTab == "split" {
                 HSplitView {
                     SmartMinutesView(
-                        markdown: appState.displayedMinutesMarkdown)
+                        markdown: appState.displayedMinutesMarkdown,
+                        searchQuery: detailSearchQuery)
                         .frame(minWidth: 320)
                     transcriptPane
                         .frame(minWidth: 280, idealWidth: 380)

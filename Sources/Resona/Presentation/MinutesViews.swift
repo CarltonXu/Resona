@@ -4,6 +4,7 @@ import SwiftUI
 /// tables, callouts, checklists, and visual Mermaid flowchart cards.
 struct SmartMinutesView: View {
     let markdown: String
+    var searchQuery: String = ""
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var session: SessionStore
     @EnvironmentObject var settings: AppSettings
@@ -32,8 +33,9 @@ struct SmartMinutesView: View {
         return nil
     }
 
-    init(markdown: String) {
+    init(markdown: String, searchQuery: String = "") {
         self.markdown = markdown
+        self.searchQuery = searchQuery
         _timeline = State(initialValue:
             MinutesTimelineCache.shared.timeline(for: markdown))
         _timelineCount = State(initialValue: markdown.utf8.count)
@@ -148,6 +150,10 @@ struct SmartMinutesView: View {
                             .foregroundStyle(.secondary)
                     }
                 } else if md.contains(where: { !$0.isWhitespace }) {
+                    let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !q.isEmpty {
+                        minutesSearchMatchesBanner(markdown: md, query: q)
+                    }
                     RichMarkdownView(markdown: md)
                 } else if library.isLoadingSelection {
                     // First load of a large record (所见 loads
@@ -374,5 +380,47 @@ private struct SeenTimelineView: View {
                                  style: .continuous)
                     .stroke(Theme.hairline, lineWidth: 1))
         }
+    }
+}
+
+private extension SmartMinutesView {
+    @ViewBuilder
+    func minutesSearchMatchesBanner(markdown: String, query: String) -> some View {
+        let lower = query.lowercased()
+        let lines = markdown
+            .split(separator: "\n")
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0.lowercased().contains(lower) }
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("\(lines.count) 条纪要匹配「\(query)」")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+                ForEach(Array(lines.prefix(8).enumerated()), id: \.offset) { _, line in
+                    Text(highlightedAttributed(line, query: query))
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.accentTint, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Theme.accentBorder, lineWidth: 1))
+        }
+    }
+
+    func highlightedAttributed(_ text: String, query: String) -> AttributedString {
+        var attr = AttributedString(text)
+        let lowerText = text.lowercased()
+        let lowerQuery = query.lowercased()
+        var searchStart = lowerText.startIndex
+        while let range = lowerText.range(of: lowerQuery, range: searchStart..<lowerText.endIndex) {
+            if let attrRange = Range(range, in: attr) {
+                attr[attrRange].backgroundColor = Color.yellow.opacity(0.38)
+                attr[attrRange].foregroundColor = .primary
+            }
+            searchStart = range.upperBound
+        }
+        return attr
     }
 }

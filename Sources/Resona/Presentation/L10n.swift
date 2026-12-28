@@ -1044,7 +1044,7 @@ struct L10n {
         "videoWatch.completedNotice": "视频分析完成，已写入纪要与对话",
         "videoWatch.analysisFailed": "视频分析生成失败：%@",
         "videoWatch.chatAck": "好的，已开启【看视频模式】：只采集系统声音（无回声干扰）并同步抓取关键画面帧。看完点「停止并分析」或等播完静音后我会自动为你总结！",
-        "tab.split": "并排",
+        "tab.split": "双栏",
         "transcript.locatedBadge": "已定位",
         "transcript.resumeLiveScroll": "回到最新记录",
         "minutes.edit": "编辑",
