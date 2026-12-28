@@ -188,44 +188,7 @@ struct PlaybackBar: View {
                 HStack(spacing: 6) {
                     Button {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                            let willOpen = !appState.insightExpanded
-                            appState.insightExpanded = willOpen
-                            if willOpen { appState.qaExpanded = false }
-                        }
-                    } label: {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: "sparkles")
-                                .font(.callout.weight(.semibold))
-                                .foregroundStyle(appState.insightExpanded ? Theme.accent : .secondary)
-                                .frame(width: 30, height: 30)
-                                .background(
-                                    appState.insightExpanded ? Theme.accentTint : Theme.subtleFill,
-                                    in: Circle()
-                                )
-                                .overlay(
-                                    Circle().stroke(
-                                        appState.insightExpanded ? Theme.accentBorder : Color.clear,
-                                        lineWidth: 1
-                                    )
-                                )
-                            if !library.selectedInsights.isEmpty && !appState.insightExpanded {
-                                Circle()
-                                    .fill(Theme.accent)
-                                    .frame(width: 6, height: 6)
-                                    .offset(x: -2, y: 2)
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .focusEffectDisabled()
-                    .fixedSize()
-                    .help(l.t("insight.title"))
-
-                    Button {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                            let willOpen = !appState.qaExpanded
-                            appState.qaExpanded = willOpen
-                            if willOpen { appState.insightExpanded = false }
+                            appState.qaExpanded.toggle()
                         }
                     } label: {
                         HStack(spacing: 5) {

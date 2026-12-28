@@ -202,6 +202,11 @@ final class PerceptionStore: ObservableObject {
     func setCachedWindowFrame(windowID: UInt32, image: CGImage) {
         cachedWindowFrameImage = (windowID, image, Date())
     }
+
+    func updateAttachedTitle(_ title: String) {
+        guard let current = attached else { return }
+        attached = current.withTitle(title)
+    }
     func recentCachedWindowFrame(for windowID: UInt32, maxAge: TimeInterval = 1.4) -> CGImage? {
         guard !attachedOffSpace,
               let cached = cachedWindowFrameImage,

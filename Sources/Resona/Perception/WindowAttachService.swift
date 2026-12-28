@@ -1077,6 +1077,33 @@ private final class ResumeOnce: @unchecked Sendable {
     }
 }
 
+extension WindowAttachService {
+    /// Crop the top header strip of WeChat's right-hand chat pane and OCR the active
+    /// group/contact name (Tako WeChatHeader pattern).
+    func detectWeChatHeaderTitle(in image: CGImage) async -> String? {
+        let w = CGFloat(image.width)
+        let h = CGFloat(image.height)
+        guard w > 300, h > 200 else { return nil }
+        let cropRect = CGRect(
+            x: w * 0.34,
+            y: 0,
+            width: w * 0.50,
+            height: min(96, h * 0.11)
+        )
+        guard let cropped = image.cropping(to: cropRect),
+              let lines = try? await Self.recognizeText(in: cropped)
+        else { return nil }
+        let ignored: Set<String> = ["微信", "wechat", "搜索", "search"]
+        for raw in lines {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.count >= 2, !ignored.contains(trimmed.lowercased()) {
+                return trimmed
+            }
+        }
+        return nil
+    }
+}
+
 /// Single hand-off box for one Vision OCR job (see above).
 private final class OCRJob: @unchecked Sendable {
     private let request: VNRecognizeTextRequest
