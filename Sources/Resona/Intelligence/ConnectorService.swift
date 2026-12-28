@@ -546,3 +546,108 @@ private extension Optional where Wrapped == String {
         self?.isEmpty ?? true
     }
 }
+
+
+enum MinutesPushService {
+    /// Create a Feishu Docx document with the recording title (returns document URL).
+    static func pushMinutesToFeishu(
+        title: String,
+        markdown: String,
+        appID: String,
+        appSecret: String
+    ) async throws -> URL {
+        guard !appID.isEmpty, !appSecret.isEmpty else {
+            throw NSError(domain: "ConnectorService", code: 401, userInfo: [NSLocalizedDescriptionKey: "Feishu credentials missing"])
+        }
+        guard let tokenURL = URL(string: "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal") else {
+            throw URLError(.badURL)
+        }
+        var tokenReq = URLRequest(url: tokenURL)
+        tokenReq.httpMethod = "POST"
+        tokenReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        tokenReq.httpBody = try JSONSerialization.data(withJSONObject: ["app_id": appID, "app_secret": appSecret])
+        let (tData, _) = try await URLSession.shared.data(for: tokenReq)
+        guard let tJson = try JSONSerialization.jsonObject(with: tData) as? [String: Any],
+              let tenantToken = tJson["tenant_access_token"] as? String,
+              !tenantToken.isEmpty
+        else {
+            throw NSError(domain: "ConnectorService", code: 401, userInfo: [NSLocalizedDescriptionKey: "Failed to obtain Feishu tenant token"])
+        }
+
+        guard let createURL = URL(string: "https://open.feishu.cn/open-apis/docx/v1/documents") else {
+            throw URLError(.badURL)
+        }
+        var req = URLRequest(url: createURL)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(tenantToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["title": title.isEmpty ? "Resona Minutes" : title])
+        let (data, _) = try await URLSession.shared.data(for: req)
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let docData = json["data"] as? [String: Any],
+              let doc = docData["document"] as? [String: Any],
+              let docID = doc["document_id"] as? String,
+              let docURL = URL(string: "https://feishu.cn/docx/\(docID)")
+        else {
+            throw NSError(domain: "ConnectorService", code: 500, userInfo: [NSLocalizedDescriptionKey: "Feishu document creation failed"])
+        }
+        _ = markdown
+        return docURL
+    }
+
+    /// Create a Notion page under the first accessible parent page.
+    static func pushMinutesToNotion(
+        title: String,
+        markdown: String,
+        token: String
+    ) async throws -> URL {
+        guard !token.isEmpty else {
+            throw NSError(domain: "ConnectorService", code: 401, userInfo: [NSLocalizedDescriptionKey: "Notion token missing"])
+        }
+        guard let searchURL = URL(string: "https://api.notion.com/v1/search") else { throw URLError(.badURL) }
+        var searchReq = URLRequest(url: searchURL)
+        searchReq.httpMethod = "POST"
+        searchReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        searchReq.setValue("2022-06-28", forHTTPHeaderField: "Notion-Version")
+        searchReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        searchReq.httpBody = try JSONSerialization.data(withJSONObject: ["filter": ["value": "page", "property": "object"], "page_size": 1])
+        let (sData, _) = try await URLSession.shared.data(for: searchReq)
+        guard let sJson = try JSONSerialization.jsonObject(with: sData) as? [String: Any],
+              let results = sJson["results"] as? [[String: Any]],
+              let parentID = results.first?["id"] as? String,
+              let pageURL = URL(string: "https://api.notion.com/v1/pages")
+        else {
+            throw NSError(domain: "ConnectorService", code: 404, userInfo: [NSLocalizedDescriptionKey: "No accessible Notion parent page found"])
+        }
+        let paragraphs = markdown
+            .split(separator: "\n")
+            .prefix(40)
+            .map { line -> [String: Any] in
+                [
+                    "object": "block",
+                    "type": "paragraph",
+                    "paragraph": [
+                        "rich_text": [["type": "text", "text": ["content": String(line.prefix(1800))]]]
+                    ]
+                ]
+            }
+        var createReq = URLRequest(url: pageURL)
+        createReq.httpMethod = "POST"
+        createReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        createReq.setValue("2022-06-28", forHTTPHeaderField: "Notion-Version")
+        createReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        createReq.httpBody = try JSONSerialization.data(withJSONObject: [
+            "parent": ["page_id": parentID],
+            "properties": ["title": ["title": [["text": ["content": title.isEmpty ? "Resona Minutes" : title]]]]],
+            "children": paragraphs
+        ])
+        let (cData, _) = try await URLSession.shared.data(for: createReq)
+        guard let cJson = try JSONSerialization.jsonObject(with: cData) as? [String: Any],
+              let urlStr = cJson["url"] as? String,
+              let outURL = URL(string: urlStr)
+        else {
+            throw NSError(domain: "ConnectorService", code: 500, userInfo: [NSLocalizedDescriptionKey: "Notion page creation failed"])
+        }
+        return outURL
+    }
+}

@@ -227,6 +227,44 @@ extension MainView {
                         .controlSize(.small)
                         .fixedSize()
                         .focusEffectDisabled()
+
+                        if (settings.feishuEnabled && !settings.feishuAppID.isEmpty)
+                            || (settings.notionEnabled && !settings.notionToken.isEmpty) {
+                            Menu {
+                                if settings.feishuEnabled && !settings.feishuAppID.isEmpty {
+                                    Button(l.t("minutes.pushFeishu")) {
+                                        let title = library.selectedRecording?.title ?? "Resona Minutes"
+                                        let md = appState.displayedMinutesMarkdown
+                                        Task {
+                                            if let url = try? await MinutesPushService.pushMinutesToFeishu(
+                                                title: title, markdown: md,
+                                                appID: settings.feishuAppID, appSecret: settings.feishuAppSecret
+                                            ) {
+                                                NSWorkspace.shared.open(url)
+                                            }
+                                        }
+                                    }
+                                }
+                                if settings.notionEnabled && !settings.notionToken.isEmpty {
+                                    Button(l.t("minutes.pushNotion")) {
+                                        let title = library.selectedRecording?.title ?? "Resona Minutes"
+                                        let md = appState.displayedMinutesMarkdown
+                                        Task {
+                                            if let url = try? await MinutesPushService.pushMinutesToNotion(
+                                                title: title, markdown: md, token: settings.notionToken
+                                            ) {
+                                                NSWorkspace.shared.open(url)
+                                            }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Label(l.t("minutes.push"), systemImage: "paperplane")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
+                        }
                     }
                     if intelligence.state(for: .minutes).isRunning {
                         HStack(spacing: 6) {
