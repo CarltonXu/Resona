@@ -228,28 +228,31 @@ struct PlaybackBar: View {
                             if willOpen { appState.insightExpanded = false }
                         }
                     } label: {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: "questionmark.bubble.fill")
-                                .font(.callout.weight(.semibold))
-                                .foregroundStyle(appState.qaExpanded ? Theme.memoAccent : .secondary)
-                                .frame(width: 30, height: 30)
-                                .background(
-                                    appState.qaExpanded ? Theme.memoAccent.opacity(0.14) : Theme.subtleFill,
-                                    in: Circle()
-                                )
-                                .overlay(
-                                    Circle().stroke(
-                                        appState.qaExpanded ? Theme.memoAccent.opacity(0.35) : Color.clear,
-                                        lineWidth: 1
-                                    )
-                                )
+                        HStack(spacing: 5) {
+                            Image(systemName: "bubble.left.and.text.bubble.right")
+                                .font(.caption.weight(.semibold))
+                            Text(l.t("qa.buttonTitle"))
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
                             if !library.selectedQAs.isEmpty && !appState.qaExpanded {
                                 Circle()
                                     .fill(Theme.memoAccent)
                                     .frame(width: 6, height: 6)
-                                    .offset(x: -2, y: 2)
                             }
                         }
+                        .foregroundStyle(appState.qaExpanded ? Theme.memoAccent : .secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            appState.qaExpanded ? Theme.memoAccent.opacity(0.14) : Theme.subtleFill,
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule().stroke(
+                                appState.qaExpanded ? Theme.memoAccent.opacity(0.35) : Color.clear,
+                                lineWidth: 1
+                            )
+                        )
                     }
                     .buttonStyle(.plain)
                     .focusEffectDisabled()

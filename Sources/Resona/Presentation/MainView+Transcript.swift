@@ -279,7 +279,7 @@ extension MainView {
                             ($0.translation ?? "").isEmpty
                         }) {
                         Button {
-                            intelligence.translateSelectedRecording()
+                            showTranslatePopover = true
                         } label: {
                             HStack(spacing: 5) {
                                 if intelligence.state(for: .batchTranslation).isRunning {
@@ -291,7 +291,7 @@ extension MainView {
                                     Text(l.t("transcript.translateAll"))
                                 }
                             }
-                            .font(.caption2.weight(.semibold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(Theme.accent)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 5)
@@ -301,6 +301,9 @@ extension MainView {
                         .buttonStyle(.plain)
                         .focusEffectDisabled()
                         .disabled(intelligence.state(for: .batchTranslation).isRunning)
+                        .popover(isPresented: $showTranslatePopover, arrowEdge: .bottom) {
+                            translateOptionsPopover()
+                        }
                     }
 
                     if session.isActive || appState.displayedSegments.contains(where: {
@@ -402,11 +405,11 @@ extension MainView {
                     markdown: appState.displayedMinutesMarkdown)
             } else if appState.detailTab == "split" {
                 HSplitView {
-                    transcriptPane
-                        .frame(minWidth: 280, idealWidth: 380)
                     SmartMinutesView(
                         markdown: appState.displayedMinutesMarkdown)
                         .frame(minWidth: 320)
+                    transcriptPane
+                        .frame(minWidth: 280, idealWidth: 380)
                 }
                 .frame(maxHeight: .infinity)
             } else {
@@ -1212,6 +1215,10 @@ extension MainView {
                     }
                 }
                 .labelsHidden()
+                Text(l.t("minutes.tplDesc.\(MinutesTemplate.from(settings.minutesTemplate).rawValue)"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             VStack(alignment: .leading, spacing: 4) {
@@ -1227,6 +1234,10 @@ extension MainView {
                     }
                 }
                 .labelsHidden()
+                Text(l.t("minutes.tplDesc.\(MinutesTemplate.from(settings.minutesTemplate).rawValue)"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             VStack(alignment: .leading, spacing: 4) {
@@ -1249,5 +1260,36 @@ extension MainView {
         }
         .padding(14)
         .frame(width: 280)
+    }
+
+    @ViewBuilder
+    func translateOptionsPopover() -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(l.t("transcript.translateAll"))
+                .font(.headline)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(l.t("settings.targetLanguage"))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Picker("", selection: $settings.translationTargetLanguage) {
+                    Text("简体中文").tag("zh-Hans")
+                    Text("English").tag("en")
+                    Text("日本語").tag("ja")
+                    Text("한국어").tag("ko")
+                }
+                .labelsHidden()
+            }
+            HStack {
+                Spacer()
+                Button(l.t("transcript.startTranslate")) {
+                    showTranslatePopover = false
+                    intelligence.translateSelectedRecording()
+                }
+                .buttonStyle(PrimaryPillButtonStyle())
+                .controlSize(.small)
+            }
+        }
+        .padding(14)
+        .frame(width: 240)
     }
 }
