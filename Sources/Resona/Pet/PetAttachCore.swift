@@ -63,7 +63,8 @@ enum AttachLevelPolicy {
                                   dragging: Bool,
                                   crossScreenLatching: Bool = false,
                                   multiScreenSeparateSpaces: Bool = false) -> Bool {
-        if attached && !dragging && !crossScreenLatching && multiScreenSeparateSpaces {
+        _ = multiScreenSeparateSpaces
+        if attached && !dragging && !crossScreenLatching {
             return false
         }
         return true

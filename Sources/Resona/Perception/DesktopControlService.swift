@@ -503,6 +503,10 @@ enum DesktopControlService {
         }
         if let el, supportsAXPress(el) {
             activateIfNeeded(pid: snapshot.pid > 0 ? snapshot.pid : nil)
+            if let entry {
+                let pt = CGPoint(x: entry.centerX, y: entry.centerY)
+                Task { @MainActor in DesktopInkFlash.flashRipple(atCGPoint: pt) }
+            }
             if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
                 return true
             }
@@ -548,6 +552,10 @@ enum DesktopControlService {
         let wantsEnter = text.hasSuffix("\n")
         let cleanText = wantsEnter ? String(text.dropLast()) : text
         if let elementID, let el = snapshot.elementRefs[elementID] {
+            if let entry = snapshot.elements.first(where: { $0.id == elementID }) {
+                let pt = CGPoint(x: entry.centerX, y: entry.centerY)
+                Task { @MainActor in DesktopInkFlash.flashRipple(atCGPoint: pt) }
+            }
             activateIfNeeded(pid: snapshot.pid > 0 ? snapshot.pid : nil)
             _ = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
             if AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, cleanText as CFString) == .success {
@@ -588,6 +596,8 @@ enum DesktopControlService {
                mouseCursorPosition: CGPoint(x: frame.midX, y: frame.midY),
                mouseButton: .left
            ) {
+            let pt = CGPoint(x: frame.midX, y: frame.midY)
+            Task { @MainActor in DesktopInkFlash.flashRipple(atCGPoint: pt) }
             move.setIntegerValueField(.eventSourceUserData, value: eventTag)
             move.post(tap: .cghidEventTap)
             Thread.sleep(forTimeInterval: 0.015)

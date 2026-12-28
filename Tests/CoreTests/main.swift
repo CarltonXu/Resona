@@ -3308,9 +3308,9 @@ do {
         target: 1, ownWindowIDs: [10, 20]),
         .attachedNormal,
         "stack: background target keeps normal attached level")
-    check(AttachLevelPolicy.petJoinsAllSpaces(attached: true,
-                                              dragging: false),
-          "stack: attached pet keeps .canJoinAllSpaces (hidden explicitly via attachedOffSpace)")
+    check(!AttachLevelPolicy.petJoinsAllSpaces(attached: true,
+                                               dragging: false),
+          "stack: attached pet omits .canJoinAllSpaces (pinned to target Space)")
     check(AttachLevelPolicy.petJoinsAllSpaces(attached: false,
                                               dragging: false),
           "stack: free pet joins all Spaces")
