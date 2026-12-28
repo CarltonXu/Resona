@@ -686,9 +686,8 @@ private struct FlowLayoutSources: View {
     let hits: [SourceHit]
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(hits) { hit in
+        WrappingFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+            ForEach(hits) { hit in
                     Button {
                         if let url = hit.url {
                             NSWorkspace.shared.open(url)
@@ -708,8 +707,8 @@ private struct FlowLayoutSources: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(hit.url == nil)
+                    .fixedSize()
                 }
-            }
         }
     }
 }
