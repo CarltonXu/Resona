@@ -130,6 +130,9 @@ extension OctopusPetController {
         physics.isResting = true
 
         appState.perception.attach(placement: placement, candidate: candidate)
+        if usesMultiScreenSpaces, let panel, !panel.isOnActiveSpace {
+            movePanelToActiveSpace(panel)
+        }
         repinAttempted = false
         stackCheckForced = true
         attachBusyUntil = Date().addingTimeInterval(0.6)
@@ -184,6 +187,9 @@ extension OctopusPetController {
         physics.isResting = true
 
         applyPanelLevels(appState: appState)
+        if usesMultiScreenSpaces && !panel.isOnActiveSpace {
+            movePanelToActiveSpace(panel)
+        }
         panel.orderFrontRegardless()
         motion.pokeCount += 1
         saveOrigin(dest)

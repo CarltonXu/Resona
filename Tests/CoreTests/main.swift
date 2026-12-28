@@ -5480,10 +5480,10 @@ do {
                "voiceRouter: maps direct watch-this-video voice command to .watchVideo")
 
     // 11. Multi-screen attach Space policy & non-browser app automation routing.
-    check(AttachLevelPolicy.petJoinsAllSpaces(
+    check(!AttachLevelPolicy.petJoinsAllSpaces(
         attached: true, dragging: false,
         crossScreenLatching: false, multiScreenSeparateSpaces: true),
-          "stack: multi-display separate Spaces keeps .canJoinAllSpaces while attached")
+          "stack: multi-display separate Spaces omits .canJoinAllSpaces while attached")
     checkEqual(InstantDesktopRouter.routeInstantCommand("打开备忘录"),
                [.openApp("Notes"), .done("已打开 Notes")],
                "desktopRouter: routes 0-ms Chinese app alias to Notes")
@@ -5721,6 +5721,17 @@ do {
                "voice: routes 吸附当前窗口 to attachHint smart-attach")
     check(CommandRouter.route("帮我看看交付团队今天的工作", petName: "小鸣").command == nil,
           "voice: does not misroute work summary question mentioning 看 as window switch")
+
+    // 15. Multi-screen separate-Spaces policy for attached pet panels.
+    check(!AttachLevelPolicy.petJoinsAllSpaces(
+        attached: true, dragging: false, crossScreenLatching: false, multiScreenSeparateSpaces: true),
+        "multiScreen: attached pet omits canJoinAllSpaces when displays have separate Spaces")
+    check(AttachLevelPolicy.petJoinsAllSpaces(
+        attached: false, dragging: false, crossScreenLatching: false, multiScreenSeparateSpaces: true),
+        "multiScreen: free pet keeps canJoinAllSpaces")
+    check(AttachLevelPolicy.petJoinsAllSpaces(
+        attached: true, dragging: true, crossScreenLatching: false, multiScreenSeparateSpaces: true),
+        "multiScreen: dragging pet keeps canJoinAllSpaces across displays")
 }
 
 // MARK: - Result
