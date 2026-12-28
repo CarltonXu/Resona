@@ -124,6 +124,21 @@ final class ResonaAppDelegate: NSObject, NSApplicationDelegate {
         return appState.pet.buildDockMenu(appState: appState)
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let session = appState?.session,
+              session.isFinalizing || session.state == .stopping
+        else { return .terminateNow }
+        // Wait briefly for in-flight .m4a / recording.json finalization before quitting.
+        Task { @MainActor in
+            let deadline = Date().addingTimeInterval(2.5)
+            while (session.isFinalizing || session.state == .stopping) && Date() < deadline {
+                try? await Task.sleep(for: .milliseconds(80))
+            }
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
             appState?.pet.makeRoom.moveBack()
