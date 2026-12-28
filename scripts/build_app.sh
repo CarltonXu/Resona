@@ -81,7 +81,13 @@ if [ -d Assets/AppIcon.iconset ]; then
   iconutil -c icns Assets/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns" || true
 fi
 
-codesign --force --deep --sign - --identifier com.carlton.resona "$APP"
+SIGN_IDENTITY="${MACOS_SIGNING_IDENTITY:--}"
+SIGN_ARGS=(--force --deep --sign "$SIGN_IDENTITY" --identifier com.carlton.resona)
+if [ -n "${MACOS_SIGNING_KEYCHAIN:-}" ]; then
+  SIGN_ARGS+=(--keychain "$MACOS_SIGNING_KEYCHAIN")
+fi
+codesign "${SIGN_ARGS[@]}" "$APP"
+echo "Signed $APP with identity: $SIGN_IDENTITY"
 echo "Built $APP"
 if [ "$UNIVERSAL" -eq 1 ]; then
   echo "Architectures: $(lipo -archs "$APP/Contents/MacOS/Resona" 2>/dev/null || echo unknown)"
