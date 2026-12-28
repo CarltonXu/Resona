@@ -774,20 +774,37 @@ final class WindowAttachService {
             }
         } else {
             // Only fall back to paste when the focused control is plausibly editable
-            // (web/Electron composer); never paste blindly into buttons/toolbars.
+            // (web/Electron composer), OR when targeting WeChat's custom-drawn composer
+            // where AX does not expose AXTextArea — click its bottom-right compose area first.
             var focusedRef: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(
-                app, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
-                  let focusedRef,
-                  CFGetTypeID(focusedRef) == AXUIElementGetTypeID()
-            else { return .inputNotFound }
-            let focusedEl = focusedRef as! AXUIElement
-            let role = AXWindowHelper.string(focusedEl, kAXRoleAttribute) ?? ""
-            var valSettable: DarwinBoolean = false
-            let isSettable = AXUIElementIsAttributeSettable(
-                focusedEl, kAXValueAttribute as CFString, &valSettable) == .success && valSettable.boolValue
-            let editableRoles: Set<String> = ["AXTextArea", "AXTextField", "AXComboBox", "AXWebArea", "AXGroup"]
-            guard isSettable || editableRoles.contains(role) else { return .inputNotFound }
+            let hasFocused = AXUIElementCopyAttributeValue(
+                app, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success
+                && focusedRef != nil
+                && CFGetTypeID(focusedRef!) == AXUIElementGetTypeID()
+            var canPaste = false
+            if hasFocused {
+                let focusedEl = focusedRef as! AXUIElement
+                let role = AXWindowHelper.string(focusedEl, kAXRoleAttribute) ?? ""
+                var valSettable: DarwinBoolean = false
+                let isSettable = AXUIElementIsAttributeSettable(
+                    focusedEl, kAXValueAttribute as CFString, &valSettable) == .success && valSettable.boolValue
+                let editableRoles: Set<String> = ["AXTextArea", "AXTextField", "AXComboBox", "AXWebArea", "AXGroup"]
+                canPaste = isSettable || editableRoles.contains(role)
+            }
+            if !canPaste {
+                let isWeChat = runningApp.bundleIdentifier == "com.tencent.xinWeChat"
+                    || (runningApp.localizedName?.localizedCaseInsensitiveContains("WeChat") == true)
+                    || (runningApp.localizedName?.contains("微信") == true)
+                if isWeChat, let cgFrame = AXWindowHelper.cgFrame(of: targetWindow),
+                   cgFrame.width > 300, cgFrame.height > 200 {
+                    let composeX = Double(cgFrame.minX + cgFrame.width * 0.62)
+                    let composeY = Double(cgFrame.maxY - 64)
+                    _ = DesktopControlService.clickPoint(x: composeX, y: composeY, pid: pid)
+                    try? await Task.sleep(for: .milliseconds(60))
+                    canPaste = true
+                }
+            }
+            guard canPaste else { return .inputNotFound }
         }
 
         // 2. Full pasteboard-preserving Cmd+V draft insertion (never presses Return).

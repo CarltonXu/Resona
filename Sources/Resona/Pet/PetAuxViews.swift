@@ -515,6 +515,7 @@ struct PetAuxContainerView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+                .fixedSize()
                 if perception.isAttached {
                     Button {
                         Task {
@@ -529,21 +530,24 @@ struct PetAuxContainerView: View {
                             systemImage: intelligence.replyFilledText == suggestion.reply
                                 ? "checkmark" : "square.and.pencil")
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .fixedSize()
                 }
-                Text(l.t(perception.isAttached
-                         ? "reply.draftOnlyShort"
-                         : "reply.copyOnlyShort"))
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(2)
+                Spacer(minLength: 0)
             }
+            Text(l.t(perception.isAttached
+                     ? "reply.draftOnlyShort"
+                     : "reply.copyOnlyShort"))
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .frame(width: cardWidth, height: expanded ? 290 : 196, alignment: .topLeading)
+        .frame(width: cardWidth, height: expanded ? 290 : 182, alignment: .topLeading)
         .background(.regularMaterial,
                     in: RoundedRectangle(cornerRadius: 14,
                                          style: .continuous))
