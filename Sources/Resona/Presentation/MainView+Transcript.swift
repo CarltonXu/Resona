@@ -208,118 +208,22 @@ extension MainView {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .stroke(Theme.hairline, lineWidth: 1)
                 )
+                .fixedSize(horizontal: true, vertical: false)
 
                 Spacer()
 
                 if appState.detailTab == "minutes" || appState.detailTab == "split" {
-                    Menu {
-                        ForEach(MinutesTemplate.allCases) { tpl in
-                            Button {
-                                settings.minutesTemplate = tpl.rawValue
-                            } label: {
-                                if settings.minutesTemplate == tpl.rawValue {
-                                    Label(l.t(tpl.titleKey), systemImage: "checkmark")
-                                } else {
-                                    Text(l.t(tpl.titleKey))
-                                }
-                            }
-                        }
-                        if !currentCustomTemplates.isEmpty {
-                            Divider()
-                            ForEach(currentCustomTemplates) { customTpl in
-                                Button {
-                                    settings.minutesTemplate = customTpl.id
-                                } label: {
-                                    if settings.minutesTemplate == customTpl.id {
-                                        Label(customTpl.name, systemImage: "checkmark")
-                                    } else {
-                                        Text(customTpl.name)
-                                    }
-                                }
-                            }
-                        }
-                        Divider()
-                        Button {
-                            Self.openCustomTemplatesFolder()
-                        } label: {
-                            Label(l.t("minutes.openTemplatesFolder"), systemImage: "folder")
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "text.badge.star")
-                                .font(.caption2)
-                            Text(activeTemplateTitle)
-                                .font(.caption2.weight(.medium))
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(Theme.subtleFill, in: Capsule())
-                        .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-
-                    Menu {
-                        ForEach(SummaryLanguageOption.allCases) { lang in
-                            Button {
-                                appState.setSummaryLanguage(lang.rawValue)
-                            } label: {
-                                if activeLang == lang {
-                                    Label(lang.displayName(l), systemImage: "checkmark")
-                                } else {
-                                    Text(lang.displayName(l))
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "globe")
-                                .font(.caption2)
-                            Text(activeLang.displayName(l))
-                                .font(.caption2.weight(.medium))
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(Theme.subtleFill, in: Capsule())
-                        .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.16)) {
-                            focusPromptExpanded.toggle()
-                        }
-                    } label: {
-                        Label(l.t("minutes.focus"), systemImage: focusPromptText.isEmpty ? "scope" : "scope")
-                            .font(.caption2.weight(focusPromptText.isEmpty ? .medium : .semibold))
-                            .foregroundStyle(focusPromptText.isEmpty ? .secondary : Theme.accent)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(
-                                focusPromptText.isEmpty ? Theme.subtleFill : Theme.accentTint,
-                                in: Capsule()
-                            )
-                            .overlay(
-                                Capsule().stroke(
-                                    focusPromptText.isEmpty ? Theme.hairline : Theme.accentBorder,
-                                    lineWidth: 1
-                                )
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .focusEffectDisabled()
-                    .fixedSize()
-
                     if !appState.displayedMinutesMarkdown.isEmpty {
                         Button {
                             appState.copyMinutes()
                         } label: {
                             Label(l.t("minutes.copy"), systemImage: "doc.on.doc")
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
                         }
                         .buttonStyle(SoftButtonStyle())
+                        .controlSize(.small)
+                        .fixedSize()
                         .focusEffectDisabled()
                     }
                     if intelligence.state(for: .minutes).isRunning {
@@ -340,16 +244,24 @@ extension MainView {
                             appState.generateMinutes()
                         } label: {
                             Label(l.t("minutes.generate"), systemImage: "sparkles")
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
                         }
                         .buttonStyle(PrimaryPillButtonStyle())
+                        .controlSize(.small)
+                        .fixedSize()
                         .focusEffectDisabled()
                     } else {
                         Button {
                             appState.generateMinutes()
                         } label: {
                             Label(l.t("minutes.regenerate"), systemImage: "arrow.clockwise")
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
                         }
                         .buttonStyle(SoftButtonStyle())
+                        .controlSize(.small)
+                        .fixedSize()
                         .focusEffectDisabled()
                     }
                 } else {
@@ -428,6 +340,106 @@ extension MainView {
 
             Divider().opacity(0.6)
 
+            if (appState.detailTab == "minutes" || appState.detailTab == "split") {
+                HStack(spacing: 10) {
+                    Menu {
+                        ForEach(MinutesTemplate.allCases) { tpl in
+                            Button {
+                                settings.minutesTemplate = tpl.rawValue
+                            } label: {
+                                if settings.minutesTemplate == tpl.rawValue {
+                                    Label(l.t(tpl.titleKey), systemImage: "checkmark")
+                                } else {
+                                    Text(l.t(tpl.titleKey))
+                                }
+                            }
+                        }
+                        if !currentCustomTemplates.isEmpty {
+                            Divider()
+                            ForEach(currentCustomTemplates) { customTpl in
+                                Button {
+                                    settings.minutesTemplate = customTpl.id
+                                } label: {
+                                    if settings.minutesTemplate == customTpl.id {
+                                        Label(customTpl.name, systemImage: "checkmark")
+                                    } else {
+                                        Text(customTpl.name)
+                                    }
+                                }
+                            }
+                        }
+                        Divider()
+                        Button {
+                            Self.openCustomTemplatesFolder()
+                        } label: {
+                            Label(l.t("minutes.openTemplatesFolder"), systemImage: "folder")
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "text.badge.star")
+                            Text(activeTemplateTitle)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .bold))
+                        }
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+
+                    Text("·")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+
+                    Menu {
+                        ForEach(SummaryLanguageOption.allCases) { lang in
+                            Button {
+                                appState.setSummaryLanguage(lang.rawValue)
+                            } label: {
+                                if activeLang == lang {
+                                    Label(lang.displayName(l), systemImage: "checkmark")
+                                } else {
+                                    Text(lang.displayName(l))
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "globe")
+                            Text(activeLang.displayName(l))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .bold))
+                        }
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+
+                    Text("·")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            focusPromptExpanded.toggle()
+                        }
+                    } label: {
+                        Label(l.t("minutes.focus"), systemImage: "scope")
+                            .font(.caption2.weight(focusPromptText.isEmpty ? .medium : .semibold))
+                            .foregroundStyle(focusPromptText.isEmpty ? .secondary : Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                    .fixedSize()
+
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                .background(Theme.subtleFill.opacity(0.45))
+                Divider()
+            }
             if (appState.detailTab == "minutes" || appState.detailTab == "split") && focusPromptExpanded {
                 HStack(spacing: 8) {
                     Image(systemName: "scope")
