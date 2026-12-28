@@ -69,8 +69,8 @@ enum VoiceprintPolicy {
     static let micClusterThreshold: Float = 0.42
     static let maxAutoSystemClusters: Int = 10
     static let maxAutoMicClusters: Int = 2
-    static let fragmentConsolidationThreshold: Float = 0.45
-    static let similarClusterPropagationThreshold: Float = 0.52
+    static let fragmentConsolidationThreshold: Float = 0.38
+    static let similarClusterPropagationThreshold: Float = 0.40
 
     static func matchProfile(
         embedding: [Float],
@@ -701,7 +701,7 @@ enum SpeakerAvatarFormatter {
             }
             if !numStr.isEmpty { return String(numStr.prefix(2)) }
         }
-        return isChinese ? "客" : "S"
+        return "S"
     }
 
     /// Surname first character for CJK names (`张三` -> `张`),

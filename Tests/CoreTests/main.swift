@@ -4267,7 +4267,7 @@ do {
     )
     checkEqual(
         SpeakerAvatarFormatter.badgeText(speakerName: nil, speakerID: nil, track: .system, isChinese: true),
-        "客", "avatar: anonymous system track fallback"
+        "S", "avatar: anonymous system track fallback"
     )
 
     // Short utterance protection + post-session fragment consolidation.
