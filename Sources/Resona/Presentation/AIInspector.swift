@@ -695,9 +695,9 @@ private struct FlowLayoutSources: View {
                     } label: {
                         HStack(spacing: 3) {
                             Text(hit.sourceName)
-                                .font(.caption2.weight(.semibold))
+                                .font(.caption.weight(.semibold))
                             Text("· \(hit.title)")
-                                .font(.caption2)
+                                .font(.caption)
                                 .lineLimit(1)
                         }
                         .foregroundStyle(Theme.accent)

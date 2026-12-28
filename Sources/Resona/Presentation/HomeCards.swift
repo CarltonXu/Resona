@@ -339,7 +339,7 @@ struct HomeOverviewCard: View {
                     .font(.subheadline.weight(.semibold))
             }
             Text(detail)
-                .font(.caption)
+                .font(.callout)
                 .foregroundStyle(.secondary)
                 .lineSpacing(2)
         }
@@ -372,7 +372,7 @@ struct HomeOverviewCard: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.orange)
                 Text(l.t("home.permTitle"))
-                    .font(.caption.weight(.semibold))
+                    .font(.callout.weight(.semibold))
                 Spacer(minLength: 4)
                 if !micOK {
                     permissionBadgeButton(l.t("home.permMic"), pane: "Privacy_Microphone")
@@ -405,9 +405,9 @@ struct HomeOverviewCard: View {
                 Text(l.t("home.permGrant"))
                     .foregroundStyle(.orange)
             }
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
             .background(Theme.subtleFill, in: Capsule())
         }
         .buttonStyle(.plain)
@@ -429,7 +429,7 @@ struct HomeOverviewCard: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Theme.accent)
                     Text(l.t("home.actionItemsTitle"))
-                        .font(.caption.weight(.semibold))
+                        .font(.callout.weight(.semibold))
                     Spacer()
                 }
                 ForEach(items) { item in
@@ -438,15 +438,15 @@ struct HomeOverviewCard: View {
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "square")
-                                .font(.caption2)
+                                .font(.caption)
                                 .foregroundStyle(.secondary)
                             Text(item.text)
-                                .font(.caption)
+                                .font(.callout)
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
                             Spacer(minLength: 6)
                             Text(item.recordingTitle)
-                                .font(.caption2)
+                                .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }

@@ -411,7 +411,7 @@ extension MainView {
             if (appState.detailTab == "minutes" || appState.detailTab == "split") && detailSearchExpanded && detailSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 HStack(spacing: 6) {
                     Text(l.t("detail.searchSuggestions"))
-                        .font(.caption2)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                     ForEach([l.t("detail.suggestAction"), l.t("detail.suggestDecision"), l.t("detail.suggestRisk")], id: \.self) { chip in
                         Button(chip) {
@@ -419,7 +419,7 @@ extension MainView {
                             jumpToDetailSearchMatch(delta: 0)
                         }
                         .buttonStyle(.plain)
-                        .font(.caption2.weight(.medium))
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(Theme.accent)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
