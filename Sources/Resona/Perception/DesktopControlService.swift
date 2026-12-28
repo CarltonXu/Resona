@@ -515,6 +515,9 @@ enum DesktopControlService {
         guard AXIsProcessTrusted() else { return false }
         activateIfNeeded(pid: pid)
         let pt = CGPoint(x: x, y: y)
+        Task { @MainActor in
+            DesktopInkFlash.flashRipple(atCGPoint: pt)
+        }
         let tapCount = max(1, min(2, clicks))
         guard let src = CGEventSource(stateID: .hidSystemState),
               let move = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)
@@ -660,5 +663,82 @@ enum DesktopControlService {
         case "-": return 27
         default: return nil
         }
+    }
+}
+
+/// Lightweight click-through visual ripple (Tako InkFlash) shown at CGEvent
+/// click coordinates so automated desktop actions stay visibly transparent.
+@MainActor
+private enum DesktopInkFlash {
+    private static var panel: NSPanel?
+    private static var hideWork: DispatchWorkItem?
+
+    static func flashRipple(atCGPoint cgPoint: CGPoint) {
+        let primaryH = AXWindowHelper.primaryScreenHeight
+        let appKitY = primaryH > 0 ? (primaryH - cgPoint.y) : cgPoint.y
+        let size: CGFloat = 44
+        let frame = NSRect(
+            x: cgPoint.x - size / 2,
+            y: appKitY - size / 2,
+            width: size,
+            height: size
+        )
+
+        let p: NSPanel
+        if let existing = panel {
+            p = existing
+        } else {
+            let created = NSPanel(
+                contentRect: frame,
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            created.isOpaque = false
+            created.backgroundColor = .clear
+            created.hasShadow = false
+            created.ignoresMouseEvents = true
+            created.level = .floating
+            created.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle, .fullScreenAuxiliary]
+            let host = NSView(frame: NSRect(origin: .zero, size: frame.size))
+            host.wantsLayer = true
+            created.contentView = host
+            panel = created
+            p = created
+        }
+
+        p.setFrame(frame, display: true)
+        guard let root = p.contentView?.layer else { return }
+        root.sublayers?.forEach { $0.removeFromSuperlayer() }
+
+        let ring = CAShapeLayer()
+        ring.frame = root.bounds
+        ring.path = CGPath(ellipseIn: root.bounds.insetBy(dx: 6, dy: 6), transform: nil)
+        ring.fillColor = NSColor.systemCyan.withAlphaComponent(0.16).cgColor
+        ring.strokeColor = NSColor.systemCyan.withAlphaComponent(0.92).cgColor
+        ring.lineWidth = 2.5
+        root.addSublayer(ring)
+
+        let scale = CABasicAnimation(keyPath: "transform.scale")
+        scale.fromValue = 0.45
+        scale.toValue = 1.25
+        let opacity = CABasicAnimation(keyPath: "opacity")
+        opacity.fromValue = 1.0
+        opacity.toValue = 0.0
+        let group = CAAnimationGroup()
+        group.animations = [scale, opacity]
+        group.duration = 0.36
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        group.fillMode = .forwards
+        group.isRemovedOnCompletion = false
+        ring.add(group, forKey: "ripple")
+
+        p.orderFrontRegardless()
+        hideWork?.cancel()
+        let work = DispatchWorkItem { [weak p] in
+            p?.orderOut(nil)
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.38, execute: work)
     }
 }

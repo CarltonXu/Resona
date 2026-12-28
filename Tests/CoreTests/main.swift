@@ -5732,6 +5732,17 @@ do {
     check(AttachLevelPolicy.petJoinsAllSpaces(
         attached: true, dragging: true, crossScreenLatching: false, multiScreenSeparateSpaces: true),
         "multiScreen: dragging pet keeps canJoinAllSpaces across displays")
+
+    // 16. Global ActionItemsExtractor.
+    let extractedItems = ActionItemsExtractor.extract(from: [
+        (id: "r1", title: "周会", minutesMarkdown: "## 待办\n- [ ] 发送会议纪要 — 张三\n- [x] 已完成事项\n- [ ] 更新排期"),
+        (id: "r2", title: "评审", minutesMarkdown: "* [ ] 补充压测数据")
+    ])
+    checkEqual(extractedItems.map(\.text),
+               ["发送会议纪要 — 张三", "更新排期", "补充压测数据"],
+               "actionItems: extracts unchecked markdown tasks across recordings")
+    checkEqual(extractedItems.first?.recordingID, "r1",
+               "actionItems: preserves source recordingID for jump")
 }
 
 // MARK: - Result

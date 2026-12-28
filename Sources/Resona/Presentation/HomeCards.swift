@@ -58,6 +58,10 @@ struct HomeOverviewCard: View {
 
             dropzoneStrip
 
+            permissionHealthStrip
+
+            globalActionItemsStrip
+
             if !intelligence.isConfigured {
                 Button {
                     appState.settingsTab = "ai"
@@ -355,6 +359,111 @@ struct HomeOverviewCard: View {
             return "\(mins / 60)h \(mins % 60)m"
         }
         return "\(mins)m"
+    }
+
+    @ViewBuilder
+    private var permissionHealthStrip: some View {
+        let micOK = setup.micPermissionGranted
+        let screenOK = appState.perception.screenCaptureAuthorized
+        let axOK = appState.perception.accessibilityTrusted
+        if !micOK || !screenOK || !axOK {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.shield")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+                Text(l.t("home.permTitle"))
+                    .font(.caption.weight(.semibold))
+                Spacer(minLength: 4)
+                if !micOK {
+                    permissionBadgeButton(l.t("home.permMic"), pane: "Privacy_Microphone")
+                }
+                if !screenOK {
+                    permissionBadgeButton(l.t("home.permScreen"), pane: "Privacy_ScreenCapture")
+                }
+                if !axOK {
+                    permissionBadgeButton(l.t("home.permAX"), pane: "Privacy_Accessibility")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(Color.orange.opacity(0.28), lineWidth: 1)
+            )
+        }
+    }
+
+    private func permissionBadgeButton(_ title: String, pane: String) -> some View {
+        Button {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
+                NSWorkspace.shared.open(url)
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(title)
+                Text(l.t("home.permGrant"))
+                    .foregroundStyle(.orange)
+            }
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Theme.subtleFill, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var globalActionItemsStrip: some View {
+        let sources = library.recordings.prefix(12).compactMap { rec -> (id: String, title: String, minutesMarkdown: String)? in
+            let dir = appState.store.directory(for: rec)
+            let md = appState.store.loadMinutesMarkdown(in: dir)
+            guard !md.isEmpty else { return nil }
+            return (id: rec.id, title: rec.title, minutesMarkdown: md)
+        }
+        let items = ActionItemsExtractor.extract(from: sources, limit: 6)
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "checklist")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                    Text(l.t("home.actionItemsTitle"))
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                }
+                ForEach(items) { item in
+                    Button {
+                        library.select(id: item.recordingID)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "square")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Text(item.text)
+                                .font(.caption)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Spacer(minLength: 6)
+                            Text(item.recordingTitle)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(10)
+            .background(Theme.subtleFill.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(Theme.hairline, lineWidth: 1)
+            )
+        }
     }
 }
 

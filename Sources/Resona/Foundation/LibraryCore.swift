@@ -357,3 +357,39 @@ enum AudioRetentionPolicy {
         return now.timeIntervalSince(reference) >= Double(retentionDays) * 86_400
     }
 }
+
+// MARK: - Global action-items extractor
+
+struct WorkspaceActionItem: Identifiable, Equatable {
+    var id: String { "\(recordingID)|\(lineIndex)" }
+    let recordingID: String
+    let recordingTitle: String
+    let lineIndex: Int
+    let text: String
+}
+
+enum ActionItemsExtractor {
+    static func extract(
+        from sources: [(id: String, title: String, minutesMarkdown: String)],
+        limit: Int = 8
+    ) -> [WorkspaceActionItem] {
+        var out: [WorkspaceActionItem] = []
+        for src in sources {
+            let lines = src.minutesMarkdown.split(separator: "\n", omittingEmptySubsequences: false)
+            for (idx, raw) in lines.enumerated() {
+                let trimmed = raw.trimmingCharacters(in: .whitespaces)
+                guard trimmed.hasPrefix("- [ ] ") || trimmed.hasPrefix("* [ ] ") else { continue }
+                let body = String(trimmed.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+                guard !body.isEmpty else { continue }
+                out.append(WorkspaceActionItem(
+                    recordingID: src.id,
+                    recordingTitle: src.title,
+                    lineIndex: idx,
+                    text: body
+                ))
+                if out.count >= limit { return out }
+            }
+        }
+        return out
+    }
+}

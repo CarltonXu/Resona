@@ -40,6 +40,8 @@ final class MicrophoneRecorder {
     private let writeQueue = DispatchQueue(label: "resona.mic-write", qos: .userInitiated)
     private var dsp: MicAudioDSP?
     private var gapAligner = AudioGapAligner()
+    private var configObserver: NSObjectProtocol?
+    private var isStopping = false
 
     init(handler: @escaping PCMHandler) {
         self.handler = handler
@@ -118,6 +120,16 @@ final class MicrophoneRecorder {
         )
         Self.logger.info("Mic capture started: \(diag.formattedSummary)")
 
+        isStopping = false
+        installMicTap(on: input, format: format)
+        installConfigChangeObserver()
+        engine.prepare()
+        try engine.start()
+        return activeUID
+    }
+
+    private func installMicTap(on input: AVAudioInputNode, format: AVAudioFormat) {
+        input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
             let now = ProcessInfo.processInfo.systemUptime
             guard let self, !self.isPaused,
@@ -145,9 +157,31 @@ final class MicrophoneRecorder {
                 self.handler(.mic, copy)
             }
         }
-        engine.prepare()
-        try engine.start()
-        return activeUID
+    }
+
+    private func installConfigChangeObserver() {
+        if let configObserver {
+            NotificationCenter.default.removeObserver(configObserver)
+            self.configObserver = nil
+        }
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, !self.isStopping else { return }
+            let input = self.engine.inputNode
+            let newFormat = input.outputFormat(forBus: 0)
+            guard newFormat.sampleRate > 0, newFormat.channelCount > 0 else { return }
+            self.installMicTap(on: input, format: newFormat)
+            self.engine.prepare()
+            do {
+                try self.engine.start()
+                Self.logger.info("Mic capture recovered after audio route/config change (\(newFormat.sampleRate) Hz)")
+            } catch {
+                Self.logger.error("Mic capture restart after route change failed: \(error.localizedDescription)")
+            }
+        }
     }
 
     /// UID of the current default input device, nil when there is
@@ -196,6 +230,11 @@ final class MicrophoneRecorder {
     }
 
     func stop() {
+        isStopping = true
+        if let configObserver {
+            NotificationCenter.default.removeObserver(configObserver)
+            self.configObserver = nil
+        }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         writeQueue.sync {
