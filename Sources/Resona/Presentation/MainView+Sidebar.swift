@@ -19,7 +19,7 @@ extension MainView {
                         .shadow(color: Theme.accent.opacity(0.28), radius: 6, y: 2)
                     ResonanceWave(
                         level: session.isRecording ? 0.68 : 0.45,
-                        active: true,
+                        active: session.isRecording,
                         color: .white
                     )
                         .frame(width: 20, height: 13)
