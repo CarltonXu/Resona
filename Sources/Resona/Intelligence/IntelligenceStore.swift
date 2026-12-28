@@ -716,9 +716,12 @@ final class IntelligenceStore: ObservableObject {
                    onAnswer: { [weak self] item in
                        guard let self else { return }
                        self.streamingPetChatAnswer = nil
+                       let base = self.petChatHistories[contextKey] ?? self.petChatMessages
+                       if base.last?.role == .assistant && base.last?.text == item.answer {
+                           return
+                       }
                        let updated = PetChatPolicy.capped(
-                           (self.petChatHistories[contextKey] ?? self.petChatMessages)
-                               + [PetChatMessage(role: .assistant, text: item.answer)])
+                           base + [PetChatMessage(role: .assistant, text: item.answer)])
                        self.savePetChatHistory(for: contextKey, messages: updated)
                        if self.petChatContextKey == contextKey {
                            self.petChatMessages = updated
@@ -741,6 +744,9 @@ final class IntelligenceStore: ObservableObject {
         guard !trimmed.isEmpty else { return }
         syncPetChatContext(contextKey)
         let existing = petChatHistories[contextKey] ?? (petChatContextKey == contextKey ? petChatMessages : [])
+        if existing.last?.role == .assistant && existing.last?.text == trimmed {
+            return
+        }
         let updated = PetChatPolicy.capped(
             existing + [PetChatMessage(role: .user, text: trimmed)]
         )
@@ -758,6 +764,9 @@ final class IntelligenceStore: ObservableObject {
             streamingPetChatAnswer = nil
         }
         let existing = petChatHistories[contextKey] ?? (petChatContextKey == contextKey ? petChatMessages : [])
+        if existing.last?.role == .assistant && existing.last?.text == trimmed {
+            return
+        }
         let updated = PetChatPolicy.capped(
             existing + [PetChatMessage(role: .assistant, text: trimmed)]
         )
