@@ -194,7 +194,7 @@ def main() -> int:
     parser.add_argument("--vad-model", type=Path, required=True)
     parser.add_argument("--glossary", type=Path, default=None)
     parser.add_argument("--user-glossary", type=Path, default=None)
-    parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--batch", action="store_true")
     args = parser.parse_args()
 

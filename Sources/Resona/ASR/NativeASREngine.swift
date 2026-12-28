@@ -40,7 +40,7 @@ final class NativeASREngine: ASREngine {
         }
         compiledGlossary = FuzzyGlossaryMatcher.compile(ASRGlossary.load())
 
-        let threads = Int32(min(4, max(2, ProcessInfo.processInfo.activeProcessorCount / 2)))
+        let threads = Int32(2)
         var err = [CChar](repeating: 0, count: 512)
         let created: OpaquePointer?
         let effectiveFamily = overrides.modelFamily ?? settings.asrModelFamily
