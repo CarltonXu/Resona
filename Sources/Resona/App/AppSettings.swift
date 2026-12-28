@@ -217,6 +217,9 @@ final class AppSettings: ObservableObject {
     @Published var petAutoPeek: Bool {
         didSet { UserDefaults.standard.set(petAutoPeek, forKey: "petAutoPeek") }
     }
+    @Published var petFollowActiveScreen: Bool {
+        didSet { UserDefaults.standard.set(petFollowActiveScreen, forKey: "petFollowActiveScreen") }
+    }
     /// Desktop-pet activity: "quiet" (reacts only) | "lively" (also crawls
     /// and perches on its own). New key; absent means lively.
     @Published var petActivityLevel: String {
@@ -468,6 +471,7 @@ final class AppSettings: ObservableObject {
         overlaySplitLeftWidth = defaults.object(forKey: "overlaySplitLeftWidth") as? Double ?? 380
         showOctopusPet = defaults.object(forKey: "showOctopusPet") as? Bool ?? true
         petAutoPeek = defaults.object(forKey: "petAutoPeek") as? Bool ?? false
+        petFollowActiveScreen = defaults.object(forKey: "petFollowActiveScreen") as? Bool ?? true
         petActivityLevel = defaults.string(forKey: "petActivityLevel") ?? "lively"
         speakerModelPath = defaults.string(forKey: "speakerModelPath") ?? ""
         voiceprintEnabled = defaults.object(forKey: "voiceprintEnabled") as? Bool ?? true

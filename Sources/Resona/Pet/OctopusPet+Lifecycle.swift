@@ -306,23 +306,77 @@ extension OctopusPetController {
                     object: nil, queue: .main
                 ) { [weak self] _ in
                     Task { @MainActor [weak self] in
-                        guard let self,
-                              self.appState?.perception
-                                  .isAttached == true
-                        else { return }
-                        let now = Date()
-                        self.attachBusyUntil =
-                            now.addingTimeInterval(0.6)
-                        self.stackBusyUntil =
-                            now.addingTimeInterval(0.6)
-                        self.stackCheckForced = true
-                        self.appState?.perception
-                            .noteAppActivated()
-                        self.ensureStackDisplayLink()
-                        self.ensureTickRate()
+                        guard let self, let appState = self.appState else { return }
+                        if appState.perception.isAttached {
+                            let now = Date()
+                            self.attachBusyUntil =
+                                now.addingTimeInterval(0.6)
+                            self.stackBusyUntil =
+                                now.addingTimeInterval(0.6)
+                            self.stackCheckForced = true
+                            appState.perception.noteAppActivated()
+                            self.ensureStackDisplayLink()
+                            self.ensureTickRate()
+                        } else {
+                            self.scheduleFollowActiveScreenIfNeeded(appState: appState)
+                        }
                     }
                 }
         }
+    }
+
+    private func scheduleFollowActiveScreenIfNeeded(appState: AppState) {
+        followScreenWork?.cancel()
+        followScreenWork = nil
+        guard appState.settings.petFollowActiveScreen,
+              appState.settings.showOctopusPet,
+              appState.settings.hasCompletedOnboarding,
+              NSScreen.screens.count > 1
+        else { return }
+
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      let appState = self.appState,
+                      appState.settings.petFollowActiveScreen,
+                      appState.settings.showOctopusPet,
+                      !appState.perception.isAttached,
+                      !self.isDragging,
+                      !self.chatOpen,
+                      let panel = self.panel
+                else { return }
+
+                let mouse = NSEvent.mouseLocation
+                guard let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }),
+                      let targetScreenNum = targetScreen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+                else { return }
+
+                let currentScreenNum = self.screenID(for: panel.frame)
+                guard currentScreenNum != targetScreenNum else { return }
+
+                let visible = targetScreen.visibleFrame
+                let dest = self.clampedOrigin(NSPoint(
+                    x: visible.maxX - Self.panelWidth - 18,
+                    y: visible.minY + 18
+                ))
+                let hopStart = NSPoint(x: dest.x, y: dest.y + 28)
+                panel.setFrameOrigin(hopStart)
+                self.latchFrom = hopStart
+                self.latchTo = dest
+                self.latchStart = Date()
+                self.physics.position = PetPoint(x: dest.x, y: dest.y)
+                self.physics.velocity = .zero
+                self.physics.isResting = true
+                if self.usesMultiScreenSpaces && !panel.isOnActiveSpace {
+                    self.movePanelToActiveSpace(panel)
+                }
+                panel.orderFrontRegardless()
+                self.saveOrigin(dest)
+                self.ensureTickRate()
+            }
+        }
+        followScreenWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
     /// Display set changed (unplug/rearrange): never leave the pet

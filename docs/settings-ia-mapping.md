@@ -97,6 +97,7 @@
 | 121 | `pet.summonHotKeyRecord` | 新增 | pet | `settings.petAppearance` | `pet.summonHotKeyLabel` | `$settings.petSummonHotKeyCode / Modifiers` | 本地 |
 | 67 | `pet.activity` | general | pet | `settings.petAppearance` | `pet.activity` | `$settings.petActivityLevel` | 本地 |
 | 68 | `pet.autoPeek` | general | pet | `settings.petAppearance` | `pet.autoPeek` | `$settings.petAutoPeek` | 本地 |
+| 122 | `pet.followActiveScreen` | 新增 | pet | `settings.petAppearance` | `pet.followActiveScreen` | `$settings.petFollowActiveScreen` | 本地 |
 | 69 | `pet.outfit` | general | pet | `settings.petAppearance` | `pet.outfit` | `$settings.petOutfitChoice` | 本地 |
 | 70 | `pet.birthdayMonth` | general | pet | `settings.petAppearance` | `pet.birthdayMonth` | `$settings.petBirthdayMonth` | 本地 |
 | 71 | `pet.birthdayDay` | general | pet | `settings.petAppearance` | `pet.birthdayDay` | `$settings.petBirthdayDay` | 本地 |

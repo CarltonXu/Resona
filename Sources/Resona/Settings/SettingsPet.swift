@@ -135,6 +135,15 @@ struct SettingsPetPage: View {
 
                     SettingsRowDivider()
 
+                    SettingsControlRow(title: l.t("pet.followActiveScreen")) {
+                        Toggle("", isOn: $settings.petFollowActiveScreen)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                    }
+                    .settingsAnchor("pet.followActiveScreen", highlightID: highlightID)
+
+                    SettingsRowDivider()
+
                     SettingsControlRow(title: l.t("pet.outfit")) {
                         Picker("", selection: $settings.petOutfitChoice) {
                             ForEach(PetOutfitChoice.allCases, id: \.rawValue) { choice in

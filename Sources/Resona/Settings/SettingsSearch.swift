@@ -108,6 +108,7 @@ enum SettingsSearchIndex {
         .init(id: "pet.summonHotKeyRecord", page: "pet", sectionKey: "settings.petAppearance", titleKey: "pet.summonHotKeyLabel", scrollID: nil),
         .init(id: "pet.activity", page: "pet", sectionKey: "settings.petAppearance", titleKey: "pet.activity", scrollID: nil),
         .init(id: "pet.autoPeek", page: "pet", sectionKey: "settings.petAppearance", titleKey: "pet.autoPeek", scrollID: nil),
+        .init(id: "pet.followActiveScreen", page: "pet", sectionKey: "settings.petAppearance", titleKey: "pet.followActiveScreen", scrollID: nil),
         .init(id: "pet.outfit", page: "pet", sectionKey: "settings.petAppearance", titleKey: "pet.outfit", scrollID: nil),
         .init(id: "pet.birthdayMonth", page: "pet", sectionKey: "settings.petAppearance", titleKey: "pet.birthdayMonth", scrollID: nil),
         .init(id: "pet.birthdayDay", page: "pet", sectionKey: "settings.petAppearance", titleKey: "pet.birthdayDay", scrollID: nil),
