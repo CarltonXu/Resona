@@ -959,7 +959,9 @@ final class SessionStore: ObservableObject {
                 }
             }
         }
-        segments.append(contentsOf: resolved)
+        for seg in resolved {
+            TranscriptCoalescer.coalesce(seg, into: &segments)
+        }
         segments.sort { $0.start < $1.start }
         if resolved.contains(where: { $0.track == .system }) {
             // The mic final sometimes wins the race against the

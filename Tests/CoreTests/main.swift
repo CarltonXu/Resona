@@ -5743,6 +5743,22 @@ do {
                "actionItems: extracts unchecked markdown tasks across recordings")
     checkEqual(extractedItems.first?.recordingID, "r1",
                "actionItems: preserves source recordingID for jump")
+
+    // 17. LiveTranscriptPurifier + TranscriptCoalescer.
+    checkEqual(LiveTranscriptPurifier.purify("，我们继续"), "我们继续",
+               "purifier: strips leading punctuation")
+    checkEqual(LiveTranscriptPurifier.purify("额，那个那个方案不错"), "那个方案不错",
+               "purifier: strips leading filler and collapses oral stutter without eating semantic 那个")
+    check(LiveTranscriptPurifier.purify("The.") == nil
+          && LiveTranscriptPurifier.purify("Yeah") == nil
+          && LiveTranscriptPurifier.purify("うん。") == nil,
+          "purifier: drops silence/keyboard ASR hallucinations")
+    var coalesced: [Segment] = [final("好", start: 0, end: 1.0)]
+    TranscriptCoalescer.coalesce(final("我们开始吧", start: 1.8, end: 3.0), into: &coalesced)
+    checkEqual(coalesced.count, 1,
+               "coalescer: merges rapid same-speaker short fragments")
+    checkEqual(coalesced.first?.text, "好，我们开始吧",
+               "coalescer: joins merged fragments cleanly")
 }
 
 // MARK: - Result

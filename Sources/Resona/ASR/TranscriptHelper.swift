@@ -65,16 +65,17 @@ enum TranscriptSplitter {
                 // Avoid splitting on ellipsis `...` in the middle of an utterance.
                 continue
             }
-            let slice = String(chars[startIdx...i]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !slice.isEmpty {
-                sentences.append(slice)
+            let rawSlice = String(chars[startIdx...i]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let clean = LiveTranscriptPurifier.purify(rawSlice) {
+                sentences.append(clean)
             }
             startIdx = i + 1
         }
 
-        let remainder = startIdx < chars.count
+        let rawRemainder = startIdx < chars.count
             ? String(chars[startIdx..<chars.count]).trimmingCharacters(in: .whitespacesAndNewlines)
             : ""
+        let remainder = LiveTranscriptPurifier.purify(rawRemainder) ?? ""
         return (sentences, remainder)
     }
 
@@ -747,5 +748,97 @@ enum WhisperHallucinationFilter {
             i += 1
         }
         return out.joined(separator: " ")
+    }
+}
+
+// MARK: - Live transcript purifier & short-segment coalescer
+
+enum LiveTranscriptPurifier {
+    private static let leadingPunctuation = CharacterSet(charactersIn: "，。、；：！？,.!?;:…·-— \t\n")
+    private static let trimPunctuation = CharacterSet(charactersIn: "，。、；：！？,.!?;:…·-—\"'“”‘’()（）[]【】 \t\n")
+
+    /// Known Whisper / SenseVoice silence & keyboard-click hallucinations + isolated filler utterances.
+    private static let isolatedNoiseOrHallucinations: Set<String> = [
+        "the", "yeah", "yes", "yep", "you", "thank you", "thanks",
+        "thanks for watching", "thank you for watching", "bye", "um", "uh", "hmm", "hm", "oh", "ah",
+        "うん", "ん", "はい", "あ", "え", "えー", "あの",
+        "嗯", "额", "呃", "啊", "哦", "噢", "唉", "哎", "那个", "就是", "然后", "谢谢", "字幕"
+    ]
+
+    private static let leadingFillerPrefixes = [
+        "额，", "额,", "额、", "嗯，", "嗯,", "嗯、", "呃，", "呃,", "呃、",
+        "啊，", "啊,", "那个，", "那个,", "就是，", "就是,", "然后，", "然后,",
+        "um,", "uh,", "well,"
+    ]
+
+    private static let stutterWords = ["那个", "就是", "然后", "这个", "对对"]
+
+    static func purify(_ raw: String) -> String? {
+        var text = stripLeadingPunctuation(raw)
+        guard !text.isEmpty else { return nil }
+
+        // Strip leading pause-separated oral fillers (e.g. "额，我们..." -> "我们...").
+        var changed = true
+        while changed {
+            changed = false
+            let lower = text.lowercased()
+            for prefix in leadingFillerPrefixes {
+                if lower.hasPrefix(prefix) {
+                    text = stripLeadingPunctuation(String(text.dropFirst(prefix.count)))
+                    changed = true
+                    break
+                }
+            }
+        }
+        guard !text.isEmpty else { return nil }
+
+        // Collapse consecutive oral stutters (e.g. "那个那个" -> "那个").
+        for word in stutterWords {
+            let doubled = word + word
+            while text.contains(doubled) {
+                text = text.replacingOccurrences(of: doubled, with: word)
+            }
+        }
+
+        let bare = text
+            .trimmingCharacters(in: trimPunctuation)
+            .lowercased()
+        if bare.isEmpty || isolatedNoiseOrHallucinations.contains(bare) {
+            return nil
+        }
+        return text
+    }
+
+    static func stripLeadingPunctuation(_ raw: String) -> String {
+        var scalars = raw.unicodeScalars
+        while let first = scalars.first, leadingPunctuation.contains(first) {
+            scalars.removeFirst()
+        }
+        return String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+enum TranscriptCoalescer {
+    /// Merge rapid, same-speaker short fragments (e.g. <= 1.5s gap, < 16 chars)
+    /// into the previous bubble instead of spamming tiny 3-char rows.
+    static func coalesce(_ newSegment: Segment, into segments: inout [Segment]) {
+        guard let last = segments.last,
+              last.track == newSegment.track,
+              last.speakerID == newSegment.speakerID,
+              newSegment.start - last.end <= 1.5,
+              last.text.count < 16,
+              last.text.count + newSegment.text.count <= 48
+        else {
+            segments.append(newSegment)
+            return
+        }
+        let sep = last.text.last.map { "，。！？,.!?".contains($0) ? "" : "，" } ?? "，"
+        var merged = last
+        merged.text = last.text + sep + newSegment.text
+        merged.end = max(last.end, newSegment.end)
+        if let t1 = last.translation, let t2 = newSegment.translation, !t1.isEmpty, !t2.isEmpty {
+            merged.translation = t1 + " " + t2
+        }
+        segments[segments.count - 1] = merged
     }
 }
