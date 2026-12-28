@@ -213,6 +213,74 @@ extension MainView {
                 Spacer()
 
                 if appState.detailTab == "minutes" || appState.detailTab == "split" {
+                    detailSearchControl
+
+                    Menu {
+                        Menu(l.t("minutes.templateMenu")) {
+                            ForEach(MinutesTemplate.allCases) { tpl in
+                                Button {
+                                    settings.minutesTemplate = tpl.rawValue
+                                } label: {
+                                    if settings.minutesTemplate == tpl.rawValue {
+                                        Label(l.t(tpl.titleKey), systemImage: "checkmark")
+                                    } else {
+                                        Text(l.t(tpl.titleKey))
+                                    }
+                                }
+                            }
+                            if !currentCustomTemplates.isEmpty {
+                                Divider()
+                                ForEach(currentCustomTemplates) { customTpl in
+                                    Button {
+                                        settings.minutesTemplate = customTpl.id
+                                    } label: {
+                                        if settings.minutesTemplate == customTpl.id {
+                                            Label(customTpl.name, systemImage: "checkmark")
+                                        } else {
+                                            Text(customTpl.name)
+                                        }
+                                    }
+                                }
+                            }
+                            Divider()
+                            Button {
+                                Self.openCustomTemplatesFolder()
+                            } label: {
+                                Label(l.t("minutes.openTemplatesFolder"), systemImage: "folder")
+                            }
+                        }
+                        Menu(l.t("minutes.languageMenu")) {
+                            ForEach(SummaryLanguageOption.allCases) { lang in
+                                Button {
+                                    appState.setSummaryLanguage(lang.rawValue)
+                                } label: {
+                                    if activeLang == lang {
+                                        Label(lang.displayName(l), systemImage: "checkmark")
+                                    } else {
+                                        Text(lang.displayName(l))
+                                    }
+                                }
+                            }
+                        }
+                        Divider()
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                focusPromptExpanded.toggle()
+                            }
+                        } label: {
+                            Label(
+                                l.t("minutes.focus"),
+                                systemImage: focusPromptText.isEmpty ? "scope" : "checkmark.circle.fill"
+                            )
+                        }
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.caption.weight(.medium))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help(l.t("minutes.settingsMenu"))
+
                     if !appState.displayedMinutesMarkdown.isEmpty {
                         Button {
                             appState.copyMinutes()
@@ -340,99 +408,23 @@ extension MainView {
 
             Divider().opacity(0.6)
 
-            if (appState.detailTab == "minutes" || appState.detailTab == "split") {
-                HStack(spacing: 10) {
-                    Menu {
-                        ForEach(MinutesTemplate.allCases) { tpl in
-                            Button {
-                                settings.minutesTemplate = tpl.rawValue
-                            } label: {
-                                if settings.minutesTemplate == tpl.rawValue {
-                                    Label(l.t(tpl.titleKey), systemImage: "checkmark")
-                                } else {
-                                    Text(l.t(tpl.titleKey))
-                                }
-                            }
-                        }
-                        if !currentCustomTemplates.isEmpty {
-                            Divider()
-                            ForEach(currentCustomTemplates) { customTpl in
-                                Button {
-                                    settings.minutesTemplate = customTpl.id
-                                } label: {
-                                    if settings.minutesTemplate == customTpl.id {
-                                        Label(customTpl.name, systemImage: "checkmark")
-                                    } else {
-                                        Text(customTpl.name)
-                                    }
-                                }
-                            }
-                        }
-                        Divider()
-                        Button {
-                            Self.openCustomTemplatesFolder()
-                        } label: {
-                            Label(l.t("minutes.openTemplatesFolder"), systemImage: "folder")
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "text.badge.star")
-                            Text(activeTemplateTitle)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 8, weight: .bold))
-                        }
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-
-                    Text("·")
+            if (appState.detailTab == "minutes" || appState.detailTab == "split") && detailSearchExpanded && detailSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                HStack(spacing: 6) {
+                    Text(l.t("detail.searchSuggestions"))
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
-
-                    Menu {
-                        ForEach(SummaryLanguageOption.allCases) { lang in
-                            Button {
-                                appState.setSummaryLanguage(lang.rawValue)
-                            } label: {
-                                if activeLang == lang {
-                                    Label(lang.displayName(l), systemImage: "checkmark")
-                                } else {
-                                    Text(lang.displayName(l))
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "globe")
-                            Text(activeLang.displayName(l))
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 8, weight: .bold))
-                        }
-                        .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-
-                    Text("·")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.16)) {
-                            focusPromptExpanded.toggle()
+                    ForEach([l.t("detail.suggestAction"), l.t("detail.suggestDecision"), l.t("detail.suggestRisk")], id: \.self) { chip in
+                        Button(chip) {
+                            detailSearchQuery = chip
+                            jumpToDetailSearchMatch(delta: 0)
                         }
-                    } label: {
-                        Label(l.t("minutes.focus"), systemImage: "scope")
-                            .font(.caption2.weight(focusPromptText.isEmpty ? .medium : .semibold))
-                            .foregroundStyle(focusPromptText.isEmpty ? .secondary : Theme.accent)
+                        .buttonStyle(.plain)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Theme.accentTint, in: Capsule())
                     }
-                    .buttonStyle(.plain)
-                    .focusEffectDisabled()
-                    .fixedSize()
-
                     Spacer()
                 }
                 .padding(.horizontal, 16)
@@ -1151,5 +1143,112 @@ private struct SpeakerSummaryBar: View {
         }
         .padding(14)
         .frame(width: 360)
+    }
+}
+
+extension MainView {
+    @ViewBuilder
+    var detailSearchControl: some View {
+        let q = detailSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matchedIDs = detailSearchMatchedSegmentIDs(query: q)
+        HStack(spacing: 4) {
+            if detailSearchExpanded {
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    TextField(l.t("detail.searchPlaceholder"), text: $detailSearchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.caption)
+                        .frame(width: 120)
+                        .onSubmit {
+                            jumpToDetailSearchMatch(delta: 1)
+                        }
+                        .onChange(of: detailSearchQuery) {
+                            detailSearchMatchIndex = 0
+                            jumpToDetailSearchMatch(delta: 0)
+                        }
+                    if !q.isEmpty {
+                        if !matchedIDs.isEmpty {
+                            Text("\(min(detailSearchMatchIndex + 1, matchedIDs.count))/\(matchedIDs.count)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Button {
+                                jumpToDetailSearchMatch(delta: -1)
+                            } label: {
+                                Image(systemName: "chevron.up")
+                                    .font(.system(size: 9, weight: .bold))
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                jumpToDetailSearchMatch(delta: 1)
+                            } label: {
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 9, weight: .bold))
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Text("0")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            detailSearchQuery = ""
+                            detailSearchExpanded = false
+                            appState.jumpedSegmentID = nil
+                        }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Theme.subtleFill, in: Capsule())
+                .overlay(Capsule().stroke(Theme.accentBorder, lineWidth: 1))
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            } else {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        detailSearchExpanded = true
+                    }
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(SoftButtonStyle())
+                .controlSize(.small)
+                .fixedSize()
+                .help(l.t("detail.searchPlaceholder"))
+            }
+        }
+    }
+
+    func detailSearchMatchedSegmentIDs(query: String) -> [UUID] {
+        guard !query.isEmpty else { return [] }
+        let lower = query.lowercased()
+        return appState.displayedSegments
+            .filter {
+                $0.text.lowercased().contains(lower)
+                    || ($0.translation?.lowercased().contains(lower) ?? false)
+            }
+            .map(\.id)
+    }
+
+    func jumpToDetailSearchMatch(delta: Int) {
+        let q = detailSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ids = detailSearchMatchedSegmentIDs(query: q)
+        guard !ids.isEmpty else {
+            appState.jumpedSegmentID = nil
+            return
+        }
+        let next = (detailSearchMatchIndex + delta + ids.count) % ids.count
+        detailSearchMatchIndex = next
+        appState.jumpedSegmentID = ids[next]
+        appState.jumpScrollToken += 1
     }
 }

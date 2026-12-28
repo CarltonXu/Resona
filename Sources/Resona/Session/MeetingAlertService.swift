@@ -58,7 +58,7 @@ final class MeetingAlertMonitor {
 
         let runningIDs = NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)
         guard let matchedApp = MeetingAlertPolicy.matchApp(bundleIDs: runningIDs, isChinese: isChinese),
-              Self.isDefaultOutputRunning()
+              Self.isDefaultInputRunning()
         else {
             activeSince = nil
             if lastAlertedApp != nil {
@@ -82,11 +82,14 @@ final class MeetingAlertMonitor {
         }
     }
 
-    private static func isDefaultOutputRunning() -> Bool {
+    /// Check whether the default audio input (microphone) is actively running,
+    /// avoiding false-positive meeting alerts when Lark/Feishu is open in the
+    /// background while another app plays video/music through speakers.
+    private static func isDefaultInputRunning() -> Bool {
         var deviceID = AudioObjectID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioObjectID>.size)
         var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
