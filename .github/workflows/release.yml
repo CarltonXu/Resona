@@ -74,8 +74,8 @@ jobs:
         run: |
           ./scripts/make_dmg.sh --universal
           if [ -n "${MACOS_SIGNING_IDENTITY:-}" ]; then
-            codesign --verify --deep --strict dist/Resona.app
-            codesign -d -r- dist/Resona.app 2>&1 | grep -qE 'certificate leaf = H"|TeamIdentifier=' || {
+            codesign --verify --deep --strict build/Resona.app
+            codesign -d -r- build/Resona.app 2>&1 | grep -qE 'certificate (leaf|root) = H"|TeamIdentifier=[A-Z0-9]+' || {
               echo "::error::Resona.app is missing persistent certificate requirement"
               exit 1
             }
