@@ -901,9 +901,9 @@ final class PetVoiceStore: ObservableObject {
         micConfigObserver = NotificationCenter.default
             .addObserver(
                 forName: .AVAudioEngineConfigurationChange,
-                object: micEngine, queue: .main
+                object: micEngine, queue: nil
             ) { [weak self] _ in
-                Task { @MainActor in
+                Task { @MainActor [weak self] in
                     guard let self, self.micRunning else { return }
                     self.micEngine.inputNode.removeTap(onBus: 0)
                     self.micEngine.stop()

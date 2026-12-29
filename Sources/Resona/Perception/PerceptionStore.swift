@@ -177,10 +177,9 @@ final class PerceptionStore: ObservableObject {
     }
     var continuousNoticeShown = false
     private var settingsCancellable: AnyCancellable?
-    /// OCR taken while no session is live. The composition root
-    /// persists each entry to the daily 所见 record at once, and
-    /// also queues it here so attaching-then-recording still
-    /// joins the imminent session's minutes (drained on begin).
+    /// Deduplication buffer for OCR captured while no session is live
+    /// (cleared on detach and discarded when a recording begins so pre-session
+    /// 所见 entries stay isolated inside today's standalone 所见记录).
     var pendingScreenTexts: [ScreenTextEntry] = []
 
     func setOCRRunning(_ running: Bool) { isOCRRunning = running }
@@ -509,9 +508,9 @@ final class PerceptionStore: ObservableObject {
             spriteSize: spriteFrame.size,
             window: windowFrame, screens: screens,
             previous: attachedSide)
-        let origin = AttachGeometry.origin(
+        let origin = AttachGeometry.followOrigin(
             edge: edge, side: side, ratio: ratio,
-            spriteSize: spriteFrame.size, window: windowFrame)
+            spriteSize: spriteFrame.size, window: windowFrame, screens: screens)
         alongRatio = ratio
         attachedSide = side
         attachedWindowFrame = windowFrame
@@ -548,6 +547,7 @@ final class PerceptionStore: ObservableObject {
         attachedWindowFrame = nil
         attachedWindowID = nil
         attachedPID = nil
+        pendingScreenTexts = []
         if let detachedPID {
             service.releaseManualAccessibility(pid: detachedPID)
         }

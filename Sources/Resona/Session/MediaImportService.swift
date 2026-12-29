@@ -372,7 +372,7 @@ extension SessionStore {
                     flushCompleted: callbackGate.snapshot.flushCompleted,
                     inFlight: callbackGate.snapshot.inFlight,
                     elapsed: Date().timeIntervalSince(waitStart),
-                    timeout: 4.0
+                    timeout: 15.0
                 ) {
                     try await Task.sleep(for: .milliseconds(20))
                 }

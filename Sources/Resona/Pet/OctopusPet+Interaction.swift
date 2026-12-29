@@ -63,6 +63,7 @@ extension OctopusPetController {
             petChatSeated = false
         }
         latchFrom = nil; latchTo = nil; latchStart = nil
+        lastCommandedAttachOrigin = nil
         isCrossScreenLatching = false
         splatUntil = nil
         standingPlatform = nil
@@ -101,6 +102,13 @@ extension OctopusPetController {
         motion.behaviour = machine.state
         dragVelocity = .zero
         ensureTickRate()
+    }
+
+    /// Catcher reports both target origin and velocity atomically so the
+    /// drag spring and attach preview never observe stale/out-of-order updates.
+    func dragUpdated(origin: NSPoint, velocity: PetPoint) {
+        dragTargetOrigin = origin
+        dragMoved(velocity: velocity)
     }
 
     /// Catcher reports where the cursor wants the panel; the drag

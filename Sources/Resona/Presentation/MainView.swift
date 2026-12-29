@@ -34,6 +34,7 @@ struct MainView: View {
     @State var showTranslatePopover = false
     @State var showProofreadPopover = false
     @State private var isDropTargeted = false
+    @StateObject private var spaceKeyMonitor = PlaybackSpaceKeyMonitor()
 
     var l: L10n { settings.l10n }
 
@@ -50,11 +51,13 @@ struct MainView: View {
         }
         .frame(minWidth: MainWindowLayoutPolicy.minWindowWidth,
                minHeight: MainWindowLayoutPolicy.minWindowHeight)
-        .background(MainWindowConfigurator())
-        .background(
-            PlaybackSpaceKeyMonitor(
-                canToggle: {
-                    !session.isActive
+        .background(MainWindowConfigurator().allowsHitTesting(false))
+        .onAppear {
+            spaceKeyMonitor.install(
+                canToggle: { [weak session, weak library, weak appState, weak setup] in
+                    guard let session, let library, let appState, let setup else { return false }
+                    return !setup.showOnboarding
+                        && !session.isActive
                         && !session.isImportingMedia
                         && library.selectedRecording != nil
                         && library.playback.hasAudio
@@ -63,9 +66,14 @@ struct MainView: View {
                         && library.renamingRecordingID == nil
                         && library.deletingRecording == nil
                 },
-                onToggle: { library.playback.toggle() }
+                onToggle: { [weak library] in
+                    library?.playback.toggle()
+                }
             )
-        )
+        }
+        .onDisappear {
+            spaceKeyMonitor.remove()
+        }
     }
 
     private var mainWorkspace: some View {
@@ -578,70 +586,49 @@ extension AppState {
 
 /// Intercepts the Space key on the main window to toggle audio playback while
 /// leaving text inputs (search box, inline editors, Q&A fields) untouched.
-private struct PlaybackSpaceKeyMonitor: NSViewRepresentable {
-    let canToggle: () -> Bool
-    let onToggle: () -> Void
+/// Implemented without an NSViewRepresentable so MainView avoids adding an extra
+/// NSViewResponder to SwiftUI's hover/hit-test chain.
+private final class PlaybackSpaceKeyMonitor: ObservableObject {
+    var canToggle: () -> Bool = { false }
+    var onToggle: () -> Void = {}
+    private var monitor: Any?
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(canToggle: canToggle, onToggle: onToggle)
-    }
-
-    func makeNSView(context: Context) -> NSView {
-        context.coordinator.install()
-        return NSView()
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        context.coordinator.canToggle = canToggle
-        context.coordinator.onToggle = onToggle
-    }
-
-    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
-        coordinator.remove()
-    }
-
-    final class Coordinator {
-        var canToggle: () -> Bool
-        var onToggle: () -> Void
-        private var monitor: Any?
-
-        init(canToggle: @escaping () -> Bool, onToggle: @escaping () -> Void) {
-            self.canToggle = canToggle
-            self.onToggle = onToggle
-        }
-
-        func install() {
-            guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self else { return event }
-                guard event.keyCode == 49 else { return event }
-                let blockedMods: NSEvent.ModifierFlags = [.command, .option, .control]
-                guard event.modifierFlags.intersection(blockedMods).isEmpty else { return event }
-                guard let window = event.window,
-                      window.identifier == NSUserInterfaceItemIdentifier("resona-main"),
-                      window.attachedSheet == nil
-                else { return event }
-                if let responder = window.firstResponder {
-                    if responder is NSTextView || responder is NSTextField {
-                        return event
-                    }
+    func install(
+        canToggle: @escaping () -> Bool,
+        onToggle: @escaping () -> Void
+    ) {
+        self.canToggle = canToggle
+        self.onToggle = onToggle
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            guard event.keyCode == 49 else { return event }
+            let blockedMods: NSEvent.ModifierFlags = [.command, .option, .control]
+            guard event.modifierFlags.intersection(blockedMods).isEmpty else { return event }
+            guard let window = event.window,
+                  window.identifier == NSUserInterfaceItemIdentifier("resona-main"),
+                  window.attachedSheet == nil
+            else { return event }
+            if let responder = window.firstResponder {
+                if responder is NSTextView || responder is NSTextField {
+                    return event
                 }
-                guard self.canToggle() else { return event }
-                self.onToggle()
-                return nil
             }
+            guard self.canToggle() else { return event }
+            self.onToggle()
+            return nil
         }
+    }
 
-        func remove() {
-            if let monitor {
-                NSEvent.removeMonitor(monitor)
-                self.monitor = nil
-            }
+    func remove() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
         }
+    }
 
-        deinit {
-            remove()
-        }
+    deinit {
+        remove()
     }
 }
 

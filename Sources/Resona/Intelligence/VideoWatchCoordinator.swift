@@ -193,6 +193,7 @@ final class VideoWatchCoordinator: ObservableObject {
     func stopAndAnalyze() async {
         guard phase == .watching else { return }
         let l = settings.l10n
+        let isChinese = l.isChinese
         watchTask?.cancel()
         watchTask = nil
         silenceCountdownSeconds = nil
@@ -200,9 +201,13 @@ final class VideoWatchCoordinator: ObservableObject {
         statusMessage = l.t("videoWatch.statusAnalyzing")
 
         let contextKey = activeContextKey
-        if intelligence.petChatContextKey == contextKey {
-            intelligence.streamingPetChatAnswer = l.t("videoWatch.analyzingReply")
-        }
+        let videoStreamRunID = intelligence.beginPetChatStream(contextKey: contextKey)
+        let videoStepID = intelligence.startPetChatStep(
+            kind: .video,
+            title: isChinese ? "梳理观看音轨与关键画面" : "Synthesizing video transcript & keyframes",
+            runID: videoStreamRunID
+        )
+        intelligence.updatePetChatStreaming(l.t("videoWatch.analyzingReply"), runID: videoStreamRunID, contextKey: contextKey)
 
         let drained = await session.stopAndWait()
 
@@ -221,9 +226,8 @@ final class VideoWatchCoordinator: ObservableObject {
         }
 
         guard let drained else {
-            if intelligence.petChatContextKey == contextKey {
-                intelligence.streamingPetChatAnswer = nil
-            }
+            intelligence.completePetChatStep(id: videoStepID, status: .failed, runID: videoStreamRunID)
+            intelligence.clearActivePetChatRun()
             let msg = l.t("videoWatch.noRecording")
             phase = .failed(msg)
             return
@@ -239,19 +243,17 @@ final class VideoWatchCoordinator: ObservableObject {
 
         let effectiveTitle = targetWindowTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? recording.title : targetWindowTitle
-        let isChinese = l.isChinese
 
         guard !segments.isEmpty || !finalKeyframes.isEmpty else {
-            if intelligence.petChatContextKey == contextKey {
-                intelligence.streamingPetChatAnswer = nil
-            }
+            intelligence.completePetChatStep(id: videoStepID, status: .failed, runID: videoStreamRunID)
             let msg = l.t("videoWatch.emptyCapture")
-            intelligence.appendPetChatAssistantMessage(msg, contextKey: contextKey)
+            intelligence.appendPetChatAssistantMessage(msg, contextKey: contextKey, runID: videoStreamRunID)
             phase = .failed(msg)
             return
         }
 
         guard intelligence.isConfigured else {
+            intelligence.completePetChatStep(id: videoStepID, status: .done, runID: videoStreamRunID)
             let fallbackText = Self.fallbackOfflineSummary(
                 title: effectiveTitle,
                 pageURL: pageURL,
@@ -269,7 +271,7 @@ final class VideoWatchCoordinator: ObservableObject {
             library.applyMinutes(composed, for: recording.id)
             lastCompletedRecordingID = recording.id
             lastCompletedContextKey = contextKey
-            intelligence.appendPetChatAssistantMessage(fallbackText, contextKey: contextKey)
+            intelligence.appendPetChatAssistantMessage(fallbackText, contextKey: contextKey, runID: videoStreamRunID)
             phase = .completed(effectiveTitle)
             perception.showNotice(l.t("videoWatch.completedNotice"))
             return
@@ -288,10 +290,7 @@ final class VideoWatchCoordinator: ObservableObject {
                     Task { @MainActor [weak self] in
                         guard let self else { return }
                         self.intelligence.liveMinutesMarkdown = partial
-                        if self.intelligence.petChatContextKey == contextKey,
-                           self.intelligence.streamingPetChatAnswer != nil {
-                            self.intelligence.streamingPetChatAnswer = partial
-                        }
+                        self.intelligence.updatePetChatStreaming(partial, runID: videoStreamRunID, contextKey: contextKey)
                     }
                 }
             )
@@ -324,16 +323,15 @@ final class VideoWatchCoordinator: ObservableObject {
                 analysisMarkdown: rawMarkdown,
                 isChinese: isChinese
             )
-            intelligence.appendPetChatAssistantMessage(chatDigest, contextKey: contextKey)
+            intelligence.completePetChatStep(id: videoStepID, status: .done, runID: videoStreamRunID)
+            intelligence.appendPetChatAssistantMessage(chatDigest, contextKey: contextKey, runID: videoStreamRunID)
             phase = .completed(recording.title)
             statusMessage = l.t("videoWatch.completedNotice")
             perception.showNotice(l.t("videoWatch.completedNotice"))
         } catch {
-            if intelligence.petChatContextKey == contextKey {
-                intelligence.streamingPetChatAnswer = nil
-            }
+            intelligence.completePetChatStep(id: videoStepID, status: .failed, detail: error.localizedDescription, runID: videoStreamRunID)
             let msg = l.tf("videoWatch.analysisFailed", "\(error)")
-            intelligence.appendPetChatAssistantMessage(msg, contextKey: contextKey)
+            intelligence.appendPetChatErrorMessage(msg, contextKey: contextKey, runID: videoStreamRunID)
             phase = .failed(msg)
         }
     }

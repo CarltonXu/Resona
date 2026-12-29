@@ -364,11 +364,10 @@ final class AppState: ObservableObject {
             self.copilotDismissedSproutCount = 0
             self.complianceNoticeDismissedThisSession = false
             self.intelligence.beginSession()
-            // OCR taken just before starting (attached, then record)
-            // joins this session instead of being dropped.
-            for entry in self.perception.takePendingScreenTexts() {
-                self.intelligence.appendScreenText(entry, directory: nil)
-            }
+            // Pre-recording 所见 entries already persist to today's standalone
+            // 所见记录 (dailyScreenRecord); drop the idle dedup buffer cleanly so
+            // earlier screen watching never gets bundled into a new meeting summary.
+            _ = self.perception.takePendingScreenTexts()
         }
         // Perception seams (blueprint §2.9): binding flows into
         // Session (record source stamp) and Intelligence (minutes
@@ -403,9 +402,9 @@ final class AppState: ObservableObject {
                 return isNew
             }
             // Not recording: the entry's durable home is today's
-            // 所见 record in the library (local, deletable). It
-            // also queues in memory so attach-then-record still
-            // joins the imminent session, as before.
+            // standalone 所见记录 in the library (never carried into
+            // later meetings). `pendingScreenTexts` only deduplicates
+            // repeated idle frames before writing to the daily log.
             let isNew = self.perception.queuePendingScreenText(entry)
             if isNew {
                 let dailyID = self.appendToDailyScreenRecord(entry)
@@ -964,7 +963,8 @@ final class AppState: ObservableObject {
                     recordingID: targetRecordingID,
                     attachedScreenEntry: entry,
                     contextKey: contextKey,
-                    skipAppendingUserMessage: true
+                    skipAppendingUserMessage: true,
+                    preserveSteps: true
                 )
             }
         }

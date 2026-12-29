@@ -66,7 +66,9 @@ enum AgentRuntime {
         transcriptSegmentLimit: Int = 15,
         extraGuidance: String = "",
         includeDesktopTools: Bool = false,
-        onPartial: (@Sendable (String) -> Void)? = nil
+        onPartial: (@Sendable (String) -> Void)? = nil,
+        onStepStart: (@MainActor @Sendable (UUID, PetChatStep.Kind, String, String?) -> Void)? = nil,
+        onStepFinish: (@MainActor @Sendable (UUID, PetChatStep.Status, String?) -> Void)? = nil
     ) async throws -> String {
         let isChinese = settings.l10n.isChinese
         let startedAt = Date()
@@ -80,6 +82,8 @@ enum AgentRuntime {
         }
         if !uncachedMCP.isEmpty {
             hub.activeToolStatus = isChinese ? "正在并发探测 MCP 工具…" : "Discovering MCP tools…"
+            let mcpID = UUID()
+            onStepStart?(mcpID, .tool, isChinese ? "探测 MCP 工具列表" : "Discovering MCP tools", "\(uncachedMCP.count) servers")
             let mcpService = hub.mcpService
             await withTaskGroup(of: Void.self) { group in
                 group.addTask { @MainActor in
@@ -98,6 +102,7 @@ enum AgentRuntime {
                 _ = await group.next()
                 group.cancelAll()
             }
+            onStepFinish?(mcpID, .done, nil)
         }
 
         let enabledSkills = hub.skillService.skills.filter(\.enabled)
@@ -324,6 +329,15 @@ enum AgentRuntime {
             hub.activeToolStatus = step == 0
                 ? (isChinese ? "正在分析并规划工具调用…" : "Planning tools…")
                 : (isChinese ? "正在综合工具结果（第 \(step + 1) 步）…" : "Synthesizing step \(step + 1)…")
+            let planStepID = UUID()
+            onStepStart?(
+                planStepID,
+                .plan,
+                step == 0
+                    ? (isChinese ? "分析问题并规划步骤" : "Planning response & tools")
+                    : (isChinese ? "综合第 \(step + 1) 轮结果" : "Synthesizing step \(step + 1)"),
+                nil
+            )
 
             streamBuffer.reset()
             let deltaCallback: (@Sendable (String) -> Void)?
@@ -345,6 +359,7 @@ enum AgentRuntime {
                     onDelta: deltaCallback
                 )
             } catch {
+                onStepFinish?(planStepID, .failed, error.localizedDescription)
                 onPartial?("")
                 if step == 0 && isToolsUnsupportedError(error) {
                     throw AgentToolsUnsupportedError.unsupported(error)
@@ -355,14 +370,20 @@ enum AgentRuntime {
             if turn.toolCalls.isEmpty {
                 let text = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else {
+                    onStepFinish?(planStepID, .failed, nil)
                     throw CaptureError.message(settings.l10n.t("error.aiParse"))
                 }
-                onPartial?(text)
+                onStepFinish?(planStepID, .done, nil)
                 let ms = Int((Date().timeIntervalSince(startedAt) * 1000).rounded())
                 Self.logger.info("AgentRuntime answered in \(step + 1) steps (\(ms)ms)")
                 return text
             }
 
+            onStepFinish?(
+                planStepID,
+                .done,
+                isChinese ? "调用 \(turn.toolCalls.count) 项工具" : "\(turn.toolCalls.count) tool(s)"
+            )
             // Clear any speculative pre-tool prose before running tools concurrently.
             onPartial?("")
             conversation.append(.assistant(turn.text, toolCalls: turn.toolCalls))
@@ -375,6 +396,10 @@ enum AgentRuntime {
             let indexedResults = await withTaskGroup(of: (Int, AgentToolResult).self) { group in
                 for (idx, call) in turn.toolCalls.enumerated() {
                     group.addTask { @MainActor in
+                        let stepID = UUID()
+                        let stepKind: PetChatStep.Kind = call.name == "desktop_operate" ? .action : (call.name == "watch_browser_video" ? .video : .tool)
+                        let meta = toolStepMeta(call: call, mcpLookup: mcpLookup, isChinese: isChinese)
+                        onStepStart?(stepID, stepKind, meta.title, meta.detail)
                         let res = await executeToolCall(
                             call: call,
                             recentSegments: recentSegments,
@@ -385,6 +410,10 @@ enum AgentRuntime {
                             hub: hub,
                             isChinese: isChinese
                         )
+                        let summary = res.isError
+                            ? String(res.output.prefix(60))
+                            : (isChinese ? "已返回数据 (\(res.output.count) 字)" : "\(res.output.count) chars")
+                        onStepFinish?(stepID, res.isError ? .failed : .done, summary)
                         return (idx, res)
                     }
                 }
@@ -431,8 +460,50 @@ enum AgentRuntime {
         guard !finalOut.isEmpty else {
             throw CaptureError.message(settings.l10n.t("error.aiParse"))
         }
-        onPartial?(finalOut)
         return finalOut
+    }
+
+    private static func toolStepMeta(
+        call: AgentToolCall,
+        mcpLookup: [String: MCPToolInfo],
+        isChinese: Bool
+    ) -> (title: String, detail: String?) {
+        let args = parseArgs(call.argumentsJSON)
+        switch call.name {
+        case "search_current_recording":
+            let q = args["query"] as? String
+            return (isChinese ? "检索当前录音片段" : "Search recording transcript", q)
+        case "search_resona_history":
+            let q = args["query"] as? String
+            return (isChinese ? "检索历史会议记录" : "Search past meetings", q)
+        case "search_connectors":
+            let q = args["query"] as? String
+            return (isChinese ? "检索外部知识连接器" : "Search external connectors", q)
+        case "load_skill":
+            let id = args["skill_id"] as? String
+            return (isChinese ? "加载 Skill 手册" : "Load Skill manual", id)
+        case "skill_http_request":
+            let skill = (args["skill_id"] as? String) ?? "skill"
+            let path = args["path"] as? String
+            return (isChinese ? "调用 \(skill) HTTP 接口" : "Call \(skill) HTTP API", path)
+        case "skill_cli_exec":
+            let skill = (args["skill_id"] as? String) ?? "cli"
+            let cliArgs = (args["args"] as? [String])?.joined(separator: " ")
+            return (isChinese ? "执行 \(skill) CLI" : "Run \(skill) CLI", cliArgs)
+        case "desktop_operate":
+            let goal = args["goal"] as? String
+            return (isChinese ? "Freefall 桌面界面操作" : "Freefall desktop action", goal.map { String($0.prefix(60)) })
+        case "watch_browser_video":
+            return (isChinese ? "启动浏览器看视频分析" : "Start Browser Video Watch", nil)
+        default:
+            if let mcp = mcpLookup[call.name] {
+                return (
+                    isChinese ? "MCP · \(mcp.serverName)" : "MCP · \(mcp.serverName)",
+                    mcp.name
+                )
+            }
+            return (call.name, nil)
+        }
     }
 
     @MainActor

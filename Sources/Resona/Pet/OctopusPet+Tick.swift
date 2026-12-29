@@ -119,7 +119,7 @@ extension OctopusPetController {
         }
         if motion.behaviour != machine.state { motion.behaviour = machine.state }
 
-        applyPanelLevels(appState: appState)
+        applyPanelLevels(appState: appState, forceLevelRefresh: false)
         updateDragSpring(dt: dt, panel: panel)
         updateLatch(panel: panel)
         updatePeek(appState: appState)
@@ -267,10 +267,22 @@ extension OctopusPetController {
             // Snap to integer points so mixed 1x external + 2x Retina displays
             // never quantize fractional origins differently and re-trigger setFrame.
             origin = NSPoint(x: origin.x.rounded(), y: origin.y.rounded())
-            if abs(origin.x - panel.frame.origin.x) > 0.5
-                || abs(origin.y - panel.frame.origin.y) > 0.5 {
+            // Never re-issue setFrameOrigin when the exact same origin was already
+            // commanded (prevents 1pt AppKit/WindowServer rounding loops across
+            // mixed-DPI monitor seams).
+            let alreadyCommanded = lastCommandedAttachOrigin.map {
+                abs($0.x - origin.x) < 0.5 && abs($0.y - origin.y) < 0.5
+            } ?? false
+            let farFromActual = abs(origin.x - panel.frame.origin.x) > 1.5
+                || abs(origin.y - panel.frame.origin.y) > 1.5
+            if (!alreadyCommanded && (abs(origin.x - panel.frame.origin.x) > 0.5
+                || abs(origin.y - panel.frame.origin.y) > 0.5))
+                || farFromActual {
+                lastCommandedAttachOrigin = origin
                 panel.setFrameOrigin(origin)
                 physics.position = PetPoint(x: origin.x, y: origin.y)
+            } else if lastCommandedAttachOrigin == nil {
+                lastCommandedAttachOrigin = origin
             }
         }
         // Target present here but an attach panel stayed on the
@@ -317,6 +329,7 @@ extension OctopusPetController {
         let t = (elapsed - hold) / slide
         if t >= 1 {
             panel.setFrameOrigin(to)
+            lastCommandedAttachOrigin = to
             physics.position = PetPoint(x: to.x, y: to.y)
             latchFrom = nil; latchTo = nil; latchStart = nil
             if petChatSeated {

@@ -564,6 +564,7 @@ private struct SidebarPetStatusPill: View {
         .help(l.tf("pet.sidebarHelp", settings.petSummonHotKeyTokens.joined()))
         .background(
             SidebarMenuAnchorRepresentable(anchorView: $anchorView)
+                .allowsHitTesting(false)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .allowsHitTesting(false)
         )

@@ -40,7 +40,10 @@ final class IntelligenceStore: ObservableObject {
     /// starts a fresh conversation.
     @Published private(set) var petChatMessages: [PetChatMessage] = []
     @Published var streamingPetChatAnswer: String?
+    @Published private(set) var livePetChatSteps: [PetChatStep] = []
+    @Published private(set) var petChatRunStartedAt: Date?
     @Published var streamingCopilotAnswer: String?
+    private(set) var activePetChatRunID: UUID?
     private(set) var petChatContextKey: String?
     private var petChatHistories: [String: [PetChatMessage]] = [:]
     private var loadedPetChatHistoryURL: URL?
@@ -275,7 +278,7 @@ final class IntelligenceStore: ObservableObject {
             streamingQAQuestion = nil
             streamingQAAnswer = nil
         } else if task == .petChat {
-            streamingPetChatAnswer = nil
+            clearActivePetChatRun()
         } else if task == .copilot {
             streamingCopilotAnswer = nil
         }
@@ -710,8 +713,99 @@ final class IntelligenceStore: ObservableObject {
         if petChatContextKey != contextKey {
             petChatContextKey = contextKey
             petChatMessages = petChatHistories[contextKey] ?? []
+            activePetChatRunID = nil
+            streamingPetChatAnswer = nil
+            livePetChatSteps = []
+            petChatRunStartedAt = nil
         } else if petChatMessages.isEmpty, let cached = petChatHistories[contextKey], !cached.isEmpty {
             petChatMessages = cached
+        }
+    }
+
+    /// Starts a token-scoped streaming run for Pet Chat. Stale background updates
+    /// from earlier/cancelled runs carry an outdated `runID` and are discarded cleanly.
+    @discardableResult
+    func beginPetChatStream(contextKey: String, preserveSteps: Bool = false) -> UUID {
+        syncPetChatContext(contextKey)
+        let runID = UUID()
+        activePetChatRunID = runID
+        streamingPetChatAnswer = ""
+        if !preserveSteps {
+            livePetChatSteps = []
+            petChatRunStartedAt = Date()
+        } else if petChatRunStartedAt == nil {
+            petChatRunStartedAt = Date()
+        }
+        return runID
+    }
+
+    func updatePetChatStreaming(_ partial: String, runID: UUID, contextKey: String) {
+        guard activePetChatRunID == runID,
+              petChatContextKey == contextKey,
+              streamingPetChatAnswer != nil else { return }
+        streamingPetChatAnswer = partial.isEmpty ? "" : partial
+    }
+
+    @discardableResult
+    func startPetChatStep(
+        id: UUID = UUID(),
+        kind: PetChatStep.Kind,
+        title: String,
+        detail: String? = nil,
+        runID: UUID? = nil
+    ) -> UUID? {
+        if let runID, activePetChatRunID != runID { return nil }
+        let step = PetChatStep(
+            id: id,
+            kind: kind,
+            title: title,
+            detail: detail,
+            status: .running,
+            startedAt: Date()
+        )
+        livePetChatSteps.append(step)
+        if livePetChatSteps.count > 32 {
+            livePetChatSteps.removeFirst(livePetChatSteps.count - 32)
+        }
+        return step.id
+    }
+
+    func completePetChatStep(
+        id: UUID?,
+        status: PetChatStep.Status = .done,
+        detail: String? = nil,
+        runID: UUID? = nil
+    ) {
+        if let runID, activePetChatRunID != runID { return }
+        let idx: Int?
+        if let id {
+            idx = livePetChatSteps.firstIndex(where: { $0.id == id })
+        } else {
+            idx = livePetChatSteps.lastIndex(where: { $0.status == .running })
+        }
+        guard let idx else { return }
+        livePetChatSteps[idx].status = status
+        livePetChatSteps[idx].finishedAt = Date()
+        if let detail {
+            livePetChatSteps[idx].detail = detail
+        }
+    }
+
+    func finishRemainingRunningPetChatSteps(status: PetChatStep.Status = .done, runID: UUID? = nil) {
+        if let runID, activePetChatRunID != runID { return }
+        let now = Date()
+        for idx in livePetChatSteps.indices where livePetChatSteps[idx].status == .running {
+            livePetChatSteps[idx].status = status
+            livePetChatSteps[idx].finishedAt = now
+        }
+    }
+
+    func clearActivePetChatRun(preserveSteps: Bool = false) {
+        activePetChatRunID = nil
+        streamingPetChatAnswer = nil
+        if !preserveSteps {
+            livePetChatSteps = []
+            petChatRunStartedAt = nil
         }
     }
 
@@ -720,13 +814,13 @@ final class IntelligenceStore: ObservableObject {
                     recordingID: String?,
                     attachedScreenEntry: ScreenTextEntry?,
                     contextKey: String,
-                    skipAppendingUserMessage: Bool = false) -> Bool {
+                    skipAppendingUserMessage: Bool = false,
+                    preserveSteps: Bool = false) -> Bool {
         let trimmed = question.trimmingCharacters(
             in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               !state(for: .petChat).isRunning else { return false }
-        syncPetChatContext(contextKey)
-        streamingPetChatAnswer = ""
+        let runID = beginPetChatStream(contextKey: contextKey, preserveSteps: preserveSteps)
         let screenHistoryAllowed = contextKey.isEmpty
             ? true
             : (attachedScreenEntry != nil && settings.screenTextToLLMEnabled)
@@ -734,20 +828,20 @@ final class IntelligenceStore: ObservableObject {
             messages: petChatMessages,
             screenContextAllowed: screenHistoryAllowed)
         if !skipAppendingUserMessage {
-            petChatMessages = PetChatPolicy.capped(
-                petChatMessages + [PetChatMessage(role: .user,
-                                                  text: trimmed)])
-            savePetChatHistory(for: contextKey, messages: petChatMessages)
+            appendPetChatUserMessage(trimmed, contextKey: contextKey)
         }
-        let throttle = PartialStreamThrottle(interval: 0.08)
+        let throttle = PartialStreamThrottle(interval: 0.06)
         let onPartialHandler: @Sendable (String) -> Void = { [weak self] partial in
             guard throttle.shouldEmit(partial) else { return }
             Task { @MainActor [weak self] in
-                guard let self,
-                      self.petChatContextKey == contextKey,
-                      self.streamingPetChatAnswer != nil else { return }
-                self.streamingPetChatAnswer = partial.isEmpty ? "" : partial
+                self?.updatePetChatStreaming(partial, runID: runID, contextKey: contextKey)
             }
+        }
+        let onStepStart: @MainActor @Sendable (UUID, PetChatStep.Kind, String, String?) -> Void = { [weak self] id, kind, title, detail in
+            _ = self?.startPetChatStep(id: id, kind: kind, title: title, detail: detail, runID: runID)
+        }
+        let onStepFinish: @MainActor @Sendable (UUID, PetChatStep.Status, String?) -> Void = { [weak self] id, status, detail in
+            self?.completePetChatStep(id: id, status: status, detail: detail, runID: runID)
         }
         runCopilot(task: .petChat,
                    question: trimmed,
@@ -757,27 +851,23 @@ final class IntelligenceStore: ObservableObject {
                    explicitScreenContext: true,
                    history: history,
                    onPartial: onPartialHandler,
+                   onStepStart: onStepStart,
+                   onStepFinish: onStepFinish,
                    onAnswer: { [weak self] item in
                        guard let self else { return }
-                       self.streamingPetChatAnswer = nil
-                       let base = self.petChatHistories[contextKey] ?? self.petChatMessages
-                       if base.last?.role == .assistant && base.last?.text == item.answer {
-                           return
-                       }
-                       let updated = PetChatPolicy.capped(
-                           base + [PetChatMessage(role: .assistant, text: item.answer)])
-                       self.savePetChatHistory(for: contextKey, messages: updated)
-                       if self.petChatContextKey == contextKey {
-                           self.petChatMessages = updated
-                       }
-                       self.onPetChatAnswer?(item.answer)
+                       self.appendPetChatAssistantMessage(
+                           item.answer,
+                           contextKey: contextKey,
+                           runID: runID
+                       )
                    },
                    onFailure: { [weak self] message in
                        guard let self else { return }
-                       self.streamingPetChatAnswer = nil
-                       self.petChatMessages = PetChatPolicy.capped(
-                           self.petChatMessages + [PetChatMessage(
-                               role: .error, text: message)])
+                       self.appendPetChatErrorMessage(
+                           message,
+                           contextKey: contextKey,
+                           runID: runID
+                       )
                        self.onPetChatFailed?(message)
                    })
         return true
@@ -788,7 +878,7 @@ final class IntelligenceStore: ObservableObject {
         guard !trimmed.isEmpty else { return }
         syncPetChatContext(contextKey)
         let existing = petChatHistories[contextKey] ?? (petChatContextKey == contextKey ? petChatMessages : [])
-        if existing.last?.role == .assistant && existing.last?.text == trimmed {
+        if existing.last?.role == .user && existing.last?.text == trimmed {
             return
         }
         let updated = PetChatPolicy.capped(
@@ -800,19 +890,43 @@ final class IntelligenceStore: ObservableObject {
         }
     }
 
-    func appendPetChatAssistantMessage(_ text: String, contextKey: String) {
+    func appendPetChatAssistantMessage(
+        _ text: String,
+        contextKey: String,
+        steps: [PetChatStep]? = nil,
+        durationMs: Int? = nil,
+        runID: UUID? = nil
+    ) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        loadPetChatHistoriesIfNeeded()
-        if petChatContextKey == contextKey {
-            streamingPetChatAnswer = nil
+        guard !trimmed.isEmpty else {
+            clearActivePetChatRun()
+            return
         }
+        if let runID, let active = activePetChatRunID, active != runID {
+            return
+        }
+        loadPetChatHistoriesIfNeeded()
+        activePetChatRunID = nil
+        streamingPetChatAnswer = nil
+        finishRemainingRunningPetChatSteps(status: .done)
+        let recordedSteps = steps ?? livePetChatSteps
+        let elapsedMs = durationMs ?? petChatRunStartedAt.map {
+            max(0, Int((Date().timeIntervalSince($0) * 1000).rounded()))
+        }
+        livePetChatSteps = []
+        petChatRunStartedAt = nil
+
         let existing = petChatHistories[contextKey] ?? (petChatContextKey == contextKey ? petChatMessages : [])
         if existing.last?.role == .assistant && existing.last?.text == trimmed {
             return
         }
         let updated = PetChatPolicy.capped(
-            existing + [PetChatMessage(role: .assistant, text: trimmed)]
+            existing + [PetChatMessage(
+                role: .assistant,
+                text: trimmed,
+                steps: recordedSteps,
+                durationMs: elapsedMs
+            )]
         )
         savePetChatHistory(for: contextKey, messages: updated)
         if petChatContextKey == contextKey {
@@ -821,19 +935,58 @@ final class IntelligenceStore: ObservableObject {
         onPetChatAnswer?(trimmed)
     }
 
+    func appendPetChatErrorMessage(
+        _ text: String,
+        contextKey: String,
+        runID: UUID? = nil
+    ) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            clearActivePetChatRun()
+            return
+        }
+        if let runID, let active = activePetChatRunID, active != runID {
+            return
+        }
+        loadPetChatHistoriesIfNeeded()
+        activePetChatRunID = nil
+        streamingPetChatAnswer = nil
+        finishRemainingRunningPetChatSteps(status: .failed)
+        let recordedSteps = livePetChatSteps
+        let elapsedMs = petChatRunStartedAt.map {
+            max(0, Int((Date().timeIntervalSince($0) * 1000).rounded()))
+        }
+        livePetChatSteps = []
+        petChatRunStartedAt = nil
+
+        let base = petChatContextKey == contextKey ? petChatMessages : (petChatHistories[contextKey] ?? [])
+        let updated = PetChatPolicy.capped(
+            base + [PetChatMessage(
+                role: .error,
+                text: trimmed,
+                steps: recordedSteps,
+                durationMs: elapsedMs
+            )]
+        )
+        if petChatContextKey == contextKey {
+            petChatMessages = updated
+        }
+    }
+
     func reloadForStorageSwitch(currentPetChatContextKey: String) {
         loadLibraryQAs()
         loadedPetChatHistoryURL = nil
         petChatHistories = [:]
         petChatContextKey = nil
         petChatMessages = []
+        clearActivePetChatRun()
         syncPetChatContext(currentPetChatContextKey)
         agentHub.reloadAll()
     }
 
     func clearPetChat() {
         loadPetChatHistoriesIfNeeded()
-        streamingPetChatAnswer = nil
+        clearActivePetChatRun()
         petChatMessages = []
         if let key = petChatContextKey {
             petChatHistories.removeValue(forKey: key)
@@ -901,6 +1054,8 @@ final class IntelligenceStore: ObservableObject {
         explicitScreenContext: Bool,
         history: [(question: String, answer: String)],
         onPartial: (@Sendable (String) -> Void)? = nil,
+        onStepStart: (@MainActor @Sendable (UUID, PetChatStep.Kind, String, String?) -> Void)? = nil,
+        onStepFinish: (@MainActor @Sendable (UUID, PetChatStep.Status, String?) -> Void)? = nil,
         onAnswer: ((LiveSproutItem) -> Void)?,
         onFailure: ((String) -> Void)?
     ) {
@@ -933,14 +1088,16 @@ final class IntelligenceStore: ObservableObject {
                     screenContextOverride: override,
                     history: history,
                     includeDesktopTools: task == .petChat,
-                    onPartial: onPartial
+                    onPartial: onPartial,
+                    onStepStart: onStepStart,
+                    onStepFinish: onStepFinish
                 )
                 self.receiveSprout(item, recordingID: recordingID)
                 onAnswer?(item)
                 self.transition(task, .succeed)
             } catch is CancellationError {
                 if task == .petChat {
-                    self.streamingPetChatAnswer = nil
+                    self.clearActivePetChatRun()
                 } else if task == .copilot {
                     self.streamingCopilotAnswer = nil
                 }

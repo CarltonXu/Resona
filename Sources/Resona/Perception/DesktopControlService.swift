@@ -505,22 +505,40 @@ enum DesktopControlService {
             activateIfNeeded(pid: snapshot.pid > 0 ? snapshot.pid : nil)
             if let entry {
                 let pt = CGPoint(x: entry.centerX, y: entry.centerY)
-                Task { @MainActor in DesktopInkFlash.flashRipple(atCGPoint: pt) }
+                let rect = CGRect(x: entry.x, y: entry.y, width: entry.width, height: entry.height)
+                let tag = entry.name.isEmpty ? "#\(id)" : String(entry.name.prefix(14))
+                Task { @MainActor in
+                    DesktopInkFlash.flashRipple(atCGPoint: pt, targetCGRect: rect, label: tag)
+                }
             }
             if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
                 return true
             }
         }
         guard let entry else { return false }
-        return clickPoint(x: entry.centerX, y: entry.centerY, pid: snapshot.pid)
+        let tag = entry.name.isEmpty ? "#\(id)" : String(entry.name.prefix(14))
+        return clickPoint(
+            x: entry.centerX,
+            y: entry.centerY,
+            pid: snapshot.pid,
+            label: tag,
+            targetCGRect: CGRect(x: entry.x, y: entry.y, width: entry.width, height: entry.height)
+        )
     }
 
-    static func clickPoint(x: Double, y: Double, pid: pid_t? = nil, clicks: Int = 1) -> Bool {
+    static func clickPoint(
+        x: Double,
+        y: Double,
+        pid: pid_t? = nil,
+        clicks: Int = 1,
+        label: String? = nil,
+        targetCGRect: CGRect? = nil
+    ) -> Bool {
         guard AXIsProcessTrusted() else { return false }
         activateIfNeeded(pid: pid)
         let pt = CGPoint(x: x, y: y)
         Task { @MainActor in
-            DesktopInkFlash.flashRipple(atCGPoint: pt)
+            DesktopInkFlash.flashRipple(atCGPoint: pt, targetCGRect: targetCGRect, label: label)
         }
         let tapCount = max(1, min(2, clicks))
         guard let src = CGEventSource(stateID: .hidSystemState),
@@ -554,7 +572,10 @@ enum DesktopControlService {
         if let elementID, let el = snapshot.elementRefs[elementID] {
             if let entry = snapshot.elements.first(where: { $0.id == elementID }) {
                 let pt = CGPoint(x: entry.centerX, y: entry.centerY)
-                Task { @MainActor in DesktopInkFlash.flashRipple(atCGPoint: pt) }
+                let rect = CGRect(x: entry.x, y: entry.y, width: entry.width, height: entry.height)
+                Task { @MainActor in
+                    DesktopInkFlash.flashRipple(atCGPoint: pt, targetCGRect: rect, label: "⌨︎")
+                }
             }
             activateIfNeeded(pid: snapshot.pid > 0 ? snapshot.pid : nil)
             _ = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
@@ -597,7 +618,8 @@ enum DesktopControlService {
                mouseButton: .left
            ) {
             let pt = CGPoint(x: frame.midX, y: frame.midY)
-            Task { @MainActor in DesktopInkFlash.flashRipple(atCGPoint: pt) }
+            let arrow = direction == "up" ? "↑" : "↓"
+            Task { @MainActor in DesktopInkFlash.flashRipple(atCGPoint: pt, label: arrow) }
             move.setIntegerValueField(.eventSourceUserData, value: eventTag)
             move.post(tap: .cghidEventTap)
             Thread.sleep(forTimeInterval: 0.015)
@@ -676,79 +698,185 @@ enum DesktopControlService {
     }
 }
 
-/// Lightweight click-through visual ripple (Tako InkFlash) shown at CGEvent
-/// click coordinates so automated desktop actions stay visibly transparent.
+/// Lightweight click-through visual overlay (Freefall / InkFlash style) shown at
+/// CGEvent target coordinates so automated clicks, typing, and element highlights
+/// stay visibly transparent on screen without intercepting events or stealing focus.
 @MainActor
 private enum DesktopInkFlash {
-    private static var panel: NSPanel?
+    private static var ripplePanel: NSPanel?
+    private static var boxPanel: NSPanel?
     private static var hideWork: DispatchWorkItem?
 
-    static func flashRipple(atCGPoint cgPoint: CGPoint) {
+    private static func makeOverlayPanel(frame: NSRect) -> NSPanel {
+        let created = NSPanel(
+            contentRect: frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        created.isOpaque = false
+        created.backgroundColor = .clear
+        created.hasShadow = false
+        created.ignoresMouseEvents = true
+        created.level = .floating
+        created.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle, .fullScreenAuxiliary]
+        let host = NSView(frame: NSRect(origin: .zero, size: frame.size))
+        host.wantsLayer = true
+        created.contentView = host
+        return created
+    }
+
+    static func flashRipple(
+        atCGPoint cgPoint: CGPoint,
+        targetCGRect: CGRect? = nil,
+        label: String? = nil
+    ) {
         let primaryH = AXWindowHelper.primaryScreenHeight
         let appKitY = primaryH > 0 ? (primaryH - cgPoint.y) : cgPoint.y
-        let size: CGFloat = 44
+        let hasLabel = label.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+        let width: CGFloat = hasLabel ? 148 : 56
+        let height: CGFloat = hasLabel ? 72 : 56
         let frame = NSRect(
-            x: cgPoint.x - size / 2,
-            y: appKitY - size / 2,
-            width: size,
-            height: size
+            x: (cgPoint.x - width / 2).rounded(),
+            y: (appKitY - height / 2).rounded(),
+            width: width,
+            height: height
         )
 
         let p: NSPanel
-        if let existing = panel {
+        if let existing = ripplePanel {
             p = existing
         } else {
-            let created = NSPanel(
-                contentRect: frame,
-                styleMask: [.borderless, .nonactivatingPanel],
-                backing: .buffered,
-                defer: false
-            )
-            created.isOpaque = false
-            created.backgroundColor = .clear
-            created.hasShadow = false
-            created.ignoresMouseEvents = true
-            created.level = .floating
-            created.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle, .fullScreenAuxiliary]
-            let host = NSView(frame: NSRect(origin: .zero, size: frame.size))
-            host.wantsLayer = true
-            created.contentView = host
-            panel = created
+            let created = makeOverlayPanel(frame: frame)
+            ripplePanel = created
             p = created
         }
 
         p.setFrame(frame, display: true)
-        guard let root = p.contentView?.layer else { return }
-        root.sublayers?.forEach { $0.removeFromSuperlayer() }
+        p.contentView?.frame = NSRect(origin: .zero, size: frame.size)
+        if let root = p.contentView?.layer {
+            root.sublayers?.forEach { $0.removeFromSuperlayer() }
+            let center = CGPoint(x: frame.width / 2, y: frame.height / 2)
 
-        let ring = CAShapeLayer()
-        ring.frame = root.bounds
-        ring.path = CGPath(ellipseIn: root.bounds.insetBy(dx: 6, dy: 6), transform: nil)
-        ring.fillColor = NSColor.systemCyan.withAlphaComponent(0.16).cgColor
-        ring.strokeColor = NSColor.systemCyan.withAlphaComponent(0.92).cgColor
-        ring.lineWidth = 2.5
-        root.addSublayer(ring)
+            let outerRect = CGRect(x: center.x - 20, y: center.y - 20, width: 40, height: 40)
+            let ring = CAShapeLayer()
+            ring.frame = outerRect
+            ring.path = CGPath(ellipseIn: CGRect(origin: .zero, size: outerRect.size), transform: nil)
+            ring.fillColor = NSColor.systemCyan.withAlphaComponent(0.16).cgColor
+            ring.strokeColor = NSColor.systemCyan.withAlphaComponent(0.95).cgColor
+            ring.lineWidth = 2.4
+            root.addSublayer(ring)
 
-        let scale = CABasicAnimation(keyPath: "transform.scale")
-        scale.fromValue = 0.45
-        scale.toValue = 1.25
-        let opacity = CABasicAnimation(keyPath: "opacity")
-        opacity.fromValue = 1.0
-        opacity.toValue = 0.0
-        let group = CAAnimationGroup()
-        group.animations = [scale, opacity]
-        group.duration = 0.36
-        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        group.fillMode = .forwards
-        group.isRemovedOnCompletion = false
-        ring.add(group, forKey: "ripple")
+            let dot = CAShapeLayer()
+            dot.frame = CGRect(x: center.x - 4, y: center.y - 4, width: 8, height: 8)
+            dot.path = CGPath(ellipseIn: CGRect(x: 0, y: 0, width: 8, height: 8), transform: nil)
+            dot.fillColor = NSColor.systemCyan.cgColor
+            root.addSublayer(dot)
 
+            let scale = CABasicAnimation(keyPath: "transform.scale")
+            scale.fromValue = 0.45
+            scale.toValue = 1.35
+            let opacity = CABasicAnimation(keyPath: "opacity")
+            opacity.fromValue = 1.0
+            opacity.toValue = 0.0
+            let group = CAAnimationGroup()
+            group.animations = [scale, opacity]
+            group.duration = 0.42
+            group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            group.fillMode = .forwards
+            group.isRemovedOnCompletion = false
+            ring.add(group, forKey: "ripple")
+
+            if let label, !label.isEmpty {
+                let text = CATextLayer()
+                let clipped = String(label.prefix(14))
+                let pillW: CGFloat = min(132, max(44, CGFloat(clipped.count) * 10 + 18))
+                let pillH: CGFloat = 20
+                let pillFrame = CGRect(
+                    x: (frame.width - pillW) / 2,
+                    y: center.y + 18,
+                    width: pillW,
+                    height: pillH
+                )
+                let pillBg = CALayer()
+                pillBg.frame = pillFrame
+                pillBg.cornerRadius = 10
+                pillBg.backgroundColor = NSColor.black.withAlphaComponent(0.76).cgColor
+                pillBg.borderWidth = 0.75
+                pillBg.borderColor = NSColor.systemCyan.withAlphaComponent(0.8).cgColor
+                root.addSublayer(pillBg)
+
+                text.frame = CGRect(x: 6, y: 2.5, width: pillW - 12, height: 15)
+                text.string = clipped
+                text.fontSize = 11
+                text.alignmentMode = .center
+                text.truncationMode = .end
+                text.contentsScale = p.backingScaleFactor
+                text.foregroundColor = NSColor.white.cgColor
+                pillBg.addSublayer(text)
+
+                let pillFade = CABasicAnimation(keyPath: "opacity")
+                pillFade.fromValue = 1.0
+                pillFade.toValue = 0.0
+                pillFade.beginTime = CACurrentMediaTime() + 0.18
+                pillFade.duration = 0.28
+                pillFade.fillMode = .forwards
+                pillFade.isRemovedOnCompletion = false
+                pillBg.add(pillFade, forKey: "fade")
+            }
+        }
         p.orderFrontRegardless()
+
+        if let cgBox = targetCGRect, cgBox.width > 4, cgBox.height > 4, cgBox.width < 1600, cgBox.height < 1200 {
+            let boxAppKitY = primaryH > 0 ? (primaryH - cgBox.origin.y - cgBox.height) : cgBox.origin.y
+            let pad: CGFloat = 4
+            let boxFrame = NSRect(
+                x: (cgBox.origin.x - pad).rounded(),
+                y: (boxAppKitY - pad).rounded(),
+                width: (cgBox.width + pad * 2).rounded(),
+                height: (cgBox.height + pad * 2).rounded()
+            )
+            let bp: NSPanel
+            if let existingBox = boxPanel {
+                bp = existingBox
+            } else {
+                let created = makeOverlayPanel(frame: boxFrame)
+                boxPanel = created
+                bp = created
+            }
+            bp.setFrame(boxFrame, display: true)
+            bp.contentView?.frame = NSRect(origin: .zero, size: boxFrame.size)
+            if let root = bp.contentView?.layer {
+                root.sublayers?.forEach { $0.removeFromSuperlayer() }
+                let outline = CAShapeLayer()
+                outline.frame = root.bounds
+                let inset = root.bounds.insetBy(dx: 2, dy: 2)
+                outline.path = CGPath(roundedRect: inset, cornerWidth: 6, cornerHeight: 6, transform: nil)
+                outline.fillColor = NSColor.systemCyan.withAlphaComponent(0.08).cgColor
+                outline.strokeColor = NSColor.systemCyan.withAlphaComponent(0.85).cgColor
+                outline.lineWidth = 2.0
+                root.addSublayer(outline)
+
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = 1.0
+                fade.toValue = 0.0
+                fade.beginTime = CACurrentMediaTime() + 0.14
+                fade.duration = 0.34
+                fade.fillMode = .forwards
+                fade.isRemovedOnCompletion = false
+                outline.add(fade, forKey: "fadeBox")
+            }
+            bp.orderFrontRegardless()
+        } else {
+            boxPanel?.orderOut(nil)
+        }
+
         hideWork?.cancel()
         let work = DispatchWorkItem { [weak p] in
             p?.orderOut(nil)
+            boxPanel?.orderOut(nil)
         }
         hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.38, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.50, execute: work)
     }
 }

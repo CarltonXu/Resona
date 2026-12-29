@@ -135,14 +135,11 @@ private struct PetMouseCatcher: NSViewRepresentable {
             if didDrag {
                 let target = NSPoint(x: dragStartOrigin.x + dx,
                                      y: dragStartOrigin.y + dy)
-                Task { @MainActor [weak controller] in
-                    controller?.dragTarget(origin: target)
-                }
                 samples.append((event.timestamp, current))
                 samples.removeAll { event.timestamp - $0.time > 0.14 }
                 let velocity = currentVelocity()
                 Task { @MainActor [weak controller] in
-                    controller?.dragMoved(velocity: velocity)
+                    controller?.dragUpdated(origin: target, velocity: velocity)
                 }
             }
         }

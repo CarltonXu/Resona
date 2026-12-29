@@ -31,6 +31,7 @@ final class DesktopAutomationEngine: ObservableObject {
 
     private var activeTask: Task<Void, Never>?
     private var activeToolTask: Task<String, Error>?
+    private var activeStreamRunID: UUID?
     private var onToolStatus: (@MainActor (String) -> Void)?
     private var killSwitch = DesktopKillSwitch()
     private var localEscMonitor: Any?
@@ -53,6 +54,30 @@ final class DesktopAutomationEngine: ObservableObject {
         if let line, !line.isEmpty {
             onToolStatus?(line)
         }
+    }
+
+    private func currentRunIDForSteps() -> UUID? {
+        activeStreamRunID ?? intelligence.activePetChatRunID
+    }
+
+    @discardableResult
+    private func startStep(kind: PetChatStep.Kind, title: String, detail: String? = nil) -> UUID? {
+        updateStatus(title)
+        return intelligence.startPetChatStep(
+            kind: kind,
+            title: title,
+            detail: detail,
+            runID: currentRunIDForSteps()
+        )
+    }
+
+    private func finishStep(id: UUID?, status: PetChatStep.Status = .done, detail: String? = nil) {
+        intelligence.completePetChatStep(
+            id: id,
+            status: status,
+            detail: detail,
+            runID: currentRunIDForSteps()
+        )
     }
 
     func runAsTool(
@@ -166,8 +191,9 @@ final class DesktopAutomationEngine: ObservableObject {
         let isChinese = settings.l10n.isChinese
         updateStatus(isChinese ? "⚡ 正在直连解析…" : "⚡ Streaming action…")
 
+        let runID = intelligence.beginPetChatStream(contextKey: contextKey)
+        activeStreamRunID = runID
         intelligence.appendPetChatUserMessage(trimmed, contextKey: contextKey)
-        intelligence.streamingPetChatAnswer = ""
         installEscapeMonitors()
 
         activeTask = Task { @MainActor [weak self] in
@@ -178,8 +204,12 @@ final class DesktopAutomationEngine: ObservableObject {
                 self.isRunning = false
                 self.statusLine = nil
                 self.pendingConfirmation = nil
-                if !handedOff && self.intelligence.streamingPetChatAnswer != nil {
-                    self.intelligence.streamingPetChatAnswer = nil
+                self.activeStreamRunID = nil
+                if !handedOff {
+                    // Only clean up if the run wasn't already committed by appendPetChatAssistantMessage / Error.
+                    if self.intelligence.activePetChatRunID == runID {
+                        self.intelligence.clearActivePetChatRun()
+                    }
                 }
             }
             do {
@@ -191,6 +221,7 @@ final class DesktopAutomationEngine: ObservableObject {
                     let prior = history.suffix(4).map { "Q: \($0.question)\nA: \($0.answer)" }.joined(separator: "\n\n")
                     historyParts.append("Recent chat:\n\(prior)")
                 }
+                let throttle = PartialStreamThrottle(interval: 0.05)
                 let outcome = try await self.runStreamingPlannerLoopOutcome(
                     goal: trimmed,
                     startedAt: Date(),
@@ -202,9 +233,10 @@ final class DesktopAutomationEngine: ObservableObject {
                     agentCapabilitiesHint: externalCapabilitiesHint,
                     captureUnattachedTurnZero: false,
                     onSayPartial: { [weak self] partial in
+                        guard throttle.shouldEmit(partial) else { return }
                         Task { @MainActor [weak self] in
                             guard let self else { return }
-                            self.intelligence.streamingPetChatAnswer = partial
+                            self.intelligence.updatePetChatStreaming(partial, runID: runID, contextKey: contextKey)
                         }
                     }
                 )
@@ -212,7 +244,14 @@ final class DesktopAutomationEngine: ObservableObject {
                 switch outcome {
                 case .handoffToAgent:
                     handedOff = true
-                    self.intelligence.streamingPetChatAnswer = nil
+                    let handoffID = self.startStep(
+                        kind: .handoff,
+                        title: isChinese ? "转交智能体工具引擎" : "Handing off to Agent tools",
+                        detail: externalCapabilitiesHint.isEmpty ? nil : String(externalCapabilitiesHint.prefix(60))
+                    )
+                    self.finishStep(id: handoffID, status: .done)
+                    self.intelligence.clearActivePetChatRun(preserveSteps: true)
+                    self.activeStreamRunID = nil
                     self.isRunning = false
                     self.statusLine = nil
                     self.removeEscapeMonitors()
@@ -221,22 +260,24 @@ final class DesktopAutomationEngine: ObservableObject {
                     let msg = reply.trimmingCharacters(in: .whitespacesAndNewlines)
                     let targetKey = self.effectiveReplyContextKey(fallback: contextKey)
                     if !msg.isEmpty {
-                        self.intelligence.appendPetChatAssistantMessage(msg, contextKey: targetKey)
+                        self.intelligence.appendPetChatAssistantMessage(msg, contextKey: targetKey, runID: runID)
                     } else {
-                        self.intelligence.streamingPetChatAnswer = nil
+                        self.intelligence.clearActivePetChatRun()
                     }
                 }
             } catch is CancellationError {
-                self.intelligence.streamingPetChatAnswer = nil
+                self.intelligence.finishRemainingRunningPetChatSteps(status: .cancelled, runID: runID)
                 self.intelligence.appendPetChatAssistantMessage(
-                    isChinese ? "🛑 已急停取消当前桌面操作。" : "🛑 Desktop action aborted.",
-                    contextKey: self.effectiveReplyContextKey(fallback: contextKey)
+                    isChinese ? "已急停取消当前桌面操作。" : "Desktop action aborted.",
+                    contextKey: self.effectiveReplyContextKey(fallback: contextKey),
+                    runID: runID
                 )
             } catch {
-                self.intelligence.streamingPetChatAnswer = nil
-                self.intelligence.appendPetChatAssistantMessage(
+                self.intelligence.finishRemainingRunningPetChatSteps(status: .failed, runID: runID)
+                self.intelligence.appendPetChatErrorMessage(
                     isChinese ? "操作未完成：\(error.localizedDescription)" : "Action failed: \(error.localizedDescription)",
-                    contextKey: self.effectiveReplyContextKey(fallback: contextKey)
+                    contextKey: self.effectiveReplyContextKey(fallback: contextKey),
+                    runID: runID
                 )
             }
         }
@@ -253,6 +294,8 @@ final class DesktopAutomationEngine: ObservableObject {
         let isChinese = settings.l10n.isChinese
         updateStatus(isChinese ? "正在高速解析指令…" : "Dispatching action…")
 
+        let runID = intelligence.beginPetChatStream(contextKey: contextKey)
+        activeStreamRunID = runID
         intelligence.appendPetChatUserMessage(trimmed, contextKey: contextKey)
         installEscapeMonitors()
 
@@ -263,6 +306,10 @@ final class DesktopAutomationEngine: ObservableObject {
                 self.isRunning = false
                 self.statusLine = nil
                 self.pendingConfirmation = nil
+                self.activeStreamRunID = nil
+                if self.intelligence.activePetChatRunID == runID {
+                    self.intelligence.clearActivePetChatRun()
+                }
             }
             do {
                 let finalSummary = try await self.runPipeline(
@@ -274,17 +321,23 @@ final class DesktopAutomationEngine: ObservableObject {
                 let msg = finalSummary.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !msg.isEmpty {
                     let targetKey = self.effectiveReplyContextKey(fallback: contextKey)
-                    self.intelligence.appendPetChatAssistantMessage(msg, contextKey: targetKey)
+                    self.intelligence.appendPetChatAssistantMessage(msg, contextKey: targetKey, runID: runID)
+                } else {
+                    self.intelligence.clearActivePetChatRun()
                 }
             } catch is CancellationError {
+                self.intelligence.finishRemainingRunningPetChatSteps(status: .cancelled, runID: runID)
                 self.intelligence.appendPetChatAssistantMessage(
-                    isChinese ? "🛑 已急停取消当前桌面操作。" : "🛑 Desktop action aborted.",
-                    contextKey: self.effectiveReplyContextKey(fallback: contextKey)
+                    isChinese ? "已急停取消当前桌面操作。" : "Desktop action aborted.",
+                    contextKey: self.effectiveReplyContextKey(fallback: contextKey),
+                    runID: runID
                 )
             } catch {
-                self.intelligence.appendPetChatAssistantMessage(
+                self.intelligence.finishRemainingRunningPetChatSteps(status: .failed, runID: runID)
+                self.intelligence.appendPetChatErrorMessage(
                     isChinese ? "操作未完成：\(error.localizedDescription)" : "Action failed: \(error.localizedDescription)",
-                    contextKey: self.effectiveReplyContextKey(fallback: contextKey)
+                    contextKey: self.effectiveReplyContextKey(fallback: contextKey),
+                    runID: runID
                 )
             }
         }
@@ -295,6 +348,8 @@ final class DesktopAutomationEngine: ObservableObject {
             pendingConfirmation = nil
             pending.continueWith(false)
         }
+        let cancelledRunID = activeStreamRunID
+        activeStreamRunID = nil
         activeTask?.cancel()
         activeTask = nil
         activeToolTask?.cancel()
@@ -302,10 +357,14 @@ final class DesktopAutomationEngine: ObservableObject {
         onToolStatus = nil
         if announce && isRunning {
             let isChinese = settings.l10n.isChinese
+            intelligence.finishRemainingRunningPetChatSteps(status: .cancelled, runID: cancelledRunID)
             intelligence.appendPetChatAssistantMessage(
-                isChinese ? "🛑 已急停取消操作（双击 Esc 可随时中断）。" : "🛑 Action cancelled.",
-                contextKey: currentContextKey()
+                isChinese ? "已急停取消操作（双击 Esc 可随时中断）。" : "Action cancelled.",
+                contextKey: currentContextKey(),
+                runID: cancelledRunID
             )
+        } else if let cancelledRunID, intelligence.activePetChatRunID == cancelledRunID {
+            intelligence.clearActivePetChatRun()
         }
         isRunning = false
         statusLine = nil
@@ -561,13 +620,16 @@ final class DesktopAutomationEngine: ObservableObject {
         system: String,
         user: String,
         image: Data,
-        temperature: Double
+        temperature: Double,
+        detail: String = "low",
+        allowConversationalProse: Bool = false,
+        onPartialText: (@Sendable (String) -> Void)? = nil
     ) -> (stream: AsyncStream<DesktopCommand>, task: Task<String, Error>) {
         var continuation: AsyncStream<DesktopCommand>.Continuation!
         let stream = AsyncStream<DesktopCommand> { cont in
             continuation = cont
         }
-        let collector = LockedCommandCollector()
+        let collector = LockedCommandCollector(allowConversationalProse: allowConversationalProse)
         let contRef = continuation!
         let primaryClient = LLMClient(settings: settings)
         let task = Task { () -> String in
@@ -578,9 +640,13 @@ final class DesktopAutomationEngine: ObservableObject {
                     user: user,
                     images: [image],
                     temperature: temperature,
-                    detail: "low"
+                    detail: detail
                 ) { delta in
-                    for cmd in collector.push(delta: delta) {
+                    let out = collector.push(delta: delta)
+                    if let partial = out.partialText, !partial.isEmpty {
+                        onPartialText?(partial)
+                    }
+                    for cmd in out.commands {
                         contRef.yield(cmd)
                     }
                 }
@@ -590,15 +656,19 @@ final class DesktopAutomationEngine: ObservableObject {
                 return full
             } catch {
                 if !collector.hasEmitted && primaryClient.modelName != fastClient.modelName {
-                    let retryCollector = LockedCommandCollector()
+                    let retryCollector = LockedCommandCollector(allowConversationalProse: allowConversationalProse)
                     let full = try await primaryClient.chatWithImagesStream(
                         system: system,
                         user: user,
                         images: [image],
                         temperature: temperature,
-                        detail: "low"
+                        detail: detail
                     ) { delta in
-                        for cmd in retryCollector.push(delta: delta) {
+                        let out = retryCollector.push(delta: delta)
+                        if let partial = out.partialText, !partial.isEmpty {
+                            onPartialText?(partial)
+                        }
+                        for cmd in out.commands {
                             contRef.yield(cmd)
                         }
                     }
@@ -692,7 +762,10 @@ final class DesktopAutomationEngine: ObservableObject {
         }
         let fastClient = LLMClient.fastTask(settings: settings)
         let conversationRule = allowConversationalOnly
-            ? "- If the user is simply asking a question or requesting analysis/summary from the visible window or Context without needing UI actions, answer directly using `say \"...\"` or `done \"...\"` (respond in the user's language)."
+            ? """
+            - If the user asks a question, explanation, translation, or window/content summary (rather than clicking/typing UI actions), write a complete, well-structured Markdown reply inside `done "..."` (multiple lines allowed inside quotes; use `\\n` or literal newlines).
+            - Never cut replies short: include all concrete details visible in Context, Elements, or the screenshot.
+            """
             : "- Never execute delete/pay/submit without confirm \"...\"."
         let agentLineRule = allowAgentHandoff
             ? "\n        need_agent                 (ONLY if answering requires external tools/history not on screen: \(agentCapabilitiesHint))"
@@ -701,8 +774,8 @@ final class DesktopAutomationEngine: ObservableObject {
             ? "\n        - If the user asks to query \(agentCapabilitiesHint), past meetings, or external messages not visible on the current screen, emit ONLY `need_agent` on line 1 and stop immediately."
             : ""
         let system = """
-        You execute macOS desktop & browser actions in streaming line mode (Freefall style). Emit ONLY short command lines, one per line, NO prose or markdown fences.
-        Each line executes immediately the moment it finishes streaming.
+        You execute macOS desktop & browser actions in streaming line mode (Freefall style). Emit ONLY short command lines (or a multiline quoted `done "..."` summary), NO extra chatter or markdown fences around commands.
+        Each action line executes immediately the moment it finishes streaming.
 
         Available commands:
         open_url "https://..."     (open URL in default browser)
@@ -719,10 +792,10 @@ final class DesktopAutomationEngine: ObservableObject {
         watch_video                (start Video Watch auto recording & AI summary on attached browser)\(agentLineRule)
         say "short update"         (brief live reply shown to user)
         confirm "reason"           (ask confirmation before destructive/payment action)
-        done "summary"             (finish task with concise reply)
+        done "reply"               (complete task with final Markdown reply or summary)
 
         Rules:
-        - Start immediately with the first action line (or `say`/`done`/`need_agent`); never emit commentary outside commands.
+        - Start immediately with the first action line (or `done`/`need_agent`); never emit commentary outside commands.
         - When clicking a visible button/link/tab/toggle/input, prefer `press #N` if listed; otherwise `click X Y` at the exact pixel center on the attached screenshot.
         - If filling a field not listed as #N, emit `click X Y` on the input box first, then `type "text\\n"`.
         - If an action accomplishes the whole user goal right away, follow it with `done "..."` in the same turn so we finish in 1 round!
@@ -738,18 +811,19 @@ final class DesktopAutomationEngine: ObservableObject {
 
         for turn in 0..<6 {
             try Task.checkCancellation()
-            updateStatus(
-                isChinese
-                    ? (turn == 0 ? "⚡ 正在直连解析并流式执行…" : "正在继续第 \(turn + 1) 步…")
-                    : "⚡ Streaming step \(turn + 1)…"
-            )
-
             let preferred = DesktopControlService.pickTargetCandidate(perception: perception, goal: goal)
             let canCaptureFrame = perception.screenCaptureAuthorized
                 && (perception.isAttached || turn > 0 || captureUnattachedTurnZero)
             let captureWinID: UInt32? = canCaptureFrame
                 ? (preferred?.windowID ?? perception.attachedWindowIDValue)
                 : nil
+            let observeStepID = startStep(
+                kind: .observe,
+                title: isChinese
+                    ? (turn == 0 ? "读取窗口画面与控件树" : "刷新画面状态（第 \(turn + 1) 步）")
+                    : (turn == 0 ? "Inspecting window & UI tree" : "Refreshing window state (step \(turn + 1))"),
+                detail: preferred?.appName ?? perception.attached?.appName
+            )
 
             // Parallel capture: run AX tree walk, window screenshot (reusing fresh cache on turn 0),
             // and active browser tab metadata concurrently rather than serially.
@@ -762,7 +836,8 @@ final class DesktopAutomationEngine: ObservableObject {
                 return CGRect(x: cand.frame.origin.x, y: cgY, width: cand.frame.size.width, height: cand.frame.size.height)
             }
 
-            let cachedTurnZeroFrame: CGImage? = (turn == 0 && captureWinID != nil)
+            let needsCrispScreen = allowConversationalOnly
+            let cachedTurnZeroFrame: CGImage? = (!needsCrispScreen && turn == 0 && captureWinID != nil)
                 ? perception.recentCachedWindowFrame(for: captureWinID!, maxAge: 1.5)
                 : nil
 
@@ -784,20 +859,41 @@ final class DesktopAutomationEngine: ObservableObject {
                     windowTitleHint: targetTitle
                 )
             }.value
+            let shouldReadLiveAXText = turn == 0
+                && allowConversationalOnly
+                && settings.screenTextToLLMEnabled
+                && !perception.watchingPaused
+                && AXIsProcessTrusted()
+                && targetPID != 0
+            let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+            let primaryScreenH = AXWindowHelper.primaryScreenHeight > 0 ? AXWindowHelper.primaryScreenHeight : 900
+            let attachedFrame = perception.attachedWindowFrame
+            async let axTextTask: String = {
+                guard shouldReadLiveAXText else { return "" }
+                let snap = await perception.service.readAccessibilitySnapshot(
+                    pid: targetPID,
+                    windowFrame: attachedFrame ?? preferred?.frame,
+                    isFrontmostTarget: frontPID == targetPID,
+                    primaryScreenHeight: primaryScreenH
+                )
+                return OCRTextCleaner.clean(lines: snap.lines)
+            }()
             async let tabTask = BrowserWatchService.readActiveTabInfo(bundleID: nil, appName: targetAppName)
             let perceptionService = perception.service
+            let captureMaxDim: CGFloat = needsCrispScreen ? 1600 : 1280
             async let frameTask: CGImage? = {
                 if let cachedTurnZeroFrame { return cachedTurnZeroFrame }
                 guard let captureWinID else { return nil }
-                return try? await perceptionService.captureWindowFrame(windowID: captureWinID, maxWidth: 1280)
+                return try? await perceptionService.captureWindowFrame(windowID: captureWinID, maxWidth: captureMaxDim)
             }()
 
-            var (snap, activeTab, rawFrame) = await (axTask, tabTask, frameTask)
+            var (snap, liveAXText, activeTab, rawFrame) = await (axTask, axTextTask, tabTask, frameTask)
             if snap.isSensitiveApp {
+                finishStep(id: observeStepID, status: .failed, detail: isChinese ? "受保护安全窗口" : "Protected app")
                 return .completed(
                     isChinese
-                        ? "⛔ 当前聚焦窗口为密码管理/安全应用，出于隐私保护已停止自动读取与操作。"
-                        : "⛔ Focused window is a protected security app; automation refused."
+                        ? "当前聚焦窗口为密码管理/安全应用，出于隐私保护已停止自动读取与操作。"
+                        : "Focused window is a protected security app; automation refused."
                 )
             }
 
@@ -806,7 +902,10 @@ final class DesktopAutomationEngine: ObservableObject {
                 let masked = DesktopControlService.maskSensitiveRegions(
                     in: frame, windowCGFrame: snap.cgFrame, secureRects: snap.secureRects
                 )
-                if let encoded = BrowserWatchService.encodeJPEGWithDimensions(from: masked, maxDimension: 1280, quality: 0.68) {
+                let jpegQuality: CGFloat = needsCrispScreen ? 0.78 : 0.68
+                if let encoded = BrowserWatchService.encodeJPEGWithDimensions(
+                    from: masked, maxDimension: captureMaxDim, quality: jpegQuality
+                ) {
                     let mapping = snap.cgFrame.map { cgFrame in
                         DesktopShotMapping(
                             shotWidth: encoded.width,
@@ -820,13 +919,40 @@ final class DesktopAutomationEngine: ObservableObject {
                     turnShot = (encoded.data, mapping)
                 }
             }
+            let observeSummary: String = {
+                var parts: [String] = []
+                if !snap.appName.isEmpty { parts.append(snap.appName) }
+                if !snap.elements.isEmpty {
+                    parts.append(isChinese ? "\(snap.elements.count) 个控件" : "\(snap.elements.count) elements")
+                }
+                if let m = turnShot?.mapping {
+                    parts.append("\(m.shotWidth)×\(m.shotHeight)")
+                }
+                return parts.joined(separator: " · ")
+            }()
+            finishStep(id: observeStepID, status: .done, detail: observeSummary.isEmpty ? nil : observeSummary)
+
+            let visionDetail = (needsCrispScreen || snap.elements.count < 8) ? "high" : "low"
+            let planStepID = startStep(
+                kind: .plan,
+                title: isChinese
+                    ? (turn == 0 ? "流式理解并规划执行" : "规划第 \(turn + 1) 步动作")
+                    : (turn == 0 ? "Streaming plan & response" : "Planning step \(turn + 1)")
+            )
 
             func makeUserPrompt(mapping: DesktopShotMapping?) -> String {
                 let table = DesktopElementTableFormatter.compactTable(elements: snap.elements, mapping: mapping)
                 var parts: [String] = []
                 parts.append("Goal: \(goal)")
-                if turn == 0, !extraContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    parts.append("Context:\n\(String(extraContext.prefix(6_000)))")
+                if turn == 0 {
+                    let trimmedLiveAX = liveAXText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmedExtra = extraContext.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedLiveAX.isEmpty {
+                        parts.append("Live Window Content (Accessibility):\n\(String(trimmedLiveAX.prefix(6_000)))")
+                    }
+                    if !trimmedExtra.isEmpty {
+                        parts.append("Context:\n\(String(trimmedExtra.prefix(6_000)))")
+                    }
                 }
                 if canCaptureFrame || perception.isAttached || turn > 0 {
                     parts.append("Current window: \(snap.appName) | \(snap.windowTitle)")
@@ -854,6 +980,14 @@ final class DesktopAutomationEngine: ObservableObject {
             var finishedDone = false
             var requestedHandoff = false
             var lineStreamError: Error?
+            var rawStreamOutput = ""
+            var markedPlanDone = false
+            func markPlanFinishedOnce() {
+                if !markedPlanDone {
+                    markedPlanDone = true
+                    finishStep(id: planStepID, status: .done)
+                }
+            }
 
             if let shot = turnShot {
                 let (stream, streamTask) = startStreamingVisionCommands(
@@ -861,12 +995,18 @@ final class DesktopAutomationEngine: ObservableObject {
                     system: system,
                     user: makeUserPrompt(mapping: shot.mapping),
                     image: shot.data,
-                    temperature: 0.15
+                    temperature: 0.15,
+                    detail: visionDetail,
+                    allowConversationalProse: allowConversationalOnly,
+                    onPartialText: { partial in
+                        onSayPartial?(partial)
+                    }
                 )
                 do {
                     try await withTaskCancellationHandler {
                         for await c in stream {
                             try Task.checkCancellation()
+                            markPlanFinishedOnce()
                             if case .needAgent = c, allowAgentHandoff {
                                 requestedHandoff = true
                                 streamTask.cancel()
@@ -893,46 +1033,82 @@ final class DesktopAutomationEngine: ObservableObject {
                     } onCancel: {
                         streamTask.cancel()
                     }
+                    markPlanFinishedOnce()
                     if requestedHandoff {
                         _ = try? await streamTask.value
                         return .handoffToAgent
                     }
                     if !finishedDone {
-                        _ = try await streamTask.value
+                        rawStreamOutput = try await streamTask.value
                     } else {
                         _ = try? await streamTask.value
                     }
                 } catch {
-                    if requestedHandoff { return .handoffToAgent }
+                    if requestedHandoff {
+                        markPlanFinishedOnce()
+                        return .handoffToAgent
+                    }
                     if executedThisTurn.isEmpty && !finishedDone && spokenUpdates.isEmpty {
                         // Vision unavailable or rejected by model: fall back seamlessly to AX text stream.
-                        _ = try await streamAndDispatch(
+                        finishStep(id: planStepID, status: .done, detail: isChinese ? "切换控件文本模式" : "Fallback to AX text")
+                        let fallbackPlanID = startStep(
+                            kind: .plan,
+                            title: isChinese ? "控件文本流式推理" : "AX-only stream planning"
+                        )
+                        rawStreamOutput = try await streamAndDispatch(
                             client: fastClient, system: system, user: makeUserPrompt(mapping: nil),
                             snapshot: &snap, executedLog: &executedThisTurn,
                             doneSummary: &latestSummary, finished: &finishedDone,
                             requestedHandoff: &requestedHandoff, firstError: &lineStreamError,
                             spokenUpdates: &spokenUpdates, onSayPartial: onSayPartial,
                             allowAgentHandoff: allowAgentHandoff,
+                            allowConversationalProse: allowConversationalOnly,
+                            onFirstCommand: { [weak self] in
+                                self?.finishStep(id: fallbackPlanID, status: .done)
+                            },
                             isChinese: isChinese
                         )
+                        finishStep(id: fallbackPlanID, status: .done)
                         if requestedHandoff { return .handoffToAgent }
                     } else if !finishedDone {
+                        finishStep(id: planStepID, status: .failed, detail: error.localizedDescription)
                         lineStreamError = error
                     }
                 }
             } else {
-                _ = try await streamAndDispatch(
+                rawStreamOutput = try await streamAndDispatch(
                     client: fastClient, system: system, user: makeUserPrompt(mapping: nil),
                     snapshot: &snap, executedLog: &executedThisTurn,
                     doneSummary: &latestSummary, finished: &finishedDone,
                     requestedHandoff: &requestedHandoff, firstError: &lineStreamError,
                     spokenUpdates: &spokenUpdates, onSayPartial: onSayPartial,
                     allowAgentHandoff: allowAgentHandoff,
+                    allowConversationalProse: allowConversationalOnly,
+                    onFirstCommand: {
+                        markPlanFinishedOnce()
+                    },
                     isChinese: isChinese
                 )
+                markPlanFinishedOnce()
                 if requestedHandoff { return .handoffToAgent }
             }
-            if let lineStreamError { throw lineStreamError }
+            if let lineStreamError {
+                finishStep(id: planStepID, status: .failed, detail: lineStreamError.localizedDescription)
+                throw lineStreamError
+            }
+
+            if allowConversationalOnly && latestSummary.isEmpty && spokenUpdates.isEmpty {
+                let rawTrim = rawStreamOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+                if rawTrim.lowercased().contains("need_agent") && allowAgentHandoff {
+                    return .handoffToAgent
+                }
+                if let extracted = DesktopLineStreamBuffer.extractFallbackProse(from: rawTrim),
+                   !extracted.isEmpty,
+                   extracted.lowercased() != "need_agent" {
+                    latestSummary = extracted
+                    finishedDone = true
+                }
+            }
 
             turnHistory.append(contentsOf: executedThisTurn)
             if finishedDone { break }
@@ -944,15 +1120,26 @@ final class DesktopAutomationEngine: ObservableObject {
         Self.logger.info("DesktopAgent loop completed in \(String(format: "%.2f", elapsed))s (actions=\(turnHistory.count))")
         var result: String
         if !latestSummary.isEmpty {
-            result = latestSummary
+            if latestSummary.count < 16 && !spokenUpdates.isEmpty {
+                result = spokenUpdates.joined(separator: "\n") + "\n\n" + latestSummary
+            } else {
+                result = latestSummary
+            }
         } else if !spokenUpdates.isEmpty {
             result = spokenUpdates.joined(separator: "\n")
         } else if turnHistory.isEmpty {
-            result = isChinese
-                ? "未能在当前窗口定位到匹配的操作目标，建议检查辅助功能/录屏权限或更具体地描述要点击的按钮文字。"
-                : "Could not locate a matching control in the target window. Try describing the button label more specifically."
+            if allowConversationalOnly && allowAgentHandoff {
+                return .handoffToAgent
+            }
+            result = allowConversationalOnly
+                ? (isChinese
+                    ? "未能从当前窗口读取到足够内容来回答，请确认已开启「屏幕录制」与「辅助功能」权限，且未关闭「画面文字可发给大模型」或暂停看屏。"
+                    : "Could not read enough visible window content to answer. Verify Screen Recording & Accessibility permissions and that screen sharing to LLM is enabled.")
+                : (isChinese
+                    ? "未能在当前窗口定位到匹配的操作目标，建议检查辅助功能/录屏权限或更具体地描述要点击的按钮文字。"
+                    : "Could not locate a matching control in the target window. Try describing the button label more specifically.")
         } else {
-            result = isChinese ? "✅ 已完成相关桌面操作。" : "✅ Desktop actions completed."
+            result = isChinese ? "已完成相关桌面操作。" : "Desktop actions completed."
         }
 
         if includePostSnapshot && !turnHistory.isEmpty {
@@ -978,13 +1165,15 @@ final class DesktopAutomationEngine: ObservableObject {
         client: LLMClient,
         system: String,
         user: String,
-        temperature: Double
+        temperature: Double,
+        allowConversationalProse: Bool = false,
+        onPartialText: (@Sendable (String) -> Void)? = nil
     ) -> (stream: AsyncStream<DesktopCommand>, task: Task<String, Error>) {
         var continuation: AsyncStream<DesktopCommand>.Continuation!
         let stream = AsyncStream<DesktopCommand> { cont in
             continuation = cont
         }
-        let collector = LockedCommandCollector()
+        let collector = LockedCommandCollector(allowConversationalProse: allowConversationalProse)
         let contRef = continuation!
         let task = Task { () -> String in
             defer { contRef.finish() }
@@ -993,7 +1182,11 @@ final class DesktopAutomationEngine: ObservableObject {
                 user: user,
                 temperature: temperature
             ) { delta in
-                for cmd in collector.push(delta: delta) {
+                let out = collector.push(delta: delta)
+                if let partial = out.partialText, !partial.isEmpty {
+                    onPartialText?(partial)
+                }
+                for cmd in out.commands {
                     contRef.yield(cmd)
                 }
             }
@@ -1018,13 +1211,19 @@ final class DesktopAutomationEngine: ObservableObject {
         spokenUpdates: inout [String],
         onSayPartial: (@Sendable (String) -> Void)? = nil,
         allowAgentHandoff: Bool = false,
+        allowConversationalProse: Bool = false,
+        onFirstCommand: (@MainActor () -> Void)? = nil,
         isChinese: Bool
     ) async throws -> String {
         let (stream, streamTask) = startStreamingCommands(
             client: client,
             system: system,
             user: user,
-            temperature: 0.15
+            temperature: 0.15,
+            allowConversationalProse: allowConversationalProse,
+            onPartialText: { partial in
+                onSayPartial?(partial)
+            }
         )
         var activeSnapshot = snapshot
         var stoppedEarly = false
@@ -1032,6 +1231,7 @@ final class DesktopAutomationEngine: ObservableObject {
         try await withTaskCancellationHandler {
             for await cmd in stream {
                 try Task.checkCancellation()
+                onFirstCommand?()
                 do {
                     if case .needAgent = cmd, allowAgentHandoff {
                         requestedHandoff = true
@@ -1091,94 +1291,134 @@ final class DesktopAutomationEngine: ObservableObject {
 
         switch command {
         case .openURL(let urlStr):
-            statusLine = isChinese ? "正在打开网页…" : "Opening URL…"
-            _ = DesktopControlService.openURL(urlStr)
+            let host = URL(string: urlStr)?.host ?? String(urlStr.prefix(48))
+            let stepID = startStep(kind: .action, title: isChinese ? "打开网页" : "Opening URL", detail: host)
+            let ok = DesktopControlService.openURL(urlStr)
+            finishStep(id: stepID, status: ok ? .done : .failed)
             try await Task.sleep(for: .milliseconds(700))
             snapshot = captureCurrentSnapshot(preferred: DesktopControlService.pickBrowserCandidate(perception: perception))
-            return ActionOutcome(acted: true, doneSummary: nil)
+            return ActionOutcome(acted: ok, doneSummary: nil)
 
         case .openApp(let appName):
-            statusLine = isChinese ? "正在打开 \(appName)…" : "Opening \(appName)…"
-            _ = DesktopControlService.openApp(appName)
+            let stepID = startStep(kind: .action, title: isChinese ? "打开或聚焦应用" : "Opening app", detail: appName)
+            let ok = DesktopControlService.openApp(appName)
+            finishStep(id: stepID, status: ok ? .done : .failed)
             try await Task.sleep(for: .milliseconds(550))
             snapshot = DesktopControlService.snapshotTargetWindow()
-            return ActionOutcome(acted: true, doneSummary: nil)
+            return ActionOutcome(acted: ok, doneSummary: nil)
 
         case .attachBrowser:
+            let stepID = startStep(kind: .action, title: isChinese ? "吸附当前浏览器" : "Attaching browser")
             let attachedCand = DesktopControlService.attachToActiveBrowser(perception: perception, focusApp: true)
             snapshot = captureCurrentSnapshot(preferred: attachedCand)
+            finishStep(id: stepID, status: .done, detail: attachedCand?.appName)
             return ActionOutcome(acted: true, doneSummary: nil)
 
         case .pressElement(let id):
             let entry = snapshot.elements.first(where: { $0.id == id })
             if let reason = DesktopSafetyGate.requiresConfirmation(command: command, targetElement: entry) {
+                let confirmID = startStep(kind: .confirm, title: isChinese ? "等待确认敏感操作" : "Awaiting confirmation", detail: reason)
                 let approved = await requestUserConfirmation(reason)
+                finishStep(id: confirmID, status: approved ? .done : .cancelled)
                 guard approved else { throw CancellationError() }
             }
-            if let name = entry?.name, !name.isEmpty {
-                updateStatus(isChinese ? "点击「\(String(name.prefix(18)))」…" : "Clicking \(name)…")
-            }
+            let targetLabel = entry?.name.isEmpty == false ? "「\(String(entry!.name.prefix(24)))」" : "#\(id)"
+            let stepID = startStep(
+                kind: .action,
+                title: isChinese ? "点击控件 \(targetLabel)" : "Clicking \(targetLabel)",
+                detail: "#\(id)"
+            )
             let ok = DesktopControlService.pressElement(id: id, in: snapshot)
+            finishStep(id: stepID, status: ok ? .done : .failed)
             return ActionOutcome(acted: ok, doneSummary: nil)
 
         case .clickPoint(let x, let y):
-            updateStatus(isChinese ? "点击目标位置…" : "Clicking target…")
             let target = shotMapping?.toGlobalCG(shotX: x, shotY: y) ?? PetPoint(x: x, y: y)
-            let ok = DesktopControlService.clickPoint(x: target.x, y: target.y, pid: snapshot.pid)
+            let stepID = startStep(
+                kind: .action,
+                title: isChinese ? "点击窗口位置" : "Clicking target",
+                detail: "(\(Int(x.rounded())), \(Int(y.rounded())))"
+            )
+            let ok = DesktopControlService.clickPoint(x: target.x, y: target.y, pid: snapshot.pid, label: isChinese ? "点击" : "Click")
+            finishStep(id: stepID, status: ok ? .done : .failed)
             if ok { try? await Task.sleep(for: .milliseconds(40)) }
             return ActionOutcome(acted: ok, doneSummary: nil)
 
         case .doubleClickPoint(let x, let y):
-            updateStatus(isChinese ? "双击目标位置…" : "Double-clicking target…")
             let target = shotMapping?.toGlobalCG(shotX: x, shotY: y) ?? PetPoint(x: x, y: y)
-            let ok = DesktopControlService.clickPoint(x: target.x, y: target.y, pid: snapshot.pid, clicks: 2)
+            let stepID = startStep(
+                kind: .action,
+                title: isChinese ? "双击窗口位置" : "Double-clicking",
+                detail: "(\(Int(x.rounded())), \(Int(y.rounded())))"
+            )
+            let ok = DesktopControlService.clickPoint(x: target.x, y: target.y, pid: snapshot.pid, clicks: 2, label: isChinese ? "双击" : "Double-click")
+            finishStep(id: stepID, status: ok ? .done : .failed)
             if ok { try? await Task.sleep(for: .milliseconds(40)) }
             return ActionOutcome(acted: ok, doneSummary: nil)
 
         case .typeElement(let id, let text):
             let entry = id.flatMap { targetID in snapshot.elements.first(where: { $0.id == targetID }) }
             if let reason = DesktopSafetyGate.requiresConfirmation(command: command, targetElement: entry) {
+                let confirmID = startStep(kind: .confirm, title: isChinese ? "等待确认敏感输入" : "Awaiting confirmation", detail: reason)
                 let approved = await requestUserConfirmation(reason)
+                finishStep(id: confirmID, status: approved ? .done : .cancelled)
                 guard approved else { throw CancellationError() }
             }
-            updateStatus(isChinese ? "正在输入内容…" : "Typing…")
+            let cleanPreview = text.replacingOccurrences(of: "\n", with: "↵")
+            let stepID = startStep(
+                kind: .action,
+                title: isChinese ? "输入内容" : "Typing text",
+                detail: String(cleanPreview.prefix(28))
+            )
             let ok = DesktopControlService.typeText(elementID: id, text: text, in: snapshot)
+            finishStep(id: stepID, status: ok ? .done : .failed)
             return ActionOutcome(acted: ok, doneSummary: nil)
 
         case .pressKey(let chord):
+            let stepID = startStep(kind: .action, title: isChinese ? "按键 \(chord)" : "Press \(chord)")
             let ok = DesktopControlService.pressKey(chord, pid: snapshot.pid > 0 ? snapshot.pid : nil)
+            finishStep(id: stepID, status: ok ? .done : .failed)
             return ActionOutcome(acted: ok, doneSummary: nil)
 
         case .scroll(let direction, let lines):
+            let dirText = direction == "up" ? (isChinese ? "向上滚动" : "Scroll up") : (isChinese ? "向下滚动" : "Scroll down")
+            let stepID = startStep(kind: .action, title: dirText, detail: "\(lines) lines")
             let ok = DesktopControlService.scroll(
                 direction: direction,
                 lines: lines,
                 targetFrameCG: snapshot.cgFrame,
                 pid: snapshot.pid > 0 ? snapshot.pid : nil
             )
+            finishStep(id: stepID, status: ok ? .done : .failed)
             return ActionOutcome(acted: ok, doneSummary: nil)
 
         case .wait(let ms):
+            let stepID = startStep(kind: .action, title: isChinese ? "等待画面响应" : "Waiting", detail: "\(ms)ms")
             try await Task.sleep(for: .milliseconds(ms))
+            finishStep(id: stepID, status: .done)
             return ActionOutcome(acted: false, doneSummary: nil)
 
         case .watchVideo:
+            let stepID = startStep(kind: .video, title: isChinese ? "启动浏览器看视频分析" : "Starting Video Watch")
             _ = DesktopControlService.attachToActiveBrowser(perception: perception, focusApp: true)
             videoWatch.startVideoWatch(autoPlayIfSilent: true)
+            finishStep(id: stepID, status: .done)
             let msg = isChinese
-                ? "🎬 已开始自动观看当前视频（系统音转写 + 关键画面分析），完成后会立刻总结给您！"
-                : "🎬 Video Watch started on the attached browser!"
+                ? "已开始自动观看当前视频（系统音转写 + 关键画面分析），完成后会立刻总结给您。"
+                : "Video Watch started on the attached browser."
             return ActionOutcome(acted: true, doneSummary: msg)
 
         case .needAgent:
             return ActionOutcome(acted: false, doneSummary: nil)
 
         case .say(let text):
-            statusLine = text
+            updateStatus(text)
             return ActionOutcome(acted: false, doneSummary: nil)
 
         case .confirm(let reason):
+            let confirmID = startStep(kind: .confirm, title: isChinese ? "等待用户确认" : "Awaiting confirmation", detail: reason)
             let approved = await requestUserConfirmation(reason)
+            finishStep(id: confirmID, status: approved ? .done : .cancelled)
             guard approved else { throw CancellationError() }
             return ActionOutcome(acted: false, doneSummary: nil)
 
@@ -1263,8 +1503,12 @@ final class DesktopAutomationEngine: ObservableObject {
 
 private final class LockedCommandCollector: @unchecked Sendable {
     private let lock = NSLock()
-    private let buffer = DesktopLineStreamBuffer()
+    private let buffer: DesktopLineStreamBuffer
     private var emittedCount = 0
+
+    init(allowConversationalProse: Bool = false) {
+        self.buffer = DesktopLineStreamBuffer(allowConversationalProse: allowConversationalProse)
+    }
 
     var hasEmitted: Bool {
         lock.lock()
@@ -1272,12 +1516,12 @@ private final class LockedCommandCollector: @unchecked Sendable {
         return emittedCount > 0
     }
 
-    func push(delta: String) -> [DesktopCommand] {
+    func push(delta: String) -> DesktopLineStreamBuffer.Output {
         lock.lock()
         defer { lock.unlock() }
-        let cmds = buffer.push(delta: delta)
-        emittedCount += cmds.count
-        return cmds
+        let out = buffer.consume(delta: delta)
+        emittedCount += out.commands.count
+        return out
     }
 
     func finish() -> [DesktopCommand] {

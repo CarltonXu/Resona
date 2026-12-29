@@ -208,6 +208,10 @@ final class OctopusPetController: NSObject, ObservableObject,
     var lastStackCheckAt: Date = .distantPast
     var stackCheckForced = true
     var lastAttachedWindowFrame: PetRect?
+    var lastCommandedAttachOrigin: NSPoint?
+    var cachedAttachedLevelKind: AttachPanelLevel = .attachedNormal
+    var lastLevelCheckAt: Date = .distantPast
+    var lastOrderedFrontSignature: String = ""
     var attachObserved = false
     /// Dragging the attached window: strand strain/lag and
     /// the shake/fling detach (AttachDragStrain, Tako).

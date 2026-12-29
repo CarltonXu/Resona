@@ -112,7 +112,7 @@ extension PerceptionStore {
         setLatestSummary(summary, at: Date())
     }
 
-    /// Queue OCR taken outside a live session for the next one.
+    /// Record & dedupe OCR taken outside a live session (for standalone daily 所见记录).
     @discardableResult
     func queuePendingScreenText(_ entry: ScreenTextEntry) -> Bool {
         let merged = OCRTextCleaner.merging(entry, into: pendingScreenTexts)
@@ -120,7 +120,7 @@ extension PerceptionStore {
         return merged.changed
     }
 
-    /// Composition root drains pending OCR into a new session.
+    /// Clears and returns the pre-session OCR buffer when starting/resetting a session.
     func takePendingScreenTexts() -> [ScreenTextEntry] {
         defer { pendingScreenTexts = [] }
         return pendingScreenTexts

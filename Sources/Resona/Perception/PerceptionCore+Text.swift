@@ -742,3 +742,19 @@ final class MinutesTimelineCache: @unchecked Sendable {
     }
 }
 
+enum ScreenTextSessionTarget: Equatable {
+    case liveSession
+    case dailyScreenWatch
+}
+
+enum ScreenTextSessionIsolation {
+    static func target(sessionActive: Bool, sessionFinalizing: Bool) -> ScreenTextSessionTarget {
+        (sessionActive || sessionFinalizing) ? .liveSession : .dailyScreenWatch
+    }
+
+    /// Screen content captured before starting a recording belongs strictly to
+    /// today's standalone `所见记录` (`dailyScreenWatch`) and must never carry
+    /// over into a subsequent meeting/memo recording or its summary.
+    static let inheritPreSessionEntriesOnBegin = false
+}
+

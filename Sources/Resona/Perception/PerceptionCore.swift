@@ -210,6 +210,10 @@ enum AttachGeometry {
     static let minWindowHeight: Double = 170
     /// Front windows win ties: each z-step costs this much distance.
     static let zIndexPenalty: Double = 3
+    /// Cross-screen snap penalty at a shared monitor seam so dragging near
+    /// the edge of display A prefers attaching to a window on display A instead
+    /// of oscillating toward a front window on the neighboring display B.
+    static let crossScreenSnapPenalty: Double = 18
 
     /// CGWindowList bounds (y-down, origin at primary display
     /// top-left) to AppKit frame (y-up).
@@ -332,6 +336,9 @@ enum AttachGeometry {
                          candidates: [WindowCandidate],
                          ownPID: Int32,
                          screens: [PetRect] = []) -> AttachPlacement? {
+        let spriteCentre = PetPoint(x: spriteFrame.midX, y: spriteFrame.midY)
+        let spriteScreen = screens.first(where: { $0.contains(spriteCentre) })
+            ?? PresentationGeometry.bestScreen(for: spriteFrame, in: screens)
         var best: (placement: AttachPlacement, score: Double)?
         for candidate in candidates where isAttachable(candidate, ownPID: ownPID) {
             for edge in [AttachEdge.left, .right, .top, .bottom] {
@@ -342,10 +349,17 @@ enum AttachGeometry {
                     candidate: candidate, edge: edge,
                     spriteFrame: spriteFrame, candidates: candidates,
                     ownPID: ownPID) else { continue }
-                let score = distance + Double(candidate.zIndex) * zIndexPenalty
-                if let current = best, score >= current.score { continue }
                 let ratio = alongRatio(spriteFrame: spriteFrame,
                                        edge: edge, window: candidate.frame)
+                var score = distance + Double(candidate.zIndex) * zIndexPenalty
+                if let spriteScreen,
+                   let candScreen = targetScreen(
+                       forEdge: edge, ratio: ratio,
+                       window: candidate.frame, screens: screens),
+                   candScreen != spriteScreen {
+                    score += crossScreenSnapPenalty
+                }
+                if let current = best, score >= current.score { continue }
                 let side = placementSide(
                     edge: edge, ratio: ratio,
                     spriteSize: spriteFrame.size,
@@ -354,10 +368,11 @@ enum AttachGeometry {
                     windowID: candidate.windowID,
                     edge: edge,
                     side: side,
-                    spriteOrigin: origin(edge: edge, side: side,
-                                         ratio: ratio,
-                                         spriteSize: spriteFrame.size,
-                                         window: candidate.frame),
+                    spriteOrigin: followOrigin(
+                        edge: edge, side: side,
+                        ratio: ratio,
+                        spriteSize: spriteFrame.size,
+                        window: candidate.frame, screens: screens),
                     alongRatio: ratio,
                     distance: distance), score)
             }

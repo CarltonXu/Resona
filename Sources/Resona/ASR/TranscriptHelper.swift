@@ -133,6 +133,10 @@ final class PartialCommitTracker {
         earlyCommitSuppressed[track] = nil
     }
 
+    private static let boundaryPunctuation: Set<Character> = [
+        "。", "？", "！", ".", "?", "!", "，", "、", "；", "：", ",", ";", ":", "…", "—", "-"
+    ]
+
     /// Alignment form for cursor matching: whitespace and sentence-ending
     /// punctuation are ignored, so ASR inserting/removing a sentence
     /// boundary inside already-committed text (split/merge revision)
@@ -162,7 +166,7 @@ final class PartialCommitTracker {
             index = fullText.index(after: index)
         }
         let normalizedFull = String(kept.map { $0.character })
-        // Locate the cursor only at a sentence boundary: a match starting
+        // Locate the cursor only at a sentence/clause boundary: a match starting
         // mid-sentence (inserted sentence containing the committed text)
         // would produce fragments and duplicates, so keep searching.
         var searchStart = normalizedFull.startIndex
@@ -176,12 +180,12 @@ final class PartialCommitTracker {
                 break
             }
             // Character before the match in the original text must be a
-            // sentence ending or whitespace for this to be a boundary.
+            // clause/sentence ending or whitespace for this to be a boundary.
             let beforeIndex = kept[offset - 1].index
             let afterBefore = fullText.index(after: beforeIndex)
             if afterBefore < fullText.endIndex,
                fullText[afterBefore].isWhitespace
-                || "。？！.?!".contains(fullText[afterBefore]) {
+                || boundaryPunctuation.contains(fullText[afterBefore]) {
                 matchRange = range
                 break
             }
@@ -312,12 +316,105 @@ final class PartialCommitTracker {
             return TranscriptSplitter.splitSentences(from: tailSeg)
         }
 
-        // ASR revised committed text: dedupe by sentence position. If the
-        // final has no sentences beyond the committed count, returning
-        // nothing avoids duplicates (the committed text stands).
+        // ASR revised committed text: first try anchoring on the last
+        // committed sentence (protects when earlier sentences were revised or
+        // clipped out of the rolling preview window).
+        if committed.count > 1,
+           let lastCommitted = committed.last,
+           let tailAfterLast = Self.remainder(of: fullText, after: [lastCommitted]) {
+            guard !tailAfterLast.isEmpty else { return [] }
+            let tailSeg = Segment(
+                track: track,
+                start: min(max(lastEnd, segment.start), segment.end),
+                end: segment.end,
+                language: segment.language,
+                rawText: tailAfterLast,
+                text: tailAfterLast,
+                isPartial: false,
+                speakerID: segment.speakerID,
+                speakerName: segment.speakerName,
+                speakerRole: segment.speakerRole,
+                tempEmbedding: segment.tempEmbedding
+            )
+            return TranscriptSplitter.splitSentences(from: tailSeg)
+        }
+
+        // Dedupe by sentence position when sentences stayed split.
         let split = TranscriptSplitter.splitSentences(from: segment)
-        guard committed.count < split.count else { return [] }
-        return Array(split.dropFirst(committed.count))
+        if committed.count < split.count {
+            return Array(split.dropFirst(committed.count))
+        }
+
+        // Punctuation-merge safeguard: when final merges punctuation so
+        // `split.count <= committed.count` yet contains substantial trailing
+        // speech beyond the committed characters, recover that tail instead of
+        // swallowing the rest of the utterance.
+        if let recovered = Self.recoverUncommittedTail(
+            from: fullText,
+            committed: committed,
+            segment: segment,
+            lastCommittedEnd: lastEnd
+        ) {
+            return TranscriptSplitter.splitSentences(from: recovered)
+        }
+        return []
+    }
+
+    private static func recoverUncommittedTail(
+        from fullText: String,
+        committed: [String],
+        segment: Segment,
+        lastCommittedEnd: Double
+    ) -> Segment? {
+        let committedNormCount = committed.reduce(0) { $0 + normalized($1).count }
+        guard committedNormCount > 0 else { return nil }
+        var keptIndices: [String.Index] = []
+        var idx = fullText.startIndex
+        while idx < fullText.endIndex {
+            let ch = fullText[idx]
+            if !ch.isWhitespace && !"。？！.?!".contains(ch) {
+                keptIndices.append(idx)
+            }
+            idx = fullText.index(after: idx)
+        }
+        guard keptIndices.count > committedNormCount + 4 else { return nil }
+
+        let basePos = committedNormCount - 1
+        var cutIdx = fullText.index(after: keptIndices[basePos])
+        let lowerBound = max(0, basePos - 2)
+        let upperBound = min(keptIndices.count - 1, basePos + 5)
+        for probe in lowerBound...upperBound {
+            let afterProbe = fullText.index(after: keptIndices[probe])
+            if afterProbe < fullText.endIndex,
+               fullText[afterProbe].isWhitespace
+                || boundaryPunctuation.contains(fullText[afterProbe]) {
+                cutIdx = afterProbe
+                break
+            }
+        }
+        while cutIdx < fullText.endIndex,
+              fullText[cutIdx].isWhitespace
+                || boundaryPunctuation.contains(fullText[cutIdx]) {
+            cutIdx = fullText.index(after: cutIdx)
+        }
+        guard cutIdx < fullText.endIndex else { return nil }
+        let rawTail = String(fullText[cutIdx...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let cleanTail = LiveTranscriptPurifier.purify(rawTail), !cleanTail.isEmpty else {
+            return nil
+        }
+        return Segment(
+            track: segment.track,
+            start: min(max(lastCommittedEnd, segment.start), segment.end),
+            end: segment.end,
+            language: segment.language,
+            rawText: cleanTail,
+            text: cleanTail,
+            isPartial: false,
+            speakerID: segment.speakerID,
+            speakerName: segment.speakerName,
+            speakerRole: segment.speakerRole,
+            tempEmbedding: segment.tempEmbedding
+        )
     }
 }
 
@@ -758,11 +855,12 @@ enum LiveTranscriptPurifier {
     private static let trimPunctuation = CharacterSet(charactersIn: "，。、；：！？,.!?;:…·-—\"'“”‘’()（）[]【】 \t\n")
 
     /// Known Whisper / SenseVoice silence & keyboard-click hallucinations + isolated filler utterances.
+    /// Avoid filtering substantive short replies like "谢谢", "那个", "就是", "然后".
     private static let isolatedNoiseOrHallucinations: Set<String> = [
         "the", "yeah", "yes", "yep", "you", "thank you", "thanks",
         "thanks for watching", "thank you for watching", "bye", "um", "uh", "hmm", "hm", "oh", "ah",
         "うん", "ん", "はい", "あ", "え", "えー", "あの",
-        "嗯", "额", "呃", "啊", "哦", "噢", "唉", "哎", "那个", "就是", "然后", "谢谢", "字幕"
+        "嗯", "额", "呃", "啊", "哦", "噢", "唉", "哎", "字幕"
     ]
 
     private static let leadingFillerPrefixes = [
@@ -826,6 +924,7 @@ enum TranscriptCoalescer {
         guard let last = segments.last,
               last.track == newSegment.track,
               last.speakerID == newSegment.speakerID,
+              newSegment.start >= last.end - 0.5,
               newSegment.start - last.end <= 2.0,
               last.text.count < 24,
               last.text.count + newSegment.text.count <= 72
@@ -909,5 +1008,114 @@ enum TranscriptTurnGrouper {
         }
         flush()
         return groups
+    }
+}
+
+/// Maps one sub-segment inside a composed flowing turn paragraph back to its
+/// UTF-16 character range and exact `[start, end]` timestamps.
+struct TranscriptParagraphRun: Equatable {
+    let segmentID: UUID
+    let range: NSRange
+    let start: Double
+    let end: Double
+}
+
+struct TranscriptComposedParagraph: Equatable {
+    let text: String
+    let runs: [TranscriptParagraphRun]
+
+    func run(atUTF16Offset offset: Int) -> TranscriptParagraphRun? {
+        guard !runs.isEmpty else { return nil }
+        let clamped = max(0, offset)
+        if let exact = runs.first(where: {
+            clamped >= $0.range.location && clamped <= $0.range.location + $0.range.length
+        }) {
+            return exact
+        }
+        return runs.min(by: { lhs, rhs in
+            let ld = clamped < lhs.range.location
+                ? lhs.range.location - clamped
+                : clamped - (lhs.range.location + lhs.range.length)
+            let rd = clamped < rhs.range.location
+                ? rhs.range.location - clamped
+                : clamped - (rhs.range.location + rhs.range.length)
+            return ld < rd
+        })
+    }
+
+    func run(forSegmentID id: UUID) -> TranscriptParagraphRun? {
+        runs.first { $0.segmentID == id }
+    }
+}
+
+/// Joins consecutive segments inside one speaker turn into a continuous,
+/// full-width flowing paragraph while keeping every sentence's exact UTF-16
+/// span and `[start, end]` timestamps intact for karaoke, seek, edit & search.
+enum TranscriptParagraphComposer {
+    private static let terminatingOrClausePunctuation: Set<Character> = [
+        "。", "？", "！", "，", "、", "；", "：", "…",
+        ".", "?", "!", ",", ";", ":"
+    ]
+    private static let fullWidthPunctuation: Set<Character> = [
+        "。", "？", "！", "，", "、", "；", "：", "…", "”", "’", "）", "】"
+    ]
+
+    static func composeOriginal(from segments: [Segment]) -> TranscriptComposedParagraph {
+        compose(from: segments) { $0.text }
+    }
+
+    static func composeTranslation(from segments: [Segment]) -> TranscriptComposedParagraph {
+        compose(from: segments) { $0.translation ?? "" }
+    }
+
+    private static func compose(
+        from segments: [Segment],
+        extract: (Segment) -> String
+    ) -> TranscriptComposedParagraph {
+        var buffer = ""
+        var utf16Cursor = 0
+        var runs: [TranscriptParagraphRun] = []
+
+        for seg in segments {
+            let trimmed = extract(seg).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if let lastChar = buffer.last, let nextFirst = trimmed.first {
+                let sep = joinSeparator(after: lastChar, before: nextFirst)
+                if !sep.isEmpty {
+                    buffer.append(sep)
+                    utf16Cursor += sep.utf16.count
+                }
+            }
+            let len = trimmed.utf16.count
+            runs.append(TranscriptParagraphRun(
+                segmentID: seg.id,
+                range: NSRange(location: utf16Cursor, length: len),
+                start: seg.start,
+                end: seg.end
+            ))
+            buffer.append(trimmed)
+            utf16Cursor += len
+        }
+        return TranscriptComposedParagraph(text: buffer, runs: runs)
+    }
+
+    static func joinSeparator(after prevLast: Character, before nextFirst: Character) -> String {
+        if terminatingOrClausePunctuation.contains(prevLast) {
+            if fullWidthPunctuation.contains(prevLast) {
+                return ""
+            }
+            return fullWidthPunctuation.contains(nextFirst) ? "" : " "
+        }
+        if prevLast.isASCII && (prevLast.isLetter || prevLast.isNumber)
+            && nextFirst.isASCII && (nextFirst.isLetter || nextFirst.isNumber) {
+            return " "
+        }
+        if fullWidthPunctuation.contains(prevLast) {
+            return ""
+        }
+        if prevLast == "\"" || prevLast == "'" || prevLast == ")" {
+            return nextFirst.isASCII ? " " : ""
+        }
+        return (!prevLast.isASCII || !nextFirst.isASCII) ? "，" : " "
     }
 }

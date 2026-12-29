@@ -471,10 +471,10 @@ extension OctopusPetController {
             chatUserOffset = nil
         }
         let targetPanelFrame = NSRect(
-            x: cardRect.origin.x,
-            y: cardRect.origin.y,
-            width: cardRect.size.width,
-            height: cardRect.size.height
+            x: cardRect.origin.x.rounded(),
+            y: cardRect.origin.y.rounded(),
+            width: cardRect.size.width.rounded(),
+            height: cardRect.size.height.rounded()
         )
         let sizeChanged = abs(chatPanel.frame.width - targetPanelFrame.width) > 0.5
             || abs(chatPanel.frame.height - targetPanelFrame.height) > 0.5

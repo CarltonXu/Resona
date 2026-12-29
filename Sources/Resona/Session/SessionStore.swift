@@ -618,7 +618,7 @@ final class SessionStore: ObservableObject {
             flushCompleted: gate.snapshot.flushCompleted,
             inFlight: gate.snapshot.inFlight,
             elapsed: Date().timeIntervalSince(waitStart),
-            timeout: 4.0
+            timeout: 15.0
         ) {
             try? await Task.sleep(for: .milliseconds(20))
             guard activeSessionID == sessionID else { return }
@@ -837,19 +837,6 @@ final class SessionStore: ObservableObject {
             sessionID: sessionID, activeSessionID: activeSessionID, state: state
         ) else { return }
         var segment = segment
-        if segment.track == .mic {
-            let systemActiveRecently = lastSystemActiveAt.map {
-                Date().timeIntervalSince($0) < SpeakerphoneEchoGate.systemActiveWindowSeconds
-            } ?? false
-            if SpeakerphoneEchoGate.shouldSuppressMicPreview(
-                systemActiveRecently: systemActiveRecently,
-                micLevel: meter.micLevel,
-                systemLevel: meter.systemLevel
-            ) {
-                partialSegments[.mic] = nil
-                return
-            }
-        }
         if segment.track == .mic, let wakeStripper {
             guard let cleaned = wakeStripper(segment.text) else {
                 partialSegments[segment.track] = nil

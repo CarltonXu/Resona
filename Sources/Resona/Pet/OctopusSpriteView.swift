@@ -66,5 +66,6 @@ struct OctopusSpriteView: View {
             impactSpeed: motion.impactSpeed,
             impactIsFloor: motion.impactIsFloor,
             dropCount: motion.dropCount))
+        .allowsHitTesting(false)
     }
 }

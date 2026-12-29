@@ -612,7 +612,10 @@ extension MainView {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 4) {
                             ForEach(turnGroups) { group in
-                                TranscriptTurnView(group: group).id(group.id)
+                                TranscriptTurnView(
+                                    group: group,
+                                    searchQuery: detailSearchQuery
+                                ).id(group.id)
                             }
                             if visibleSegments.isEmpty {
                                 emptyState
@@ -752,15 +755,12 @@ extension MainView {
         in groups: [TranscriptTurnGroup],
         proxy: ScrollViewProxy
     ) {
-        let hostGroup = groups.first { $0.segments.contains(where: { $0.id == targetID }) }
+        let scrollTarget = groups.first {
+            $0.segments.contains(where: { $0.id == targetID })
+        }?.id ?? targetID
         DispatchQueue.main.async {
-            if let hostGroup, hostGroup.id != targetID {
-                proxy.scrollTo(hostGroup.id, anchor: .center)
-            }
-            DispatchQueue.main.async {
-                withAnimation(.easeInOut(duration: 0.25)) {
-                    proxy.scrollTo(targetID, anchor: .center)
-                }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                proxy.scrollTo(scrollTarget, anchor: .center)
             }
         }
     }

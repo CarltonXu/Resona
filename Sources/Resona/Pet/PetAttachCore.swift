@@ -55,19 +55,50 @@ enum AttachLevelPolicy {
         return occluded ? .attachedNormal : .attachedFront
     }
 
-    /// Keep `.canJoinAllSpaces` enabled when requested so attached panels
-    /// work cleanly on secondary Spaces, full-screen Spaces, and multi-display
-    /// setups; Space-switch hiding is handled explicitly via `orderOut(nil)` when
-    /// `attachedOffSpace` activates (matching Tako's `windowGone` pattern).
+    /// Keep `.canJoinAllSpaces` disabled for single-screen attached panels so
+    /// macOS hides them cleanly on Space swipe; enable `.canJoinAllSpaces` when
+    /// dragging, cross-screen latching, or straddling a multi-display seam under
+    /// Separate Spaces so WindowServer never clips or fights Space ownership at
+    /// display boundaries (while `hideAttachedPanelsForOffSpace()` hides them explicitly).
     static func petJoinsAllSpaces(attached: Bool,
                                   dragging: Bool,
                                   crossScreenLatching: Bool = false,
-                                  multiScreenSeparateSpaces: Bool = false) -> Bool {
-        _ = multiScreenSeparateSpaces
-        if attached && !dragging && !crossScreenLatching {
+                                  multiScreenSeparateSpaces: Bool = false,
+                                  straddlesDisplaySeam: Bool = false) -> Bool {
+        if dragging || crossScreenLatching {
+            return true
+        }
+        if multiScreenSeparateSpaces && straddlesDisplaySeam {
+            return true
+        }
+        if attached {
             return false
         }
         return true
+    }
+
+    static func frameStraddlesScreenSeam(
+        _ rect: PetRect,
+        screens: [PetRect],
+        margin: Double = 2
+    ) -> Bool {
+        guard screens.count > 1,
+              rect.size.width > 0, rect.size.height > 0
+        else { return false }
+        let expanded = PetRect(
+            origin: PetPoint(x: rect.origin.x - margin, y: rect.origin.y - margin),
+            size: PetSize(width: rect.size.width + margin * 2,
+                          height: rect.size.height + margin * 2)
+        )
+        var hitCount = 0
+        for screen in screens {
+            let inter = expanded.intersection(screen)
+            if inter.size.width > 0.5 && inter.size.height > 0.5 {
+                hitCount += 1
+                if hitCount >= 2 { return true }
+            }
+        }
+        return false
     }
 }
 

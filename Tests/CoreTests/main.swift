@@ -5755,11 +5755,15 @@ do {
     checkEqual(extractedItems.first?.recordingID, "r1",
                "actionItems: preserves source recordingID for jump")
 
-    // 17. LiveTranscriptPurifier + TranscriptCoalescer.
+    // 17. LiveTranscriptPurifier + TranscriptCoalescer + PartialCommitTracker anti-loss + TranscriptParagraphComposer.
     checkEqual(LiveTranscriptPurifier.purify("，我们继续"), "我们继续",
                "purifier: strips leading punctuation")
     checkEqual(LiveTranscriptPurifier.purify("额，那个那个方案不错"), "那个方案不错",
                "purifier: strips leading filler and collapses oral stutter without eating semantic 那个")
+    checkEqual(LiveTranscriptPurifier.purify("谢谢"), "谢谢",
+               "purifier: preserves real conversational short reply 谢谢")
+    checkEqual(LiveTranscriptPurifier.purify("然后"), "然后",
+               "purifier: preserves short conjunction 然后")
     check(LiveTranscriptPurifier.purify("The.") == nil
           && LiveTranscriptPurifier.purify("Yeah") == nil
           && LiveTranscriptPurifier.purify("うん。") == nil,
@@ -5770,6 +5774,66 @@ do {
                "coalescer: merges rapid same-speaker short fragments")
     checkEqual(coalesced.first?.text, "好，我们开始吧",
                "coalescer: joins merged fragments cleanly")
+    TranscriptCoalescer.coalesce(final("跨时间旧段", start: 0.2, end: 0.6), into: &coalesced)
+    checkEqual(coalesced.count, 2,
+               "coalescer: does not merge out-of-order earlier timestamps")
+
+    do {
+        // Anti-loss 1: Partial committed two sentences, then final revised first word AND
+        // replaced sentence-ending periods with commas so split.count < committed.count.
+        // Trailing uncommitted speech must still be recovered instead of swallowed.
+        let tracker = PartialCommitTracker()
+        _ = tracker.processPartial(partial("今天讨论容灾方案。接下来看演练。最后"))
+        let c1 = tracker.processPartial(partial("今天讨论容灾方案。接下来看演练。最后确认"))
+        checkEqual(c1.newlyCommitted.map { $0.text }, ["今天讨论容灾方案。"], "anti-loss setup 1")
+        let c2 = tracker.processPartial(partial("今天讨论容灾方案。接下来看演练。最后确认上线时间。还有"))
+        checkEqual(c2.newlyCommitted.map { $0.text }, ["接下来看演练。"], "anti-loss setup 2")
+        let tail = tracker.processFinal(final("今天讨论容灾计划，接下来看演练，最后确认上线时间。还有回滚预案。"))
+        checkEqual(tail.map { $0.text }, ["最后确认上线时间。", "还有回滚预案。"],
+                   "anti-loss: anchors on last committed sentence across comma merge")
+    }
+
+    do {
+        // Anti-loss 2: Both committed sentences revised slightly AND merged into one comma sentence.
+        let tracker = PartialCommitTracker()
+        _ = tracker.processPartial(partial("今天讨论容灾方案。接下来看演练。最后"))
+        _ = tracker.processPartial(partial("今天讨论容灾方案。接下来看演练。最后确认"))
+        _ = tracker.processPartial(partial("今天讨论容灾方案。接下来看演练。最后确认明天"))
+        // Only 1 sentence committed if second wasn't stabilized; force 2 commits cleanly:
+        let tracker2 = PartialCommitTracker()
+        _ = tracker2.processPartial(partial("第一句说方案。第二句"))
+        _ = tracker2.processPartial(partial("第一句说方案。第二句看演练。第三"))
+        _ = tracker2.processPartial(partial("第一句说方案。第二句看演练。第三句确认"))
+        let recovered = tracker2.processFinal(final("第一句讲方案，第二句看演示，第三句确认明天上午发版上线。"))
+        check(recovered.map { $0.text }.joined().contains("第三句确认明天上午发版上线"),
+              "anti-loss: recovers trailing clause even when all earlier sentences revised & merged")
+    }
+
+    do {
+        // Paragraph composition: CJK & mixed sentences flow continuously with exact UTF-16 ranges.
+        var p1 = final("第一句说得比较长。", start: 0.0, end: 2.0)
+        var p2 = final("第二句紧接着说。", start: 2.1, end: 4.0)
+        var p3 = final("Hello world.", start: 4.2, end: 6.0)
+        var p4 = final("Next sentence.", start: 6.1, end: 8.0)
+        p1.translation = "First sentence is long."
+        p2.translation = "Second follows."
+        p3.translation = "你好世界。"
+        p4.translation = "下一句。"
+        let orig = TranscriptParagraphComposer.composeOriginal(from: [p1, p2, p3, p4])
+        checkEqual(orig.text, "第一句说得比较长。第二句紧接着说。Hello world. Next sentence.",
+                   "paragraphComposer: joins CJK flush after full-width punct and spaces ASCII sentences")
+        checkEqual(orig.runs.count, 4, "paragraphComposer: tracks all 4 runs")
+        checkEqual((orig.text as NSString).substring(with: orig.runs[2].range), "Hello world.",
+                   "paragraphComposer: exact UTF-16 NSRange for sub-segment 3")
+        let hitRun = orig.run(atUTF16Offset: orig.runs[1].range.location + 2)
+        checkEqual(hitRun?.segmentID, p2.id,
+                   "paragraphComposer: resolves sub-segment from clicked UTF-16 offset")
+        let trans = TranscriptParagraphComposer.composeTranslation(from: [p1, p2, p3, p4])
+        checkEqual(trans.text, "First sentence is long. Second follows. 你好世界。下一句。",
+                   "paragraphComposer: composes continuous translation paragraph with mapped IDs")
+        checkEqual(trans.run(forSegmentID: p3.id)?.start, 4.2,
+                   "paragraphComposer: translation run retains exact audio timestamp")
+    }
 
     // 18. Same-speaker turn grouping, sandwich smoothing & anchored proofreading.
     var s1 = final("第一句话比较长，说明我们的整体思路。", track: .system, start: 0, end: 4)
@@ -5834,6 +5898,116 @@ do {
         "```json\n[\"句一\", \"句二\"]\n```", expectedCount: 2),
         ["句一", "句二"],
         "proofread: parses fenced JSON arrays of expected length")
+
+    // 19. Multiline Freefall streaming parser, partial token streaming, PetChatStep serialization,
+    // and multi-display seam stabilization rules.
+    let multiBuf = DesktopLineStreamBuffer(allowConversationalProse: true)
+    let ml1 = multiBuf.consume(delta: "done \"窗口内容总结：\n")
+    check(ml1.commands.isEmpty,
+          "desktopStream: newline inside open done quotes does not truncate or cancel early")
+    checkEqual(ml1.partialText, "窗口内容总结：\n",
+               "desktopStream: streams unclosed multiline quote body cleanly without leading quote")
+    let ml2 = multiBuf.consume(delta: "- 第一点：核心内容\n- 第二点：引用 \"Resona\" 的实现\n")
+    check(ml2.commands.isEmpty,
+          "desktopStream: preserves internal unescaped quotes across multiline body")
+    checkEqual(ml2.partialText, "窗口内容总结：\n- 第一点：核心内容\n- 第二点：引用 \"Resona\" 的实现\n",
+               "desktopStream: streams updated multiline partial markdown live")
+    let ml3 = multiBuf.consume(delta: "\"\n")
+    checkEqual(ml3.commands, [.done("窗口内容总结：\n- 第一点：核心内容\n- 第二点：引用 \"Resona\" 的实现")],
+               "desktopStream: emits complete multiline done command once closing quote finishes")
+
+    // Unclosed truncated quote on finish strips stray leading quote cleanly.
+    let truncBuf = DesktopLineStreamBuffer(allowConversationalProse: true)
+    _ = truncBuf.consume(delta: "done \"片段：未闭合结尾")
+    checkEqual(truncBuf.finish(), [.done("片段：未闭合结尾")],
+               "desktopStream: unclosed quote on finish strips orphan opener cleanly")
+
+    // Raw Markdown conversational prose without done/say wrapper streams live and completes.
+    let proseBuf = DesktopLineStreamBuffer(allowConversationalProse: true)
+    let p1 = proseBuf.consume(delta: "## 页面概览\n")
+    checkEqual(p1.partialText, "## 页面概览",
+               "desktopStream: raw Markdown heading streams live without DSL wrapper")
+    _ = proseBuf.consume(delta: "- 条目一")
+    checkEqual(proseBuf.finish(), [.done("## 页面概览\n- 条目一")],
+               "desktopStream: raw Markdown flushes as done reply on finish")
+
+    let fencedBuf = DesktopLineStreamBuffer(allowConversationalProse: true)
+    let fencedOut = fencedBuf.push(delta: "```\ndone \"群聊汇总：\n- 重点 A\n- 重点 B\"\n```\n") + fencedBuf.finish()
+    checkEqual(fencedOut, [.done("群聊汇总：\n- 重点 A\n- 重点 B")],
+               "desktopStream: strips leading markdown code fence around DSL done command")
+    checkEqual(DesktopLineStreamBuffer.extractFallbackProse(from: "```\n这是总结正文\n```"),
+               "这是总结正文",
+               "desktopStream: extractFallbackProse recovers fenced conversational reply")
+
+    // PetChatMessage backward-compatible decoding (old history without steps) & step roundtrip.
+    let legacyJSON = #"[{"role":"assistant","text":"历史回复","createdAt":"2026-12-28T10:00:00Z"}]"#.data(using: .utf8)!
+    let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+    let legacyMsgs = try? dec.decode([PetChatMessage].self, from: legacyJSON)
+    checkEqual(legacyMsgs?.count, 1, "petChat: decodes legacy PetChatMessage without steps field")
+    checkEqual(legacyMsgs?.first?.steps, [], "petChat: legacy decoded message defaults to empty steps")
+
+    let richMsg = PetChatMessage(
+        role: .assistant,
+        text: "总结完毕",
+        steps: [
+            PetChatStep(kind: .observe, title: "读取窗口画面与控件树", detail: "Safari · 18 个控件", status: .done),
+            PetChatStep(kind: .plan, title: "流式理解并规划执行", status: .done)
+        ],
+        durationMs: 840
+    )
+    let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
+    if let encoded = try? enc.encode([richMsg]),
+       let decoded = try? dec.decode([PetChatMessage].self, from: encoded) {
+        checkEqual(decoded.first?.steps.count, 2, "petChat: roundtrips execution trace steps cleanly")
+        checkEqual(decoded.first?.durationMs, 840, "petChat: preserves total execution durationMs")
+    } else {
+        check(false, "petChat: roundtrip encoding failed")
+    }
+
+    // Multi-display shared seam straddle enables canJoinAllSpaces while non-seam keeps false.
+    let extLeft = PetRect(origin: PetPoint(x: -1920, y: 0), size: PetSize(width: 1920, height: 1080))
+    let builtInRight = PetRect(origin: PetPoint(x: 0, y: 0), size: PetSize(width: 1440, height: 900))
+    let seamStraddlingPet = PetRect(origin: PetPoint(x: -152, y: 300), size: PetSize(width: 240, height: 168))
+    let interiorPet = PetRect(origin: PetPoint(x: -900, y: 300), size: PetSize(width: 240, height: 168))
+    check(AttachLevelPolicy.frameStraddlesScreenSeam(seamStraddlingPet, screens: [extLeft, builtInRight]),
+          "seam: detects 240pt pet panel extending across external-to-builtin seam")
+    check(!AttachLevelPolicy.frameStraddlesScreenSeam(interiorPet, screens: [extLeft, builtInRight]),
+          "seam: interior panel inside external display does not straddle seam")
+    check(AttachLevelPolicy.petJoinsAllSpaces(
+        attached: true, dragging: false, crossScreenLatching: false,
+        multiScreenSeparateSpaces: true, straddlesDisplaySeam: true),
+          "seam: seam-straddling attached panel enables canJoinAllSpaces under separate Spaces")
+
+    // Cross-screen snap affinity at shared edge prefers same display window even when neighbor zIndex is lower.
+    let winOnExt = WindowCandidate(
+        windowID: 501, pid: 100, appName: "Terminal", bundleID: nil, title: "Ext",
+        frame: PetRect(origin: PetPoint(x: -960, y: 100), size: PetSize(width: 960, height: 800)),
+        layer: 0, isOnScreen: true, zIndex: 2
+    )
+    let winOnBuiltIn = WindowCandidate(
+        windowID: 502, pid: 101, appName: "Safari", bundleID: nil, title: "BuiltIn",
+        frame: PetRect(origin: PetPoint(x: 0, y: 100), size: PetSize(width: 960, height: 800)),
+        layer: 0, isOnScreen: true, zIndex: 0
+    )
+    let extDragSprite = PetRect(origin: PetPoint(x: -88, y: 430), size: PetSize(width: 160, height: 140)) // midX = -8 (on extLeft)
+    let seamSnap = AttachGeometry.bestSnap(
+        spriteFrame: extDragSprite,
+        candidates: [winOnBuiltIn, winOnExt],
+        ownPID: 999,
+        screens: [extLeft, builtInRight]
+    )
+    checkEqual(seamSnap?.windowID, 501,
+               "seam: dragging on external display right edge keeps snap on external display instead of oscillating across seam")
+
+    // 20. Pre-recording 所见 entries stay isolated from subsequent meeting recordings.
+    checkEqual(ScreenTextSessionIsolation.target(sessionActive: false, sessionFinalizing: false),
+               .dailyScreenWatch,
+               "seenIsolation: idle screen text routes solely to daily 所见记录")
+    checkEqual(ScreenTextSessionIsolation.target(sessionActive: true, sessionFinalizing: false),
+               .liveSession,
+               "seenIsolation: active session screen text routes to live recording")
+    check(!ScreenTextSessionIsolation.inheritPreSessionEntriesOnBegin,
+          "seenIsolation: pre-session 所见 buffer must never carry into later meetings")
 }
 
 // MARK: - Result

@@ -356,7 +356,7 @@ struct SettingsView: View {
         // User-resizable settings window with sensible min/default/max bounds.
         .frame(minWidth: 740, idealWidth: 880, maxWidth: .infinity,
                minHeight: 560, idealHeight: 680, maxHeight: .infinity)
-        .background(SettingsWindowConfigurator())
+        .background(SettingsWindowConfigurator().allowsHitTesting(false))
         .preferredColorScheme(colorScheme)
         .transaction { $0.animation = nil }
         .onAppear {

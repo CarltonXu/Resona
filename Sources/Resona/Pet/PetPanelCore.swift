@@ -595,12 +595,67 @@ enum PetAuxContentSize {
 // no fresh frame = no screen text and no old history either —
 // the question goes out standalone.
 
+struct PetChatStep: Identifiable, Equatable, Codable {
+    enum Kind: String, Equatable, Codable {
+        case observe
+        case plan
+        case action
+        case tool
+        case confirm
+        case handoff
+        case video
+    }
+
+    enum Status: String, Equatable, Codable {
+        case running
+        case done
+        case failed
+        case cancelled
+    }
+
+    var id: UUID = UUID()
+    var kind: Kind
+    var title: String
+    var detail: String? = nil
+    var status: Status = .running
+    var startedAt: Date = Date()
+    var finishedAt: Date? = nil
+}
+
 struct PetChatMessage: Identifiable, Equatable, Codable {
     enum Role: String, Equatable, Codable { case user, assistant, error }
     var id: UUID = UUID()
     var role: Role
     var text: String
+    var steps: [PetChatStep] = []
+    var durationMs: Int? = nil
     var createdAt: Date = Date()
+
+    init(
+        id: UUID = UUID(),
+        role: Role,
+        text: String,
+        steps: [PetChatStep] = [],
+        durationMs: Int? = nil,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.role = role
+        self.text = text
+        self.steps = steps
+        self.durationMs = durationMs
+        self.createdAt = createdAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        role = try c.decode(Role.self, forKey: .role)
+        text = try c.decode(String.self, forKey: .text)
+        steps = try c.decodeIfPresent([PetChatStep].self, forKey: .steps) ?? []
+        durationMs = try c.decodeIfPresent(Int.self, forKey: .durationMs)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+    }
 }
 
 // MARK: - Tako-parity desktop & attached side chat geometry (PanelPlace / Windows.placeSide)

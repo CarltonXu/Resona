@@ -181,16 +181,37 @@ enum DesktopLineParser {
             let ms = max(50, min(6000, Int(arg) ?? 600))
             return .wait(ms: ms)
         case "say":
-            let msg = unquote(arg)
+            let msg = unescape(unquote(arg))
             return msg.isEmpty ? nil : .say(msg)
         case "confirm":
-            let msg = unquote(arg)
+            let msg = unescape(unquote(arg))
             return .confirm(msg.isEmpty ? "确认执行此敏感操作？" : msg)
         case "done":
-            return .done(unquote(arg))
+            return .done(unescape(unquote(arg)))
         default:
             return nil
         }
+    }
+
+    /// Verbs that begin structured automation lines (vs freeform conversational prose).
+    static let knownVerbs: Set<String> = [
+        "open_url", "open_app", "open", "attach_browser", "watch_video", "need_agent",
+        "press_ax", "click", "press", "double", "double_click", "type_ax", "type",
+        "scroll", "wait", "say", "confirm", "done",
+    ]
+
+    static func leadingVerb(_ rawLine: String) -> String? {
+        var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !line.isEmpty else { return nil }
+        if line.hasPrefix("- ") || line.hasPrefix("* ") {
+            line = String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+        } else if let dotRange = line.range(of: #"^\d+[\.)]\s+"#, options: .regularExpression) {
+            line = String(line[dotRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+        }
+        guard let first = line.split(maxSplits: 1, whereSeparator: { $0.isWhitespace }).first else {
+            return nil
+        }
+        return first.lowercased()
     }
 
     static func isAllowedWebURL(_ raw: String) -> Bool {
@@ -206,47 +227,350 @@ enum DesktopLineParser {
         return id
     }
 
-    private static func unquote(_ s: String) -> String {
+    static func unquote(_ s: String) -> String {
         let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2 else { return trimmed }
-        if (trimmed.hasPrefix("\"") && trimmed.hasSuffix("\""))
-            || (trimmed.hasPrefix("'") && trimmed.hasSuffix("'")) {
+        guard !trimmed.isEmpty else { return trimmed }
+        if trimmed.count >= 2,
+           ((trimmed.hasPrefix("\"") && trimmed.hasSuffix("\""))
+            || (trimmed.hasPrefix("'") && trimmed.hasSuffix("'"))) {
             return String(trimmed.dropFirst().dropLast())
+        }
+        // If a quote opened on the line and was truncated before closing, strip the orphan opener.
+        if trimmed.hasPrefix("\"") {
+            return String(trimmed.dropFirst())
+        }
+        if trimmed.hasPrefix("'") {
+            return String(trimmed.dropFirst())
         }
         return trimmed
     }
 
-    private static func unescape(_ s: String) -> String {
-        s.replacingOccurrences(of: "\\n", with: "\n")
-         .replacingOccurrences(of: "\\t", with: "\t")
+    static func unescape(_ s: String) -> String {
+        var result = ""
+        result.reserveCapacity(s.count)
+        var i = s.startIndex
+        while i < s.endIndex {
+            let ch = s[i]
+            if ch == "\\" {
+                let next = s.index(after: i)
+                if next < s.endIndex {
+                    switch s[next] {
+                    case "n":
+                        result.append("\n")
+                        i = s.index(after: next)
+                        continue
+                    case "t":
+                        result.append("\t")
+                        i = s.index(after: next)
+                        continue
+                    case "\"":
+                        result.append("\"")
+                        i = s.index(after: next)
+                        continue
+                    case "'":
+                        result.append("'")
+                        i = s.index(after: next)
+                        continue
+                    case "\\":
+                        result.append("\\")
+                        i = s.index(after: next)
+                        continue
+                    default:
+                        break
+                    }
+                }
+            }
+            result.append(ch)
+            i = s.index(after: i)
+        }
+        return result
     }
 }
 
-/// Incremental SSE newline-delimited command extractor so each action starts
-/// running while the fast planner is still streaming subsequent lines.
+/// Incremental SSE streaming command & live-text extractor.
+/// Supports:
+/// - Line-by-line immediate command execution (`open_url`/`press`/`click`/`type`...)
+/// - Multi-line quoted arguments for `say "..."`, `done "..."`, and `type "..."` so newlines inside
+///   Markdown summaries never truncate or terminate the stream early
+/// - Live unclosed partial text decoding for token-by-token UI streaming before the closing quote
+/// - Optional fallback capture of freeform conversational prose when `allowConversationalProse` is set
 final class DesktopLineStreamBuffer {
+    struct Output {
+        let commands: [DesktopCommand]
+        let partialText: String?
+    }
+
+    private let allowConversationalProse: Bool
     private var pending = ""
+    private var proseLines: [String] = []
+    private var inCodeBlock = false
+    private var strippedLeadingFence = false
+
+    init(allowConversationalProse: Bool = false) {
+        self.allowConversationalProse = allowConversationalProse
+    }
 
     func push(delta: String) -> [DesktopCommand] {
+        consume(delta: delta).commands
+    }
+
+    func consume(delta: String) -> Output {
         pending.append(delta)
+        return drain(isFinal: false)
+    }
+
+    private func drain(isFinal: Bool) -> Output {
         var parsed: [DesktopCommand] = []
-        while let newlineIdx = pending.firstIndex(of: "\n") {
+
+        while true {
+            // 1. Check if the buffer starts with a quoted `say`, `done`, or `confirm` where
+            //    multiline strings may span across newlines until the matching closing quote.
+            if let multiline = extractCompleteMultilineQuotedCommand(isFinal: isFinal) {
+                if let cmd = multiline {
+                    parsed.append(cmd)
+                }
+                continue
+            }
+            if !isFinal && isInsideOpenQuotedTextCommand(isFinal: false) {
+                break
+            }
+            guard let newlineIdx = pending.firstIndex(of: "\n") else {
+                break
+            }
             let line = String(pending[..<newlineIdx])
             pending.removeSubrange(...newlineIdx)
+
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("```") {
+                if !inCodeBlock && proseLines.isEmpty && !strippedLeadingFence {
+                    // Outer opening ``` wrapper before DSL or prose: strip cleanly.
+                    strippedLeadingFence = true
+                } else if !inCodeBlock && strippedLeadingFence {
+                    // Matching outer closing ``` wrapper: strip cleanly without entering code block.
+                    strippedLeadingFence = false
+                } else if !proseLines.isEmpty {
+                    inCodeBlock.toggle()
+                    if allowConversationalProse {
+                        proseLines.append(line)
+                    }
+                }
+                continue
+            }
+            if inCodeBlock && allowConversationalProse {
+                proseLines.append(line)
+                continue
+            }
+
             if let cmd = DesktopLineParser.parse(line) {
                 parsed.append(cmd)
+            } else if allowConversationalProse {
+                let isKnownIncompleteVerb = DesktopLineParser.leadingVerb(line).map {
+                    DesktopLineParser.knownVerbs.contains($0)
+                } ?? false
+                if !isKnownIncompleteVerb && (!trimmed.isEmpty || !proseLines.isEmpty) {
+                    proseLines.append(line)
+                }
+            }
+        }
+
+        return Output(commands: parsed, partialText: currentPartialReply())
+    }
+
+    func finish() -> [DesktopCommand] {
+        var parsed = drain(isFinal: true).commands
+        let tail = pending
+        pending = ""
+        let trimmedTail = tail.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTail.isEmpty && !trimmedTail.hasPrefix("```") {
+            if let cmd = DesktopLineParser.parse(tail) {
+                if proseLines.isEmpty {
+                    parsed.append(cmd)
+                } else {
+                    if case .done(let summary) = cmd {
+                        let joinedProse = proseLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                        proseLines.removeAll()
+                        let combined = [joinedProse, summary].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                        if !combined.isEmpty { parsed.append(.done(combined)) }
+                    } else {
+                        parsed.append(cmd)
+                    }
+                }
+            } else if allowConversationalProse {
+                proseLines.append(tail)
+            }
+        }
+        if !proseLines.isEmpty {
+            let text = proseLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            proseLines.removeAll()
+            if !text.isEmpty && !parsed.contains(where: { if case .done = $0 { return true }; return false }) {
+                parsed.append(.done(text))
             }
         }
         return parsed
     }
 
-    func finish() -> [DesktopCommand] {
-        let tail = pending
-        pending = ""
-        if let cmd = DesktopLineParser.parse(tail) {
-            return [cmd]
+    /// Extracts live partial text for `say "..."` or `done "..."` while streaming tokens,
+    /// or accumulated freeform conversational prose if emitted directly.
+    func currentPartialReply() -> String? {
+        if let active = extractActiveOpenTextArgument() {
+            return active
         }
-        return []
+        if !proseLines.isEmpty {
+            var preview = proseLines.joined(separator: "\n")
+            let tailTrim = pending.trimmingCharacters(in: .whitespaces)
+            let tailIsVerb = DesktopLineParser.leadingVerb(tailTrim).map {
+                DesktopLineParser.knownVerbs.contains($0)
+            } ?? false
+            if !tailTrim.isEmpty && !tailIsVerb && !tailTrim.hasPrefix("```") {
+                preview += "\n" + pending
+            }
+            let cleaned = preview.trimmingCharacters(in: .newlines)
+            return cleaned.isEmpty ? nil : cleaned
+        }
+        let trimmed = pending.trimmingCharacters(in: .whitespacesAndNewlines)
+        if allowConversationalProse && !trimmed.isEmpty {
+            if let firstWord = DesktopLineParser.leadingVerb(trimmed) {
+                // Wait while typing a potential command verb prefix ("d", "do", "don", "say", etc.)
+                let couldBeVerbPrefix = DesktopLineParser.knownVerbs.contains(where: {
+                    $0.hasPrefix(firstWord) || firstWord.hasPrefix($0)
+                })
+                if couldBeVerbPrefix {
+                    return nil
+                }
+            }
+            return trimmed
+        }
+        return nil
+    }
+
+    private func parseTextCommandHeader(_ source: String) -> (verb: String, quoteChar: Character, bodyStart: String.Index)? {
+        var idx = source.startIndex
+        while idx < source.endIndex && (source[idx].isWhitespace || source[idx] == "\n") {
+            idx = source.index(after: idx)
+        }
+        guard idx < source.endIndex else { return nil }
+        // Strip optional "- " / "* " / "1. "
+        let rest = String(source[idx...])
+        var skip = 0
+        if rest.hasPrefix("- ") || rest.hasPrefix("* ") {
+            skip = 2
+        } else if let r = rest.range(of: #"^\d+[\.)]\s+"#, options: .regularExpression) {
+            skip = rest.distance(from: rest.startIndex, to: r.upperBound)
+        }
+        idx = source.index(idx, offsetBy: skip)
+        while idx < source.endIndex && (source[idx] == " " || source[idx] == "\t") {
+            idx = source.index(after: idx)
+        }
+        let afterPrefix = source[idx...]
+        for verb in ["done", "say", "confirm"] {
+            if afterPrefix.lowercased().hasPrefix(verb) {
+                let afterVerb = source.index(idx, offsetBy: verb.count)
+                guard afterVerb < source.endIndex else { continue }
+                // Must be followed by whitespace before the opening quote
+                guard source[afterVerb] == " " || source[afterVerb] == "\t" else { continue }
+                var qIdx = afterVerb
+                while qIdx < source.endIndex && (source[qIdx] == " " || source[qIdx] == "\t") {
+                    qIdx = source.index(after: qIdx)
+                }
+                if qIdx < source.endIndex, source[qIdx] == "\"" || source[qIdx] == "'" {
+                    return (verb, source[qIdx], source.index(after: qIdx))
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Finds the closing quote delimiter for a quoted text command.
+    /// Requires the quote to sit at the end of a line (`\n`/`\r`) or at EOF when `isFinal` is true,
+    /// so unescaped internal quotes like `done "项目 \"Foo\" 总结"` or `done "项目 "Foo" 总结"`
+    /// never truncate the streamed message prematurely.
+    private func findClosingQuote(in source: String, from start: String.Index, quote: Character, isFinal: Bool) -> String.Index? {
+        var i = start
+        var escaped = false
+        while i < source.endIndex {
+            let ch = source[i]
+            if escaped {
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if ch == quote {
+                var probe = source.index(after: i)
+                while probe < source.endIndex && (source[probe] == " " || source[probe] == "\t") {
+                    probe = source.index(after: probe)
+                }
+                if probe == source.endIndex {
+                    if isFinal { return i }
+                } else if source[probe] == "\n" || source[probe] == "\r" {
+                    return i
+                }
+            }
+            i = source.index(after: i)
+        }
+        return nil
+    }
+
+    private func isInsideOpenQuotedTextCommand(isFinal: Bool) -> Bool {
+        guard let header = parseTextCommandHeader(pending) else { return false }
+        return findClosingQuote(in: pending, from: header.bodyStart, quote: header.quoteChar, isFinal: isFinal) == nil
+    }
+
+    private func extractActiveOpenTextArgument() -> String? {
+        guard let header = parseTextCommandHeader(pending),
+              header.verb == "say" || header.verb == "done" else { return nil }
+        let endIdx = findClosingQuote(in: pending, from: header.bodyStart, quote: header.quoteChar, isFinal: false)
+            ?? pending.endIndex
+        var raw = String(pending[header.bodyStart..<endIdx])
+        // Avoid trailing closing quote flickering during last token if quote sits right at endIndex
+        if endIdx == pending.endIndex && raw.hasSuffix(String(header.quoteChar)) && !raw.hasSuffix("\\\(header.quoteChar)") {
+            raw.removeLast()
+        }
+        // Drop a trailing single backslash while still escaping (\n, \")
+        if endIdx == pending.endIndex && raw.hasSuffix("\\") && !raw.hasSuffix("\\\\") {
+            raw.removeLast()
+        }
+        let decoded = DesktopLineParser.unescape(raw)
+        return decoded.isEmpty ? nil : decoded
+    }
+
+    private func extractCompleteMultilineQuotedCommand(isFinal: Bool) -> DesktopCommand?? {
+        guard let header = parseTextCommandHeader(pending),
+              let closeIdx = findClosingQuote(in: pending, from: header.bodyStart, quote: header.quoteChar, isFinal: isFinal)
+        else { return nil }
+        var tailIdx = pending.index(after: closeIdx)
+        while tailIdx < pending.endIndex && (pending[tailIdx] == " " || pending[tailIdx] == "\t" || pending[tailIdx] == "\n" || pending[tailIdx] == "\r") {
+            tailIdx = pending.index(after: tailIdx)
+        }
+        let rawBody = String(pending[header.bodyStart..<closeIdx])
+        pending.removeSubrange(..<tailIdx)
+        let decoded = DesktopLineParser.unescape(rawBody)
+            .trimmingCharacters(in: .newlines)
+        switch header.verb {
+        case "say":
+            return .some(decoded.isEmpty ? nil : .say(decoded))
+        case "confirm":
+            return .some(.confirm(decoded.isEmpty ? "确认执行此敏感操作？" : decoded))
+        case "done":
+            return .some(.done(decoded))
+        default:
+            return .some(nil)
+        }
+    }
+
+    /// Best-effort cleanup if a conversational SSE stream returned raw text without a parsed `done`/`say` command.
+    static func extractFallbackProse(from rawText: String) -> String? {
+        let buf = DesktopLineStreamBuffer(allowConversationalProse: true)
+        let cmds = buf.push(delta: rawText + "\n") + buf.finish()
+        for cmd in cmds.reversed() {
+            if case .done(let text) = cmd {
+                let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { return t }
+            }
+            if case .say(let text) = cmd {
+                let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { return t }
+            }
+        }
+        return nil
     }
 }
 

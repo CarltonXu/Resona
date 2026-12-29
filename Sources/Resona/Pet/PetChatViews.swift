@@ -118,6 +118,7 @@ struct PetChatContainerView: View {
     @State private var draft = ""
     @State private var copiedID: UUID?
     @State private var filledID: UUID?
+    @State private var expandedTraceIDs: Set<UUID> = []
 
     private var pal: PetChatPalette { PetChatPalette(colorScheme) }
 
@@ -373,25 +374,35 @@ struct PetChatContainerView: View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: true) {
                 LazyVStack(spacing: 10) {
-                    if intelligence.petChatMessages.isEmpty {
+                    if intelligence.petChatMessages.isEmpty && !running {
                         emptyState
                     }
                     ForEach(intelligence.petChatMessages) { message in
                         bubble(message).id(message.id)
                     }
+                    if running && !intelligence.livePetChatSteps.isEmpty {
+                        liveExecutionTraceCard
+                            .id("pet-chat-live-trace")
+                    }
                     if let streaming = intelligence.streamingPetChatAnswer,
-                       !streaming.isEmpty {
-                        bubble(PetChatMessage(role: .assistant, text: streaming))
+                       !streaming.isEmpty,
+                       running {
+                        streamingBubble(streaming)
                             .id("pet-chat-streaming")
-                    } else if running {
+                    } else if running && intelligence.livePetChatSteps.isEmpty {
                         HStack(spacing: 6) {
                             ProgressView()
                                 .controlSize(.small)
-                            Text(intelligence.agentHub.activeToolStatus ?? l.t("askPet.thinking"))
+                            Text(desktopAutomation.statusLine
+                                 ?? intelligence.agentHub.activeToolStatus
+                                 ?? l.t("askPet.thinking"))
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(pal.secondaryText)
                             Spacer(minLength: 0)
                         }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(pal.chipFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .id("pet-chat-thinking")
                     }
                 }
@@ -402,6 +413,9 @@ struct PetChatContainerView: View {
                 scrollToBottom(proxy)
             }
             .onChange(of: intelligence.streamingPetChatAnswer) {
+                scrollToBottom(proxy)
+            }
+            .onChange(of: intelligence.livePetChatSteps.count) {
                 scrollToBottom(proxy)
             }
             .onChange(of: running) {
@@ -415,14 +429,15 @@ struct PetChatContainerView: View {
     private func scrollToBottom(_ proxy: ScrollViewProxy) {
         DispatchQueue.main.async {
             withAnimation(.easeOut(duration: 0.2)) {
-                if let streaming = intelligence.streamingPetChatAnswer,
+                if running,
+                   let streaming = intelligence.streamingPetChatAnswer,
                    !streaming.isEmpty {
                     proxy.scrollTo("pet-chat-streaming", anchor: .bottom)
+                } else if running && !intelligence.livePetChatSteps.isEmpty {
+                    proxy.scrollTo("pet-chat-live-trace", anchor: .bottom)
                 } else if running {
-                    proxy.scrollTo("pet-chat-thinking",
-                                   anchor: .bottom)
-                } else if let last =
-                    intelligence.petChatMessages.last {
+                    proxy.scrollTo("pet-chat-thinking", anchor: .bottom)
+                } else if let last = intelligence.petChatMessages.last {
                     proxy.scrollTo(last.id, anchor: .bottom)
                 }
             }
@@ -430,33 +445,266 @@ struct PetChatContainerView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
             Text(l.t("askPet.emptyTitle"))
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(pal.secondaryText)
-            HStack(spacing: 6) {
-                exampleChip(l.t("askPet.example1"))
-                exampleChip(l.t("askPet.example2"))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(pal.primaryText)
+                .padding(.horizontal, 2)
+            VStack(spacing: 6) {
+                quickStarterRow(
+                    icon: "doc.text.magnifyingglass",
+                    text: l.t("askPet.example1"),
+                    sendImmediately: true
+                )
+                quickStarterRow(
+                    icon: "text.bubble",
+                    text: l.t("askPet.example2"),
+                    sendImmediately: true
+                )
+                quickStarterRow(
+                    icon: "cursorarrow.click.2",
+                    text: l.t("askPet.example3"),
+                    sendImmediately: false
+                )
             }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 78)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 56)
     }
 
-    private func exampleChip(_ text: String) -> some View {
+    private func quickStarterRow(icon: String, text: String, sendImmediately: Bool) -> some View {
         Button {
-            draft = text
-            controller.focusChatInput()
+            if sendImmediately && !running {
+                draft = text
+                send()
+            } else {
+                draft = text
+                controller.focusChatInput()
+            }
         } label: {
-            Text(text)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(pal.secondaryText)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .background(pal.chipFill, in: Capsule())
-                .overlay(Capsule().stroke(pal.divider, lineWidth: 1))
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(pal.accentText)
+                    .frame(width: 18)
+                Text(text)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(pal.primaryText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                Image(systemName: sendImmediately ? "arrow.up.circle" : "pencil")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(pal.placeholder)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .background(pal.chipFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(pal.divider, lineWidth: 1)
+            )
         }
         .buttonStyle(.plain)
+    }
+
+    private var liveExecutionTraceCard: some View {
+        let steps = intelligence.livePetChatSteps
+        let startedAt = intelligence.petChatRunStartedAt ?? Date()
+        return VStack(alignment: .leading, spacing: 6) {
+            TimelineView(.periodic(from: startedAt, by: 0.1)) { context in
+                let elapsed = max(0, context.date.timeIntervalSince(startedAt))
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text(l.t("askPet.traceRunning"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(pal.primaryText)
+                    Text("·")
+                        .foregroundStyle(pal.placeholder)
+                    Text(l.tf("askPet.traceStepsCount", steps.count))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(pal.secondaryText)
+                    Spacer(minLength: 4)
+                    Text(String(format: "%.1fs", elapsed))
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(pal.secondaryText)
+                }
+            }
+            Rectangle().fill(pal.divider).frame(height: 1)
+            stepTimelineRows(steps: steps)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(pal.chipFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(pal.divider, lineWidth: 1)
+        )
+    }
+
+    private func completedTraceBlock(for message: PetChatMessage) -> some View {
+        let expanded = expandedTraceIDs.contains(message.id)
+        let steps = message.steps
+        let durationLabel: String = {
+            if let ms = message.durationMs, ms > 0 {
+                if ms < 1000 { return "\(ms)ms" }
+                return String(format: "%.1fs", Double(ms) / 1000.0)
+            }
+            return ""
+        }()
+        return VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    if expanded {
+                        expandedTraceIDs.remove(message.id)
+                    } else {
+                        expandedTraceIDs.insert(message.id)
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "point.3.connected.trianglepath.dotted")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(pal.accentText)
+                    Text(l.t("askPet.traceTitle"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(pal.primaryText)
+                    Text("·")
+                        .foregroundStyle(pal.placeholder)
+                    Text(l.tf("askPet.traceStepsCount", steps.count))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(pal.secondaryText)
+                    if !durationLabel.isEmpty {
+                        Text("· \(durationLabel)")
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(pal.placeholder)
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(pal.secondaryText)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(pal.chipFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(pal.divider, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                stepTimelineRows(steps: steps)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(pal.chipFill.opacity(0.65), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
+    }
+
+    private func stepTimelineRows(steps: [PetChatStep]) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
+                HStack(alignment: .top, spacing: 7) {
+                    VStack(spacing: 2) {
+                        stepStatusIcon(step.status)
+                            .frame(width: 12, height: 14)
+                        if index < steps.count - 1 {
+                            Rectangle()
+                                .fill(pal.divider)
+                                .frame(width: 1.5, height: 10)
+                        }
+                    }
+                    Image(systemName: stepKindSymbol(step.kind))
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(pal.secondaryText)
+                        .frame(width: 14, height: 14)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(step.title)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(step.status == .failed ? Color.orange : pal.primaryText)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        if let detail = step.detail, !detail.isEmpty {
+                            Text(detail)
+                                .font(.system(size: 10))
+                                .foregroundStyle(pal.secondaryText)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    if let fin = step.finishedAt {
+                        let ms = max(0, Int((fin.timeIntervalSince(step.startedAt) * 1000).rounded()))
+                        Text(ms < 1000 ? "\(ms)ms" : String(format: "%.1fs", Double(ms) / 1000.0))
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundStyle(pal.placeholder)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func stepStatusIcon(_ status: PetChatStep.Status) -> some View {
+        switch status {
+        case .running:
+            ProgressView()
+                .controlSize(.mini)
+                .scaleEffect(0.75)
+        case .done:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 10.5))
+                .foregroundStyle(Color(red: 0.05, green: 0.72, blue: 0.56))
+        case .failed:
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 10.5))
+                .foregroundStyle(Color.orange)
+        case .cancelled:
+            Image(systemName: "minus.circle.fill")
+                .font(.system(size: 10.5))
+                .foregroundStyle(pal.placeholder)
+        }
+    }
+
+    private func stepKindSymbol(_ kind: PetChatStep.Kind) -> String {
+        switch kind {
+        case .observe: return "eye"
+        case .plan: return "sparkles"
+        case .action: return "cursorarrow.click.2"
+        case .tool: return "wrench.and.screwdriver"
+        case .confirm: return "checkmark.shield"
+        case .handoff: return "arrow.triangle.branch"
+        case .video: return "play.rectangle"
+        }
+    }
+
+    private func streamingBubble(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            RichMarkdownView(
+                markdown: text,
+                style: .compact(
+                    primaryText: pal.primaryText,
+                    secondaryText: pal.secondaryText,
+                    accent: pal.accentText,
+                    surfaceTint: pal.chipFill,
+                    hairline: pal.divider
+                )
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(pal.accentText)
+                    .frame(width: 5, height: 5)
+                Text(l.t("askPet.streamingLabel"))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(pal.placeholder)
+            }
+        }
+        .padding(.vertical, 2)
     }
 
     @ViewBuilder
@@ -484,26 +732,34 @@ struct PetChatContainerView: View {
                     )
             }
         case .error:
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.orange)
-                    .padding(.top, 2)
-                Text(message.text)
-                    .font(.system(size: 13))
-                    .lineSpacing(2)
-                    .foregroundStyle(pal.primaryText)
-                    .textSelection(.enabled)
-                Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 6) {
+                if !message.steps.isEmpty {
+                    completedTraceBlock(for: message)
+                }
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.orange)
+                        .padding(.top, 2)
+                    Text(message.text)
+                        .font(.system(size: 13))
+                        .lineSpacing(2)
+                        .foregroundStyle(pal.primaryText)
+                        .textSelection(.enabled)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Color.orange.opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(Color.orange.opacity(0.35), lineWidth: 1))
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(Color.orange.opacity(0.12),
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color.orange.opacity(0.35), lineWidth: 1))
         case .assistant:
             VStack(alignment: .leading, spacing: 6) {
+                if !message.steps.isEmpty {
+                    completedTraceBlock(for: message)
+                }
                 RichMarkdownView(
                     markdown: message.text,
                     style: .compact(
@@ -777,6 +1033,7 @@ struct PetChatContainerView: View {
 
                 if running {
                     Button {
+                        desktopAutomation.cancelActiveTask(announce: true)
                         intelligence.cancelTask(.petChat)
                     } label: {
                         Image(systemName: "stop.fill")

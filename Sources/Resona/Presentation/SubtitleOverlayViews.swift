@@ -522,6 +522,7 @@ struct FloatingPanelView: View {
     private func overlayContainerBackground(cornerRadius: CGFloat) -> some View {
         ZStack {
             VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
+                .allowsHitTesting(false)
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .fill(Color.black.opacity(max(settings.overlayOpacity * 0.72, 0.45)))
             WindowDragHandle()
@@ -560,6 +561,7 @@ struct FloatingPanelView: View {
         .background(
             ZStack {
                 VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
+                    .allowsHitTesting(false)
                 Capsule().fill(Color.black.opacity(settings.overlayOpacity * 0.65))
                 WindowDragHandle()
             }

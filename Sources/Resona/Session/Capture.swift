@@ -167,19 +167,33 @@ final class MicrophoneRecorder {
         configObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
             object: engine,
-            queue: .main
+            queue: nil
         ) { [weak self] _ in
-            guard let self, !self.isStopping else { return }
-            let input = self.engine.inputNode
-            let newFormat = input.outputFormat(forBus: 0)
-            guard newFormat.sampleRate > 0, newFormat.channelCount > 0 else { return }
-            self.installMicTap(on: input, format: newFormat)
-            self.engine.prepare()
-            do {
-                try self.engine.start()
-                Self.logger.info("Mic capture recovered after audio route/config change (\(newFormat.sampleRate) Hz)")
-            } catch {
-                Self.logger.error("Mic capture restart after route change failed: \(error.localizedDescription)")
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.isStopping else { return }
+                let input = self.engine.inputNode
+                input.removeTap(onBus: 0)
+                self.engine.stop()
+                let hwFormat = input.inputFormat(forBus: 0)
+                let outFormat = input.outputFormat(forBus: 0)
+                let format: AVAudioFormat
+                if outFormat.sampleRate > 0, outFormat.channelCount > 0,
+                   outFormat.sampleRate == hwFormat.sampleRate,
+                   outFormat.channelCount == hwFormat.channelCount {
+                    format = outFormat
+                } else if hwFormat.sampleRate > 0, hwFormat.channelCount > 0 {
+                    format = hwFormat
+                } else {
+                    return
+                }
+                self.installMicTap(on: input, format: format)
+                self.engine.prepare()
+                do {
+                    try self.engine.start()
+                    Self.logger.info("Mic capture recovered after audio route/config change (\(format.sampleRate) Hz)")
+                } catch {
+                    Self.logger.error("Mic capture restart after route change failed: \(error.localizedDescription)")
+                }
             }
         }
     }

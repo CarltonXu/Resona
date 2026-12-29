@@ -36,7 +36,9 @@ extension IntelligenceStore {
         screenContextOverride: String?,
         history: [(question: String, answer: String)],
         includeDesktopTools: Bool = false,
-        onPartial: (@Sendable (String) -> Void)?
+        onPartial: (@Sendable (String) -> Void)?,
+        onStepStart: (@MainActor @Sendable (UUID, PetChatStep.Kind, String, String?) -> Void)? = nil,
+        onStepFinish: (@MainActor @Sendable (UUID, PetChatStep.Status, String?) -> Void)? = nil
     ) async throws -> LiveSproutItem {
         let isChinese = settings.l10n.isChinese
         let mode = AgentExecutionMode(rawValue: settings.agentExecutionMode) ?? .builtIn
@@ -106,7 +108,9 @@ extension IntelligenceStore {
                 },
                 hub: agentHub,
                 includeDesktopTools: includeDesktopTools,
-                onPartial: onPartial
+                onPartial: onPartial,
+                onStepStart: onStepStart,
+                onStepFinish: onStepFinish
             )
             return LiveSproutItem(
                 title: question,

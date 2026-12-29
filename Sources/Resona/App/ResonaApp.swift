@@ -140,8 +140,7 @@ final class ResonaAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated {
-            appState?.pet.makeRoom.moveBack()
-        }
+        guard Thread.isMainThread else { return }
+        appState?.pet.makeRoom.moveBack()
     }
 }
