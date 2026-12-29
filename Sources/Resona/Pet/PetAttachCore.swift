@@ -481,6 +481,8 @@ enum AttachBorderGeometry {
         func sideOutset(_ room: Double, _ edge: AttachFlushEdges) -> Double {
             if room < flushThreshold {
                 inward.insert(edge)
+            }
+            if room < outsetMargin {
                 return max(0, min(outsetMargin, floor(room)))
             }
             return outsetMargin

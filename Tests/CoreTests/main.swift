@@ -5079,6 +5079,17 @@ do {
     checkEqual(borderFloat2.windowRectInPanel.origin, PetPoint(x: 16, y: 16),
                "attachBorder: floating window preserves 16pt outset margin")
 
+    let nearSeamWin = PetRect(origin: PetPoint(x: 200, y: 150),
+                              size: PetSize(width: 1228, height: 600)) // 12pt from seam at x=1440
+    let borderNearSeam = AttachBorderGeometry.layout(
+        outlineRect: nearSeamWin,
+        screens: [screen1, screen2],
+        visibleScreens: [visible1, visible2])
+    check(borderNearSeam.panelFrame.maxX <= 1440.001,
+          "attachBorder: window 12pt from monitor seam clamps right outset cleanly without spilling onto Display 2")
+    checkEqual(borderNearSeam.inwardEdges, [],
+               "attachBorder: keeps outward mode when >= flushThreshold")
+
     // MARK: - Speakerphone Echo Gate & Traditional->Simplified Echo Filter
 
     checkEqual(CrossTrackEchoFilter.toSimplified("萬與專業叢東絲兩嚴喪個臨為麗"),

@@ -234,7 +234,8 @@ extension OctopusPetController {
                       screens: petScreens()) {
             // Smoothly slid along the same attached edge: update ratio in place.
             peekActive = false
-            let origin = panelOrigin(forSpriteOrigin: slidePlacement.spriteOrigin)
+            let rawOrigin = panelOrigin(forSpriteOrigin: slidePlacement.spriteOrigin)
+            let origin = NSPoint(x: rawOrigin.x.rounded(), y: rawOrigin.y.rounded())
             latchFrom = panel.frame.origin
             latchTo = origin
             latchStart = Date()
@@ -259,7 +260,8 @@ extension OctopusPetController {
             // The binding (not the geometry) is the point — see
             // blueprint §2.9. Follow mode takes over from here.
             peekActive = false
-            let origin = panelOrigin(forSpriteOrigin: snap.placement.spriteOrigin)
+            let rawOrigin = panelOrigin(forSpriteOrigin: snap.placement.spriteOrigin)
+            let origin = NSPoint(x: rawOrigin.x.rounded(), y: rawOrigin.y.rounded())
             // Latch: slide from the release point into the edge with
             // an overshoot ease — it grabs on, not teleports.
             latchFrom = panel.frame.origin

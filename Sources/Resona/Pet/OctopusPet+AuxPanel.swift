@@ -150,13 +150,19 @@ extension OctopusPetController {
             auxScrollable = placement.scrollable
         }
         let frame = NSRect(
-            x: placement.frame.origin.x, y: placement.frame.origin.y,
-            width: size.width, height: size.height)
-        if auxPanel.frame != frame {
-            auxPanel.minSize = size
-            auxPanel.maxSize = size
+            x: placement.frame.origin.x.rounded(),
+            y: placement.frame.origin.y.rounded(),
+            width: size.width.rounded(),
+            height: size.height.rounded())
+        let auxMoved = abs(auxPanel.frame.origin.x - frame.origin.x) > 0.5
+            || abs(auxPanel.frame.origin.y - frame.origin.y) > 0.5
+            || abs(auxPanel.frame.size.width - frame.size.width) > 0.5
+            || abs(auxPanel.frame.size.height - frame.size.height) > 0.5
+        if auxMoved {
+            auxPanel.minSize = frame.size
+            auxPanel.maxSize = frame.size
             auxPanel.setFrame(frame, display: false)
-            auxPanel.contentView?.frame = NSRect(origin: .zero, size: size)
+            auxPanel.contentView?.frame = NSRect(origin: .zero, size: frame.size)
         }
         // Chips are read-only indicators except when watching
         // needs a missing permission action button.
@@ -280,10 +286,10 @@ extension OctopusPetController {
             screens: screens.map { $0.frame.petRect },
             visibleScreens: screens.map { $0.visibleFrame.petRect })
         let frame = NSRect(
-            x: borderLayout.panelFrame.minX,
-            y: borderLayout.panelFrame.minY,
-            width: borderLayout.panelFrame.size.width,
-            height: borderLayout.panelFrame.size.height)
+            x: borderLayout.panelFrame.minX.rounded(),
+            y: borderLayout.panelFrame.minY.rounded(),
+            width: borderLayout.panelFrame.size.width.rounded(),
+            height: borderLayout.panelFrame.size.height.rounded())
         let localWindowRect = CGRect(
             x: borderLayout.windowRectInPanel.minX,
             y: borderLayout.windowRectInPanel.minY,
@@ -292,13 +298,17 @@ extension OctopusPetController {
         let nextScreenID = screenID(for: frame)
         let crossedScreen = lastBorderScreenNumber != nextScreenID
         let wasVisible = borderPanel.isVisible
+        let borderMoved = abs(borderPanel.frame.origin.x - frame.origin.x) > 0.5
+            || abs(borderPanel.frame.origin.y - frame.origin.y) > 0.5
+            || abs(borderPanel.frame.size.width - frame.size.width) > 0.5
+            || abs(borderPanel.frame.size.height - frame.size.height) > 0.5
 
         // Same-frame follow: exact frame, implicit layer animations
         // disabled (Tako Enchant.sync), so the border never trails
         // and flushes cleanly onto screen-edge / multi-monitor seams.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if borderPanel.frame != frame {
+        if borderMoved {
             borderPanel.setFrame(frame, display: true)
             borderView.frame = NSRect(origin: .zero, size: frame.size)
         }

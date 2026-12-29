@@ -84,7 +84,8 @@ extension OctopusPetController {
             screens: petScreens(),
             spriteSize: spriteSize
         )
-        let targetOrigin = panelOrigin(forSpriteOrigin: placement.spriteOrigin)
+        let rawTargetOrigin = panelOrigin(forSpriteOrigin: placement.spriteOrigin)
+        let targetOrigin = NSPoint(x: rawTargetOrigin.x.rounded(), y: rawTargetOrigin.y.rounded())
 
         isDragging = false
         peekActive = false

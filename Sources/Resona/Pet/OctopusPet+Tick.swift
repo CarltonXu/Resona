@@ -264,7 +264,11 @@ extension OctopusPetController {
             var origin = panelOrigin(forSpriteOrigin: spriteOrigin)
             origin.x += lag.x
             origin.y += lag.y
-            if origin != panel.frame.origin {
+            // Snap to integer points so mixed 1x external + 2x Retina displays
+            // never quantize fractional origins differently and re-trigger setFrame.
+            origin = NSPoint(x: origin.x.rounded(), y: origin.y.rounded())
+            if abs(origin.x - panel.frame.origin.x) > 0.5
+                || abs(origin.y - panel.frame.origin.y) > 0.5 {
                 panel.setFrameOrigin(origin)
                 physics.position = PetPoint(x: origin.x, y: origin.y)
             }

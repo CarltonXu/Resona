@@ -74,6 +74,26 @@ extension OctopusPetController {
             if chatOpen, let chat = chatPanel, chat.isVisible {
                 expanded = expanded.union(toCGRect(chat.frame))
             }
+            // Keep cross-screen occlusion scoped to the host display's bounds so
+            // windows on a neighboring monitor touching the transparent margin
+            // never cause false occlusion level flips across the seam.
+            if let wf = appState.perception.attachedWindowFrame {
+                let bestHost = PresentationGeometry.bestScreen(
+                    for: wf, in: NSScreen.screens.map { $0.frame.petRect }
+                )
+                if let host = bestHost {
+                    let hostCG = toCGRect(NSRect(
+                        x: host.minX, y: host.minY,
+                        width: host.size.width, height: host.size.height
+                    ))
+                    let clipped = expanded.intersection(hostCG)
+                    if !clipped.isNull, clipped.width > 1, clipped.height > 1 {
+                        expanded = clipped
+                    } else {
+                        expanded = base
+                    }
+                }
+            }
             checkCGFrame = expanded
         }
         let zOrder = appState.perception.service.zOrderAbove(
@@ -269,8 +289,7 @@ extension OctopusPetController {
                     guard windowChanged else { return }
                     self.lastCeremonyWindowID = currentWindowID
                     self.lastAttachedWindowFrame = nil
-                    if !self.usesMultiScreenSpaces,
-                       let panel = self.panel,
+                    if let panel = self.panel,
                        let frame = appState.perception.attachedWindowFrame {
                         let winRect = NSRect(
                             x: frame.origin.x, y: frame.origin.y,
