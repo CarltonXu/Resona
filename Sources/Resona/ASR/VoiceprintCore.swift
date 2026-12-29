@@ -344,13 +344,12 @@ enum VoiceprintTagPlanner {
         profileThreshold: Float = VoiceprintPolicy.similarClusterPropagationThreshold,
         clusterThreshold: Float = VoiceprintPolicy.similarClusterPropagationThreshold
     ) -> Int {
-        guard !embeddingsBySegmentID.isEmpty else { return 0 }
         var changedCount = 0
         let usableProfiles = profiles.filter { !$0.centroid.isEmpty }
-        let enrolledIDs = Set(usableProfiles.map(\.id))
+        let enrolledIDs = Set(profiles.map(\.id))
 
         // Step 1: Attach any matching enrolled profile to un-enrolled utterances.
-        if !usableProfiles.isEmpty {
+        if !embeddingsBySegmentID.isEmpty, !usableProfiles.isEmpty {
             for idx in segments.indices {
                 let seg = segments[idx]
                 if let sid = seg.speakerID, enrolledIDs.contains(sid) { continue }
@@ -427,6 +426,132 @@ enum VoiceprintTagPlanner {
             embeddingsBySegmentID: embeddingsBySegmentID,
             enrolledProfileIDs: enrolledIDs
         )
+        // Step 4: Smooth short unassigned utterances & A->B->A sandwiches
+        // on the same track without altering segment timestamps.
+        changedCount += smoothSpeakerTurns(
+            in: &segments,
+            enrolledProfileIDs: enrolledIDs
+        )
+        return changedCount
+    }
+
+    /// Eliminate tiny same-track speaker switches that create fragmented alternating
+    /// rows without altering segment timestamps (`[start, end]` stay locked):
+    /// 1. Orphan adoption: short `speakerID == nil` utterances inherit immediate
+    ///    same-track neighbor speaker when gap is small.
+    /// 2. Sandwich smoothing: 1–2 short non-enrolled middle segments flanked by
+    ///    the same speaker on the same track adopt the flanking speaker.
+    @discardableResult
+    static func smoothSpeakerTurns(
+        in segments: inout [Segment],
+        enrolledProfileIDs: Set<String>
+    ) -> Int {
+        guard segments.count >= 2 else { return 0 }
+        var changedCount = 0
+
+        func assignSpeaker(at index: Int, from donor: Segment) {
+            segments[index].speakerID = donor.speakerID
+            segments[index].speakerName = donor.speakerName
+            segments[index].speakerRole = donor.speakerRole
+            changedCount += 1
+        }
+
+        // Phase A: adopt unassigned short segments (`speakerID == nil`) from same-track neighbors.
+        for idx in segments.indices {
+            let seg = segments[idx]
+            guard !seg.isPartial, seg.speakerID == nil else { continue }
+            let duration = max(0, seg.end - seg.start)
+            let charCount = seg.text.trimmingCharacters(in: .whitespacesAndNewlines).count
+            guard duration <= 3.5 || charCount <= 20 else { continue }
+
+            let prevIdx = segments[..<idx].lastIndex {
+                !$0.isPartial && $0.track == seg.track && $0.speakerID != nil
+            }
+            let nextIdx = segments[segments.index(after: idx)...].firstIndex {
+                !$0.isPartial && $0.track == seg.track && $0.speakerID != nil
+            }
+
+            if let p = prevIdx, let n = nextIdx,
+               segments[p].speakerID == segments[n].speakerID,
+               seg.start - segments[p].end <= 4.5,
+               segments[n].start - seg.end <= 4.5 {
+                assignSpeaker(at: idx, from: segments[p])
+                continue
+            }
+
+            let prevGap = prevIdx.map { seg.start - segments[$0].end }
+            let nextGap = nextIdx.map { segments[$0].start - seg.end }
+            if let p = prevIdx, let pg = prevGap, pg <= 2.5,
+               (nextGap == nil || pg <= nextGap!) {
+                assignSpeaker(at: idx, from: segments[p])
+            } else if let n = nextIdx, let ng = nextGap, ng <= 2.5 {
+                assignSpeaker(at: idx, from: segments[n])
+            }
+        }
+
+        // Phase B: same-track A -> short B (1..2 non-enrolled segments) -> A sandwich smoothing.
+        for _ in 0..<2 {
+            var passChanged = false
+            for track in Track.allCases {
+                let trackIndices = segments.indices.filter {
+                    !segments[$0].isPartial && segments[$0].track == track
+                }
+                guard trackIndices.count >= 3 else { continue }
+
+                var pos = 0
+                while pos < trackIndices.count {
+                    let leftIdx = trackIndices[pos]
+                    guard let leftID = segments[leftIdx].speakerID, !leftID.isEmpty else {
+                        pos += 1
+                        continue
+                    }
+
+                    var matchedSandwich = false
+                    for span in [1, 2] {
+                        let rightPos = pos + span + 1
+                        guard rightPos < trackIndices.count else { continue }
+                        let rightIdx = trackIndices[rightPos]
+                        guard segments[rightIdx].speakerID == leftID else { continue }
+
+                        let midIndices = (1...span).map { trackIndices[pos + $0] }
+                        let hasDifferent = midIndices.contains { segments[$0].speakerID != leftID }
+                        guard hasDifferent else { continue }
+
+                        let touchesDistinctEnrolled = midIndices.contains {
+                            guard let sid = segments[$0].speakerID, sid != leftID else { return false }
+                            return enrolledProfileIDs.contains(sid)
+                        }
+                        guard !touchesDistinctEnrolled else { continue }
+
+                        let midDuration = midIndices.reduce(0.0) {
+                            $0 + max(0, segments[$1].end - segments[$1].start)
+                        }
+                        let midChars = midIndices.reduce(0) {
+                            $0 + segments[$1].text.trimmingCharacters(in: .whitespacesAndNewlines).count
+                        }
+                        let leftGap = segments[midIndices[0]].start - segments[leftIdx].end
+                        let rightGap = segments[rightIdx].start - segments[midIndices.last!].end
+                        let maxDur = span == 1 ? 2.8 : 3.6
+                        let maxChars = span == 1 ? 16 : 22
+                        if (midDuration <= maxDur || midChars <= maxChars),
+                           leftGap <= 4.5, rightGap <= 4.5 {
+                            for mIdx in midIndices where segments[mIdx].speakerID != leftID {
+                                assignSpeaker(at: mIdx, from: segments[leftIdx])
+                                passChanged = true
+                            }
+                            pos = rightPos
+                            matchedSandwich = true
+                            break
+                        }
+                    }
+                    if !matchedSandwich {
+                        pos += 1
+                    }
+                }
+            }
+            if !passChanged { break }
+        }
+
         return changedCount
     }
 

@@ -31,12 +31,12 @@ extension AppState {
         guard let rec = library.selectedRecording else { return 0 }
         let dir = store.directory(for: rec)
         let embeddings = voiceprints.loadRecordingEmbeddings(in: dir)
-        guard !embeddings.isEmpty else {
+
+        var updatedSegments = library.selectedSegments
+        guard !updatedSegments.isEmpty else {
             showSpeakerNotice(settings.l10n.t("speaker.reclusterNone"))
             return 0
         }
-
-        var updatedSegments = library.selectedSegments
         let changed = VoiceprintTagPlanner.reclusterRecording(
             segments: &updatedSegments,
             embeddingsBySegmentID: embeddings,
@@ -53,6 +53,51 @@ extension AppState {
         library.upsertRecord(rec, segments: updatedSegments)
         showSpeakerNotice(settings.l10n.tf("speaker.reclusterDone", changed))
         return changed
+    }
+
+    func restoreSegmentOriginalText(segmentID: UUID) {
+        if session.isActive && session.viewingLiveSession {
+            guard let seg = session.segments.first(where: { $0.id == segmentID }),
+                  !seg.rawText.isEmpty, seg.rawText != seg.text else { return }
+            session.updateSegmentText(id: segmentID, text: seg.rawText)
+        } else if let rec = library.selectedRecording {
+            var changed = false
+            library.updateSelectedSegments(for: rec.id) { selected in
+                guard let idx = selected.firstIndex(where: { $0.id == segmentID }),
+                      !selected[idx].rawText.isEmpty,
+                      selected[idx].rawText != selected[idx].text else { return }
+                selected[idx].text = selected[idx].rawText
+                changed = true
+            }
+            if changed {
+                let dir = store.directory(for: rec)
+                try? store.save(recording: rec, segments: library.selectedSegments, in: dir)
+                library.upsertRecord(rec, segments: library.selectedSegments)
+            }
+        }
+    }
+
+    func restoreAllOriginalSegmentText() {
+        guard let rec = library.selectedRecording else { return }
+        var restored = 0
+        library.updateSelectedSegments(for: rec.id) { selected in
+            for idx in selected.indices {
+                let raw = selected[idx].rawText
+                if !raw.isEmpty && raw != selected[idx].text {
+                    selected[idx].text = raw
+                    restored += 1
+                }
+            }
+        }
+        guard restored > 0 else { return }
+        let dir = store.directory(for: rec)
+        try? store.save(recording: rec, segments: library.selectedSegments, in: dir)
+        library.upsertRecord(rec, segments: library.selectedSegments)
+        showTranscriptNotice(settings.l10n.tf("transcript.restoredOriginal", restored))
+    }
+
+    func showTranscriptNotice(_ message: String) {
+        showSpeakerNotice(message)
     }
 
     private func showSpeakerNotice(_ message: String) {

@@ -5759,6 +5759,70 @@ do {
                "coalescer: merges rapid same-speaker short fragments")
     checkEqual(coalesced.first?.text, "好，我们开始吧",
                "coalescer: joins merged fragments cleanly")
+
+    // 18. Same-speaker turn grouping, sandwich smoothing & anchored proofreading.
+    var s1 = final("第一句话比较长，说明我们的整体思路。", track: .system, start: 0, end: 4)
+    s1.speakerID = "vp-sun"; s1.speakerName = "孙琦"
+    let s2 = final("卖 open粉。", track: .system, start: 4.4, end: 5.3) // nil speaker orphan
+    var s3 = final("第二句继续补充背景。", track: .system, start: 5.6, end: 9.0)
+    s3.speakerID = "vp-sun"; s3.speakerName = "孙琦"
+    var s4 = final("买不。对吧？", track: .system, start: 9.3, end: 10.4)
+    s4.speakerID = "sys-2"; s4.speakerName = "说话人 B"
+    var s5 = final("第三句总结一下这个观点。", track: .system, start: 10.7, end: 14.0)
+    s5.speakerID = "vp-sun"; s5.speakerName = "孙琦"
+    var s6 = final("另一个人在跨轨说话。", track: .mic, start: 14.2, end: 16.0)
+    s6.speakerID = "vp-me"; s6.speakerName = "我"
+    var s7 = final("停顿很久之后的新一段。", track: .system, start: 30.0, end: 33.0)
+    s7.speakerID = "vp-sun"; s7.speakerName = "孙琦"
+
+    var smoothed = [s1, s2, s3, s4, s5, s6, s7]
+    let smoothChanged = VoiceprintTagPlanner.smoothSpeakerTurns(
+        in: &smoothed,
+        enrolledProfileIDs: ["vp-sun", "vp-me"]
+    )
+    checkEqual(smoothChanged, 2,
+               "smoothing: absorbs orphan nil & A->short B->A sandwich on same track")
+    checkEqual(smoothed[1].speakerID, "vp-sun",
+               "smoothing: nil short segment inherits flanking speaker")
+    checkEqual(smoothed[3].speakerID, "vp-sun",
+               "smoothing: short temporary cluster sandwich merges into flanking speaker")
+    checkEqual(smoothed[1].start, 4.4,
+               "smoothing: preserves exact segment start timestamp")
+
+    let turnGroups = TranscriptTurnGrouper.group(smoothed)
+    checkEqual(turnGroups.count, 3,
+               "turnGrouper: merges consecutive same-speaker turn and breaks on track switch or >8s gap")
+    checkEqual(turnGroups.first?.segments.count, 5,
+               "turnGrouper: keeps all 5 sub-segments inside first turn with intact timestamps")
+
+    // Never steal distinct enrolled speaker even if short.
+    var enrolledMid = final("收到", track: .system, start: 9.3, end: 10.0)
+    enrolledMid.speakerID = "vp-bob"; enrolledMid.speakerName = "Bob"
+    var protectedList = [s1, enrolledMid, s3]
+    let protectedChanged = VoiceprintTagPlanner.smoothSpeakerTurns(
+        in: &protectedList,
+        enrolledProfileIDs: ["vp-sun", "vp-bob"]
+    )
+    checkEqual(protectedChanged, 0,
+               "smoothing: preserves distinct enrolled profile even on short interjection")
+
+    // TranscriptProofreadPolicy validation & alignment safety guardrails.
+    checkEqual(TranscriptProofreadPolicy.parseCustomTerms("AI One, ChatCard\nResona，WorkBar"),
+               ["AI One", "ChatCard", "Resona", "WorkBar"],
+               "proofread: parses comma/newline custom terms cleanly")
+    checkEqual(TranscriptProofreadPolicy.validatedEdit(
+        original: "A阶 one 做的事儿，然后生利怎么样。",
+        candidate: "[1] (孙琦) AI One 做的事儿，然后生意怎么样。"),
+        "AI One 做的事儿，然后生意怎么样。",
+        "proofread: strips accidental numbering/speaker echo and accepts accurate edit")
+    check(TranscriptProofreadPolicy.validatedEdit(
+        original: "这是一句超过八个字而且挺完整的会议讨论发言，用来验证不会被乱删。",
+        candidate: "总结一下。") == nil,
+        "proofread: rejects overly shrunk edits that would distort karaoke timing")
+    checkEqual(TranscriptProofreadPolicy.parseBatchJSON(
+        "```json\n[\"句一\", \"句二\"]\n```", expectedCount: 2),
+        ["句一", "句二"],
+        "proofread: parses fenced JSON arrays of expected length")
 }
 
 // MARK: - Result

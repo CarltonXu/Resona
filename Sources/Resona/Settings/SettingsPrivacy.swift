@@ -48,6 +48,7 @@ struct SettingsPrivacyPage: View {
         settings.autoTranslateMeeting || settings.autoTitleOnStop
             || settings.autoSummaryOnStop
             || settings.autoMinutesOnStop
+            || settings.autoProofreadOnStop
     }
 
     private var transcriptStatus: String {

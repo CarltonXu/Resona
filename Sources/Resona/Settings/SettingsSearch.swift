@@ -83,6 +83,7 @@ enum SettingsSearchIndex {
         .init(id: "ai.autoTitle", page: "ai", sectionKey: "settings.aiAutomation", titleKey: "settings.autoTitle", scrollID: nil),
         .init(id: "ai.autoSummary", page: "ai", sectionKey: "settings.aiAutomation", titleKey: "settings.autoSummary", scrollID: nil),
         .init(id: "ai.autoMinutes", page: "ai", sectionKey: "settings.aiAutomation", titleKey: "settings.autoMinutes", scrollID: nil),
+        .init(id: "ai.autoProofread", page: "ai", sectionKey: "settings.aiAutomation", titleKey: "settings.autoProofread", scrollID: nil),
         .init(id: "ai.summaryLanguage", page: "ai", sectionKey: "settings.aiAutomation", titleKey: "settings.summaryLanguage", scrollID: nil),
         .init(id: "ai.scout", page: "ai", sectionKey: "settings.scoutSection", titleKey: "connectors.proactiveScout", scrollID: nil),
         .init(id: "ai.replySprout", page: "ai", sectionKey: "settings.scoutSection", titleKey: "settings.replySprout", scrollID: nil),

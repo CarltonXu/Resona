@@ -1,11 +1,161 @@
 import SwiftUI
 
+/// Grouped same-speaker turn rendering one shared avatar and speaker header
+/// while preserving each child segment's exact `[start, end]` karaoke and seek anchor.
+struct TranscriptTurnView: View {
+    @EnvironmentObject var appState: AppState
+    @EnvironmentObject var settings: AppSettings
+    let group: TranscriptTurnGroup
+
+    private var l: L10n { settings.l10n }
+    private var leadSegment: Segment { group.firstSegment }
+    private var trackColor: Color { Theme.speakerColor(for: leadSegment) }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            SpeakerTurnAvatar(segment: leadSegment, trackColor: trackColor, isChinese: l.isChinese)
+                .padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 5) {
+                SpeakerTurnHeader(
+                    segment: leadSegment,
+                    timeText: turnTimeLabel,
+                    trackColor: trackColor,
+                    isChinese: l.isChinese,
+                    onTag: {
+                        if !leadSegment.isPartial {
+                            appState.taggingSegment = leadSegment
+                        }
+                    }
+                )
+
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(group.segments) { segment in
+                        SegmentSentenceBody(segment: segment, trackColor: trackColor)
+                            .id(segment.id)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private var turnTimeLabel: String {
+        guard group.segments.count > 1, let last = group.segments.last else {
+            return group.startLabel
+        }
+        let endLabel = last.timeLabel
+        return endLabel == group.startLabel
+            ? group.startLabel
+            : "\(group.startLabel)–\(endLabel)"
+    }
+}
+
+private struct SpeakerTurnAvatar: View {
+    let segment: Segment
+    let trackColor: Color
+    let isChinese: Bool
+
+    var body: some View {
+        let badgeText = SpeakerAvatarFormatter.badgeText(
+            speakerName: segment.speakerName,
+            speakerID: segment.speakerID,
+            track: segment.track,
+            isChinese: isChinese
+        )
+        ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(trackColor.opacity(0.14))
+                .frame(width: 28, height: 28)
+            Text(badgeText)
+                .font(badgeText.count > 1
+                      ? .system(size: 10, weight: .bold)
+                      : .caption.weight(.bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .foregroundStyle(trackColor)
+        }
+    }
+}
+
+private struct SpeakerTurnHeader: View {
+    let segment: Segment
+    let timeText: String
+    let trackColor: Color
+    let isChinese: Bool
+    let onTag: () -> Void
+
+    var body: some View {
+        let l = L10n(mode: isChinese ? "zh" : "en")
+        HStack(spacing: 8) {
+            Button(action: onTag) {
+                HStack(spacing: 4) {
+                    Text(segment.speakerName ?? segment.track.displayName(l))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(trackColor)
+                    if let role = segment.speakerRole, !role.isEmpty {
+                        Text("· \(role)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(trackColor.opacity(0.08), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(segment.isPartial)
+
+            Text(timeText)
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.tertiary)
+        }
+    }
+}
+
 struct SegmentRow: View {
+    @EnvironmentObject var appState: AppState
+    @EnvironmentObject var settings: AppSettings
+    let segment: Segment
+
+    private var l: L10n { settings.l10n }
+    private var trackColor: Color { Theme.speakerColor(for: segment) }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            SpeakerTurnAvatar(segment: segment, trackColor: trackColor, isChinese: l.isChinese)
+                .padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 5) {
+                SpeakerTurnHeader(
+                    segment: segment,
+                    timeText: segment.timeLabel,
+                    trackColor: trackColor,
+                    isChinese: l.isChinese,
+                    onTag: {
+                        if !segment.isPartial {
+                            appState.taggingSegment = segment
+                        }
+                    }
+                )
+                SegmentSentenceBody(segment: segment, trackColor: trackColor)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+}
+
+private struct SegmentSentenceBody: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var session: SessionStore
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var library: LibraryStore
     let segment: Segment
+    let trackColor: Color
 
     @State private var isEditing = false
     @State private var editDraft = ""
@@ -17,59 +167,14 @@ struct SegmentRow: View {
     private var isJumpedTarget: Bool {
         appState.jumpedSegmentID == segment.id
     }
-    private var trackColor: Color {
-        Theme.speakerColor(for: segment)
+    private var canRestoreOriginal: Bool {
+        !segment.isPartial && !segment.rawText.isEmpty && segment.rawText != segment.text
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            let badgeText = SpeakerAvatarFormatter.badgeText(
-                speakerName: segment.speakerName,
-                speakerID: segment.speakerID,
-                track: segment.track,
-                isChinese: l.isChinese
-            )
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(trackColor.opacity(0.14))
-                    .frame(width: 28, height: 28)
-                Text(badgeText)
-                    .font(badgeText.count > 1
-                          ? .system(size: 10, weight: .bold)
-                          : .caption.weight(.bold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .foregroundStyle(trackColor)
-            }
-            .padding(.top, 2)
-
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    Button {
-                        if !segment.isPartial {
-                            appState.taggingSegment = segment
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(segment.speakerName ?? segment.track.displayName(l))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(trackColor)
-                            if let role = segment.speakerRole, !role.isEmpty {
-                                Text("· \(role)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(trackColor.opacity(0.08), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(segment.isPartial)
-
-                    Text(segment.timeLabel)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.tertiary)
+        VStack(alignment: .leading, spacing: 4) {
+            if isActiveLine || isJumpedTarget {
+                HStack(spacing: 6) {
                     if isActiveLine {
                         Image(systemName: "speaker.wave.2.fill")
                             .font(.caption2)
@@ -96,77 +201,77 @@ struct SegmentRow: View {
                         .buttonStyle(.plain)
                     }
                 }
-                if settings.showOriginal {
-                    originalTextView
-                }
-                if settings.showTranslation {
-                    if let translation = segment.translation, !translation.isEmpty {
-                        HStack(spacing: 8) {
-                            RoundedRectangle(cornerRadius: 1.5)
-                                .fill(trackColor.opacity(0.65))
-                                .frame(width: 3)
-                            if !session.isActive && library.playback.hasAudio {
-                                if isActiveLine {
-                                    KaraokeTextLine(
-                                        text: translation,
-                                        segment: segment,
-                                        playback: library.playback,
-                                        highlightColor: trackColor,
-                                        textColor: .secondaryLabelColor,
-                                        font: .systemFont(ofSize: 12),
-                                        fillAlpha: 0.14,
-                                        headAlpha: 0.26
-                                    )
-                                } else {
-                                    InteractiveTranscriptText(
-                                        text: translation,
-                                        progress: 0,
-                                        highlightColor: trackColor,
-                                        textColor: .secondaryLabelColor,
-                                        font: .systemFont(ofSize: 12),
-                                        fillAlpha: 0.14,
-                                        headAlpha: 0.26
-                                    ) { utf16Offset in
-                                        seekToTextOffset(utf16Offset, in: translation)
-                                    }
-                                }
+            }
+            if settings.showOriginal {
+                originalTextView
+            }
+            if settings.showTranslation {
+                if let translation = segment.translation, !translation.isEmpty {
+                    HStack(spacing: 8) {
+                        RoundedRectangle(cornerRadius: 1.5)
+                            .fill(trackColor.opacity(0.65))
+                            .frame(width: 3)
+                        if !session.isActive && library.playback.hasAudio {
+                            if isActiveLine {
+                                KaraokeTextLine(
+                                    text: translation,
+                                    segment: segment,
+                                    playback: library.playback,
+                                    highlightColor: trackColor,
+                                    textColor: .secondaryLabelColor,
+                                    font: .systemFont(ofSize: 12),
+                                    fillAlpha: 0.14,
+                                    headAlpha: 0.26
+                                )
                             } else {
-                                Text(translation)
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                                    .lineSpacing(2)
+                                InteractiveTranscriptText(
+                                    text: translation,
+                                    progress: 0,
+                                    highlightColor: trackColor,
+                                    textColor: .secondaryLabelColor,
+                                    font: .systemFont(ofSize: 12),
+                                    fillAlpha: 0.14,
+                                    headAlpha: 0.26
+                                ) { utf16Offset in
+                                    seekToTextOffset(utf16Offset, in: translation)
+                                }
                             }
+                        } else {
+                            Text(translation)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .lineSpacing(2)
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Theme.subtleFill,
-                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    } else if let error = segment.translationError {
-                        Text(l.tf("transcript.translationFailed", error))
-                            .font(.caption).foregroundStyle(Theme.recordRed)
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Theme.subtleFill,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                } else if let error = segment.translationError {
+                    Text(l.tf("transcript.translationFailed", error))
+                        .font(.caption).foregroundStyle(Theme.recordRed)
                 }
             }
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, (isActiveLine || isJumpedTarget) ? 8 : 2)
+        .padding(.vertical, (isActiveLine || isJumpedTarget) ? 5 : 2)
         .background(
             isJumpedTarget
                 ? Color.orange.opacity(0.14)
                 : (isActiveLine ? Theme.accentTint : Color.clear),
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
         )
         .overlay(alignment: .leading) {
             if isJumpedTarget {
                 RoundedRectangle(cornerRadius: 2, style: .continuous)
                     .fill(Color.orange)
-                    .frame(width: 4)
-                    .padding(.vertical, 4)
+                    .frame(width: 3)
+                    .padding(.vertical, 3)
             }
         }
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .stroke(
                     isJumpedTarget
                         ? Color.orange.opacity(0.8)
@@ -192,6 +297,13 @@ struct SegmentRow: View {
                     isEditing = true
                 } label: {
                     Label(l.t("transcript.editLine"), systemImage: "pencil")
+                }
+                if canRestoreOriginal {
+                    Button {
+                        appState.restoreSegmentOriginalText(segmentID: segment.id)
+                    } label: {
+                        Label(l.t("transcript.restoreOriginalLine"), systemImage: "arrow.uturn.backward")
+                    }
                 }
                 Button {
                     appState.taggingSegment = segment

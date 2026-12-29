@@ -65,6 +65,12 @@ final class IntelligenceStore: ObservableObject {
     /// Which suggestion was draft-filled last (bubble feedback).
     @Published private(set) var replyFilledText: String?
     @Published var batchTranslateProgress: Double = 0
+    @Published var batchProofreadProgress: Double = 0
+    /// Recording IDs currently running background AI generation (title,
+    /// summary, final minutes, proofread, batch translation) so sidebar rows
+    /// can show an animated processing indicator.
+    @Published private(set) var generatingRecordingIDs: Set<String> = []
+    private var generatingCounts: [String: Int] = [:]
     @Published var aiTestRunning: Bool = false
     @Published var aiTestSuccess: Bool?
     @Published var aiTestMessage: String = ""
@@ -101,6 +107,10 @@ final class IntelligenceStore: ObservableObject {
     /// Sprouts from a previous session must not land in the new
     /// session's panel (they still persist to their own recording).
     var liveRecordingIDProvider: () -> String? = { nil }
+    /// Known speaker names & glossary terms used to anchor transcript proofreading.
+    var speakerNamesProvider: () -> [String] = { [] }
+    var glossaryRightTermsProvider: () -> [String] = { [] }
+    var onProofreadFinished: ((Int) -> Void)?
 
     // Live minutes incremental state.
     var minutesCursorID: UUID?
@@ -158,6 +168,28 @@ final class IntelligenceStore: ObservableObject {
     private var translationQueue = TranslationQueuePolicy()
     private var translationJobs: [UUID: TranslationJob] = [:]
     private var translationGeneration = 0
+
+    func beginGenerating(recordingID: String) {
+        let next = (generatingCounts[recordingID] ?? 0) + 1
+        generatingCounts[recordingID] = next
+        if next == 1 {
+            generatingRecordingIDs.insert(recordingID)
+        }
+    }
+
+    func endGenerating(recordingID: String) {
+        guard let cur = generatingCounts[recordingID] else { return }
+        if cur <= 1 {
+            generatingCounts.removeValue(forKey: recordingID)
+            generatingRecordingIDs.remove(recordingID)
+        } else {
+            generatingCounts[recordingID] = cur - 1
+        }
+    }
+
+    func isGenerating(recordingID: String) -> Bool {
+        generatingRecordingIDs.contains(recordingID)
+    }
 
     private struct TranslationJob {
         let segment: Segment
@@ -576,19 +608,31 @@ final class IntelligenceStore: ObservableObject {
     ) {
         guard !segments.isEmpty, isConfigured,
               settings.autoTitleOnStop || settings.autoSummaryOnStop
-                || settings.autoMinutesOnStop
+                || settings.autoMinutesOnStop || settings.autoProofreadOnStop
         else { return }
         let generation = sessionGeneration
         let wantTitle = settings.autoTitleOnStop
         let wantSummary = settings.autoSummaryOnStop
         let wantMinutes = settings.autoMinutesOnStop
+        let wantProofread = settings.autoProofreadOnStop
+        beginGenerating(recordingID: recording.id)
         Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { self.endGenerating(recordingID: recording.id) }
+            var workingSegments = segments
+            if wantProofread {
+                workingSegments = await self.runProofreadPass(
+                    recording: recording,
+                    segments: workingSegments,
+                    directory: directory,
+                    customTermsText: self.settings.proofreadCustomTerms
+                )
+            }
             if wantTitle || wantSummary {
                 let result: (title: String?, summary: String?)?
                 do {
                     result = try await self.fastInsightService.summarizeTitleAndDescription(
-                        recording: recording, segments: segments)
+                        recording: recording, segments: workingSegments)
                 } catch {
                     result = nil
                     self.onError?("\(error)")
@@ -609,12 +653,12 @@ final class IntelligenceStore: ObservableObject {
                     if changed {
                         try? self.store.saveMetadataOnly(recording: updated,
                                                          in: directory)
-                        self.library.upsertRecord(updated, segments: segments)
+                        self.library.upsertRecord(updated, segments: workingSegments)
                     }
                 }
             }
             if wantMinutes {
-                self.runMinutes(recording: recording, segments: segments,
+                self.runMinutes(recording: recording, segments: workingSegments,
                                 directory: directory, isFinal: true, live: live,
                                 generation: generation)
             }
@@ -1176,8 +1220,10 @@ final class IntelligenceStore: ObservableObject {
             Array(pending[$0..<min($0 + batchSize, pending.count)])
         }
 
+        beginGenerating(recordingID: recording.id)
         launchTrackedTask(.batchTranslation) { [weak self] in
             guard let self else { return }
+            defer { self.endGenerating(recordingID: recording.id) }
             var completed = 0
             var failures = 0
             var updatedSegments = allSegments
@@ -1256,6 +1302,167 @@ final class IntelligenceStore: ObservableObject {
             }
             self.transition(.batchTranslation, .succeed)
         }
+    }
+
+    // MARK: - Batch proofreading (timestamp-anchored, preserves [start, end])
+
+    func proofreadSelectedRecording(customTermsText: String? = nil) {
+        guard !state(for: .batchProofread).isRunning,
+              let recording = library.selectedRecording else { return }
+        let service = TranscriptProofreadService(client: LLMClient.fastTask(settings: settings))
+        guard service.isConfigured else {
+            transition(.batchProofread, .start)
+            transition(.batchProofread, .fail(settings.l10n.t("error.aiNotConfigured")))
+            return
+        }
+        let snapshot = library.snapshot(for: recording)
+        let batches = TranscriptProofreadPolicy.batchIndices(for: snapshot.segments)
+        guard !batches.isEmpty else { return }
+
+        transition(.batchProofread, .start)
+        batchProofreadProgress = 0
+        let hints = TranscriptProofreadPolicy.collectHintTerms(
+            speakerNames: speakerNamesProvider(),
+            glossaryRightTerms: glossaryRightTermsProvider(),
+            customTerms: TranscriptProofreadPolicy.parseCustomTerms(
+                customTermsText ?? settings.proofreadCustomTerms
+            )
+        )
+
+        beginGenerating(recordingID: recording.id)
+        launchTrackedTask(.batchProofread) { [weak self] in
+            guard let self else { return }
+            defer { self.endGenerating(recordingID: recording.id) }
+            let (_, changedCount) = await self.executeProofreadBatches(
+                service: service,
+                recording: recording,
+                allSegments: snapshot.segments,
+                batches: batches,
+                directory: snapshot.directory,
+                hints: hints,
+                updateProgress: true
+            )
+            if Task.isCancelled {
+                self.transition(.batchProofread, .reset)
+                return
+            }
+            self.transition(.batchProofread, .succeed)
+            self.onProofreadFinished?(changedCount)
+        }
+    }
+
+    private func runProofreadPass(
+        recording: Recording,
+        segments: [Segment],
+        directory: URL,
+        customTermsText: String
+    ) async -> [Segment] {
+        let service = TranscriptProofreadService(client: LLMClient.fastTask(settings: settings))
+        guard service.isConfigured else { return segments }
+        let batches = TranscriptProofreadPolicy.batchIndices(for: segments)
+        guard !batches.isEmpty else { return segments }
+        let hints = TranscriptProofreadPolicy.collectHintTerms(
+            speakerNames: speakerNamesProvider(),
+            glossaryRightTerms: glossaryRightTermsProvider(),
+            customTerms: TranscriptProofreadPolicy.parseCustomTerms(customTermsText)
+        )
+        let (finalSegments, _) = await executeProofreadBatches(
+            service: service,
+            recording: recording,
+            allSegments: segments,
+            batches: batches,
+            directory: directory,
+            hints: hints,
+            updateProgress: false
+        )
+        return finalSegments
+    }
+
+    private func executeProofreadBatches(
+        service: TranscriptProofreadService,
+        recording: Recording,
+        allSegments: [Segment],
+        batches: [[Int]],
+        directory: URL,
+        hints: [String],
+        updateProgress: Bool
+    ) async -> ([Segment], Int) {
+        var updatedSegments = allSegments
+        var completed = 0
+        var changedCount = 0
+        let total = Double(batches.reduce(0) { $0 + $1.count })
+
+        await withTaskGroup(of: [(UUID, String?)].self) { group in
+            var iterator = batches.makeIterator()
+            func addNext() {
+                guard !Task.isCancelled, let indices = iterator.next(),
+                      let firstIdx = indices.first else { return }
+                let batch = indices.map { allSegments[$0] }
+                let context = Array(allSegments[max(0, firstIdx - 4)..<firstIdx])
+                group.addTask {
+                    if let edits = try? await service.proofreadBatch(
+                        batch, context: context, hints: hints),
+                       edits.count == batch.count {
+                        return zip(batch, edits).map { ($0.id, $1) }
+                    }
+                    return batch.map { ($0.id, nil) }
+                }
+            }
+            for _ in 0..<min(2, batches.count) { addNext() }
+            for await batchResults in group {
+                var editsByID: [UUID: String] = [:]
+                for (segmentID, edited) in batchResults {
+                    completed += 1
+                    if let edited, !edited.isEmpty {
+                        editsByID[segmentID] = edited
+                        if let idx = updatedSegments.firstIndex(where: { $0.id == segmentID }) {
+                            if updatedSegments[idx].rawText.isEmpty {
+                                updatedSegments[idx].rawText = updatedSegments[idx].text
+                            }
+                            if updatedSegments[idx].text != edited {
+                                updatedSegments[idx].text = edited
+                                changedCount += 1
+                            }
+                        }
+                    }
+                }
+                if updateProgress, total > 0 {
+                    self.batchProofreadProgress = Double(completed) / total
+                }
+                if !editsByID.isEmpty {
+                    self.library.updateSelectedSegments(for: recording.id) { selected in
+                        for idx in selected.indices {
+                            guard let edited = editsByID[selected[idx].id] else { continue }
+                            if selected[idx].rawText.isEmpty {
+                                selected[idx].rawText = selected[idx].text
+                            }
+                            selected[idx].text = edited
+                        }
+                    }
+                }
+                addNext()
+            }
+        }
+
+        guard !Task.isCancelled else { return (updatedSegments, changedCount) }
+        let fresh = (self.library.selectedRecordingID == recording.id
+            ? self.library.selectedRecording : nil)
+            ?? self.store.loadRecording(in: directory)
+            ?? recording
+        let finalSegments: [Segment]
+        if self.library.selectedRecordingID == recording.id,
+           self.library.selectedSegments.count == updatedSegments.count {
+            finalSegments = self.library.selectedSegments
+        } else {
+            finalSegments = updatedSegments
+        }
+        do {
+            try self.store.save(recording: fresh, segments: finalSegments, in: directory)
+            self.library.upsertRecord(fresh, segments: finalSegments)
+        } catch {
+            self.onError?("\(error)")
+        }
+        return (finalSegments, changedCount)
     }
 }
 

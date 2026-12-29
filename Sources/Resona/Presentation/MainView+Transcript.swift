@@ -313,6 +313,50 @@ extension MainView {
                 } else {
                     if !session.isActive
                         && intelligence.isConfigured
+                        && !library.selectedSegments.isEmpty {
+                        if intelligence.state(for: .batchProofread).isRunning {
+                            HStack(spacing: 5) {
+                                ProgressView().controlSize(.mini)
+                                Text(l.tf("transcript.proofreading",
+                                          Int(intelligence.batchProofreadProgress * 100)))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Theme.accent)
+                                Button {
+                                    intelligence.cancelTask(.batchProofread)
+                                } label: {
+                                    Image(systemName: "stop.fill")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(Theme.recordRed)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Theme.accentTint, in: Capsule())
+                            .overlay(Capsule().stroke(Theme.accentBorder, lineWidth: 1))
+                        } else {
+                            Button {
+                                showProofreadPopover = true
+                            } label: {
+                                Label(l.t("transcript.proofreadAll"), systemImage: "text.badge.checkmark")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Theme.accent)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(Theme.accentTint, in: Capsule())
+                                    .overlay(Capsule().stroke(Theme.accentBorder, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .focusEffectDisabled()
+                            .fixedSize()
+                            .popover(isPresented: $showProofreadPopover, arrowEdge: .bottom) {
+                                proofreadOptionsPopover()
+                            }
+                        }
+                    }
+
+                    if !session.isActive
+                        && intelligence.isConfigured
                         && library.selectedSegments.contains(where: {
                             ($0.translation ?? "").isEmpty
                         }) {
@@ -528,6 +572,7 @@ extension MainView {
                 ($0.speakerID ?? "__track_\($0.track.rawValue)") == filterKey
             }
         }()
+        let turnGroups = TranscriptTurnGrouper.group(visibleSegments)
         VStack(alignment: .leading, spacing: 0) {
             if !speakers.isEmpty {
                 SpeakerSummaryBar(
@@ -565,9 +610,9 @@ extension MainView {
             ScrollViewReader { proxy in
                 ZStack(alignment: .bottomTrailing) {
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 6) {
-                            ForEach(visibleSegments) { segment in
-                                SegmentRow(segment: segment).id(segment.id)
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            ForEach(turnGroups) { group in
+                                TranscriptTurnView(group: group).id(group.id)
                             }
                             if visibleSegments.isEmpty {
                                 emptyState
@@ -575,16 +620,16 @@ extension MainView {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 14)
+                        .padding(.vertical, 12)
                     }
                     .onChange(of: appState.displayedSegments.count) {
                         if session.isActive && !appState.liveAutoScrollPausedByJump {
-                            scrollToBottom(proxy)
+                            scrollToBottom(turnGroups, proxy: proxy)
                         }
                     }
                     .onChange(of: session.partialSegments.values.first?.text) {
                         if session.isActive && !appState.liveAutoScrollPausedByJump {
-                            scrollToBottom(proxy)
+                            scrollToBottom(turnGroups, proxy: proxy)
                         }
                     }
                     .onChange(of: appState.jumpScrollToken) {
@@ -593,16 +638,12 @@ extension MainView {
                            !visibleSegments.contains(where: { $0.id == targetID }) {
                             speakerFilterKey = nil
                         }
-                        DispatchQueue.main.async {
-                            withAnimation(.easeInOut(duration: 0.28)) {
-                                proxy.scrollTo(targetID, anchor: .center)
-                            }
-                        }
+                        scrollToSegment(id: targetID, in: turnGroups, proxy: proxy)
                     }
                     .onChange(of: appState.liveAutoScrollPausedByJump) {
                         if !appState.liveAutoScrollPausedByJump && session.isActive {
                             DispatchQueue.main.async {
-                                scrollToBottom(proxy)
+                                scrollToBottom(turnGroups, proxy: proxy)
                             }
                         }
                     }
@@ -611,9 +652,7 @@ extension MainView {
                               library.playback.isPlaying,
                               let id = library.activePlaybackSegmentID
                         else { return }
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            proxy.scrollTo(id, anchor: .center)
-                        }
+                        scrollToSegment(id: id, in: turnGroups, proxy: proxy)
                     }
                     .onAppear {
                         syncPlaybackFilter(
@@ -625,11 +664,7 @@ extension MainView {
                                !visibleSegments.contains(where: { $0.id == targetID }) {
                                 speakerFilterKey = nil
                             }
-                            DispatchQueue.main.async {
-                                withAnimation(.easeInOut(duration: 0.28)) {
-                                    proxy.scrollTo(targetID, anchor: .center)
-                                }
-                            }
+                            scrollToSegment(id: targetID, in: turnGroups, proxy: proxy)
                         }
                     }
                     .onChange(of: speakerFilterKey) {
@@ -705,11 +740,29 @@ extension MainView {
         .focusEffectDisabled()
     }
 
-    private func scrollToBottom(_ proxy: ScrollViewProxy) {
+    private func scrollToBottom(_ groups: [TranscriptTurnGroup], proxy: ScrollViewProxy) {
         guard settings.autoScroll,
-              let last = appState.displayedSegments.last
+              let lastGroup = groups.last
         else { return }
-        withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+        withAnimation { proxy.scrollTo(lastGroup.id, anchor: .bottom) }
+    }
+
+    private func scrollToSegment(
+        id targetID: UUID,
+        in groups: [TranscriptTurnGroup],
+        proxy: ScrollViewProxy
+    ) {
+        let hostGroup = groups.first { $0.segments.contains(where: { $0.id == targetID }) }
+        DispatchQueue.main.async {
+            if let hostGroup, hostGroup.id != targetID {
+                proxy.scrollTo(hostGroup.id, anchor: .center)
+            }
+            DispatchQueue.main.async {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    proxy.scrollTo(targetID, anchor: .center)
+                }
+            }
+        }
     }
 
     private var emptyState: some View {
@@ -1331,5 +1384,59 @@ extension MainView {
         }
         .padding(14)
         .frame(width: 240)
+    }
+
+    @ViewBuilder
+    func proofreadOptionsPopover() -> some View {
+        let hasRestorableOriginal = library.selectedSegments.contains {
+            !$0.isPartial && !$0.rawText.isEmpty && $0.rawText != $0.text
+        }
+        VStack(alignment: .leading, spacing: 12) {
+            Text(l.t("transcript.proofreadAll"))
+                .font(.headline)
+            Text(l.t("transcript.proofreadDesc"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(l.t("transcript.proofreadTerms"))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                TextField(
+                    l.t("transcript.proofreadTermsPlaceholder"),
+                    text: $settings.proofreadCustomTerms,
+                    axis: .vertical
+                )
+                .textFieldStyle(.roundedBorder)
+                .font(.caption)
+                .lineLimit(1...3)
+            }
+
+            Toggle(l.t("transcript.proofreadAutoToggle"), isOn: $settings.autoProofreadOnStop)
+                .font(.caption)
+
+            HStack(spacing: 8) {
+                if hasRestorableOriginal {
+                    Button(l.t("transcript.restoreAllOriginal")) {
+                        showProofreadPopover = false
+                        appState.restoreAllOriginalSegmentText()
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                    .controlSize(.small)
+                }
+                Spacer()
+                Button(l.t("transcript.startProofread")) {
+                    showProofreadPopover = false
+                    intelligence.proofreadSelectedRecording(
+                        customTermsText: settings.proofreadCustomTerms
+                    )
+                }
+                .buttonStyle(PrimaryPillButtonStyle())
+                .controlSize(.small)
+            }
+        }
+        .padding(14)
+        .frame(width: 310)
     }
 }

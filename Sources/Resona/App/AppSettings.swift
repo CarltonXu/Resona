@@ -177,6 +177,12 @@ final class AppSettings: ObservableObject {
     @Published var autoMinutesOnStop: Bool {
         didSet { UserDefaults.standard.set(autoMinutesOnStop, forKey: "autoMinutesOnStop") }
     }
+    @Published var autoProofreadOnStop: Bool {
+        didSet { UserDefaults.standard.set(autoProofreadOnStop, forKey: "autoProofreadOnStop") }
+    }
+    @Published var proofreadCustomTerms: String {
+        didSet { UserDefaults.standard.set(proofreadCustomTerms, forKey: "proofreadCustomTerms") }
+    }
     @Published var autoCheckUpdates: Bool {
         didSet { UserDefaults.standard.set(autoCheckUpdates, forKey: "autoCheckUpdates") }
     }
@@ -459,6 +465,8 @@ final class AppSettings: ObservableObject {
         autoTitleOnStop = defaults.object(forKey: "autoTitleOnStop") as? Bool ?? true
         autoSummaryOnStop = defaults.object(forKey: "autoSummaryOnStop") as? Bool ?? true
         autoMinutesOnStop = defaults.object(forKey: "autoMinutesOnStop") as? Bool ?? true
+        autoProofreadOnStop = defaults.object(forKey: "autoProofreadOnStop") as? Bool ?? false
+        proofreadCustomTerms = defaults.string(forKey: "proofreadCustomTerms") ?? ""
         autoCheckUpdates = defaults.object(forKey: "autoCheckUpdates") as? Bool ?? true
         skippedUpdateVersion = defaults.string(forKey: "skippedUpdateVersion") ?? ""
         asrModelFamily = defaults.string(forKey: "asrModelFamily") ?? "sensevoice"

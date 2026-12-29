@@ -72,6 +72,7 @@
 | 48 | `ai.autoTitle` | ai | ai | `settings.aiAutomation` | `settings.autoTitle` | `$settings.autoTitleOnStop` | 视配置 |
 | 49 | `ai.autoSummary` | ai | ai | `settings.aiAutomation` | `settings.autoSummary` | `$settings.autoSummaryOnStop` | 视配置 |
 | 50 | `ai.autoMinutes` | ai | ai | `settings.aiAutomation` | `settings.autoMinutes` | `$settings.autoMinutesOnStop` | 视配置 |
+| 123 | `ai.autoProofread` | 新增 | ai | `settings.aiAutomation` | `settings.autoProofread` | `$settings.autoProofreadOnStop` | 视配置(逐字稿发LLM) |
 | 119 | `ai.summaryLanguage` | 新增 | ai | `settings.aiAutomation` | `settings.summaryLanguage` | `$settings.summaryLanguage` | 本地 |
 | 51 | `ai.scout` | connectors | ai | `settings.scoutSection` | `connectors.proactiveScout` | `$settings.proactiveScoutEnabled` | 视配置(逐字稿发LLM) |
 | 52 | `ai.replySprout` | general(桌宠区) | ai | `settings.scoutSection` | `settings.replySprout` | `$settings.replySproutEnabled` | 视配置(画面文字总闸约束) |

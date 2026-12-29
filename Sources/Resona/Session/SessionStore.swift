@@ -40,6 +40,7 @@ final class SessionStore: ObservableObject {
     // MARK: - Published session state (sole owner)
     @Published var state: SessionState = .idle
     @Published var currentKind: RecordingKind = .meeting
+    @Published var finalizingRecordingID: String?
     @Published var segments: [Segment] = []
     /// Streaming previews of the in-progress utterance, one per track.
     /// Display-only: never persisted, replaced by the final segment.
@@ -75,6 +76,9 @@ final class SessionStore: ObservableObject {
     var onSessionBegan: (() -> Void)?
     /// (committed, recording, directory, allSegments)
     var onSegmentsCommitted: (([Segment], Recording, URL, [Segment]) -> Void)?
+    /// Fired immediately when Stop is triggered (before ASR flush & audio merge)
+    /// and once ASR drain finishes so the sidebar lists the new recording at once.
+    var onSessionStopping: ((Recording, [Segment], URL) -> Void)?
     /// (recording, segments, directory, whisperQuestion, selectedIDAtStop)
     var onSessionFinished: ((Recording, [Segment], URL, String?, String?) -> Void)?
     /// (question, contextSegments, recordingID)
@@ -554,6 +558,7 @@ final class SessionStore: ObservableObject {
         let sessionID = activeSessionID ?? UUID()
         activeSessionID = sessionID
         state = .stopping
+        finalizingRecordingID = currentRecording?.id
         deviceEventTask?.cancel()
         deviceEventTask = nil
         timer?.invalidate()
@@ -579,6 +584,10 @@ final class SessionStore: ObservableObject {
         }
         let gate = callbackGate
         let selectedIDAtStop = selectedRecordingIDProvider?()
+        if var provisional = currentRecording, let dir = currentDirectory {
+            provisional.endedAt = Date()
+            onSessionStopping?(provisional, segments, dir)
+        }
         // Whisper listening stays on during the drain so the tail of the
         // question is collected too; finalize composes and asks it.
         finalizeTask = Task { @MainActor [weak self] in
@@ -618,11 +627,18 @@ final class SessionStore: ObservableObject {
         activeSessionID = nil
         finalizeTask = nil
 
-        if settings.voiceprintEnabled, !sessionEmbeddings.isEmpty {
-            _ = VoiceprintTagPlanner.consolidateFragmentClusters(
+        if settings.voiceprintEnabled, !segments.isEmpty {
+            let enrolledIDs = Set(voiceprints.profiles.map(\.id))
+            if !sessionEmbeddings.isEmpty {
+                _ = VoiceprintTagPlanner.consolidateFragmentClusters(
+                    in: &segments,
+                    embeddingsBySegmentID: sessionEmbeddings,
+                    enrolledProfileIDs: enrolledIDs
+                )
+            }
+            _ = VoiceprintTagPlanner.smoothSpeakerTurns(
                 in: &segments,
-                embeddingsBySegmentID: sessionEmbeddings,
-                enrolledProfileIDs: Set(voiceprints.profiles.map(\.id))
+                enrolledProfileIDs: enrolledIDs
             )
         }
         var finishedRecording: Recording?
@@ -635,6 +651,7 @@ final class SessionStore: ObservableObject {
             voiceprints.saveRecordingEmbeddings(sessionEmbeddings, in: directory)
             finishedRecording = recording
             finishedDirectory = directory
+            onSessionStopping?(recording, finishedSegments, directory)
         }
         // Compose any whisper question now that the drain has collected
         // its tail; it is asked below against this recording explicitly.
@@ -710,6 +727,7 @@ final class SessionStore: ObservableObject {
         whisperLatestPartial = ""
         resetDeviceRecoveryState()
         sessionTranslateEnabled = settings.autoTranslateMeeting
+        finalizingRecordingID = nil
         state = .idle
         // Composition root lands on the finished recording, publishes
         // sessionFinished, runs stop-time automation and asks any
@@ -737,6 +755,7 @@ final class SessionStore: ObservableObject {
         activeCustomTitle = nil
         suppressAutoPostProcessingOnStop = false
         activeSessionID = nil
+        finalizingRecordingID = nil
         if let dir = currentDirectory, segments.isEmpty {
             try? FileManager.default.removeItem(at: dir)
         }
@@ -956,6 +975,19 @@ final class SessionStore: ObservableObject {
                     resolved[idx].speakerID = shared.id
                     resolved[idx].speakerName = shared.name
                     resolved[idx].speakerRole = shared.role
+                } else if resolved[idx].speakerID == nil {
+                    let duration = max(0, resolved[idx].end - resolved[idx].start)
+                    let chars = resolved[idx].text.trimmingCharacters(in: .whitespacesAndNewlines).count
+                    if (duration <= 3.5 || chars <= 20),
+                       let prev = segments.last(where: {
+                           $0.track == resolved[idx].track && $0.speakerID != nil
+                       }),
+                       resolved[idx].start - prev.end <= 2.5 {
+                        resolved[idx].speakerID = prev.speakerID
+                        resolved[idx].speakerName = prev.speakerName
+                        resolved[idx].speakerRole = prev.speakerRole
+                        sharedSpeaker = (prev.speakerID, prev.speakerName, prev.speakerRole)
+                    }
                 }
             }
         }

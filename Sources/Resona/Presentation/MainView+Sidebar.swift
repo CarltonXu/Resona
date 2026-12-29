@@ -372,23 +372,46 @@ extension MainView {
         let iconColor = recording.kind.accentColor
         let timeLabel = Self.rowTimeLabel(recording, in: group)
         let matchSnippet = library.searchSnippet(for: recording.id)
+        let isFinalizingAudio = session.finalizingRecordingID == recording.id
+        let isGeneratingAI = intelligence.isGenerating(recordingID: recording.id)
+        let isProcessing = isFinalizingAudio || isGeneratingAI
         return HStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(iconColor.opacity(0.13))
-                    .frame(width: 28, height: 28)
-                Image(systemName: recording.kind.systemImage)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(iconColor)
+            if isProcessing {
+                SidebarProcessingIcon(
+                    color: iconColor,
+                    systemImage: isFinalizingAudio ? recording.kind.systemImage : "sparkles"
+                )
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(iconColor.opacity(0.13))
+                        .frame(width: 28, height: 28)
+                    Image(systemName: recording.kind.systemImage)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(iconColor)
+                }
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(recording.title)
                     .font(.subheadline.weight(.medium))
                     .lineLimit(1)
-                Text(timeLabel)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(timeLabel)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if isFinalizingAudio {
+                        Text("· \(l.t("sidebar.finalizing"))")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(iconColor)
+                            .lineLimit(1)
+                    } else if isGeneratingAI {
+                        Text("· \(l.t("sidebar.generating"))")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                            .lineLimit(1)
+                    }
+                }
                 if let matchSnippet {
                     Text(matchSnippet)
                         .font(.caption2)
@@ -564,6 +587,44 @@ private struct SidebarMenuAnchorRepresentable: NSViewRepresentable {
         if anchorView !== nsView {
             DispatchQueue.main.async {
                 self.anchorView = nsView
+            }
+        }
+    }
+}
+
+/// Animated rotating arc + pulsing emblem shown only on sidebar rows whose audio
+/// finalization or post-session AI generation is actively running.
+private struct SidebarProcessingIcon: View {
+    let color: Color
+    let systemImage: String
+
+    @State private var spinning = false
+    @State private var pulsing = false
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(color.opacity(pulsing ? 0.22 : 0.11))
+                .frame(width: 28, height: 28)
+            Circle()
+                .trim(from: 0.08, to: 0.72)
+                .stroke(
+                    color.opacity(0.85),
+                    style: StrokeStyle(lineWidth: 1.8, lineCap: .round)
+                )
+                .frame(width: 22, height: 22)
+                .rotationEffect(.degrees(spinning ? 360 : 0))
+            Image(systemName: systemImage)
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(color)
+                .scaleEffect(pulsing ? 1.05 : 0.92)
+        }
+        .onAppear {
+            withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) {
+                spinning = true
+            }
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                pulsing = true
             }
         }
     }

@@ -75,8 +75,17 @@ extension IntelligenceStore {
         // must pass the generation captured at their entry, or a
         // late enqueue would adopt the new session's generation.
         let generation = generation ?? sessionGeneration
+        let trackGenerating = !live || isFinal
+        if trackGenerating {
+            beginGenerating(recordingID: recording.id)
+        }
         let previous = minutesChain
         let task = Task { @MainActor [weak self] in
+            defer {
+                if trackGenerating {
+                    self?.endGenerating(recordingID: recording.id)
+                }
+            }
             await previous?.value
             guard let self, !Task.isCancelled else { return }
             await self.executeMinutes(

@@ -479,7 +479,8 @@ struct StatusCard: View {
     private var l: L10n { settings.l10n }
 
     var body: some View {
-        VStack(spacing: 14) {
+        let liveOrStopping = session.isActive || session.isFinalizing
+        return VStack(spacing: 14) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 18) {
                     statusCoreCluster
@@ -557,19 +558,19 @@ struct StatusCard: View {
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            session.isActive ? AnyShapeStyle(Theme.subtleAccentGradient)
-                              : AnyShapeStyle(Theme.surface),
+            liveOrStopping ? AnyShapeStyle(Theme.subtleAccentGradient)
+                           : AnyShapeStyle(Theme.surface),
             in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
         )
         .overlay(
             RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                .stroke(session.isActive ? Theme.accentBorder : Theme.hairline, lineWidth: 1)
+                .stroke(liveOrStopping ? Theme.accentBorder : Theme.hairline, lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.045), radius: 8, y: 2)
     }
 
     private var statusTitle: String {
-        if session.isActive {
+        if session.isActive || session.isFinalizing {
             return "\(session.currentKind.displayName(l)) · \(session.state.label(l))"
         }
         if case .error = session.state {
@@ -621,14 +622,19 @@ struct StatusCard: View {
 
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 8) {
-                    Circle()
-                        .fill(session.isRecording ? Theme.recordRed
-                              : (session.isPaused ? Color.orange
-                                 : (setup.engineReady ? Color.green : Color.orange)))
-                        .frame(width: 8, height: 8)
+                    if session.isFinalizing {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Circle()
+                            .fill(session.isRecording ? Theme.recordRed
+                                  : (session.isPaused ? Color.orange
+                                     : (setup.engineReady ? Color.green : Color.orange)))
+                            .frame(width: 8, height: 8)
+                    }
                     Text(statusTitle)
                         .font(.title3.weight(.semibold))
-                    if session.isActive {
+                    if session.isActive || session.isFinalizing {
                         LiveElapsedText(meter: session.meter)
                             .font(.callout.monospacedDigit().weight(.semibold))
                             .padding(.horizontal, 8)
@@ -653,7 +659,7 @@ struct StatusCard: View {
                             meter: session.meter,
                             isSystem: true,
                             isOn: settings.captureSystem,
-                            disabled: session.isActive
+                            disabled: session.isActive || session.isFinalizing
                         ) {
                             settings.captureSystem.toggle()
                         }
@@ -666,7 +672,7 @@ struct StatusCard: View {
                             meter: session.meter,
                             isSystem: false,
                             isOn: settings.captureMic && setup.hasMicrophoneDevice,
-                            disabled: session.isActive || !setup.hasMicrophoneDevice
+                            disabled: session.isActive || session.isFinalizing || !setup.hasMicrophoneDevice
                         ) {
                             settings.captureMic.toggle()
                         }
@@ -761,6 +767,18 @@ struct StatusCard: View {
                 }
                 .buttonStyle(SoftButtonStyle(destructive: true))
             }
+        } else if session.isFinalizing {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(l.t("session.finalizingHint"))
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Theme.subtleFill, in: Capsule())
+            .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
         } else {
             idleActionButtons
         }
@@ -853,5 +871,7 @@ struct StatusCard: View {
         ) {
             session.toggle(kind: session.currentKind)
         }
+        .disabled(session.isFinalizing)
+        .opacity(session.isFinalizing ? 0.65 : 1.0)
     }
 }

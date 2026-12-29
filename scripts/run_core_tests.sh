@@ -30,6 +30,7 @@ swiftc -Onone \
   "$ROOT/Sources/Resona/Foundation/LibraryCore.swift" \
   "$ROOT/Sources/Resona/Foundation/ExportFormatsCore.swift" \
   "$ROOT/Sources/Resona/Intelligence/IntelligenceCore.swift" \
+  "$ROOT/Sources/Resona/Intelligence/TranscriptProofreadCore.swift" \
   "$ROOT/Sources/Resona/Intelligence/MinutesEnhancementCore.swift" \
   "$ROOT/Sources/Resona/Intelligence/LibraryQACore.swift" \
   "$ROOT/Sources/Resona/Intelligence/AgentCore.swift" \

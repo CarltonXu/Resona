@@ -32,6 +32,7 @@ struct MainView: View {
     @State var detailSearchMatchIndex = 0
     @State var showRegeneratePopover = false
     @State var showTranslatePopover = false
+    @State var showProofreadPopover = false
     @State private var isDropTargeted = false
 
     var l: L10n { settings.l10n }
@@ -164,7 +165,7 @@ struct MainView: View {
         let pad = MainWindowLayoutPolicy.detailPadding(
             detailWidth: width)
         return Group {
-            if session.isActive && session.viewingLiveSession {
+            if (session.isActive || session.isFinalizing) && session.viewingLiveSession {
                 let showSprouts = appState.isLiveCopilotVisible
                 let placement = MainWindowLayoutPolicy.panelPlacement(
                     detailWidth: width, panelWidth: 330)
@@ -292,7 +293,7 @@ struct MainView: View {
         }
         .navigationTitle(detailTitle)
         .toolbar {
-            if session.isActive && !session.viewingLiveSession {
+            if (session.isActive || session.isFinalizing) && !session.viewingLiveSession {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         session.returnToLiveSession()

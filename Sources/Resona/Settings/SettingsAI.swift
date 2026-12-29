@@ -303,6 +303,15 @@ struct SettingsAIPage: View {
 
                     SettingsRowDivider()
 
+                    SettingsControlRow(title: l.t("settings.autoProofread")) {
+                        Toggle("", isOn: $settings.autoProofreadOnStop)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                    }
+                    .settingsAnchor("ai.autoProofread", highlightID: highlightID)
+
+                    SettingsRowDivider()
+
                     SettingsControlRow(title: l.t("settings.summaryLanguage")) {
                         Picker("", selection: $settings.summaryLanguage) {
                             ForEach(SummaryLanguageOption.allCases) { opt in

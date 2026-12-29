@@ -819,26 +819,95 @@ enum LiveTranscriptPurifier {
 }
 
 enum TranscriptCoalescer {
-    /// Merge rapid, same-speaker short fragments (e.g. <= 1.5s gap, < 16 chars)
-    /// into the previous bubble instead of spamming tiny 3-char rows.
+    /// Merge rapid, same-speaker short fragments (e.g. <= 2.0s gap, < 24 chars)
+    /// into the previous bubble instead of spamming tiny fragments while
+    /// keeping spans short enough for accurate linear karaoke timing.
     static func coalesce(_ newSegment: Segment, into segments: inout [Segment]) {
         guard let last = segments.last,
               last.track == newSegment.track,
               last.speakerID == newSegment.speakerID,
-              newSegment.start - last.end <= 1.5,
-              last.text.count < 16,
-              last.text.count + newSegment.text.count <= 48
+              newSegment.start - last.end <= 2.0,
+              last.text.count < 24,
+              last.text.count + newSegment.text.count <= 72
         else {
             segments.append(newSegment)
             return
         }
         let sep = last.text.last.map { "，。！？,.!?".contains($0) ? "" : "，" } ?? "，"
         var merged = last
+        let lastRaw = last.rawText.isEmpty ? last.text : last.rawText
+        let newRaw = newSegment.rawText.isEmpty ? newSegment.text : newSegment.rawText
+        merged.rawText = lastRaw + sep + newRaw
         merged.text = last.text + sep + newSegment.text
         merged.end = max(last.end, newSegment.end)
         if let t1 = last.translation, let t2 = newSegment.translation, !t1.isEmpty, !t2.isEmpty {
             merged.translation = t1 + " " + t2
         }
         segments[segments.count - 1] = merged
+    }
+}
+
+/// Visual turn block combining consecutive same-speaker segments under one
+/// avatar and header while keeping each segment's exact `[start, end]` intact.
+struct TranscriptTurnGroup: Identifiable, Equatable {
+    let id: UUID
+    let track: Track
+    let speakerID: String?
+    let speakerName: String?
+    let speakerRole: String?
+    let segments: [Segment]
+
+    var firstSegment: Segment { segments[0] }
+    var startLabel: String { segments[0].timeLabel }
+}
+
+enum TranscriptTurnGrouper {
+    static func group(
+        _ segments: [Segment],
+        maxGap: TimeInterval = 8.0,
+        maxTurnDuration: TimeInterval = 90.0,
+        maxSegmentsPerTurn: Int = 10
+    ) -> [TranscriptTurnGroup] {
+        guard !segments.isEmpty else { return [] }
+        var groups: [TranscriptTurnGroup] = []
+        var bucket: [Segment] = []
+
+        func flush() {
+            guard let first = bucket.first else { return }
+            groups.append(TranscriptTurnGroup(
+                id: first.id,
+                track: first.track,
+                speakerID: first.speakerID,
+                speakerName: first.speakerName,
+                speakerRole: first.speakerRole,
+                segments: bucket
+            ))
+            bucket.removeAll(keepingCapacity: true)
+        }
+
+        for seg in segments {
+            guard let prev = bucket.last, let first = bucket.first else {
+                bucket = [seg]
+                continue
+            }
+            let sameKey = (prev.speakerID ?? "__nil_\(prev.track.rawValue)")
+                == (seg.speakerID ?? "__nil_\(seg.track.rawValue)")
+            let sameName = (prev.speakerName ?? "") == (seg.speakerName ?? "")
+            let gap = seg.start - prev.end
+            let span = seg.end - first.start
+            if !prev.isPartial, !seg.isPartial,
+               prev.track == seg.track,
+               sameKey, sameName,
+               gap <= maxGap,
+               span <= maxTurnDuration,
+               bucket.count < maxSegmentsPerTurn {
+                bucket.append(seg)
+            } else {
+                flush()
+                bucket = [seg]
+            }
+        }
+        flush()
+        return groups
     }
 }

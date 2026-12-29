@@ -360,6 +360,14 @@ struct PlaybackBar: View {
                             .foregroundStyle(.secondary)
                             .fixedSize()
                     }
+                } else if session.finalizingRecordingID == recording.id {
+                    HStack(spacing: 7) {
+                        ProgressView().controlSize(.small)
+                        Text(l.t("playback.finalizingAudio"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
                 } else {
                     Text(l.t("playback.noAudio"))
                         .font(.callout)

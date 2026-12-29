@@ -339,6 +339,19 @@ final class AppState: ObservableObject {
             guard let self, self.session.isActive || self.session.isFinalizing else { return nil }
             return self.session.currentRecording?.id
         }
+        intelligence.speakerNamesProvider = { [weak self] in
+            self?.voiceprints.profiles.map(\.name) ?? []
+        }
+        intelligence.glossaryRightTermsProvider = {
+            ASRGlossary.load().map(\.1)
+        }
+        intelligence.onProofreadFinished = { [weak self] changedCount in
+            guard let self else { return }
+            let msg = changedCount > 0
+                ? self.settings.l10n.tf("transcript.proofreadDone", changedCount)
+                : self.settings.l10n.t("transcript.proofreadNone")
+            self.showTranscriptNotice(msg)
+        }
 
         session.onError = { [weak self] message in
             self?.lastError = message
@@ -451,16 +464,33 @@ final class AppState: ObservableObject {
                 }
             }
         }
+        session.onSessionStopping = { [weak self] recording, segments, _ in
+            guard let self else { return }
+            if self.library.filter != .all && !self.library.filter.matches(recording.kind) {
+                self.library.filter = .all
+            }
+            self.library.upsertRecord(recording, segments: segments)
+            if self.library.selectedRecordingID == recording.id {
+                self.library.updateSelectedSegments(for: recording.id) { $0 = segments }
+            }
+        }
         session.onSessionFinished = { [weak self] recording, segments, directory, whisperQuestion, selectedIDAtStop in
             guard let self else { return }
             self.overlayExpanded = false
+            if self.library.filter != .all && !self.library.filter.matches(recording.kind) {
+                self.library.filter = .all
+            }
             self.library.upsertRecord(recording, segments: segments)
             // Land on the just-finished recording so insight
             // generation is one click away — unless the user
             // deliberately selected another one while finalization
-            // was draining.
-            if self.library.selectedRecordingID == selectedIDAtStop {
+            // was draining. Also refresh playback if user clicked
+            // the newly appeared sidebar row mid-finalization.
+            if self.library.selectedRecordingID == selectedIDAtStop
+                || self.library.selectedRecordingID == recording.id {
                 self.library.select(id: recording.id)
+                self.library.updateSelectedSegments(for: recording.id) { $0 = segments }
+                self.library.reloadSelectedPlayback()
             }
             self.eventBus.publish(.sessionFinished(
                 recording: recording, segments: segments, directory: directory))
