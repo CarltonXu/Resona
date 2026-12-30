@@ -180,7 +180,7 @@ final class DesktopAutomationEngine: ObservableObject {
         externalCapabilitiesHint: String,
         screenContextText: String,
         history: [(question: String, answer: String)],
-        onHandoffToAgent: @escaping @MainActor () -> Void
+        onHandoffToAgent: @escaping @MainActor () -> Bool
     ) -> Bool {
         let trimmed = goal.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isRunning else { return false }
@@ -249,13 +249,20 @@ final class DesktopAutomationEngine: ObservableObject {
                         title: isChinese ? "转交智能体工具引擎" : "Handing off to Agent tools",
                         detail: externalCapabilitiesHint.isEmpty ? nil : String(externalCapabilitiesHint.prefix(60))
                     )
-                    self.finishStep(id: handoffID, status: .done)
-                    self.intelligence.clearActivePetChatRun(preserveSteps: true)
-                    self.activeStreamRunID = nil
-                    self.isRunning = false
                     self.statusLine = nil
                     self.removeEscapeMonitors()
-                    onHandoffToAgent()
+                    let accepted = onHandoffToAgent()
+                    self.finishStep(id: handoffID, status: accepted ? .done : .failed)
+                    self.intelligence.clearActivePetChatRun(preserveSteps: accepted)
+                    self.activeStreamRunID = nil
+                    self.isRunning = false
+                    if !accepted {
+                        handedOff = false
+                        self.intelligence.appendPetChatAssistantMessage(
+                            isChinese ? "当前智能体忙或未配置完成，无法转交执行，请稍后再试。" : "Agent tools are busy or unconfigured right now.",
+                            contextKey: self.effectiveReplyContextKey(fallback: contextKey)
+                        )
+                    }
                 case .completed(let reply):
                     let msg = reply.trimmingCharacters(in: .whitespacesAndNewlines)
                     let targetKey = self.effectiveReplyContextKey(fallback: contextKey)
@@ -491,7 +498,11 @@ final class DesktopAutomationEngine: ObservableObject {
         try Task.checkCancellation()
 
         _ = DesktopControlService.attachToActiveBrowser(perception: perception, focusApp: true)
-        videoWatch.startVideoWatch(autoPlayIfSilent: true)
+        guard videoWatch.startVideoWatch(autoPlayIfSilent: true) else {
+            return isChinese
+                ? "已在\(siteLabel)打开对应视频，但当前已有录音或导入任务在进行中，无法同时开启看视频分析。"
+                : "Opened the video on \(siteLabel), but Video Watch cannot start while another recording or import is active."
+        }
 
         let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
         Self.logger.info("Fast search+watch launched in \(ms)ms")
@@ -813,6 +824,8 @@ final class DesktopAutomationEngine: ObservableObject {
             try Task.checkCancellation()
             let preferred = DesktopControlService.pickTargetCandidate(perception: perception, goal: goal)
             let canCaptureFrame = perception.screenCaptureAuthorized
+                && settings.screenTextToLLMEnabled
+                && !perception.watchingPaused
                 && (perception.isAttached || turn > 0 || captureUnattachedTurnZero)
             let captureWinID: UInt32? = canCaptureFrame
                 ? (preferred?.windowID ?? perception.attachedWindowIDValue)
@@ -1321,6 +1334,7 @@ final class DesktopAutomationEngine: ObservableObject {
                 let approved = await requestUserConfirmation(reason)
                 finishStep(id: confirmID, status: approved ? .done : .cancelled)
                 guard approved else { throw CancellationError() }
+                try await verifyTargetWindowAfterConfirmation(&snapshot)
             }
             let targetLabel = entry?.name.isEmpty == false ? "「\(String(entry!.name.prefix(24)))」" : "#\(id)"
             let stepID = startStep(
@@ -1333,7 +1347,29 @@ final class DesktopAutomationEngine: ObservableObject {
             return ActionOutcome(acted: ok, doneSummary: nil)
 
         case .clickPoint(let x, let y):
-            let target = shotMapping?.toGlobalCG(shotX: x, shotY: y) ?? PetPoint(x: x, y: y)
+            guard let mapping = shotMapping else {
+                let stepID = startStep(kind: .action, title: isChinese ? "坐标未对齐已跳过点击" : "Skipped unmapped click")
+                finishStep(id: stepID, status: .failed)
+                return ActionOutcome(acted: false, doneSummary: nil)
+            }
+            let target = mapping.toGlobalCG(shotX: x, shotY: y)
+            let secRects = snapshot.secureRects.map {
+                PetRect(origin: PetPoint(x: Double($0.origin.x), y: Double($0.origin.y)),
+                        size: PetSize(width: Double($0.size.width), height: Double($0.size.height)))
+            }
+            if let reason = DesktopSafetyGate.requiresConfirmation(
+                command: command,
+                targetElement: nil,
+                secureRects: secRects,
+                elements: snapshot.elements,
+                targetGlobalPoint: target
+            ) {
+                let confirmID = startStep(kind: .confirm, title: isChinese ? "等待确认敏感点击" : "Awaiting click confirmation", detail: reason)
+                let approved = await requestUserConfirmation(reason)
+                finishStep(id: confirmID, status: approved ? .done : .cancelled)
+                guard approved else { throw CancellationError() }
+                try await verifyTargetWindowAfterConfirmation(&snapshot)
+            }
             let stepID = startStep(
                 kind: .action,
                 title: isChinese ? "点击窗口位置" : "Clicking target",
@@ -1345,7 +1381,29 @@ final class DesktopAutomationEngine: ObservableObject {
             return ActionOutcome(acted: ok, doneSummary: nil)
 
         case .doubleClickPoint(let x, let y):
-            let target = shotMapping?.toGlobalCG(shotX: x, shotY: y) ?? PetPoint(x: x, y: y)
+            guard let mapping = shotMapping else {
+                let stepID = startStep(kind: .action, title: isChinese ? "坐标未对齐已跳过双击" : "Skipped unmapped double-click")
+                finishStep(id: stepID, status: .failed)
+                return ActionOutcome(acted: false, doneSummary: nil)
+            }
+            let target = mapping.toGlobalCG(shotX: x, shotY: y)
+            let secRects = snapshot.secureRects.map {
+                PetRect(origin: PetPoint(x: Double($0.origin.x), y: Double($0.origin.y)),
+                        size: PetSize(width: Double($0.size.width), height: Double($0.size.height)))
+            }
+            if let reason = DesktopSafetyGate.requiresConfirmation(
+                command: command,
+                targetElement: nil,
+                secureRects: secRects,
+                elements: snapshot.elements,
+                targetGlobalPoint: target
+            ) {
+                let confirmID = startStep(kind: .confirm, title: isChinese ? "等待确认敏感操作" : "Awaiting confirmation", detail: reason)
+                let approved = await requestUserConfirmation(reason)
+                finishStep(id: confirmID, status: approved ? .done : .cancelled)
+                guard approved else { throw CancellationError() }
+                try await verifyTargetWindowAfterConfirmation(&snapshot)
+            }
             let stepID = startStep(
                 kind: .action,
                 title: isChinese ? "双击窗口位置" : "Double-clicking",
@@ -1358,11 +1416,20 @@ final class DesktopAutomationEngine: ObservableObject {
 
         case .typeElement(let id, let text):
             let entry = id.flatMap { targetID in snapshot.elements.first(where: { $0.id == targetID }) }
-            if let reason = DesktopSafetyGate.requiresConfirmation(command: command, targetElement: entry) {
+            let secRects = snapshot.secureRects.map {
+                PetRect(origin: PetPoint(x: Double($0.origin.x), y: Double($0.origin.y)),
+                        size: PetSize(width: Double($0.size.width), height: Double($0.size.height)))
+            }
+            if let reason = DesktopSafetyGate.requiresConfirmation(
+                command: command,
+                targetElement: entry,
+                secureRects: secRects
+            ) {
                 let confirmID = startStep(kind: .confirm, title: isChinese ? "等待确认敏感输入" : "Awaiting confirmation", detail: reason)
                 let approved = await requestUserConfirmation(reason)
                 finishStep(id: confirmID, status: approved ? .done : .cancelled)
                 guard approved else { throw CancellationError() }
+                try await verifyTargetWindowAfterConfirmation(&snapshot)
             }
             let cleanPreview = text.replacingOccurrences(of: "\n", with: "↵")
             let stepID = startStep(
@@ -1375,6 +1442,13 @@ final class DesktopAutomationEngine: ObservableObject {
             return ActionOutcome(acted: ok, doneSummary: nil)
 
         case .pressKey(let chord):
+            if let reason = DesktopSafetyGate.requiresConfirmation(command: command, targetElement: nil) {
+                let confirmID = startStep(kind: .confirm, title: isChinese ? "等待确认敏感快捷键" : "Awaiting key confirmation", detail: reason)
+                let approved = await requestUserConfirmation(reason)
+                finishStep(id: confirmID, status: approved ? .done : .cancelled)
+                guard approved else { throw CancellationError() }
+                try await verifyTargetWindowAfterConfirmation(&snapshot)
+            }
             let stepID = startStep(kind: .action, title: isChinese ? "按键 \(chord)" : "Press \(chord)")
             let ok = DesktopControlService.pressKey(chord, pid: snapshot.pid > 0 ? snapshot.pid : nil)
             finishStep(id: stepID, status: ok ? .done : .failed)
@@ -1401,12 +1475,16 @@ final class DesktopAutomationEngine: ObservableObject {
         case .watchVideo:
             let stepID = startStep(kind: .video, title: isChinese ? "启动浏览器看视频分析" : "Starting Video Watch")
             _ = DesktopControlService.attachToActiveBrowser(perception: perception, focusApp: true)
-            videoWatch.startVideoWatch(autoPlayIfSilent: true)
-            finishStep(id: stepID, status: .done)
-            let msg = isChinese
-                ? "已开始自动观看当前视频（系统音转写 + 关键画面分析），完成后会立刻总结给您。"
-                : "Video Watch started on the attached browser."
-            return ActionOutcome(acted: true, doneSummary: msg)
+            let started = videoWatch.startVideoWatch(autoPlayIfSilent: true)
+            finishStep(id: stepID, status: started ? .done : .failed)
+            let msg = started
+                ? (isChinese
+                    ? "已开始自动观看当前视频（系统音转写 + 关键画面分析），完成后会立刻总结给您。"
+                    : "Video Watch started on the attached browser.")
+                : (isChinese
+                    ? "当前无法启动看视频分析：请先确认已吸附浏览器窗口且没有其他正在进行的录音或导入。"
+                    : "Could not start Video Watch: ensure a browser window is attached and no recording/import is active.")
+            return ActionOutcome(acted: started, doneSummary: msg)
 
         case .needAgent:
             return ActionOutcome(acted: false, doneSummary: nil)
@@ -1429,9 +1507,40 @@ final class DesktopAutomationEngine: ObservableObject {
 
     private func requestUserConfirmation(_ message: String) async -> Bool {
         await withCheckedContinuation { continuation in
-            pendingConfirmation = ConfirmationRequest(message: message) { approved in
+            var resumed = false
+            var timeoutTask: Task<Void, Never>?
+            let finish: @MainActor (Bool) -> Void = { [weak self] approved in
+                guard !resumed else { return }
+                resumed = true
+                timeoutTask?.cancel()
+                self?.pendingConfirmation = nil
                 continuation.resume(returning: approved)
             }
+            pendingConfirmation = ConfirmationRequest(message: message) { approved in
+                Task { @MainActor in
+                    finish(approved)
+                }
+            }
+            timeoutTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(120))
+                finish(false)
+            }
+        }
+    }
+
+    private func verifyTargetWindowAfterConfirmation(_ snapshot: inout DesktopWindowSnapshot) async throws {
+        let preferred = DesktopControlService.pickTargetCandidate(perception: perception, goal: "")
+        let refreshed = captureCurrentSnapshot(preferred: preferred)
+        if snapshot.pid > 0 && refreshed.pid > 0 && refreshed.pid != snapshot.pid {
+            throw CancellationError()
+        }
+        if let expectedWin = snapshot.windowID,
+           let actualWin = refreshed.windowID,
+           expectedWin != actualWin {
+            throw CancellationError()
+        }
+        if refreshed.pid == snapshot.pid && !refreshed.elements.isEmpty {
+            snapshot = refreshed
         }
     }
 

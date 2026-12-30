@@ -66,6 +66,7 @@ final class SessionStore: ObservableObject {
     @Published var importStatusText: String = ""
     @Published var importQueueCount: Int = 0
     var pendingImportQueue: [URL] = []
+    var batchImportFailures: [String] = []
     /// High-frequency levels & elapsed timer isolated from the store.
     let meter = LiveMeterState()
 
@@ -87,6 +88,9 @@ final class SessionStore: ObservableObject {
     /// Attached-window context at capture start (blueprint §2.9),
     /// resolved by the composition root from PerceptionStore.
     var attachedSourceProvider: (() -> AttachedWindowContext?)?
+    /// External mutual-exclusion guard (e.g., VideoWatch active). Returning
+    /// a non-nil localized message blocks new captures safely.
+    var canStartBlockReason: (() -> String?)?
     /// Pet-voice transcript hygiene, wired by the composition
     /// root: strips the wake phrase (and a just-routed voice
     /// command) from mic segments; nil drops the segment.
@@ -119,6 +123,9 @@ final class SessionStore: ObservableObject {
     private(set) var currentDirectory: URL?
     var importTask: Task<Void, Never>?
     private var silenceMonitor = SilenceMonitor()
+    private var meetingAutoStopTracker = MeetingAutoStopTracker()
+    private var lastAutoStopCheckAt: Date = .distantPast
+    var onAutoStopped: (@MainActor () -> Void)?
 
     private var whisperBuffer: [String] = []
     private var whisperLatestPartial: String = ""
@@ -192,6 +199,15 @@ final class SessionStore: ObservableObject {
               let directory = currentDirectory,
               recording.sourceContext != source else { return }
         recording.sourceContext = source
+        currentRecording = recording
+        try? store.saveMetadataOnly(recording: recording, in: directory)
+    }
+
+    /// Persist per-recording minutes preferences while a session is live.
+    func updateCurrentRecordingMetadata(_ mutate: (inout Recording) -> Void) {
+        guard var recording = currentRecording,
+              let directory = currentDirectory else { return }
+        mutate(&recording)
         currentRecording = recording
         try? store.saveMetadataOnly(recording: recording, in: directory)
     }
@@ -283,23 +299,28 @@ final class SessionStore: ObservableObject {
         if isRecording { pause() } else if isPaused { resume() }
     }
 
+    @discardableResult
     func start(
         kind: RecordingKind,
         trackOverride: CaptureTrackPlan? = nil,
         customTitle: String? = nil,
         suppressAutoPostProcessing: Bool = false
-    ) {
+    ) -> Bool {
+        if let blockReason = canStartBlockReason?(), !blockReason.isEmpty {
+            onError?(blockReason)
+            return false
+        }
         guard SessionPolicy.canStart(state: state, kind: kind,
-                                     isImportingMedia: isImportingMedia) else { return }
+                                     isImportingMedia: isImportingMedia) else { return false }
         setup.refreshEngineReady()
         if !setup.engineReady {
             onError?(settings.l10n.t("error.engineNotReady"))
-            return
+            return false
         }
         setup.refreshPermissions()
         if kind == .memo && !setup.hasMicrophoneDevice {
             onError?(settings.l10n.t("error.noMicDevice"))
-            return
+            return false
         }
         activeTrackOverride = trackOverride
         activeCustomTitle = customTitle
@@ -325,17 +346,20 @@ final class SessionStore: ObservableObject {
         echoNotice = nil
         silenceNotice = nil
         silenceMonitor.reset()
+        meetingAutoStopTracker.reset()
+        lastAutoStopCheckAt = .distantPast
         lastEchoNoticeAt = nil
 
         let tracks = captureTracks(for: kind)
         guard tracks.mic else {
             beginCapture(kind: kind)
-            return
+            return state != .idle
         }
         let status = AVCaptureDevice.authorizationStatus(for: .audio)
         switch status {
         case .authorized:
             wakeThenBeginCapture(kind: kind)
+            return true
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
                 Task { @MainActor in
@@ -349,13 +373,16 @@ final class SessionStore: ObservableObject {
                     self.wakeThenBeginCapture(kind: kind)
                 }
             }
+            return true
         case .denied, .restricted:
             setup.refreshPermissions()
             state = .idle
             onError?(settings.l10n.t("error.micDenied"))
+            return false
         @unknown default:
             state = .idle
             onError?(settings.l10n.t("error.micDenied"))
+            return false
         }
     }
 
@@ -527,6 +554,26 @@ final class SessionStore: ObservableObject {
                             self.silenceNotice = self.settings.l10n.t("session.silenceAlert")
                         }
                     }
+                    if self.settings.autoStopWhenMeetingEnds,
+                       self.currentKind == .meeting,
+                       self.isRecording,
+                       now.timeIntervalSince(self.lastAutoStopCheckAt) >= 4.0 {
+                        self.lastAutoStopCheckAt = now
+                        let maxLvl = max(self.meter.systemLevel, self.meter.micLevel)
+                        let runningIDs = NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)
+                        let processes = MeetingAlertMonitor.activeAudioProcesses()
+                        if self.meetingAutoStopTracker.update(
+                            enabled: true,
+                            isMeetingRecording: true,
+                            processes: processes,
+                            runningBundleIDs: runningIDs,
+                            maxLevel: maxLvl,
+                            now: now
+                        ) {
+                            self.stop()
+                            self.onAutoStopped?()
+                        }
+                    }
                 }
             }
         } catch {
@@ -641,16 +688,15 @@ final class SessionStore: ObservableObject {
                 enrolledProfileIDs: enrolledIDs
             )
         }
-        var finishedRecording: Recording?
-        var finishedDirectory: URL?
+        var finishedRecording = currentRecording
+        let finishedDirectory = currentDirectory
         let finishedSegments = segments
-        if var recording = currentRecording, let directory = currentDirectory {
-            recording.endedAt = Date()
-            currentRecording = recording
+        if let recording = currentRecording, let directory = currentDirectory {
+            // Save drained segments immediately before checkpoint/mic merge, leaving
+            // `endedAt` unsealed until audio files finish finalizing so an interrupted
+            // exit still qualifies for crash recovery.
             try? store.save(recording: recording, segments: segments, in: directory)
             voiceprints.saveRecordingEmbeddings(sessionEmbeddings, in: directory)
-            finishedRecording = recording
-            finishedDirectory = directory
             onSessionStopping?(recording, finishedSegments, directory)
         }
         // Compose any whisper question now that the drain has collected
@@ -665,7 +711,7 @@ final class SessionStore: ObservableObject {
             if !question.isEmpty { whisperQuestion = question }
         }
         // Finalize rolling 30s checkpoints and merge any mic recovery parts back into
-        // system.m4a / mic.m4a before the record is published.
+        // system.m4a / mic.m4a before sealing `endedAt`.
         let partURLsSnapshot = micPartURLs
         let partOffsetsSnapshot = micPartOffsets
         if persistAudioFilesToDisk, let directory = finishedDirectory {
@@ -702,6 +748,7 @@ final class SessionStore: ObservableObject {
                             try? fm.removeItem(at: micTargetURL)
                             try fm.moveItem(at: sole.url, to: micTargetURL)
                         }
+                        Self.removeMicPartOffsets(in: directory)
                     }
                 }.value
             } catch {
@@ -713,6 +760,12 @@ final class SessionStore: ObservableObject {
             micPartURLs = []
             micPartOffsets = []
         }
+        if var recording = finishedRecording, let directory = finishedDirectory {
+            recording.endedAt = Date()
+            currentRecording = recording
+            finishedRecording = recording
+            try? store.save(recording: recording, segments: finishedSegments, in: directory)
+        }
         sessionEmbeddings.removeAll()
         systemLevelReset()
         echoNoticeTask?.cancel()
@@ -721,6 +774,8 @@ final class SessionStore: ObservableObject {
         silenceNotice = nil
         partialSegments = [:]
         partialTracker.reset()
+        meetingAutoStopTracker.reset()
+        lastAutoStopCheckAt = .distantPast
         viewingLiveSession = false
         isWhisperListening = false
         whisperBuffer.removeAll()
@@ -979,7 +1034,24 @@ final class SessionStore: ObservableObject {
             }
         }
         for seg in resolved {
+            let beforeCount = segments.count
+            let beforeLastID = segments.last?.id
             TranscriptCoalescer.coalesce(seg, into: &segments)
+            if segments.count == beforeCount,
+               let keptID = beforeLastID,
+               segments.last?.id == keptID,
+               keptID != seg.id,
+               let incomingEmb = sessionEmbeddings.removeValue(forKey: seg.id) {
+                if let existingEmb = sessionEmbeddings[keptID] {
+                    sessionEmbeddings[keptID] = VoiceprintVector.mergeCentroid(
+                        existing: existingEmb,
+                        existingCount: 1,
+                        newSamples: [incomingEmb]
+                    )
+                } else {
+                    sessionEmbeddings[keptID] = incomingEmb
+                }
+            }
         }
         segments.sort { $0.start < $1.start }
         if resolved.contains(where: { $0.track == .system }) {
@@ -1095,13 +1167,11 @@ final class SessionStore: ObservableObject {
         if matched { schedulePersist() }
     }
 
-    /// Clear speaker attribution on live segments when a profile is deleted with history clearing.
+    /// Unbind deleted voiceprint profile ID on live segments while preserving speaker display labels.
     func clearSpeakerProfile(id: String) {
         var matched = false
         for i in segments.indices where segments[i].speakerID == id {
             segments[i].speakerID = nil
-            segments[i].speakerName = nil
-            segments[i].speakerRole = nil
             matched = true
         }
         if matched { schedulePersist() }

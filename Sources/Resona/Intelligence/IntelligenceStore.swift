@@ -32,6 +32,12 @@ final class IntelligenceStore: ObservableObject {
     @Published var liveMinutesMarkdown: String = ""
     @Published var digestStatus: String?
     @Published var digestSavedURL: URL?
+    @Published var digestFiles: [URL] = []
+    @Published var activeDigestTitle: String = ""
+    @Published var activeDigestMarkdown: String = ""
+    @Published var showDigestSheet: Bool = false
+    var taskTargetRecordingID: [String: String] = [:]
+    private var autoPostTasks: [String: Task<Void, Never>] = [:]
     @Published var liveSprouts: [LiveSproutItem] = []
     @Published var copilotInput: String = ""
     /// "问问它" chat stream beside the pet (transient; answers
@@ -113,7 +119,9 @@ final class IntelligenceStore: ObservableObject {
     /// Known speaker names & glossary terms used to anchor transcript proofreading.
     var speakerNamesProvider: () -> [String] = { [] }
     var glossaryRightTermsProvider: () -> [String] = { [] }
-    var onProofreadFinished: ((Int) -> Void)?
+    var onProofreadFinished: ((Int, Int) -> Void)?
+    var onTranscriptMutated: ((String) -> Void)?
+    var onMinutesSaved: ((String) -> Void)?
 
     // Live minutes incremental state.
     var minutesCursorID: UUID?
@@ -258,14 +266,36 @@ final class IntelligenceStore: ObservableObject {
     /// minutes/digest/copilot/petChat/translation job can be cancelled cleanly.
     func launchTrackedTask(
         _ task: AITaskDescriptor,
+        recordingID: String? = nil,
         operation: @escaping @MainActor () async -> Void
     ) {
         activeTaskHandles[task.id]?.cancel()
+        if let recordingID {
+            taskTargetRecordingID[task.id] = recordingID
+        } else {
+            taskTargetRecordingID.removeValue(forKey: task.id)
+        }
         let handle = Task { @MainActor [weak self] in
             await operation()
             self?.activeTaskHandles.removeValue(forKey: task.id)
+            self?.taskTargetRecordingID.removeValue(forKey: task.id)
         }
         activeTaskHandles[task.id] = handle
+    }
+
+    func cancelTasks(forRecordingID recordingID: String) {
+        autoPostTasks[recordingID]?.cancel()
+        autoPostTasks.removeValue(forKey: recordingID)
+        let perRecordingTasks: [AITaskDescriptor] = [
+            .insight, .minutes, .questionAnswer, .batchTranslation, .batchProofread,
+        ]
+        for task in perRecordingTasks where taskTargetRecordingID[task.id] == recordingID {
+            cancelTask(task)
+        }
+        if generatingCounts[recordingID] != nil {
+            generatingCounts.removeValue(forKey: recordingID)
+            generatingRecordingIDs.remove(recordingID)
+        }
     }
 
     /// Cancel an active AI task and restore its UI state back to idle.
@@ -341,13 +371,17 @@ final class IntelligenceStore: ObservableObject {
         }
         transition(.insight, .start)
         let snapshot = library.snapshot(for: recording)
-        launchTrackedTask(.insight) { [weak self] in
+        launchTrackedTask(.insight, recordingID: recording.id) { [weak self] in
             guard let self else { return }
             do {
                 let insight = try await self.insightService.generate(
                     recording: snapshot.recording, segments: snapshot.segments,
                     screenTexts: self.llmScreenTexts(
                         directory: snapshot.directory))
+                guard self.library.recordings.contains(where: { $0.id == recording.id }) else {
+                    self.transition(.insight, .reset)
+                    return
+                }
                 let updatedList = try self.store.appendInsight(
                     insight, in: snapshot.directory)
                 self.library.applyInsights(updatedList, for: recording.id)
@@ -408,6 +442,7 @@ final class IntelligenceStore: ObservableObject {
         streamingQAAnswer = ""
         let snapshot = library.snapshot(for: recording)
         let screenTexts = llmScreenTexts(directory: snapshot.directory)
+        let history = Array(store.loadQAs(in: snapshot.directory).prefix(3).map { ($0.question, $0.answer) })
         let throttle = PartialStreamThrottle(interval: 0.08)
         let onPartialHandler: @Sendable (String) -> Void = { [weak self] partial in
             guard throttle.shouldEmit(partial) else { return }
@@ -416,7 +451,7 @@ final class IntelligenceStore: ObservableObject {
                 self.streamingQAAnswer = partial
             }
         }
-        launchTrackedTask(.questionAnswer) { [weak self] in
+        launchTrackedTask(.questionAnswer, recordingID: recording.id) { [weak self] in
             guard let self else { return }
             do {
                 let result = try await self.executeAgentRecordingQA(
@@ -424,8 +459,15 @@ final class IntelligenceStore: ObservableObject {
                     recording: snapshot.recording,
                     segments: snapshot.segments,
                     screenTexts: screenTexts,
+                    history: history,
                     onPartial: onPartialHandler
                 )
+                guard self.library.recordings.contains(where: { $0.id == recording.id }) else {
+                    self.streamingQAQuestion = nil
+                    self.streamingQAAnswer = nil
+                    self.transition(.questionAnswer, .reset)
+                    return
+                }
                 let entry = QAEntry(
                     question: question, answer: result.answer,
                     createdAt: Date(), model: result.modelLabel)
@@ -449,6 +491,31 @@ final class IntelligenceStore: ObservableObject {
                 self.transition(.questionAnswer, .fail("\(error)"))
             }
         }
+    }
+
+    func deleteQA(_ entry: QAEntry) {
+        if qaScopeAll {
+            libraryQAs.removeAll { $0.id == entry.id }
+            saveLibraryQAs(libraryQAs)
+            return
+        }
+        guard let rec = library.selectedRecording else { return }
+        let dir = store.directory(for: rec)
+        var list = store.loadQAs(in: dir)
+        list.removeAll { $0.id == entry.id }
+        try? store.saveQAs(list, in: dir)
+        library.applyQAs(list, for: rec.id)
+    }
+
+    func appendTextToScratchpad(_ addition: String, forRecordingID recID: String?) {
+        let trimmed = addition.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let rec = library.recordings.first(where: { $0.id == recID }) ?? library.selectedRecording
+        else { return }
+        let dir = store.directory(for: rec)
+        let existing = store.loadScratchpad(in: dir).trimmingCharacters(in: .whitespacesAndNewlines)
+        let updated = existing.isEmpty ? trimmed : "\(existing)\n\n\(trimmed)"
+        store.saveScratchpad(updated, in: dir)
     }
 
     // MARK: - Perception context (blueprint §2.9)
@@ -557,7 +624,8 @@ final class IntelligenceStore: ObservableObject {
                     candidateMeta.map { item in
                         (recording: item.recording,
                          segments: store.loadSegments(in: item.directory),
-                         insight: store.loadInsight(in: item.directory))
+                         insight: store.loadInsight(in: item.directory),
+                         minutesMarkdown: store.loadMinutesMarkdown(in: item.directory))
                     }
                 }.value
                 try Task.checkCancellation()
@@ -573,10 +641,13 @@ final class IntelligenceStore: ObservableObject {
                 try "# Resona \(label)\n\n\(body)".write(
                     to: url, atomically: true, encoding: .utf8)
                 self.digestSavedURL = url
+                self.activeDigestTitle = "Resona \(label)"
+                self.activeDigestMarkdown = body
+                self.loadDigestHistory()
                 self.digestStatus = self.settings.l10n.t(
                     weekly ? "digest.weeklyReady" : "digest.dailyReady"
                 )
-                NSWorkspace.shared.activateFileViewerSelecting([url])
+                self.showDigestSheet = true
                 self.transition(.digest, .succeed)
             } catch is CancellationError {
                 self.digestSavedURL = nil
@@ -595,7 +666,44 @@ final class IntelligenceStore: ObservableObject {
         digestSavedURL = nil
     }
 
+    func loadDigestHistory() {
+        let dir = DataStoragePaths.digestsURL()
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            digestFiles = []
+            return
+        }
+        digestFiles = urls
+            .filter { $0.pathExtension.lowercased() == "md" }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+    }
+
+    func openDigest(_ url: URL) {
+        guard let content = try? String(contentsOf: url, encoding: .utf8) else { return }
+        digestSavedURL = url
+        let lines = content.components(separatedBy: .newlines)
+        if let first = lines.first, first.hasPrefix("# ") {
+            activeDigestTitle = String(first.dropFirst(2))
+            activeDigestMarkdown = lines.dropFirst().joined(separator: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            activeDigestTitle = url.deletingPathExtension().lastPathComponent
+            activeDigestMarkdown = content
+        }
+        loadDigestHistory()
+        showDigestSheet = true
+    }
+
     func revealSavedDigest() {
+        if let url = digestSavedURL {
+            openDigest(url)
+        }
+    }
+
+    func revealSavedDigestInFinder() {
         guard let url = digestSavedURL else { return }
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
@@ -619,9 +727,13 @@ final class IntelligenceStore: ObservableObject {
         let wantMinutes = settings.autoMinutesOnStop
         let wantProofread = settings.autoProofreadOnStop
         beginGenerating(recordingID: recording.id)
-        Task { @MainActor [weak self] in
+        autoPostTasks[recording.id]?.cancel()
+        autoPostTasks[recording.id] = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.endGenerating(recordingID: recording.id) }
+            defer {
+                self.autoPostTasks.removeValue(forKey: recording.id)
+                self.endGenerating(recordingID: recording.id)
+            }
             var workingSegments = segments
             if wantProofread {
                 workingSegments = await self.runProofreadPass(
@@ -631,6 +743,9 @@ final class IntelligenceStore: ObservableObject {
                     customTermsText: self.settings.proofreadCustomTerms
                 )
             }
+            guard !Task.isCancelled,
+                  self.library.recordings.contains(where: { $0.id == recording.id })
+            else { return }
             if wantTitle || wantSummary {
                 let result: (title: String?, summary: String?)?
                 do {
@@ -640,6 +755,9 @@ final class IntelligenceStore: ObservableObject {
                     result = nil
                     self.onError?("\(error)")
                 }
+                guard !Task.isCancelled,
+                      self.library.recordings.contains(where: { $0.id == recording.id })
+                else { return }
                 if let result {
                     var updated = self.library.recordings.first { $0.id == recording.id }
                         ?? recording
@@ -660,6 +778,9 @@ final class IntelligenceStore: ObservableObject {
                     }
                 }
             }
+            guard !Task.isCancelled,
+                  self.library.recordings.contains(where: { $0.id == recording.id })
+            else { return }
             if wantMinutes {
                 self.runMinutes(recording: recording, segments: workingSegments,
                                 directory: directory, isFinal: true, live: live,
@@ -982,6 +1103,13 @@ final class IntelligenceStore: ObservableObject {
         clearActivePetChatRun()
         syncPetChatContext(currentPetChatContextKey)
         agentHub.reloadAll()
+    }
+
+    func replaceLiveScreenTexts(_ entries: [ScreenTextEntry], directory: URL?) {
+        screenTexts = OCRTextCleaner.capped(OCRTextCleaner.deduped(entries))
+        if let directory {
+            try? store.saveScreenTexts(entries, in: directory)
+        }
     }
 
     func clearPetChat() {
@@ -1347,7 +1475,7 @@ final class IntelligenceStore: ObservableObject {
     /// Translate every untranslated segment of the selected
     /// recording with bounded concurrency (3), applying by segment
     /// id so out-of-order completions cannot cross sentences.
-    func translateSelectedRecording() {
+    func translateSelectedRecording(retranslateExisting: Bool = false) {
         guard !state(for: .batchTranslation).isRunning,
               let recording = library.selectedRecording else { return }
         let service = TranslationService(client: LLMClient.fastTask(settings: settings))
@@ -1357,8 +1485,12 @@ final class IntelligenceStore: ObservableObject {
             return
         }
         let snapshot = library.snapshot(for: recording)
-        let pending = snapshot.segments.filter {
-            ($0.translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let pending = snapshot.segments.filter { seg in
+            guard !seg.isPartial else { return false }
+            if retranslateExisting {
+                return !seg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            return (seg.translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         guard !pending.isEmpty else {
             settings.showTranslation = true
@@ -1378,7 +1510,7 @@ final class IntelligenceStore: ObservableObject {
         }
 
         beginGenerating(recordingID: recording.id)
-        launchTrackedTask(.batchTranslation) { [weak self] in
+        launchTrackedTask(.batchTranslation, recordingID: recording.id) { [weak self] in
             guard let self else { return }
             defer { self.endGenerating(recordingID: recording.id) }
             var completed = 0
@@ -1431,6 +1563,10 @@ final class IntelligenceStore: ObservableObject {
             }
 
             // Persist translated segments back to disk even if user navigated away.
+            guard self.library.recordings.contains(where: { $0.id == recording.id }) else {
+                self.transition(.batchTranslation, .reset)
+                return
+            }
             let fresh = (self.library.selectedRecordingID == recording.id
                 ? self.library.selectedRecording
                 : nil)
@@ -1445,12 +1581,19 @@ final class IntelligenceStore: ObservableObject {
             }
             do {
                 try self.store.save(recording: fresh, segments: finalSegments, in: directory)
+                self.library.upsertRecord(fresh, segments: finalSegments)
             } catch {
                 self.onError?("\(error)")
             }
 
             if Task.isCancelled {
                 self.transition(.batchTranslation, .reset)
+                return
+            }
+            if failures >= pending.count {
+                let msg = self.settings.l10n.tf("translation.batchFailed", failures)
+                self.onError?(msg)
+                self.transition(.batchTranslation, .fail(msg))
                 return
             }
             if failures > 0 {
@@ -1487,10 +1630,10 @@ final class IntelligenceStore: ObservableObject {
         )
 
         beginGenerating(recordingID: recording.id)
-        launchTrackedTask(.batchProofread) { [weak self] in
+        launchTrackedTask(.batchProofread, recordingID: recording.id) { [weak self] in
             guard let self else { return }
             defer { self.endGenerating(recordingID: recording.id) }
-            let (_, changedCount) = await self.executeProofreadBatches(
+            let (_, changedCount, failedCount) = await self.executeProofreadBatches(
                 service: service,
                 recording: recording,
                 allSegments: snapshot.segments,
@@ -1503,8 +1646,14 @@ final class IntelligenceStore: ObservableObject {
                 self.transition(.batchProofread, .reset)
                 return
             }
+            if failedCount > 0 && changedCount == 0 {
+                let err = self.settings.l10n.tf("transcript.proofreadFailed", failedCount)
+                self.onError?(err)
+                self.transition(.batchProofread, .fail(err))
+                return
+            }
             self.transition(.batchProofread, .succeed)
-            self.onProofreadFinished?(changedCount)
+            self.onProofreadFinished?(changedCount, failedCount)
         }
     }
 
@@ -1523,7 +1672,7 @@ final class IntelligenceStore: ObservableObject {
             glossaryRightTerms: glossaryRightTermsProvider(),
             customTerms: TranscriptProofreadPolicy.parseCustomTerms(customTermsText)
         )
-        let (finalSegments, _) = await executeProofreadBatches(
+        let (finalSegments, _, _) = await executeProofreadBatches(
             service: service,
             recording: recording,
             allSegments: segments,
@@ -1543,10 +1692,11 @@ final class IntelligenceStore: ObservableObject {
         directory: URL,
         hints: [String],
         updateProgress: Bool
-    ) async -> ([Segment], Int) {
+    ) async -> ([Segment], Int, Int) {
         var updatedSegments = allSegments
         var completed = 0
         var changedCount = 0
+        var failedCount = 0
         let total = Double(batches.reduce(0) { $0 + $1.count })
 
         await withTaskGroup(of: [(UUID, String?)].self) { group in
@@ -1581,6 +1731,8 @@ final class IntelligenceStore: ObservableObject {
                                 changedCount += 1
                             }
                         }
+                    } else {
+                        failedCount += 1
                     }
                 }
                 if updateProgress, total > 0 {
@@ -1601,7 +1753,9 @@ final class IntelligenceStore: ObservableObject {
             }
         }
 
-        guard !Task.isCancelled else { return (updatedSegments, changedCount) }
+        guard !Task.isCancelled,
+              self.library.recordings.contains(where: { $0.id == recording.id })
+        else { return (updatedSegments, changedCount, failedCount) }
         let fresh = (self.library.selectedRecordingID == recording.id
             ? self.library.selectedRecording : nil)
             ?? self.store.loadRecording(in: directory)
@@ -1616,10 +1770,14 @@ final class IntelligenceStore: ObservableObject {
         do {
             try self.store.save(recording: fresh, segments: finalSegments, in: directory)
             self.library.upsertRecord(fresh, segments: finalSegments)
+            if changedCount > 0 {
+                self.store.removeMinutesCache(in: directory)
+                self.onTranscriptMutated?(recording.id)
+            }
         } catch {
             self.onError?("\(error)")
         }
-        return (finalSegments, changedCount)
+        return (finalSegments, changedCount, failedCount)
     }
 }
 

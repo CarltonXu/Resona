@@ -171,6 +171,50 @@ final class RecordingStore {
         return try? Self.decoder().decode(MinutesTranslationCache.self, from: data)
     }
 
+    func removeMinutesCache(in directory: URL) {
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent("minutes-cache.json"))
+    }
+
+    func loadMinutesHistory(in directory: URL) -> [MinutesRevision] {
+        let url = directory.appendingPathComponent("minutes-history.json")
+        guard let data = try? Data(contentsOf: url),
+              let list = try? Self.decoder().decode([MinutesRevision].self, from: data)
+        else { return [] }
+        return list
+    }
+
+    @discardableResult
+    func appendMinutesRevision(
+        _ markdown: String,
+        templateID: String?,
+        language: String?,
+        note: String?,
+        in directory: URL
+    ) -> [MinutesRevision] {
+        let trimmed = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return loadMinutesHistory(in: directory) }
+        var history = loadMinutesHistory(in: directory)
+        if history.first?.markdown.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed {
+            return history
+        }
+        history.insert(
+            MinutesRevision(
+                markdown: markdown,
+                createdAt: Date(),
+                templateID: templateID,
+                language: language,
+                note: note
+            ),
+            at: 0
+        )
+        if history.count > 10 {
+            history = Array(history.prefix(10))
+        }
+        try? Self.encoder().encode(history)
+            .write(to: directory.appendingPathComponent("minutes-history.json"), options: .atomic)
+        return history
+    }
+
     func saveFocusPrompt(_ focus: String, in directory: URL) {
         let url = directory.appendingPathComponent("minutes-focus.txt")
         let trimmed = focus.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -611,5 +655,160 @@ enum DataStoragePaths {
             }
         }
         return copiedItems
+    }
+
+    static let backupTopLevelDirectories = [
+        "recordings", "meetings", "digests", "skills", "agent", "templates"
+    ]
+    static let backupTopLevelFiles = [
+        "voiceprints.json", "glossary-asr.tsv", "library-qa.json", "pet-chat-history.json"
+    ]
+
+    /// Lists existing top-level folders & data files in `root` eligible for `.resona` archive export.
+    static func presentBackupEntries(in root: URL) -> [String] {
+        let fm = FileManager.default
+        return (backupTopLevelDirectories + backupTopLevelFiles).filter { name in
+            fm.fileExists(atPath: root.appendingPathComponent(name).path)
+        }
+    }
+
+    /// Resolves the root folder inside an unpacked archive (handles direct root or single wrapping folder).
+    static func resolveUnpackedBackupRoot(in stagingRoot: URL) -> URL? {
+        if !presentBackupEntries(in: stagingRoot).isEmpty {
+            return stagingRoot
+        }
+        let fm = FileManager.default
+        guard let children = try? fm.contentsOfDirectory(
+            at: stagingRoot,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { return nil }
+        for child in children {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: child.path, isDirectory: &isDir),
+               isDir.boolValue,
+               !presentBackupEntries(in: child).isEmpty {
+                return child
+            }
+        }
+        return nil
+    }
+
+    /// Non-destructively restores content from an unpacked backup folder into `targetRoot`:
+    /// existing recording directories are preserved, voiceprint profiles merge by ID,
+    /// and glossary rules union without duplicates.
+    @discardableResult
+    static func mergeBackupData(from backupRoot: URL, to targetRoot: URL) throws -> Int {
+        let imported = try migrateUserData(from: backupRoot, to: targetRoot)
+        let fm = FileManager.default
+        var merged = imported
+
+        // Merge missing voiceprint profiles when target voiceprints.json already exists.
+        let srcVP = backupRoot.appendingPathComponent("voiceprints.json")
+        let dstVP = targetRoot.appendingPathComponent("voiceprints.json")
+        if fm.fileExists(atPath: srcVP.path),
+           fm.fileExists(atPath: dstVP.path),
+           let srcData = try? Data(contentsOf: srcVP),
+           let dstData = try? Data(contentsOf: dstVP),
+           let srcProfiles = try? RecordingStore.decoder().decode([SpeakerProfile].self, from: srcData),
+           var dstProfiles = try? RecordingStore.decoder().decode([SpeakerProfile].self, from: dstData) {
+            let existingIDs = Set(dstProfiles.map(\.id))
+            let added = srcProfiles.filter { !existingIDs.contains($0.id) }
+            if !added.isEmpty {
+                dstProfiles.append(contentsOf: added)
+                if let encoded = try? RecordingStore.encoder().encode(dstProfiles) {
+                    try encoded.write(to: dstVP, options: .atomic)
+                    merged += added.count
+                }
+            }
+        }
+
+        // Union glossary-asr.tsv rules without duplicates.
+        let srcGlossary = backupRoot.appendingPathComponent("glossary-asr.tsv")
+        let dstGlossary = targetRoot.appendingPathComponent("glossary-asr.tsv")
+        if fm.fileExists(atPath: srcGlossary.path),
+           fm.fileExists(atPath: dstGlossary.path),
+           let srcText = try? String(contentsOf: srcGlossary, encoding: .utf8),
+           let dstText = try? String(contentsOf: dstGlossary, encoding: .utf8) {
+            let existingLines = Set(
+                dstText.components(separatedBy: .newlines)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+            )
+            let newLines = srcText.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && !existingLines.contains($0) }
+            if !newLines.isEmpty {
+                let prefix = dstText.hasSuffix("\n") || dstText.isEmpty ? "" : "\n"
+                let combined = dstText + prefix + newLines.joined(separator: "\n") + "\n"
+                try combined.write(to: dstGlossary, atomically: true, encoding: .utf8)
+                merged += newLines.count
+            }
+        }
+        return merged
+    }
+}
+
+/// Pure text formatter for sanitized diagnostics reports (never emits secrets or user transcripts).
+enum DiagnosticsReportBuilder {
+    struct Snapshot {
+        var appVersion: String
+        var osVersion: String
+        var architecture: String
+        var dataDirectoryPath: String
+        var asrEngineMode: String
+        var asrModelFamily: String
+        var engineReady: Bool
+        var whisperReady: Bool
+        var pythonFallbackAvailable: Bool
+        var hasMicrophone: Bool
+        var micDevices: [String]
+        var recordingCount: Int
+        var storageFormatted: String
+        var saveAudioFiles: Bool
+        var autoStopWhenMeetingEnds: Bool
+        var proactiveScoutEnabled: Bool
+        var screenTextToLLMEnabled: Bool
+        var ttsProvider: String
+        var skillCount: Int
+        var mcpCount: Int
+        var recentSetupLogs: [String]
+    }
+
+    static func sanitizePath(_ path: String, homeDirectory: String) -> String {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !homeDirectory.isEmpty else { return trimmed }
+        let normalizedHome = homeDirectory.hasSuffix("/")
+            ? String(homeDirectory.dropLast())
+            : homeDirectory
+        return trimmed
+            .replacingOccurrences(of: normalizedHome + "/", with: "~/")
+            .replacingOccurrences(of: normalizedHome, with: "~")
+    }
+
+    static func format(_ snap: Snapshot, homeDirectory: String) -> String {
+        let safePath = sanitizePath(snap.dataDirectoryPath, homeDirectory: homeDirectory)
+        var lines: [String] = [
+            "Resona Diagnostics Report (Sanitized — zero API keys, zero transcripts)",
+            "App Version: \(snap.appVersion)",
+            "macOS: \(snap.osVersion) (\(snap.architecture))",
+            "Data Root: \(safePath)",
+            "Recordings: \(snap.recordingCount) (\(snap.storageFormatted))",
+            "ASR Mode: \(snap.asrEngineMode) | Family: \(snap.asrModelFamily)",
+            "Readiness: primary=\(snap.engineReady), whisper=\(snap.whisperReady), pythonFallback=\(snap.pythonFallbackAvailable), mic=\(snap.hasMicrophone)",
+            "Audio Inputs: \(snap.micDevices.isEmpty ? "none" : snap.micDevices.joined(separator: "; "))",
+            "Flags: saveAudio=\(snap.saveAudioFiles), autoStopMeeting=\(snap.autoStopWhenMeetingEnds), scout=\(snap.proactiveScoutEnabled), screenTextLLM=\(snap.screenTextToLLMEnabled), tts=\(snap.ttsProvider)",
+            "Extensions: skills=\(snap.skillCount), mcpServers=\(snap.mcpCount)",
+            "",
+            "--- Recent Setup / Engine Log (sanitized) ---",
+        ]
+        if snap.recentSetupLogs.isEmpty {
+            lines.append("(empty)")
+        } else {
+            for entry in snap.recentSetupLogs.suffix(120) {
+                lines.append(sanitizePath(entry, homeDirectory: homeDirectory))
+            }
+        }
+        return lines.joined(separator: "\n") + "\n"
     }
 }

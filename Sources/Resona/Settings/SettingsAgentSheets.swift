@@ -524,6 +524,12 @@ struct SkillDetailSheet: View {
     }
 }
 
+private struct MCPEnvEntry: Identifiable {
+    let id = UUID()
+    var key: String
+    var value: String
+}
+
 /// Editor sheet for adding or updating an MCP server (`stdio` or `Streamable HTTP`).
 struct MCPServerEditorSheet: View {
     @ObservedObject var mcpService: MCPClientService
@@ -537,8 +543,7 @@ struct MCPServerEditorSheet: View {
     @State private var argsText: String = "-y,@modelcontextprotocol/server-filesystem,/path"
     @State private var endpointURL: String = "http://127.0.0.1:8000/mcp"
     @State private var bearerToken: String = ""
-    @State private var envKey: String = ""
-    @State private var envVal: String = ""
+    @State private var envEntries: [MCPEnvEntry] = []
     @State private var isTesting = false
     @State private var testStatus: String?
     @State private var testOK: Bool?
@@ -573,9 +578,37 @@ struct MCPServerEditorSheet: View {
                     chooseButtonTitle: l.t("agent.choose")
                 )
                 SettingsInputField(title: "Args (comma-sep)", text: $argsText, prompt: "-y, package-name", monospaced: true)
-                SettingsInputField(title: "Secret Env Key", text: $envKey, prompt: "API_TOKEN (optional)", monospaced: true)
-                if !envKey.trimmingCharacters(in: .whitespaces).isEmpty {
-                    SettingsSecretField(title: "Secret Value", text: $envVal, prompt: l.t("agent.tokenPlaceholder"))
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Secret Env Vars")
+                            .font(Theme.TypeScale.uiControl)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            envEntries.append(MCPEnvEntry(key: "", value: ""))
+                        } label: {
+                            Label("Add Env", systemImage: "plus.circle")
+                        }
+                        .buttonStyle(.borderless)
+                        .font(Theme.TypeScale.toolbarAction)
+                    }
+                    ForEach($envEntries) { $entry in
+                        HStack(spacing: 8) {
+                            TextField("KEY", text: $entry.key)
+                                .textFieldStyle(.roundedBorder)
+                                .font(Theme.TypeScale.toolbarCode)
+                                .frame(width: 170)
+                            SecureField(l.t("agent.tokenPlaceholder"), text: $entry.value)
+                                .textFieldStyle(.roundedBorder)
+                            Button {
+                                envEntries.removeAll { $0.id == entry.id }
+                            } label: {
+                                Image(systemName: "minus.circle")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
             } else {
                 SettingsInputField(title: "MCP Endpoint", text: $endpointURL, prompt: "http://127.0.0.1:8000/mcp", monospaced: true)
@@ -614,7 +647,7 @@ struct MCPServerEditorSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 560, height: 420)
+        .frame(width: 560, height: 460)
         .onAppear {
             if let existing {
                 name = existing.name
@@ -623,9 +656,8 @@ struct MCPServerEditorSheet: View {
                 argsText = existing.args.joined(separator: ", ")
                 endpointURL = existing.endpointURL
                 bearerToken = mcpService.bearerSecret(serverID: existing.id)
-                if let firstEnv = existing.envKeys.first {
-                    envKey = firstEnv
-                    envVal = mcpService.envSecret(serverID: existing.id, key: firstEnv)
+                envEntries = existing.envKeys.map {
+                    MCPEnvEntry(key: $0, value: mcpService.envSecret(serverID: existing.id, key: $0))
                 }
             }
         }
@@ -635,8 +667,11 @@ struct MCPServerEditorSheet: View {
     private func persistServer() -> MCPServerConfig {
         let parsedArgs = argsText.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
         var envMap: [String: String] = [:]
-        let cleanKey = envKey.trimmingCharacters(in: .whitespaces)
-        if !cleanKey.isEmpty { envMap[cleanKey] = envVal }
+        for entry in envEntries {
+            let cleanKey = entry.key.trimmingCharacters(in: .whitespaces)
+            guard !cleanKey.isEmpty else { continue }
+            envMap[cleanKey] = entry.value
+        }
         return mcpService.upsertServer(
             id: existing?.id,
             name: name,

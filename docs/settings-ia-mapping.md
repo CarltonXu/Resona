@@ -15,6 +15,7 @@
 | 2 | `general.appearance` | general | general | `settings.interfaceSection` | `settings.appearance` | `$settings.appearanceMode` | 本地 |
 | 3 | `general.autoScroll` | general | general | `settings.reading` | `settings.autoScroll` | `$settings.autoScroll` | 本地 |
 | 4 | `general.rerunOnboarding` | general+about(重复) | general | `settings.maintenance` | `settings.rerunOnboarding` | `setup.rerunOnboarding()` | 本地 |
+| 119 | `general.exportDiagnostics` | 新增 | general | `settings.maintenance` | `general.exportDiagnostics` | `appState.exportSanitizedDiagnostics()` | 本地(脱敏报告) |
 | 5 | `general.version` | about | general | `settings.versionSection` | `settings.version` | `UpdateService.currentVersion / settings.aboutBody` | 本地 |
 | 6 | `general.autoCheckUpdates` | about | general | `settings.versionSection` | `update.autoCheck` | `$settings.autoCheckUpdates` | 联网(查版本) |
 | 7 | `general.checkNow` | about | general | `settings.versionSection` | `update.checkNow` | `appState.checkForUpdates(manual:)` | 联网 |
@@ -29,6 +30,7 @@
 | 116 | `recording.saveAudioFiles` | 新增 | recording | `settings.captureSources` | `settings.saveAudioFiles` | `$settings.saveAudioFiles` | 本地 |
 | 101 | `recording.silenceAlert` | 新增 | recording | `settings.captureSources` | `settings.silenceAlert` | `$settings.silenceAlertEnabled` | 本地 |
 | 102 | `recording.meetingAlert` | 新增 | recording | `settings.captureSources` | `settings.meetingAlert` | `$settings.meetingAlertEnabled` | 本地 |
+| 120 | `recording.autoStopMeeting` | 新增 | recording | `settings.captureSources` | `settings.autoStopMeeting` | `$settings.autoStopWhenMeetingEnds` | 本地 |
 | 117 | `recording.osNotifications` | 新增 | recording | `settings.captureSources` | `settings.osNotifications` | `$settings.osNotificationsEnabled` | 本地 |
 | 118 | `recording.compliancePrompt` | 新增 | recording | `settings.captureSources` | `settings.compliancePrompt` | `$settings.recordingCompliancePromptEnabled` | 本地 |
 | 15 | `recording.memoHotKeyEnabled` | general | recording | `settings.memoSection` | `settings.memoHotKey` | `$settings.memoHotKeyEnabled` | 本地 |
@@ -38,10 +40,12 @@
 | 105 | `recording.memoAutoPolish` | 新增 | recording | `settings.memoSection` | `memo.autoPolish` | `$settings.memoAutoPolishEnabled` | 联网(可选润色) |
 | 17 | `recording.engineStatus` | engine | recording | `settings.engineStatus` | `settings.engineStatus` | `setup.engineReady 状态行` | 本地 |
 | 18 | `recording.engineInstall` | engine | recording | `settings.engineStatus` | `settings.engineInstall` | `setup.runEngineSetup() (安装/修复)` | 联网(下载模型) |
+| 124 | `recording.setupMirror` | 新增 | recording | `settings.engineStatus` | `setup.mirror` | `$setup.setupUseMirror` | 联网(下载源) |
 | 19 | `recording.asrModelFamily` | engine | recording | `settings.engine` | `settings.asrModelFamily` | `$settings.asrModelFamily` | 本地 |
 | 20 | `recording.asrLanguageHint` | engine | recording | `settings.engine` | `settings.asrLanguageHint` | `$settings.asrLanguageHint (Whisper 时)` | 本地 |
 | 21 | `recording.whisperDownload` | engine | recording | `settings.engine` | `settings.whisperDownload` | `setup.runWhisperSetup() (Whisper 时)` | 联网(下载模型) |
 | 22 | `recording.asrEngineMode` | engine | recording | `settings.engine` | `settings.enginePicker` | `$settings.asrEngineMode (+当前引擎只读)` | 本地 |
+| 125 | `recording.asrGlossary` | 新增 | recording | `settings.engine` | `settings.asrGlossary` | `ASRGlossaryEditorSheet` | 本地 |
 | 23 | `recording.voiceprintEnabled` | engine | recording | `voiceprint.section` | `voiceprint.enable` | `$settings.voiceprintEnabled` | 本地 |
 | 24 | `recording.voiceprintDownload` | engine | recording | `voiceprint.section` | `voiceprint.download` | `setup.runVoiceprintSetup()` | 联网(下载模型) |
 | 25 | `recording.voiceprintProfiles` | engine | recording | `voiceprint.section` | `voiceprint.profiles` | `voiceprints.profiles 列表/删除 (有档案时)` | 本地 |
@@ -129,6 +133,8 @@
 | 94 | `storage.dataPath` | 新增 | storage | `settings.data` | `storage.currentLocation` | `appState.currentDataDirectoryURL` | 本地 |
 | 95 | `storage.changePath` | 新增 | storage | `settings.data` | `storage.changeLocation` | `appState.applyDataDirectoryChange(...)` | 本地 |
 | 96 | `storage.openDataFolder` | 新增 | storage | `settings.data` | `settings.openDataFolder` | `appState.openDataFolder()` | 本地 |
+| 121 | `storage.backupExport` | 新增 | storage | `settings.data` | `storage.backupExport` | `appState.exportBackupArchive()` | 本地 |
+| 122 | `storage.backupImport` | 新增 | storage | `settings.data` | `storage.backupImport` | `appState.importBackupArchive()` | 本地 |
 | 106 | `storage.audioRetention` | 新增 | storage | `storage.retentionSection` | `storage.audioRetention` | `$settings.audioRetentionDays` | 本地 |
 | 97 | `storage.storageUsed` | 新增 | storage | `storage.summarySection` | `settings.storageUsedLabel` | `library.storageBytes 只读` | 本地 |
 | 98 | `privacy.storageUsed` | general | privacy | `settings.data` | `settings.storageUsed` | `library.storageBytes 只读` | 本地 |

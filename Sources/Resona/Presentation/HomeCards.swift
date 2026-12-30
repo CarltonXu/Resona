@@ -363,35 +363,11 @@ struct HomeOverviewCard: View {
 
     @ViewBuilder
     private var permissionHealthStrip: some View {
-        let micOK = setup.micPermissionGranted
-        let screenOK = appState.perception.screenCaptureAuthorized
-        let axOK = appState.perception.accessibilityTrusted
-        if !micOK || !screenOK || !axOK {
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark.shield")
-                    .font(Theme.TypeScale.toolbarActionSemibold)
-                    .foregroundStyle(.orange)
-                Text(l.t("home.permTitle"))
-                    .font(Theme.TypeScale.uiControlSemibold)
-                Spacer(minLength: 4)
-                if !micOK {
-                    permissionBadgeButton(l.t("home.permMic"), pane: "Privacy_Microphone")
-                }
-                if !screenOK {
-                    permissionBadgeButton(l.t("home.permScreen"), pane: "Privacy_ScreenCapture")
-                }
-                if !axOK {
-                    permissionBadgeButton(l.t("home.permAX"), pane: "Privacy_Accessibility")
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(Color.orange.opacity(0.28), lineWidth: 1)
-            )
-        }
+        HomePermissionHealthStrip(
+            perception: appState.perception,
+            setup: setup,
+            l: l
+        )
     }
 
     private func permissionBadgeButton(_ title: String, pane: String) -> some View {
@@ -415,13 +391,7 @@ struct HomeOverviewCard: View {
 
     @ViewBuilder
     private var globalActionItemsStrip: some View {
-        let sources = library.recordings.prefix(12).compactMap { rec -> (id: String, title: String, minutesMarkdown: String)? in
-            let dir = appState.store.directory(for: rec)
-            let md = appState.store.loadMinutesMarkdown(in: dir)
-            guard !md.isEmpty else { return nil }
-            return (id: rec.id, title: rec.title, minutesMarkdown: md)
-        }
-        let items = ActionItemsExtractor.extract(from: sources, limit: 6)
+        let items = library.homeActionItems
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
@@ -433,28 +403,46 @@ struct HomeOverviewCard: View {
                     Spacer()
                 }
                 ForEach(items) { item in
-                    Button {
-                        library.select(id: item.recordingID)
-                    } label: {
-                        HStack(spacing: 6) {
+                    HStack(spacing: 6) {
+                        if item.lineIndex != nil {
+                            Button {
+                                appState.toggleTodoInMinutes(
+                                    recordingID: item.recordingID,
+                                    lineIndex: item.lineIndex,
+                                    itemText: item.text
+                                )
+                            } label: {
+                                Image(systemName: "square")
+                                    .font(Theme.TypeScale.toolbarActionRegular)
+                                    .foregroundStyle(Theme.accent)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
                             Image(systemName: "square")
                                 .font(Theme.TypeScale.toolbarActionRegular)
                                 .foregroundStyle(.secondary)
-                            Text(item.text)
-                                .font(Theme.TypeScale.uiControl)
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Spacer(minLength: 6)
-                            Text(item.recordingTitle)
-                                .font(Theme.TypeScale.metaCaption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        Button {
+                            appState.openRecordingAtMinutes(item.recordingID)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(item.text)
+                                    .font(Theme.TypeScale.uiControl)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 6)
+                                Text(item.recordingTitle)
+                                    .font(Theme.TypeScale.metaCaption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
             }
             .padding(10)
@@ -873,5 +861,62 @@ struct StatusCard: View {
         }
         .disabled(session.isFinalizing)
         .opacity(session.isFinalizing ? 0.65 : 1.0)
+    }
+}
+
+private struct HomePermissionHealthStrip: View {
+    @ObservedObject var perception: PerceptionStore
+    @ObservedObject var setup: SetupStore
+    let l: L10n
+
+    var body: some View {
+        let micOK = setup.micPermissionGranted
+        let screenOK = perception.screenCaptureAuthorized
+        let axOK = perception.accessibilityTrusted
+        if !micOK || !screenOK || !axOK {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.shield")
+                    .font(Theme.TypeScale.toolbarActionSemibold)
+                    .foregroundStyle(.orange)
+                Text(l.t("home.permTitle"))
+                    .font(Theme.TypeScale.uiControlSemibold)
+                Spacer(minLength: 4)
+                if !micOK {
+                    badge(l.t("home.permMic"), pane: "Privacy_Microphone")
+                }
+                if !screenOK {
+                    badge(l.t("home.permScreen"), pane: "Privacy_ScreenCapture")
+                }
+                if !axOK {
+                    badge(l.t("home.permAX"), pane: "Privacy_Accessibility")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(Color.orange.opacity(0.28), lineWidth: 1)
+            )
+        }
+    }
+
+    private func badge(_ title: String, pane: String) -> some View {
+        Button {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
+                NSWorkspace.shared.open(url)
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(title)
+                Text(l.t("home.permGrant"))
+                    .foregroundStyle(.orange)
+            }
+            .font(Theme.TypeScale.toolbarActionSemibold)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(Theme.subtleFill, in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }

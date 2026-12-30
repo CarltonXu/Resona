@@ -54,6 +54,8 @@ final class SetupStore: ObservableObject {
 
     private let settings: AppSettings
     private var setupTask: Task<Void, Never>?
+    private var pythonSherpaCache: [String: Bool] = [:]
+    private var probingPythonPaths: Set<String> = []
     /// Bumped on every start/cancel so a superseded job's late
     /// completions, progress and log callbacks cannot clobber the
     /// current job's state.
@@ -172,14 +174,45 @@ final class SetupStore: ObservableObject {
             && Self.isValidSenseVoiceDir(URL(fileURLWithPath: settings.modelDir))
         let whisperReady = !settings.whisperModelDir.isEmpty
             && Self.whisperModelFiles(in: URL(fileURLWithPath: settings.whisperModelDir)) != nil
+        let pythonPath = settings.pythonPath
+        let pythonFileExists = !pythonPath.isEmpty && fm.fileExists(atPath: pythonPath)
+        let pythonAvailable: Bool
+        if pythonFileExists {
+            if let cached = pythonSherpaCache[pythonPath] {
+                pythonAvailable = cached
+            } else {
+                pythonAvailable = true
+                if !probingPythonPaths.contains(pythonPath) {
+                    probingPythonPaths.insert(pythonPath)
+                    Task.detached(priority: .utility) { [pythonPath] in
+                        let proc = Process()
+                        proc.executableURL = URL(fileURLWithPath: pythonPath)
+                        proc.arguments = ["-c", "import sherpa_onnx"]
+                        proc.standardOutput = Pipe()
+                        proc.standardError = Pipe()
+                        let ok = (try? proc.run()) != nil && {
+                            proc.waitUntilExit()
+                            return proc.terminationStatus == 0
+                        }()
+                        await MainActor.run { [weak self] in
+                            guard let self else { return }
+                            self.probingPythonPaths.remove(pythonPath)
+                            self.pythonSherpaCache[pythonPath] = ok
+                            self.refreshEngineReady()
+                        }
+                    }
+                }
+            }
+        } else {
+            pythonAvailable = false
+        }
         engineReady = SetupReadiness.isEngineReady(
             modelFamily: settings.asrModelFamily,
             vadReady: vadReady,
             senseVoiceReady: senseVoiceReady,
             whisperReady: whisperReady,
             nativeLibraryAvailable: NativeASRLibrary.isAvailable,
-            pythonAvailable: !settings.pythonPath.isEmpty
-                && fm.fileExists(atPath: settings.pythonPath)
+            pythonAvailable: pythonAvailable
         )
         currentEngineLabel = ASREngineFactory.currentLabel(settings: settings)
     }
@@ -640,60 +673,28 @@ final class SetupStore: ObservableObject {
         appendSetupLog("Sherpa TTS ready: \(targetDir.path)")
     }
 
-    private func performWhisperSetup() async throws {
+    private func ensureNativeLibraryAndVAD(
+        nativeRange: ClosedRange<Double>,
+        vadRange: ClosedRange<Double>
+    ) async throws {
         let fm = FileManager.default
         let root = engineRoot
         let modelsDir = root.appendingPathComponent("models", isDirectory: true)
         try fm.createDirectory(at: modelsDir, withIntermediateDirectories: true)
 
-        let whisperDir = modelsDir.appendingPathComponent("sherpa-onnx-whisper-small", isDirectory: true)
-        if Self.whisperModelFiles(in: whisperDir) == nil
-            || !hasValidMarker(in: whisperDir, asset: SetupAssets.whisperSmall) {
-            setupStatus = settings.l10n.t("setup.downloadingWhisper")
-            setupProgress = 0.08
-            let archive = modelsDir.appendingPathComponent("whisper-small.tar.bz2")
-            try await download(
-                asset: SetupAssets.whisperSmall,
-                to: archive,
-                progressRange: 0.08...0.90
-            )
-            setupStatus = settings.l10n.t("setup.extracting")
-            setupDetail = ""
-            try await runCommand("/usr/bin/tar", ["-xjf", archive.path, "-C", modelsDir.path])
-            try? fm.removeItem(at: archive)
-            guard Self.whisperModelFiles(in: whisperDir) != nil else {
-                throw CaptureError.message("Whisper model files incomplete after extraction")
-            }
-            writeMarker(in: whisperDir, asset: SetupAssets.whisperSmall)
-        }
-        try Task.checkCancellation()
-        settings.whisperModelDir = whisperDir.path
-    }
-
-    private func performEngineSetup() async throws {
-        let fm = FileManager.default
-        let root = engineRoot
-        let modelsDir = root.appendingPathComponent("models", isDirectory: true)
-        try fm.createDirectory(at: modelsDir, withIntermediateDirectories: true)
-
-        // 1. Native sherpa-onnx library (universal2: arm64 + x86_64).
         let nativeLibDir = root.appendingPathComponent("native/lib", isDirectory: true)
-        // A library bundled with the app (signed) or pointed to by the
-        // dev env/cwd overrides is outside the managed trust boundary;
-        // the copy we downloaded into Application Support must carry
-        // the verified-archive marker or it is reinstalled.
         let managedLibUnverified = NativeASRLibrary.directory == nativeLibDir.path
             && !hasValidMarker(in: root.appendingPathComponent("native"),
                                asset: SetupAssets.nativeLibrary)
         if !NativeASRLibrary.isAvailable || managedLibUnverified {
             setupStatus = settings.l10n.t("setup.downloadingLib")
-            setupProgress = 0.05
+            setupProgress = nativeRange.lowerBound
             try fm.createDirectory(at: nativeLibDir, withIntermediateDirectories: true)
             let archive = root.appendingPathComponent("sherpa-onnx-native.tar.bz2")
             try await download(
                 asset: SetupAssets.nativeLibrary,
                 to: archive,
-                progressRange: 0.05...0.25
+                progressRange: nativeRange
             )
             try await runCommand("/usr/bin/tar", [
                 "-xjf", archive.path, "-C", root.appendingPathComponent("native").path,
@@ -712,7 +713,70 @@ final class SetupStore: ObservableObject {
 
         try Task.checkCancellation()
 
-        // 2. Download models.
+        let vadPath = modelsDir.appendingPathComponent("silero_vad.onnx")
+        if !isVerifiedManagedFile(vadPath, asset: SetupAssets.sileroVAD) {
+            setupStatus = settings.l10n.t("setup.downloadingVad")
+            try await download(
+                asset: SetupAssets.sileroVAD,
+                to: vadPath,
+                progressRange: vadRange
+            )
+        }
+        settings.vadModelPath = vadPath.path
+    }
+
+    private func performWhisperSetup() async throws {
+        let fm = FileManager.default
+        let root = engineRoot
+        let modelsDir = root.appendingPathComponent("models", isDirectory: true)
+        try fm.createDirectory(at: modelsDir, withIntermediateDirectories: true)
+
+        try await ensureNativeLibraryAndVAD(nativeRange: 0.05...0.22, vadRange: 0.22...0.28)
+        try Task.checkCancellation()
+
+        let whisperDir = modelsDir.appendingPathComponent("sherpa-onnx-whisper-small", isDirectory: true)
+        if Self.whisperModelFiles(in: whisperDir) == nil
+            || !hasValidMarker(in: whisperDir, asset: SetupAssets.whisperSmall) {
+            setupStatus = settings.l10n.t("setup.downloadingWhisper")
+            setupProgress = 0.30
+            let archive = modelsDir.appendingPathComponent("whisper-small.tar.bz2")
+            try await download(
+                asset: SetupAssets.whisperSmall,
+                to: archive,
+                progressRange: 0.30...0.92
+            )
+            setupStatus = settings.l10n.t("setup.extracting")
+            setupDetail = ""
+            try await runCommand("/usr/bin/tar", ["-xjf", archive.path, "-C", modelsDir.path])
+            try? fm.removeItem(at: archive)
+            guard Self.whisperModelFiles(in: whisperDir) != nil else {
+                throw CaptureError.message("Whisper model files incomplete after extraction")
+            }
+            writeMarker(in: whisperDir, asset: SetupAssets.whisperSmall)
+        }
+        try Task.checkCancellation()
+        settings.whisperModelDir = whisperDir.path
+    }
+
+    private func performEngineSetup() async throws {
+        if settings.asrModelFamily == "whisper" {
+            try await performWhisperSetup()
+            setupStatus = settings.l10n.t("setup.finishing")
+            setupProgress = 0.98
+            appendSetupLog("Whisper engine ready: \(engineRoot.path)")
+            return
+        }
+
+        let fm = FileManager.default
+        let root = engineRoot
+        let modelsDir = root.appendingPathComponent("models", isDirectory: true)
+        try fm.createDirectory(at: modelsDir, withIntermediateDirectories: true)
+
+        // 1. Native sherpa-onnx library & Silero VAD.
+        try await ensureNativeLibraryAndVAD(nativeRange: 0.05...0.25, vadRange: 0.90...0.96)
+        try Task.checkCancellation()
+
+        // 2. Download SenseVoice model.
         let senseVoiceDir = modelsDir.appendingPathComponent(
             "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17", isDirectory: true
         )
@@ -739,23 +803,10 @@ final class SetupStore: ObservableObject {
 
         try Task.checkCancellation()
 
-        let vadPath = modelsDir.appendingPathComponent("silero_vad.onnx")
-        if !isVerifiedManagedFile(vadPath, asset: SetupAssets.sileroVAD) {
-            setupStatus = settings.l10n.t("setup.downloadingVad")
-            try await download(
-                asset: SetupAssets.sileroVAD,
-                to: vadPath,
-                progressRange: 0.9...0.96
-            )
-        }
-
-        try Task.checkCancellation()
-
         // 3. Persist model paths.
         setupStatus = settings.l10n.t("setup.finishing")
         setupProgress = 0.98
         settings.modelDir = senseVoiceDir.path
-        settings.vadModelPath = vadPath.path
         appendSetupLog("Engine ready: \(root.path)")
     }
 

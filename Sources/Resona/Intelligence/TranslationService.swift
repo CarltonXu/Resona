@@ -3,28 +3,29 @@ import Foundation
 /// Sentence translation for meeting captions. Prompt + glossary only;
 /// transport lives in LLMClient, shared with the insight layer.
 final class TranslationService {
-    private static let cachedGlossary: String = {
+    private static func loadGlossaryText() -> String {
+        var lines: [String] = []
         let path = (Bundle.main.resourcePath ?? "") + "/asr/glossary-translation.tsv"
-        guard let content = try? String(contentsOfFile: path, encoding: .utf8) else {
-            return ""
-        }
-        return content
-            .split(separator: "\n")
-            .filter { !$0.hasPrefix("#") && $0.contains("\t") }
-            .map { line -> String in
+        if let content = try? String(contentsOfFile: path, encoding: .utf8) {
+            for line in content.split(separator: "\n")
+            where !line.hasPrefix("#") && line.contains("\t") {
                 let parts = line.split(separator: "\t")
-                return parts.count >= 2 ? "- \(parts[0]) => \(parts[1])" : ""
+                if parts.count >= 2 {
+                    lines.append("- \(parts[0]) => \(parts[1])")
+                }
             }
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n")
-    }()
+        }
+        for pair in ASRGlossary.loadUserRules() {
+            lines.append("- \(pair.wrong) => \(pair.right)")
+        }
+        return lines.joined(separator: "\n")
+    }
 
     private let client: LLMChatClient
-    private let glossaryText: String
+    private var glossaryText: String { Self.loadGlossaryText() }
 
     init(client: LLMChatClient) {
         self.client = client
-        self.glossaryText = Self.cachedGlossary
     }
 
     var isConfigured: Bool { client.isConfigured }

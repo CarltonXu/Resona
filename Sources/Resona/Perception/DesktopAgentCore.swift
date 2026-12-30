@@ -840,7 +840,19 @@ enum DesktopSafetyGate {
         "delete", "remove", "erase", "pay", "checkout", "purchase", "transfer", "submit order",
     ]
 
-    static func requiresConfirmation(command: DesktopCommand, targetElement: DesktopElementEntry?) -> String? {
+    private static let destructiveKeyChords: Set<String> = [
+        "cmd+q", "cmd+w", "cmd+shift+w",
+        "cmd+delete", "cmd+backspace",
+        "cmd+shift+delete", "cmd+shift+backspace",
+    ]
+
+    static func requiresConfirmation(
+        command: DesktopCommand,
+        targetElement: DesktopElementEntry?,
+        secureRects: [PetRect] = [],
+        elements: [DesktopElementEntry] = [],
+        targetGlobalPoint: PetPoint? = nil
+    ) -> String? {
         if case .confirm(let reason) = command {
             return reason
         }
@@ -852,6 +864,45 @@ enum DesktopSafetyGate {
             if riskyKeywords.contains(where: { combined.contains($0) }) {
                 return "即将点击敏感控件「\(targetElement.name)」，是否确认执行？"
             }
+        }
+        switch command {
+        case .typeElement(let id, _):
+            if id == nil && targetElement == nil && !secureRects.isEmpty {
+                return "当前窗口包含密码/安全输入区域且未锁定具体控件，请确认是否继续键入文本。"
+            }
+        case .clickPoint, .doubleClickPoint:
+            if let pt = targetGlobalPoint {
+                if secureRects.contains(where: {
+                    pt.x >= $0.origin.x && pt.x <= $0.origin.x + $0.size.width
+                        && pt.y >= $0.origin.y && pt.y <= $0.origin.y + $0.size.height
+                }) {
+                    return "目标点击区域位于密码/安全输入框内，是否确认执行？"
+                }
+                let hit = elements
+                    .filter {
+                        pt.x >= $0.x && pt.x <= $0.x + $0.width
+                            && pt.y >= $0.y && pt.y <= $0.y + $0.height
+                    }
+                    .min { ($0.width * $0.height) < ($1.width * $1.height) }
+                if let hit {
+                    if hit.isSecure {
+                        return "目标位置为密码/安全输入框，出于安全保护请确认后再操作。"
+                    }
+                    let combined = "\(hit.name) \(hit.value ?? "")".lowercased()
+                    if riskyKeywords.contains(where: { combined.contains($0) }) {
+                        return "即将点击敏感控件「\(hit.name)」，是否确认执行？"
+                    }
+                }
+            }
+        case .pressKey(let chord):
+            let normalized = chord
+                .lowercased()
+                .replacingOccurrences(of: " ", with: "")
+            if destructiveKeyChords.contains(normalized) {
+                return "即将发送快捷键「\(chord)」（可能关闭窗口或执行删除），是否确认？"
+            }
+        default:
+            break
         }
         return nil
     }

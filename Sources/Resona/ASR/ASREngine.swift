@@ -117,6 +117,10 @@ enum ASREngineFactory {
     }
 }
 
+extension Notification.Name {
+    static let resonaGlossaryDidChange = Notification.Name("ResonaASRGlossaryDidChange")
+}
+
 /// ASR correction glossary (tab-separated), shared by both engines.
 /// Loads the bundled glossary plus user-taught corrections in
 /// `~/Library/Application Support/Resona/glossary-asr.tsv`.
@@ -136,19 +140,47 @@ enum ASRGlossary {
         }
     }
 
-    static func load() -> [(String, String)] {
-        var merged: [(String, String)] = []
+    static func loadBundledRules() -> [(wrong: String, right: String)] {
         let bundlePath = (Bundle.main.resourcePath ?? "") + "/asr/glossary-asr.tsv"
-        if let content = try? String(contentsOfFile: bundlePath, encoding: .utf8) {
-            merged.append(contentsOf: parse(content))
+        guard let content = try? String(contentsOfFile: bundlePath, encoding: .utf8) else {
+            return []
         }
-        if let userContent = try? String(contentsOf: userGlossaryURL, encoding: .utf8) {
-            for pair in parse(userContent) {
-                merged.removeAll { $0.0 == pair.0 }
-                merged.append(pair)
-            }
+        return parse(content).map { (wrong: $0.0, right: $0.1) }
+    }
+
+    static func loadUserRules() -> [(wrong: String, right: String)] {
+        guard let userContent = try? String(contentsOf: userGlossaryURL, encoding: .utf8) else {
+            return []
+        }
+        return parse(userContent).map { (wrong: $0.0, right: $0.1) }
+    }
+
+    static func load() -> [(String, String)] {
+        var merged: [(String, String)] = loadBundledRules().map { ($0.wrong, $0.right) }
+        for pair in loadUserRules() {
+            merged.removeAll { $0.0 == pair.wrong }
+            merged.append((pair.wrong, pair.right))
         }
         return merged
+    }
+
+    static func saveUserRules(_ pairs: [(wrong: String, right: String)]) {
+        let url = userGlossaryURL
+        let dir = url.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        var deduped: [(String, String)] = []
+        for pair in pairs {
+            let cleanWrong = pair.wrong.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanRight = pair.right.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanWrong.isEmpty, !cleanRight.isEmpty, cleanWrong != cleanRight else { continue }
+            deduped.removeAll { $0.0 == cleanWrong }
+            deduped.append((cleanWrong, cleanRight))
+        }
+        let body = deduped.map { "\($0.0)\t\($0.1)" }.joined(separator: "\n")
+            + (deduped.isEmpty ? "" : "\n")
+        try? body.write(to: url, atomically: true, encoding: .utf8)
+        NotificationCenter.default.post(name: .resonaGlossaryDidChange, object: nil)
     }
 
     static func addUserRule(wrong: String, right: String) {
@@ -156,19 +188,12 @@ enum ASRGlossary {
         let cleanRight = right.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanWrong.isEmpty, !cleanRight.isEmpty, cleanWrong != cleanRight else { return }
 
-        let url = userGlossaryURL
-        let dir = url.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-
-        let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        var pairs = parse(existing)
-        if pairs.contains(where: { $0.0 == cleanWrong && $0.1 == cleanRight }) {
+        var pairs = loadUserRules()
+        if pairs.contains(where: { $0.wrong == cleanWrong && $0.right == cleanRight }) {
             return
         }
-        pairs.removeAll { $0.0 == cleanWrong }
-        pairs.append((cleanWrong, cleanRight))
-        let body = pairs.map { "\($0.0)\t\($0.1)" }.joined(separator: "\n") + "\n"
-        try? body.write(to: url, atomically: true, encoding: .utf8)
+        pairs.append((wrong: cleanWrong, right: cleanRight))
+        saveUserRules(pairs)
     }
 
     static func apply(_ pairs: [(String, String)], to text: String) -> String {

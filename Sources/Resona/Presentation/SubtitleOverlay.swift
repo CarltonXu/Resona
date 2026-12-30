@@ -33,9 +33,9 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
         let showControls: Bool
 
         var compactHeight: CGFloat {
-            if collapsed { return 64 }
-            // Grip (14), outer padding (16), controls (30 + 18), divider (1).
-            return max(64, 30 + (showSubtitles ? subtitleHeight : 0)
+            if collapsed { return 72 }
+            // Grip (14), outer vertical margin (8+12=20), controls (30 + 18), divider (1).
+            return max(72, 34 + (showSubtitles ? subtitleHeight : 0)
                        + (showControls || !showSubtitles ? 48 : 0)
                        + (showSubtitles && showControls ? 1 : 0))
         }
@@ -43,10 +43,11 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
 
     private static let originKey = "overlayOrigin"
     private static let expandedSizeKey = "overlayExpandedSize"
+    private static let expandedMinSize = NSSize(width: 780, height: 480)
     private static let defaultExpandedSize = NSSize(width: 960, height: 520)
 
     private var compactWidth: CGFloat {
-        CGFloat(appState?.settings.overlayWidth ?? 720)
+        CGFloat(appState?.settings.overlayWidth ?? 720) + 4
     }
 
     /// Keep panel visibility alive independently of the main window's SwiftUI
@@ -121,7 +122,7 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
             hosting.translatesAutoresizingMaskIntoConstraints = true
             hosting.autoresizingMask = [.width, .height]
             hosting.wantsLayer = true
-            hosting.layer?.masksToBounds = true
+            hosting.layer?.masksToBounds = false
             panel.contentView = hosting
             self.hosting = hosting
             panel.setFrameOrigin(restoredOrigin(width: compactWidth))
@@ -214,7 +215,9 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
                 panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
                 panel.standardWindowButton(.zoomButton)?.isHidden = true
                 panel.hasShadow = true
-                panel.minSize = NSSize(width: 680, height: 380)
+                panel.minSize = Self.expandedMinSize
+                panel.contentMinSize = Self.expandedMinSize
+                hosting.layer?.masksToBounds = true
                 hosting.layer?.cornerRadius = 16
                 let saved = restoredExpandedSize()
                 var frame = previousFrame
@@ -227,7 +230,10 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
                 isProgrammaticFrameUpdate = true
                 panel.styleMask.remove([.titled, .resizable])
                 panel.hasShadow = false
-                panel.minSize = NSSize(width: 520, height: 64)
+                let compactMin = NSSize(width: 520, height: 72)
+                panel.minSize = compactMin
+                panel.contentMinSize = compactMin
+                hosting.layer?.masksToBounds = false
                 hosting.layer?.cornerRadius = 0
                 let width = layout.width
                 let height = layout.compactHeight
@@ -314,8 +320,8 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
             let parts = stored.split(separator: ",").compactMap { Double($0) }
             if parts.count == 2 {
                 return NSSize(
-                    width: max(parts[0], 680),
-                    height: max(parts[1], 380)
+                    width: max(parts[0], Self.expandedMinSize.width),
+                    height: max(parts[1], Self.expandedMinSize.height)
                 )
             }
         }
@@ -323,8 +329,17 @@ final class SubtitleOverlayController: NSObject, NSWindowDelegate {
     }
 
     private func saveExpandedSize(_ size: NSSize) {
-        guard size.width >= 680, size.height >= 380 else { return }
+        guard size.width >= Self.expandedMinSize.width,
+              size.height >= Self.expandedMinSize.height else { return }
         UserDefaults.standard.set("\(size.width),\(size.height)", forKey: Self.expandedSizeKey)
+    }
+
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        guard wasExpanded else { return frameSize }
+        return NSSize(
+            width: max(frameSize.width, Self.expandedMinSize.width),
+            height: max(frameSize.height, Self.expandedMinSize.height)
+        )
     }
 
     func windowDidResize(_ notification: Notification) {

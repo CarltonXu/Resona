@@ -74,11 +74,10 @@ enum AgentRuntime {
         let startedAt = Date()
         defer { hub.activeToolStatus = nil }
 
-        // Parallelize uncached MCP discovery with a 5s ceiling; skip servers whose previous
-        // discovery already errored (`statusByServer[id] != nil`) until user edits/reloads.
+        // Parallelize uncached MCP discovery with a 5s ceiling; servers whose previous
+        // discovery errored are retried automatically after a 60s cooldown (or immediately on edit).
         let uncachedMCP = hub.mcpService.servers.filter {
-            $0.enabled && hub.mcpService.toolsByServer[$0.id] == nil
-                && hub.mcpService.statusByServer[$0.id] == nil
+            $0.enabled && hub.mcpService.shouldAttemptDiscovery(for: $0.id)
         }
         if !uncachedMCP.isEmpty {
             hub.activeToolStatus = isChinese ? "正在并发探测 MCP 工具…" : "Discovering MCP tools…"

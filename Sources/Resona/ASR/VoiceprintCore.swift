@@ -69,8 +69,8 @@ enum VoiceprintPolicy {
     static let micClusterThreshold: Float = 0.42
     static let maxAutoSystemClusters: Int = 10
     static let maxAutoMicClusters: Int = 2
-    static let fragmentConsolidationThreshold: Float = 0.38
-    static let similarClusterPropagationThreshold: Float = 0.40
+    static let fragmentConsolidationThreshold: Float = 0.46
+    static let similarClusterPropagationThreshold: Float = 0.56
 
     static func matchProfile(
         embedding: [Float],
@@ -341,8 +341,8 @@ enum VoiceprintTagPlanner {
         embeddingsBySegmentID: [UUID: [Float]],
         profiles: [SpeakerProfile],
         isChinese: Bool,
-        profileThreshold: Float = VoiceprintPolicy.similarClusterPropagationThreshold,
-        clusterThreshold: Float = VoiceprintPolicy.similarClusterPropagationThreshold
+        profileThreshold: Float = VoiceprintPolicy.profileMatchThreshold,
+        clusterThreshold: Float = VoiceprintPolicy.sessionClusterThreshold
     ) -> Int {
         var changedCount = 0
         let usableProfiles = profiles.filter { !$0.centroid.isEmpty }

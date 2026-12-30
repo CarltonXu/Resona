@@ -286,15 +286,26 @@ enum LibraryMarkdown {
         segments: [Segment],
         insight: Insight? = nil,
         minutesMarkdown: String = "",
+        scratchpad: String = "",
+        qas: [QAEntry] = [],
+        screenTexts: [ScreenTextEntry] = [],
         isChinese: Bool = true
     ) -> String {
         let l = L10n(mode: isChinese ? "zh" : "en")
         var lines: [String] = ["# \(recording.title)", ""]
+        var hasPriorSections = false
+        if let summary = recording.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !summary.isEmpty {
+            lines.append("> \(summary)")
+            lines.append("")
+            hasPriorSections = true
+        }
         if let source = recording.sourceContext,
            let header = MinutesSourceComposer.headerLine(
                source: source, isChinese: isChinese) {
             lines.append(header)
             lines.append("")
+            hasPriorSections = true
         }
         let bodyMinutes = MinutesSourceComposer.strippingManaged(from: minutesMarkdown)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -303,12 +314,17 @@ enum LibraryMarkdown {
             lines.append("")
             lines.append(bodyMinutes)
             lines.append("")
+            hasPriorSections = true
         }
         if let insight {
             lines.append(isChinese ? "## AI 洞察" : "## AI Insight")
             lines.append("")
             lines.append(insight.summary)
             lines.append("")
+            if !insight.tags.isEmpty {
+                lines.append((isChinese ? "标签：" : "Tags: ") + insight.tags.map { "#\($0)" }.joined(separator: "  "))
+                lines.append("")
+            }
             if !insight.todos.isEmpty {
                 lines.append(isChinese ? "### 待办" : "### Action Items")
                 lines.append(contentsOf: insight.todos.map { "- [ ] \($0)" })
@@ -319,19 +335,57 @@ enum LibraryMarkdown {
                 lines.append(contentsOf: insight.ideas.map { "- \($0)" })
                 lines.append("")
             }
+            hasPriorSections = true
         }
-        if insight != nil || !bodyMinutes.isEmpty {
-            lines.append(isChinese ? "## 逐字稿" : "## Transcript")
+        let cleanScratchpad = scratchpad.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanScratchpad.isEmpty {
+            lines.append(isChinese ? "## 手写要点" : "## Scratchpad Notes")
             lines.append("")
+            lines.append(cleanScratchpad)
+            lines.append("")
+            hasPriorSections = true
         }
-        for segment in segments.sorted(by: { $0.start < $1.start }) {
-            let speaker = (segment.speakerName?.isEmpty == false ? segment.speakerName : nil)
-                ?? segment.track.displayName(l)
-            lines.append("**[\(segment.timeLabel)] \(speaker)** \(segment.text)")
-            if let translation = segment.translation, !translation.isEmpty {
-                lines.append("> \(translation)")
+        if !qas.isEmpty {
+            lines.append(isChinese ? "## 问答记录" : "## Q&A History")
+            lines.append("")
+            for qa in qas.reversed() {
+                lines.append("**Q:** \(qa.question)")
+                lines.append("")
+                lines.append(qa.answer)
+                lines.append("")
             }
+            hasPriorSections = true
+        }
+        if !screenTexts.isEmpty {
+            lines.append(isChinese ? "## 画面文字 / 所见记录" : "## Screen Context / Seen Log")
             lines.append("")
+            let df = DateFormatter()
+            df.dateFormat = "yyyy-MM-dd HH:mm"
+            for entry in screenTexts {
+                let src = entry.sourceLabel.isEmpty ? "" : " · \(entry.sourceLabel)"
+                lines.append("### \(df.string(from: entry.capturedAt))\(src)")
+                lines.append("")
+                lines.append(entry.text)
+                lines.append("")
+            }
+            hasPriorSections = true
+        }
+        let shouldEmitTranscriptSection = !segments.isEmpty
+            || (insight != nil && recording.kind != .screenWatch)
+        if shouldEmitTranscriptSection {
+            if hasPriorSections {
+                lines.append(isChinese ? "## 逐字稿" : "## Transcript")
+                lines.append("")
+            }
+            for segment in segments.sorted(by: { $0.start < $1.start }) {
+                let speaker = (segment.speakerName?.isEmpty == false ? segment.speakerName : nil)
+                    ?? segment.track.displayName(l)
+                lines.append("**[\(segment.timeLabel)] \(speaker)** \(segment.text)")
+                if let translation = segment.translation, !translation.isEmpty {
+                    lines.append("> \(translation)")
+                }
+                lines.append("")
+            }
         }
         return lines.joined(separator: "\n")
     }
@@ -361,19 +415,77 @@ enum AudioRetentionPolicy {
 // MARK: - Global action-items extractor
 
 struct WorkspaceActionItem: Identifiable, Equatable {
-    var id: String { "\(recordingID)|\(lineIndex)" }
+    var id: String { "\(recordingID)|\(lineIndex ?? -1)|\(text)" }
     let recordingID: String
     let recordingTitle: String
-    let lineIndex: Int
+    let lineIndex: Int?
     let text: String
+}
+
+enum MinutesTodoToggler {
+    /// Toggles a Markdown task item (`- [ ] ` <-> `- [x] ` / `- [X] `) by line index
+    /// (verified against expected text) or first matching line fallback.
+    static func toggleTodo(
+        in markdown: String,
+        lineIndex: Int?,
+        expectedText: String
+    ) -> String? {
+        var lines = markdown
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init)
+        let targetNorm = expectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        func toggledLine(_ line: String) -> String? {
+            let leading = String(line.prefix(while: { $0 == " " || $0 == "\t" }))
+            let rest = String(line.dropFirst(leading.count))
+            for marker in ["- ", "* "] {
+                if rest.hasPrefix("\(marker)[ ] ") {
+                    return leading + "\(marker)[x] " + rest.dropFirst(6)
+                }
+                if rest.hasPrefix("\(marker)[x] ") || rest.hasPrefix("\(marker)[X] ") {
+                    return leading + "\(marker)[ ] " + rest.dropFirst(6)
+                }
+            }
+            return nil
+        }
+
+        func extractBody(_ line: String) -> String? {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            for prefix in ["- [ ] ", "- [x] ", "- [X] ", "* [ ] ", "* [x] ", "* [X] "] {
+                if trimmed.hasPrefix(prefix) {
+                    return String(trimmed.dropFirst(prefix.count))
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+            return nil
+        }
+
+        if let idx = lineIndex, idx >= 0, idx < lines.count,
+           let body = extractBody(lines[idx]),
+           targetNorm.isEmpty || body == targetNorm,
+           let replaced = toggledLine(lines[idx]) {
+            lines[idx] = replaced
+            return lines.joined(separator: "\n")
+        }
+
+        for idx in lines.indices {
+            if let body = extractBody(lines[idx]), body == targetNorm,
+               let replaced = toggledLine(lines[idx]) {
+                lines[idx] = replaced
+                return lines.joined(separator: "\n")
+            }
+        }
+        return nil
+    }
 }
 
 enum ActionItemsExtractor {
     static func extract(
-        from sources: [(id: String, title: String, minutesMarkdown: String)],
+        from sources: [(id: String, title: String, minutesMarkdown: String, insightTodos: [String])],
         limit: Int = 8
     ) -> [WorkspaceActionItem] {
         var out: [WorkspaceActionItem] = []
+        var seen: Set<String> = []
         for src in sources {
             let lines = src.minutesMarkdown.split(separator: "\n", omittingEmptySubsequences: false)
             for (idx, raw) in lines.enumerated() {
@@ -381,15 +493,42 @@ enum ActionItemsExtractor {
                 guard trimmed.hasPrefix("- [ ] ") || trimmed.hasPrefix("* [ ] ") else { continue }
                 let body = String(trimmed.dropFirst(6)).trimmingCharacters(in: .whitespaces)
                 guard !body.isEmpty else { continue }
-                out.append(WorkspaceActionItem(
-                    recordingID: src.id,
-                    recordingTitle: src.title,
-                    lineIndex: idx,
-                    text: body
-                ))
-                if out.count >= limit { return out }
+                let dedup = "\(src.id)|\(body)"
+                if seen.insert(dedup).inserted {
+                    out.append(WorkspaceActionItem(
+                        recordingID: src.id,
+                        recordingTitle: src.title,
+                        lineIndex: idx,
+                        text: body
+                    ))
+                    if out.count >= limit { return out }
+                }
+            }
+            for todo in src.insightTodos {
+                let body = todo.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !body.isEmpty else { continue }
+                let dedup = "\(src.id)|\(body)"
+                if seen.insert(dedup).inserted {
+                    out.append(WorkspaceActionItem(
+                        recordingID: src.id,
+                        recordingTitle: src.title,
+                        lineIndex: nil,
+                        text: body
+                    ))
+                    if out.count >= limit { return out }
+                }
             }
         }
         return out
+    }
+
+    static func extract(
+        from sources: [(id: String, title: String, minutesMarkdown: String)],
+        limit: Int = 8
+    ) -> [WorkspaceActionItem] {
+        extract(
+            from: sources.map { ($0.id, $0.title, $0.minutesMarkdown, []) },
+            limit: limit
+        )
     }
 }

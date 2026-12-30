@@ -112,6 +112,9 @@ extension OctopusPetController {
 
     func closeChat() {
         guard chatOpen else { return }
+        if appState?.desktopAutomation.pendingConfirmation != nil {
+            appState?.desktopAutomation.cancelActiveTask(announce: false)
+        }
         pendingMakeRoomWork?.cancel()
         pendingMakeRoomWork = nil
         if let chatPanel, appState?.perception.isAttached != true {

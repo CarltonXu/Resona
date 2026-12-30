@@ -498,13 +498,38 @@ struct QACard: View {
 
                         ForEach(activeQAs) { entry in
                             VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 6) {
+                                HStack(spacing: 8) {
                                     Image(systemName: "person.fill")
                                         .font(Theme.TypeScale.metaCaption)
                                         .foregroundStyle(.secondary)
                                     Text(entry.question)
                                         .font(Theme.TypeScale.listTitleSemibold)
                                     Spacer()
+                                    if !intelligence.qaScopeAll && library.selectedRecording != nil {
+                                        Button {
+                                            intelligence.appendTextToScratchpad(
+                                                "Q: \(entry.question)\n\(entry.answer)",
+                                                forRecordingID: library.selectedRecordingID
+                                            )
+                                            appState.showTranscriptNotice(l.t("qa.appendedScratchpad"))
+                                        } label: {
+                                            Image(systemName: "note.text.badge.plus")
+                                                .font(Theme.TypeScale.metaCaption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help(l.t("qa.appendScratchpad"))
+
+                                        Button {
+                                            appState.appendQAAnswerToMinutes(entry.answer, question: entry.question)
+                                        } label: {
+                                            Image(systemName: "doc.badge.plus")
+                                                .font(Theme.TypeScale.metaCaption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help(l.t("qa.appendMinutes"))
+                                    }
                                     Button {
                                         appState.copyText(entry.answer)
                                     } label: {
@@ -514,6 +539,16 @@ struct QACard: View {
                                     }
                                     .buttonStyle(.plain)
                                     .help(l.t("qa.copyAnswer"))
+
+                                    Button {
+                                        intelligence.deleteQA(entry)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(Theme.TypeScale.metaCaption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(l.t("qa.delete"))
                                 }
                                 HStack(alignment: .top, spacing: 8) {
                                     Image(systemName: "quote.bubble.fill")

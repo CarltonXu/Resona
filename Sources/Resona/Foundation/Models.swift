@@ -142,6 +142,13 @@ enum RecordingKind: String, Codable, CaseIterable {
     }
 }
 
+extension VideoKeyframeNote {
+    var timeLabel: String {
+        let total = max(0, Int(offsetSeconds.rounded()))
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+}
+
 /// One captured session (meeting or voice memo). Persisted as
 /// recording.json inside its folder; legacy meeting.json files written by
 /// v0.3 decode into this type with kind defaulting to .meeting.
@@ -156,6 +163,8 @@ struct Recording: Identifiable, Codable {
     var summary: String?
     /// Per-recording Smart Minutes output language override (e.g. "auto", "zh-Hans", "en").
     var summaryLanguage: String?
+    /// Per-recording Smart Minutes template ID override (e.g. "weekly", "custom:...").
+    var minutesTemplate: String?
     /// Window the pet was attached to for this recording
     /// (blueprint §2.9). Optional: records written before the
     /// perception prototype decode as nil, and older builds ignore
@@ -166,6 +175,7 @@ struct Recording: Identifiable, Codable {
          startedAt: Date, endedAt: Date?, directoryName: String,
          summary: String? = nil,
          summaryLanguage: String? = nil,
+         minutesTemplate: String? = nil,
          sourceContext: AttachedWindowContext? = nil) {
         self.id = id
         self.kind = kind
@@ -175,6 +185,7 @@ struct Recording: Identifiable, Codable {
         self.directoryName = directoryName
         self.summary = summary
         self.summaryLanguage = summaryLanguage
+        self.minutesTemplate = minutesTemplate
         self.sourceContext = sourceContext
     }
 
@@ -192,9 +203,20 @@ struct Recording: Identifiable, Codable {
         isFavorite = try container.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
         summary = try container.decodeIfPresent(String.self, forKey: .summary)
         summaryLanguage = try container.decodeIfPresent(String.self, forKey: .summaryLanguage)
+        minutesTemplate = try container.decodeIfPresent(String.self, forKey: .minutesTemplate)
         sourceContext = try container.decodeIfPresent(
             AttachedWindowContext.self, forKey: .sourceContext)
     }
+}
+
+/// Archived snapshot of Smart Minutes prior to a regeneration or manual edit.
+struct MinutesRevision: Identifiable, Codable, Equatable {
+    var id: UUID = UUID()
+    var markdown: String
+    var createdAt: Date = Date()
+    var templateID: String?
+    var language: String?
+    var note: String?
 }
 
 /// One persisted Q&A turn over a recording's transcript.

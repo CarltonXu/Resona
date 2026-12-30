@@ -33,6 +33,9 @@ struct MainView: View {
     @State var showRegeneratePopover = false
     @State var showTranslatePopover = false
     @State var showProofreadPopover = false
+    @State var retranslateAllExisting = false
+    @State var isPushingMinutes = false
+    @State var pushNotice: (ok: Bool, text: String, url: URL?)? = nil
     @State private var isDropTargeted = false
     @StateObject private var spaceKeyMonitor = PlaybackSpaceKeyMonitor()
 
@@ -605,12 +608,16 @@ private final class PlaybackSpaceKeyMonitor: ObservableObject {
             guard event.keyCode == 49 else { return event }
             let blockedMods: NSEvent.ModifierFlags = [.command, .option, .control]
             guard event.modifierFlags.intersection(blockedMods).isEmpty else { return event }
-            guard let window = event.window,
-                  window.identifier == NSUserInterfaceItemIdentifier("resona-main"),
+            guard let window = event.window ?? NSApp.keyWindow,
+                  window.identifier == NSUserInterfaceItemIdentifier("resona-main")
+                    || window === NSApp.mainWindow,
                   window.attachedSheet == nil
             else { return event }
             if let responder = window.firstResponder {
-                if responder is NSTextView || responder is NSTextField {
+                if let textView = responder as? NSTextView, textView.isEditable {
+                    return event
+                }
+                if let textField = responder as? NSTextField, textField.isEditable {
                     return event
                 }
             }

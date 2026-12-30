@@ -132,7 +132,11 @@ final class InsightService {
         onPartial: (@Sendable (String) -> Void)? = nil
     ) async throws -> String {
         let rawTranscript = Self.formatTranscriptForMinutes(segments)
-        guard !rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        let hasTranscript = !rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let context = MinutesSourceComposer.contextBlock(
+            source: source ?? recording.sourceContext,
+            screenTexts: screenTexts, isChinese: true)
+        guard hasTranscript || !context.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw CaptureError.message("insight.noTranscript")
         }
         let hasDraft = !isFinal
@@ -157,9 +161,6 @@ final class InsightService {
         if !cleanNotes.isEmpty {
             user += "\n\n用户会中手写要点（高优先级参考，请融入核心结论与待办）：\n\(cleanNotes)"
         }
-        let context = MinutesSourceComposer.contextBlock(
-            source: source ?? recording.sourceContext,
-            screenTexts: screenTexts, isChinese: true)
         if !context.isEmpty { user += "\n\n" + context }
 
         if hasDraft {
@@ -200,7 +201,9 @@ final class InsightService {
             """
             let budget = await client.resolveContextTokenBudget()
             let sourceText: String
-            if LLMContextEstimator.roughTokenCount(rawTranscript) > budget {
+            if !hasTranscript {
+                sourceText = "（当前记录无语音逐字稿，请基于上方屏幕文本/窗口上下文总结关键发现、决策与待办事项）"
+            } else if LLMContextEstimator.roughTokenCount(rawTranscript) > budget {
                 sourceText = try await condenseTranscriptMapReduce(
                     rawTranscript,
                     budgetTokens: budget,
@@ -444,6 +447,7 @@ final class InsightService {
     func ask(question: String, recording: Recording, segments: [Segment],
              source: AttachedWindowContext? = nil,
              screenTexts: [ScreenTextEntry] = [],
+             history: [(question: String, answer: String)] = [],
              emptyTranscriptMessage: String = "这条记录还没有逐字稿，无法提问。",
              onPartial: (@Sendable (String) -> Void)? = nil) async throws -> String {
         let rawTranscript = Self.formatTranscript(segments)
@@ -461,6 +465,10 @@ final class InsightService {
             source: source ?? recording.sourceContext,
             screenTexts: screenTexts, isChinese: true)
         if !context.isEmpty { user += "\n\n" + context }
+        if !history.isEmpty {
+            let prior = history.prefix(3).reversed().map { "Q: \($0.question)\nA: \($0.answer)" }.joined(separator: "\n\n")
+            user += "\n\n此前对话：\n\(prior)"
+        }
         user += "\n\n逐字稿：\n\(transcript)\n\n问题：\(question)"
         if let onPartial {
             let buf = LockedStreamBuffer()
@@ -484,6 +492,7 @@ final class InsightService {
     func askAcrossLibrary(
         question: String,
         chunks: [LibraryEvidenceChunk],
+        history: [(question: String, answer: String)] = [],
         onPartial: (@Sendable (String) -> Void)? = nil
     ) async throws -> String {
         let context = LibrarySearchScorer.formatPromptContext(chunks: chunks)
@@ -492,7 +501,12 @@ final class InsightService {
         引用依据时请附上可点击来源链接，格式严格使用 `[《记录标题》 mm:ss](resona://recording/<recordingID>?t=<sec>)`（直接复用片段中给出的 recordingID 与 t=秒数）。
         用提问的语言直接、结构化回答；若检索片段未涉及，请明确告知未找到相关记录。
         """
-        let user = "检索到的相关记录片段：\n\(context)\n\n问题：\(question)"
+        var user = "检索到的相关记录片段：\n\(context)"
+        if !history.isEmpty {
+            let prior = history.prefix(3).reversed().map { "Q: \($0.question)\nA: \($0.answer)" }.joined(separator: "\n\n")
+            user += "\n\n此前对话：\n\(prior)"
+        }
+        user += "\n\n问题：\(question)"
         if let onPartial {
             let buf = LockedStreamBuffer()
             return try await client.chatStream(system: system, user: user, temperature: 0.2) { delta in
@@ -541,13 +555,18 @@ final class InsightService {
     /// Cross-recording daily/weekly digest in Markdown.
     func digest(
         periodLabel: String,
-        entries: [(recording: Recording, segments: [Segment], insight: Insight?)],
+        entries: [(recording: Recording, segments: [Segment], insight: Insight?, minutesMarkdown: String)],
         summaryLanguage: SummaryLanguageOption = .auto
     ) async throws -> String {
         guard !entries.isEmpty else { throw CaptureError.message("所选时段内暂无可用记录。") }
         var blocks: [String] = []
         for entry in entries {
             var block = "### \(entry.recording.title)"
+            let minutesBody = MinutesSourceComposer.strippingManaged(from: entry.minutesMarkdown)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !minutesBody.isEmpty {
+                block += "\n智能纪要：\n" + String(minutesBody.prefix(1800))
+            }
             if let insight = entry.insight {
                 block += "\n摘要：\(insight.summary)"
                 if !insight.todos.isEmpty {
@@ -556,9 +575,11 @@ final class InsightService {
                 if !insight.ideas.isEmpty {
                     block += "\n想法：" + insight.ideas.joined(separator: "；")
                 }
-            } else {
+            } else if minutesBody.isEmpty {
                 let text = entry.segments.map { $0.text }.joined(separator: " ")
-                block += "\n逐字稿摘录：" + String(text.prefix(1200))
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    block += "\n逐字稿摘录：" + String(text.prefix(1200))
+                }
             }
             blocks.append(block)
         }

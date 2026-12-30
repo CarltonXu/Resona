@@ -92,6 +92,26 @@ struct SettingsGeneralPage: View {
                         Spacer()
                     }
                     .settingsAnchor("general.rerunOnboarding", highlightID: highlightID)
+
+                    SettingsRowDivider()
+
+                    HStack(spacing: 10) {
+                        Button {
+                            appState.exportSanitizedDiagnostics()
+                        } label: {
+                            Label(l.t("general.exportDiagnostics"), systemImage: "doc.text.magnifyingglass")
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .settingsAnchor("general.exportDiagnostics", highlightID: highlightID)
+
+                        if let msg = appState.diagnosticsExportNotice {
+                            Text(msg)
+                                .font(Theme.TypeScale.toolbarActionRegular)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                    }
                 } header: {
                     SettingsSectionHeader(
                         title: l.t("settings.maintenance"),

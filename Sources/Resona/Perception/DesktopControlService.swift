@@ -26,6 +26,46 @@ struct DesktopWindowSnapshot {
 enum DesktopControlService {
     static let eventTag: Int64 = 0x5245534F
 
+    private static let axRestoreLock = NSLock()
+    nonisolated(unsafe) private static var axRestoreWorks: [pid_t: DispatchWorkItem] = [:]
+
+    private static func readBoolAXAttr(_ appEl: AXUIElement, key: String) -> Bool {
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appEl, key as CFString, &ref) == .success,
+              let num = ref as? NSNumber
+        else { return false }
+        return num.boolValue
+    }
+
+    private static func scheduleAXRestore(
+        pid: pid_t,
+        restoreManual: Bool,
+        restoreEnhanced: Bool
+    ) {
+        axRestoreLock.lock()
+        axRestoreWorks[pid]?.cancel()
+        let work = DispatchWorkItem {
+            axRestoreLock.lock()
+            axRestoreWorks.removeValue(forKey: pid)
+            axRestoreLock.unlock()
+            let appEl = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(appEl, 0.15)
+            if restoreManual {
+                _ = AXUIElementSetAttributeValue(
+                    appEl, "AXManualAccessibility" as CFString, kCFBooleanFalse
+                )
+            }
+            if restoreEnhanced {
+                _ = AXUIElementSetAttributeValue(
+                    appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse
+                )
+            }
+        }
+        axRestoreWorks[pid] = work
+        axRestoreLock.unlock()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+    }
+
     private static let interactiveRoles: Set<String> = [
         "AXButton", "AXLink", "AXTextField", "AXSearchField", "AXTextArea",
         "AXComboBox", "AXTab", "AXMenuItem", "AXCheckBox", "AXRadioButton",
@@ -153,8 +193,27 @@ enum DesktopControlService {
 
         let appEl = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(appEl, 0.22)
-        _ = AXUIElementSetAttributeValue(appEl, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        _ = AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        let prevManual = readBoolAXAttr(appEl, key: "AXManualAccessibility")
+        let prevEnhanced = readBoolAXAttr(appEl, key: "AXEnhancedUserInterface")
+        var restoredManual = false
+        var restoredEnhanced = false
+        if !prevManual {
+            restoredManual = AXUIElementSetAttributeValue(
+                appEl, "AXManualAccessibility" as CFString, kCFBooleanTrue
+            ) == .success
+        }
+        if !prevEnhanced {
+            restoredEnhanced = AXUIElementSetAttributeValue(
+                appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue
+            ) == .success
+        }
+        if restoredManual || restoredEnhanced {
+            scheduleAXRestore(
+                pid: pid,
+                restoreManual: restoredManual,
+                restoreEnhanced: restoredEnhanced
+            )
+        }
 
         var targetWindow: AXUIElement?
         if let expected = preferredWindowFrameCG {

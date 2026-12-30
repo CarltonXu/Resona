@@ -93,6 +93,7 @@ final class AppState: ObservableObject {
     @Published var liveCopilotOpen: Bool = false
     @Published var copilotDismissedSproutCount: Int = 0
     @Published var speakerActionNotice: String?
+    @Published var staleMinutesRecordingIDs: Set<String> = []
     @Published var recoveredSessionsNotice: (count: Int, latestTitle: String, latestID: String?)?
     @Published var retranscribeTargetRecording: Recording?
     @Published var complianceNoticeDismissedThisSession: Bool = false
@@ -176,6 +177,24 @@ final class AppState: ObservableObject {
         bindDesktopAgentBridge()
         bindVoice()
         settings.applyAppearance()
+        notifications.configure(isChinese: settings.l10n.isChinese)
+        notifications.onActivateMainWindow = { [weak self] in
+            guard let self else { return }
+            self.pet.openMainWindow()
+        }
+        notifications.onOpenRecording = { [weak self] recordingID in
+            guard let self else { return }
+            self.pet.openMainWindow()
+            self.library.select(id: recordingID)
+        }
+        notifications.onStartMeetingFromAlert = { [weak self] _ in
+            guard let self else { return }
+            self.pet.openMainWindow()
+            self.snoozeMeetingAlert()
+            if self.session.state == .idle && !self.session.isImportingMedia {
+                self.session.start(kind: .meeting)
+            }
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
             let store = self.store
@@ -184,14 +203,17 @@ final class AppState: ObservableObject {
             }.value
             let recoveredTitles = await self.session.recoverInterruptedRecordingsIfNeeded()
             if !recoveredTitles.isEmpty {
-                self.library.refresh()
                 let latestTitle = recoveredTitles[0]
-                let latestID = self.library.recordings.first(where: { $0.title == latestTitle })?.id
+                let latestID = await Task.detached(priority: .utility) {
+                    store.list().first(where: { $0.title == latestTitle })?.id
+                }.value
+                self.library.refresh()
                 self.recoveredSessionsNotice = (recoveredTitles.count, latestTitle, latestID)
                 if self.settings.osNotificationsEnabled {
                     self.notifications.notifyRecovery(
                         count: recoveredTitles.count,
                         latestTitle: latestTitle,
+                        latestID: latestID,
                         isChinese: self.settings.l10n.isChinese
                     )
                 }
@@ -296,6 +318,10 @@ final class AppState: ObservableObject {
                 self.notifications.notifySilenceAlert(isChinese: self.settings.l10n.isChinese)
             }
             .store(in: &cancellables)
+        session.onAutoStopped = { [weak self] in
+            guard let self else { return }
+            self.showTranscriptNotice(self.settings.l10n.t("session.autoStoppedNotice"))
+        }
         meetingMonitor.onCleared = { [weak self] in
             self?.detectedMeetingApp = nil
         }
@@ -305,7 +331,8 @@ final class AppState: ObservableObject {
                 guard let self else { return false }
                 return self.session.state == .idle && !self.session.isImportingMedia
             },
-            isChinese: { [weak self] in self?.settings.l10n.isChinese ?? true }
+            isChinese: { [weak self] in self?.settings.l10n.isChinese ?? true },
+            ownWakeMicActive: { [weak self] in self?.voice.isWakeMicRunning ?? false }
         )
     }
 
@@ -321,6 +348,11 @@ final class AppState: ObservableObject {
         }
         library.onError = { [weak self] message in
             self?.lastError = message
+        }
+        library.onRecordingDeleted = { [weak self] deletedID in
+            guard let self else { return }
+            self.intelligence.cancelTasks(forRecordingID: deletedID)
+            self.staleMinutesRecordingIDs.remove(deletedID)
         }
         intelligence.onError = { [weak self] message in
             self?.lastError = message
@@ -345,12 +377,24 @@ final class AppState: ObservableObject {
         intelligence.glossaryRightTermsProvider = {
             ASRGlossary.load().map(\.1)
         }
-        intelligence.onProofreadFinished = { [weak self] changedCount in
+        intelligence.onProofreadFinished = { [weak self] changedCount, failedCount in
             guard let self else { return }
-            let msg = changedCount > 0
-                ? self.settings.l10n.tf("transcript.proofreadDone", changedCount)
-                : self.settings.l10n.t("transcript.proofreadNone")
+            let msg: String
+            if failedCount > 0 {
+                msg = self.settings.l10n.tf("transcript.proofreadPartial", changedCount, failedCount)
+            } else if changedCount > 0 {
+                msg = self.settings.l10n.tf("transcript.proofreadDone", changedCount)
+            } else {
+                msg = self.settings.l10n.t("transcript.proofreadNone")
+            }
             self.showTranscriptNotice(msg)
+        }
+        intelligence.onTranscriptMutated = { [weak self] recID in
+            self?.markTranscriptMutated(recordingID: recID)
+        }
+        intelligence.onMinutesSaved = { [weak self] recID in
+            self?.staleMinutesRecordingIDs.remove(recID)
+            self?.library.refreshActionItemsSnapshot()
         }
 
         session.onError = { [weak self] message in
@@ -376,6 +420,10 @@ final class AppState: ObservableObject {
         // into another — the root sequences them.
         session.attachedSourceProvider = { [weak self] in
             self?.perception.attached
+        }
+        session.canStartBlockReason = { [weak self] in
+            guard let self, self.videoWatch.isActive else { return nil }
+            return self.settings.l10n.t("videoWatch.sessionBusy")
         }
         perception.onBindingChanged = { [weak self] source in
             guard let self else { return }
@@ -530,7 +578,8 @@ final class AppState: ObservableObject {
                 let isZh = self.settings.l10n.isChinese
                 self.notifications.notifyTaskCompleted(
                     title: isZh ? "媒体导入完成" : "Media Import Finished",
-                    body: recording.title
+                    body: recording.title,
+                    recordingID: recording.id
                 )
             }
         }
@@ -540,8 +589,9 @@ final class AppState: ObservableObject {
                 self.library.removeRecord(id: recordingID)
             }
         }
-        session.onReTranscribeFinished = { [weak self] recording, segments, _ in
+        session.onReTranscribeFinished = { [weak self] recording, segments, dir in
             guard let self else { return }
+            self.markTranscriptMutated(recordingID: recording.id, directory: dir)
             self.library.upsertRecord(recording, segments: segments)
             self.library.updateSelectedSegments(for: recording.id) { $0 = segments }
             if self.library.selectedRecordingID == recording.id {
@@ -766,35 +816,225 @@ final class AppState: ObservableObject {
         intelligence.copyMinutes(displayedMinutesMarkdown)
     }
 
-    func saveEditedMinutes(_ markdown: String) {
-        if session.isActive && session.viewingLiveSession,
-           let dir = session.currentDirectory {
+    func markTranscriptMutated(recordingID: String, directory: URL? = nil) {
+        let dir: URL?
+        if let directory {
+            dir = directory
+        } else if session.isActive, session.currentRecording?.id == recordingID {
+            dir = session.currentDirectory
+        } else if let rec = library.recording(id: recordingID) {
+            dir = store.directory(for: rec)
+        } else {
+            dir = nil
+        }
+        guard let dir else { return }
+        store.removeMinutesCache(in: dir)
+        let existing = MinutesSourceComposer.strippingManaged(
+            from: store.loadMinutesMarkdown(in: dir)
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !existing.isEmpty {
+            staleMinutesRecordingIDs.insert(recordingID)
+        }
+    }
+
+    func saveEditedMinutes(
+        _ markdown: String,
+        recordingID: String? = nil,
+        directory: URL? = nil
+    ) {
+        let isEditingLive = (session.isActive && session.viewingLiveSession && directory == nil)
+            || (session.isActive && directory != nil && session.currentDirectory?.path == directory?.path)
+        if isEditingLive, let dir = session.currentDirectory {
+            let previous = store.loadMinutesMarkdown(in: dir)
+            if previous != markdown {
+                let rec = session.currentRecording
+                store.appendMinutesRevision(
+                    previous,
+                    templateID: rec?.minutesTemplate ?? settings.minutesTemplate,
+                    language: rec?.summaryLanguage ?? settings.summaryLanguage,
+                    note: "manual-edit",
+                    in: dir
+                )
+            }
+            store.removeMinutesCache(in: dir)
             try? store.saveMinutesMarkdown(markdown, in: dir)
             intelligence.liveMinutesMarkdown = markdown
             if let rec = session.currentRecording {
+                staleMinutesRecordingIDs.remove(rec.id)
                 library.upsertRecord(rec, segments: session.segments, minutes: markdown)
+                library.refreshActionItemsSnapshot()
             }
             return
         }
-        guard let rec = library.selectedRecording else { return }
-        let dir = store.directory(for: rec)
+
+        let targetRec: Recording? = recordingID.flatMap { library.recording(id: $0) }
+            ?? directory.flatMap { store.loadRecording(in: $0) }
+            ?? library.selectedRecording
+        guard let dir = directory ?? targetRec.map({ store.directory(for: $0) }) else { return }
+
+        let previous = store.loadMinutesMarkdown(in: dir)
+        if previous != markdown {
+            store.appendMinutesRevision(
+                previous,
+                templateID: targetRec?.minutesTemplate ?? settings.minutesTemplate,
+                language: targetRec?.summaryLanguage ?? settings.summaryLanguage,
+                note: "manual-edit",
+                in: dir
+            )
+        }
+        store.removeMinutesCache(in: dir)
         try? store.saveMinutesMarkdown(markdown, in: dir)
-        library.applyMinutes(markdown, for: rec.id)
-        library.upsertRecord(rec, segments: library.selectedSegments, minutes: markdown)
+        if let rec = targetRec {
+            staleMinutesRecordingIDs.remove(rec.id)
+            library.applyMinutes(markdown, for: rec.id)
+            let segs = library.selectedRecordingID == rec.id
+                ? library.selectedSegments
+                : store.loadSegments(in: dir)
+            library.upsertRecord(rec, segments: segs, minutes: markdown)
+            library.refreshActionItemsSnapshot()
+        }
+    }
+
+    func toggleTodoInMinutes(
+        recordingID: String? = nil,
+        lineIndex: Int?,
+        itemText: String
+    ) {
+        let isLiveTarget = session.isActive
+            && ((recordingID == nil && session.viewingLiveSession)
+                || (recordingID != nil && session.currentRecording?.id == recordingID))
+        let targetRec = isLiveTarget
+            ? session.currentRecording
+            : (recordingID.flatMap { library.recording(id: $0) } ?? library.selectedRecording)
+        guard let rec = targetRec else { return }
+        let dir = isLiveTarget ? session.currentDirectory : store.directory(for: rec)
+        guard let dir else { return }
+        let currentMD = isLiveTarget
+            ? (intelligence.liveMinutesMarkdown.isEmpty ? store.loadMinutesMarkdown(in: dir) : intelligence.liveMinutesMarkdown)
+            : store.loadMinutesMarkdown(in: dir)
+        guard let updated = MinutesTodoToggler.toggleTodo(
+            in: currentMD,
+            lineIndex: lineIndex,
+            expectedText: itemText
+        ) else {
+            openRecordingAtMinutes(rec.id)
+            return
+        }
+        saveEditedMinutes(updated, recordingID: rec.id, directory: dir)
+    }
+
+    func openRecordingAtMinutes(_ recordingID: String) {
+        session.viewingLiveSession = false
+        library.select(id: recordingID)
+        if detailTab != "split" {
+            detailTab = "minutes"
+        }
+    }
+
+    func appendQAAnswerToMinutes(_ answer: String, question: String? = nil) {
+        let clean = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, let rec = library.selectedRecording else { return }
+        let dir = store.directory(for: rec)
+        let current = store.loadMinutesMarkdown(in: dir)
+        let heading = (question?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+        let block = heading.map { "**Q: \($0)**\n\n\(clean)" } ?? clean
+        let body = MinutesSourceComposer.strippingManaged(from: current).trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextBody = body.isEmpty ? "## 问答补充\n\n\(block)" : "\(body)\n\n---\n\n### 问答补充\n\n\(block)"
+        let recomposed = MinutesSourceComposer.applying(
+            source: rec.sourceContext,
+            screenTexts: store.loadScreenTexts(in: dir),
+            to: nextBody,
+            isChinese: settings.l10n.isChinese
+        )
+        saveEditedMinutes(recomposed, recordingID: rec.id, directory: dir)
+        showTranscriptNotice(settings.l10n.t("qa.appendedMinutes"))
+    }
+
+    func refreshRuntimeStatesOnActivate() {
+        setup.refreshPermissions()
+        setup.refreshEngineReady()
+        perception.refreshPermissions()
+        voice.recheckWake()
+    }
+
+    func deleteSeenEntry(recordingID: String?, text: String) {
+        let isLiveTarget = session.isActive
+            && ((recordingID == nil && session.viewingLiveSession)
+                || (recordingID != nil && session.currentRecording?.id == recordingID))
+        let targetRec = isLiveTarget
+            ? session.currentRecording
+            : (recordingID.flatMap { library.recording(id: $0) } ?? library.selectedRecording)
+        let dir = isLiveTarget ? session.currentDirectory : targetRec.map { store.directory(for: $0) }
+        guard let dir else { return }
+
+        let targetKey = OCRTextCleaner.comparisonKey(text)
+        var screenTexts = store.loadScreenTexts(in: dir)
+        let before = screenTexts.count
+        screenTexts.removeAll { OCRTextCleaner.comparisonKey($0.text) == targetKey }
+        if screenTexts.count == before { return }
+
+        try? store.saveScreenTexts(screenTexts, in: dir)
+        if isLiveTarget {
+            intelligence.replaceLiveScreenTexts(screenTexts, directory: dir)
+        }
+        let currentMD = isLiveTarget
+            ? (intelligence.liveMinutesMarkdown.isEmpty ? store.loadMinutesMarkdown(in: dir) : intelligence.liveMinutesMarkdown)
+            : store.loadMinutesMarkdown(in: dir)
+        let recomposed = MinutesSourceComposer.applying(
+            source: targetRec?.sourceContext,
+            screenTexts: screenTexts,
+            to: currentMD,
+            isChinese: settings.l10n.isChinese
+        )
+        saveEditedMinutes(recomposed, recordingID: targetRec?.id, directory: dir)
+    }
+
+    func askAboutSeenEntry(_ text: String) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        insightExpanded = false
+        qaExpanded = true
+        intelligence.qaScopeAll = false
+        intelligence.qaQuestion = settings.l10n.tf("seen.askPromptTemplate", String(clean.prefix(320)))
+    }
+
+    func restoreMinutesRevision(_ revision: MinutesRevision) {
+        let isLive = session.isActive && session.viewingLiveSession
+        let targetID = isLive ? session.currentRecording?.id : library.selectedRecordingID
+        let targetDir = isLive ? session.currentDirectory : library.selectedRecording.map { store.directory(for: $0) }
+        guard let dir = targetDir else { return }
+        saveEditedMinutes(revision.markdown, recordingID: targetID, directory: dir)
+        showTranscriptNotice(settings.l10n.t("minutes.revisionRestored"))
     }
 
     func setSummaryLanguage(_ code: String) {
         settings.summaryLanguage = code
-        if session.isActive && session.viewingLiveSession,
-           var rec = session.currentRecording,
-           let dir = session.currentDirectory {
-            rec.summaryLanguage = code
-            try? store.saveMetadataOnly(recording: rec, in: dir)
-            library.upsertRecord(rec)
+        if session.isActive && session.viewingLiveSession {
+            session.updateCurrentRecordingMetadata { $0.summaryLanguage = code }
+            if let rec = session.currentRecording {
+                library.upsertRecord(rec)
+            }
             return
         }
         if var rec = library.selectedRecording {
             rec.summaryLanguage = code
+            let dir = store.directory(for: rec)
+            try? store.saveMetadataOnly(recording: rec, in: dir)
+            library.upsertRecord(rec)
+        }
+    }
+
+    func setMinutesTemplate(_ templateID: String) {
+        settings.minutesTemplate = templateID
+        if session.isActive && session.viewingLiveSession {
+            session.updateCurrentRecordingMetadata { $0.minutesTemplate = templateID }
+            if let rec = session.currentRecording {
+                library.upsertRecord(rec)
+            }
+            return
+        }
+        if var rec = library.selectedRecording {
+            rec.minutesTemplate = templateID
             let dir = store.directory(for: rec)
             try? store.saveMetadataOnly(recording: rec, in: dir)
             library.upsertRecord(rec)
@@ -854,7 +1094,9 @@ final class AppState: ObservableObject {
                     return "Video Watch unavailable."
                 }
                 _ = DesktopControlService.attachToActiveBrowser(perception: perception, focusApp: false)
-                videoWatch.startVideoWatch(autoPlayIfSilent: true)
+                guard videoWatch.startVideoWatch(autoPlayIfSilent: true) else {
+                    return "Could not start Video Watch (check browser attachment or active recording)."
+                }
                 return "🎬 Started Video Watch (audio transcription + visual keyframes) on the attached browser."
             },
             freefallFallback: { [weak desktopAutomation] goal, extraContext, onPartial in
@@ -882,9 +1124,11 @@ final class AppState: ObservableObject {
         }
         // Only a fresh frame of the currently attached window
         // counts as "current context" — never a stale frame
-        // from a previous contact/window or before a pause.
+        // from a previous contact/window or before a pause, and
+        // never when the user disabled screen text sharing with LLM.
         var entry: ScreenTextEntry?
-        if !perception.watchingPaused,
+        if settings.screenTextToLLMEnabled,
+           !perception.watchingPaused,
            let attached = perception.attached,
            let latest = perception.latestScreenEntry,
            latest.appName == attached.appName,
@@ -956,8 +1200,8 @@ final class AppState: ObservableObject {
                 screenContextText: screenText,
                 history: history
             ) { [weak self] in
-                guard let self else { return }
-                _ = self.intelligence.askPetChat(
+                guard let self else { return false }
+                return self.intelligence.askPetChat(
                     question: question,
                     contextSegments: targetSegments,
                     recordingID: targetRecordingID,
@@ -995,7 +1239,11 @@ final class AppState: ObservableObject {
     }
 
 
-    func speakerTagPreview(for segment: Segment, propagateSimilar: Bool) -> VoiceprintTagPlan {
+    func speakerTagPreview(
+        for segment: Segment,
+        applyToCluster: Bool = true,
+        propagateSimilar: Bool
+    ) -> VoiceprintTagPlan {
         let inLive = session.isActive && session.viewingLiveSession
         let targetSegments = inLive ? session.segments : library.selectedSegments
         let embeddings: [UUID: [Float]]
@@ -1005,6 +1253,18 @@ final class AppState: ObservableObject {
             embeddings = voiceprints.loadRecordingEmbeddings(in: store.directory(for: rec))
         } else {
             embeddings = [:]
+        }
+        if !applyToCluster {
+            var collected: [[Float]] = []
+            if let raw = embeddings[segment.id] {
+                let norm = VoiceprintVector.l2Normalize(raw)
+                if !norm.isEmpty { collected.append(norm) }
+            }
+            return VoiceprintTagPlan(
+                matchedSegmentIDs: [segment.id],
+                collectedEmbeddings: collected,
+                similarPropagatedCount: 0
+            )
         }
         let enrolledIDs = Set(voiceprints.profiles.map(\.id))
         return VoiceprintTagPlanner.plan(
@@ -1024,7 +1284,9 @@ final class AppState: ObservableObject {
         relationship: String,
         notes: String,
         applyToCluster: Bool = true,
-        propagateSimilar: Bool = true
+        propagateSimilar: Bool = false,
+        replaceExistingVoiceprint: Bool = false,
+        enrollSingleSegment: Bool = false
     ) {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty || existingProfileID != nil else { return }
@@ -1033,16 +1295,38 @@ final class AppState: ObservableObject {
         let rawRoleInput = role.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if !applyToCluster {
-            // Single-line override: keep global voiceprint profiles untouched
-            // and isolate this line from its old cluster ID.
-            let existingTarget = existingProfileID.flatMap { id in
-                voiceprints.profiles.first(where: { $0.id == id })
+            let plan = speakerTagPreview(for: segment, applyToCluster: false, propagateSimilar: false)
+            var profile: SpeakerProfile?
+            if let existingProfileID,
+               let existing = voiceprints.profiles.first(where: { $0.id == existingProfileID }) {
+                if replaceExistingVoiceprint {
+                    profile = voiceprints.upsertProfile(
+                        existingID: existing.id,
+                        name: trimmedName.isEmpty ? existing.name : trimmedName,
+                        role: rawRoleInput.isEmpty ? existing.role : rawRoleInput,
+                        relationship: relationship.isEmpty ? existing.relationship : relationship,
+                        notes: notes,
+                        embeddings: plan.collectedEmbeddings,
+                        replaceCentroid: true
+                    )
+                } else {
+                    profile = existing
+                }
+            } else if enrollSingleSegment, !trimmedName.isEmpty {
+                profile = voiceprints.upsertProfile(
+                    name: trimmedName,
+                    role: rawRoleInput,
+                    relationship: relationship,
+                    notes: notes,
+                    embeddings: plan.collectedEmbeddings
+                )
             }
-            let resolvedID = existingTarget?.id
+
+            let resolvedID = profile?.id
                 ?? "single-\(segment.id.uuidString.prefix(8))"
-            let resolvedName = trimmedName.isEmpty ? (existingTarget?.name ?? "") : trimmedName
-            let rawRole = rawRoleInput.isEmpty ? (existingTarget?.role ?? "") : rawRoleInput
-            let roleVal = rawRole.isEmpty ? nil : rawRole
+            let resolvedName = profile?.name ?? trimmedName
+            let resolvedRoleRaw = profile?.role ?? rawRoleInput
+            let roleVal = resolvedRoleRaw.isEmpty ? nil : resolvedRoleRaw
             let singleSet: Set<UUID> = [segment.id]
 
             if inLive {
@@ -1061,13 +1345,17 @@ final class AppState: ObservableObject {
                     }
                 }
                 try? store.saveSegmentsOnly(library.selectedSegments, in: store.directory(for: rec))
+                library.upsertRecord(rec, segments: library.selectedSegments)
             }
             eventBus.publish(.speakerTagged(speakerID: resolvedID, name: resolvedName))
+            if replaceExistingVoiceprint, profile != nil {
+                showTranscriptNotice(settings.l10n.tf("voiceprint.rebuiltNotice", resolvedName))
+            }
             taggingSegment = nil
             return
         }
 
-        let plan = speakerTagPreview(for: segment, propagateSimilar: propagateSimilar)
+        let plan = speakerTagPreview(for: segment, applyToCluster: true, propagateSimilar: propagateSimilar)
 
         let profile: SpeakerProfile?
         if let existingProfileID,
@@ -1075,22 +1363,30 @@ final class AppState: ObservableObject {
             profile = voiceprints.upsertProfile(
                 existingID: existing.id,
                 name: trimmedName.isEmpty ? existing.name : trimmedName,
-                role: role.isEmpty ? existing.role : role,
+                role: rawRoleInput.isEmpty ? existing.role : rawRoleInput,
                 relationship: relationship.isEmpty ? existing.relationship : relationship,
                 notes: notes,
-                embeddings: plan.collectedEmbeddings
+                embeddings: plan.collectedEmbeddings,
+                replaceCentroid: replaceExistingVoiceprint
             )
         } else {
             profile = voiceprints.upsertProfile(
                 name: trimmedName,
-                role: role,
+                role: rawRoleInput,
                 relationship: relationship,
                 notes: notes,
                 embeddings: plan.collectedEmbeddings
             )
         }
 
-        let resolvedID = profile?.id ?? segment.speakerID ?? "local-\(segment.track.rawValue)-\(UUID().uuidString.prefix(6))"
+        let resolvedID: String
+        if let profile {
+            resolvedID = profile.id
+        } else if existingProfileID == nil {
+            resolvedID = "local-\(segment.track.rawValue)-\(UUID().uuidString.prefix(6))"
+        } else {
+            resolvedID = segment.speakerID ?? "local-\(segment.track.rawValue)-\(UUID().uuidString.prefix(6))"
+        }
         let resolvedName = profile?.name ?? trimmedName
         let rawRole = profile?.role ?? rawRoleInput
         let roleVal = rawRole.isEmpty ? nil : rawRole
@@ -1111,31 +1407,53 @@ final class AppState: ObservableObject {
                 }
             }
             try? store.saveSegmentsOnly(library.selectedSegments, in: store.directory(for: rec))
+            library.upsertRecord(rec, segments: library.selectedSegments)
         }
 
         eventBus.publish(.speakerTagged(speakerID: resolvedID, name: resolvedName))
+        if replaceExistingVoiceprint, profile != nil {
+            showTranscriptNotice(settings.l10n.tf("voiceprint.rebuiltNotice", resolvedName))
+        }
         taggingSegment = nil
 
         if profile != nil {
-            let store = self.store
-            let otherRecordings = library.recordings.filter {
-                $0.id != library.selectedRecordingID && $0.kind != .screenWatch
+            let sid = resolvedID
+            let sname = resolvedName
+            let srole = roleVal
+            propagateSpeakerAttributionAcrossLibrary(excluding: library.selectedRecordingID) { seg in
+                guard seg.speakerID == sid,
+                      seg.speakerName != sname || seg.speakerRole != srole
+                else { return nil }
+                var copy = seg
+                copy.speakerName = sname
+                copy.speakerRole = srole
+                return copy
             }
-            Task.detached(priority: .utility) {
-                for rec in otherRecordings {
-                    let dir = store.directory(for: rec)
-                    var segs = store.loadSegments(in: dir)
-                    var touched = false
-                    for i in segs.indices where segs[i].speakerID == resolvedID {
-                        if segs[i].speakerName != resolvedName || segs[i].speakerRole != roleVal {
-                            segs[i].speakerName = resolvedName
-                            segs[i].speakerRole = roleVal
-                            touched = true
-                        }
+        }
+    }
+
+    private func propagateSpeakerAttributionAcrossLibrary(
+        excluding excludedRecordingID: String?,
+        transform: @Sendable @escaping (Segment) -> Segment?
+    ) {
+        let store = self.store
+        let targets = library.recordings.filter {
+            $0.id != excludedRecordingID && $0.kind != .screenWatch
+        }
+        guard !targets.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            for rec in targets {
+                let dir = store.directory(for: rec)
+                var segs = store.loadSegments(in: dir)
+                var touched = false
+                for i in segs.indices {
+                    if let updated = transform(segs[i]) {
+                        segs[i] = updated
+                        touched = true
                     }
-                    if touched {
-                        try? store.saveSegmentsOnly(segs, in: dir)
-                    }
+                }
+                if touched {
+                    try? store.saveSegmentsOnly(segs, in: dir)
                 }
             }
         }
@@ -1230,6 +1548,7 @@ final class AppState: ObservableObject {
         else { return }
         let roleVal = updated.role.isEmpty ? nil : updated.role
         session.syncSpeakerProfile(id: updated.id, name: updated.name, role: roleVal)
+        let selectedID = library.selectedRecording?.id
         if let rec = library.selectedRecording {
             var changed = false
             library.updateSelectedSegments(for: rec.id) { selected in
@@ -1241,7 +1560,19 @@ final class AppState: ObservableObject {
             }
             if changed {
                 try? store.saveSegmentsOnly(library.selectedSegments, in: store.directory(for: rec))
+                library.upsertRecord(rec, segments: library.selectedSegments)
             }
+        }
+        let pid = updated.id
+        let pname = updated.name
+        propagateSpeakerAttributionAcrossLibrary(excluding: selectedID) { seg in
+            guard seg.speakerID == pid,
+                  seg.speakerName != pname || seg.speakerRole != roleVal
+            else { return nil }
+            var copy = seg
+            copy.speakerName = pname
+            copy.speakerRole = roleVal
+            return copy
         }
     }
 
@@ -1249,6 +1580,7 @@ final class AppState: ObservableObject {
         guard let merged = voiceprints.mergeProfiles(sourceID: sourceID, targetID: targetID) else { return }
         let roleVal = merged.role.isEmpty ? nil : merged.role
         session.replaceSpeakerProfile(fromID: sourceID, toID: merged.id, name: merged.name, role: roleVal)
+        let selectedID = library.selectedRecording?.id
         if let rec = library.selectedRecording {
             var changed = false
             library.updateSelectedSegments(for: rec.id) { selected in
@@ -1261,27 +1593,49 @@ final class AppState: ObservableObject {
             }
             if changed {
                 try? store.saveSegmentsOnly(library.selectedSegments, in: store.directory(for: rec))
+                library.upsertRecord(rec, segments: library.selectedSegments)
             }
+        }
+        let mergedID = merged.id
+        let mergedName = merged.name
+        propagateSpeakerAttributionAcrossLibrary(excluding: selectedID) { seg in
+            guard seg.speakerID == sourceID || seg.speakerID == mergedID,
+                  seg.speakerID != mergedID || seg.speakerName != mergedName || seg.speakerRole != roleVal
+            else { return nil }
+            var copy = seg
+            copy.speakerID = mergedID
+            copy.speakerName = mergedName
+            copy.speakerRole = roleVal
+            return copy
         }
     }
 
     func deleteVoiceprintProfile(id: String, clearCurrentSelection: Bool) {
         voiceprints.deleteProfile(id: id)
-        guard clearCurrentSelection else { return }
+        // Always unbind `speakerID` from live/archived segments while preserving
+        // already-assigned human speaker names & roles (matches confirmation copy).
         session.clearSpeakerProfile(id: id)
+        let selectedID = library.selectedRecording?.id
         if let rec = library.selectedRecording {
             var changed = false
             library.updateSelectedSegments(for: rec.id) { selected in
                 for i in selected.indices where selected[i].speakerID == id {
                     selected[i].speakerID = nil
-                    selected[i].speakerName = nil
-                    selected[i].speakerRole = nil
+                    if !clearCurrentSelection {
+                        continue
+                    }
                     changed = true
                 }
             }
             if changed {
                 try? store.saveSegmentsOnly(library.selectedSegments, in: store.directory(for: rec))
             }
+        }
+        propagateSpeakerAttributionAcrossLibrary(excluding: selectedID) { seg in
+            guard seg.speakerID == id else { return nil }
+            var copy = seg
+            copy.speakerID = nil
+            return copy
         }
     }
 
@@ -1297,6 +1651,9 @@ final class AppState: ObservableObject {
         }
         if session.isActive && session.viewingLiveSession {
             session.updateSegmentText(id: segmentID, text: trimmed)
+            if let recID = session.currentRecording?.id {
+                markTranscriptMutated(recordingID: recID, directory: session.currentDirectory)
+            }
         } else if let rec = library.selectedRecording {
             var changed = false
             library.updateSelectedSegments(for: rec.id) { selected in
@@ -1307,8 +1664,10 @@ final class AppState: ObservableObject {
                 }
             }
             if changed {
-                try? store.saveSegmentsOnly(library.selectedSegments, in: store.directory(for: rec))
+                let dir = store.directory(for: rec)
+                try? store.saveSegmentsOnly(library.selectedSegments, in: dir)
                 library.upsertRecord(rec, segments: library.selectedSegments)
+                markTranscriptMutated(recordingID: rec.id, directory: dir)
             }
         }
     }
@@ -1530,6 +1889,9 @@ final class AppState: ObservableObject {
     }
 
     @Published var isMigratingStorage: Bool = false
+    @Published var isBackupBusy: Bool = false
+    @Published var backupStatusMessage: String?
+    @Published var diagnosticsExportNotice: String?
 
     func applyDataDirectoryChange(to rawPath: String, mode: DataDirectoryChangeMode) {
         guard !session.isActive, !session.isFinalizing, !session.isImportingMedia, !isMigratingStorage else {

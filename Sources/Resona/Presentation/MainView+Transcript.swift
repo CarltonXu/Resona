@@ -174,14 +174,6 @@ extension MainView {
     }
 
     var transcriptCard: some View {
-        let currentCustomTemplates = Self.loadCustomTemplates()
-        let activeTemplateTitle = currentCustomTemplates.first(where: { $0.id == settings.minutesTemplate })?.name
-            ?? l.t(MinutesTemplate.from(settings.minutesTemplate).titleKey)
-        let activeLang = SummaryLanguageOption.from(
-            (session.isActive && session.viewingLiveSession
-                ? session.currentRecording?.summaryLanguage
-                : library.selectedRecording?.summaryLanguage) ?? settings.summaryLanguage
-        )
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 HStack(spacing: 3) {
@@ -215,6 +207,25 @@ extension MainView {
                 detailSearchControl
 
                 if appState.detailTab == "minutes" || appState.detailTab == "split" {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            focusPromptExpanded.toggle()
+                        }
+                    } label: {
+                        Label(
+                            l.t("minutes.focus"),
+                            systemImage: focusPromptExpanded || !focusPromptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? "scope" : "scope"
+                        )
+                        .font(Theme.TypeScale.toolbarAction)
+                        .foregroundStyle(focusPromptExpanded || !focusPromptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                         ? Theme.accent : .secondary)
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                    .controlSize(.small)
+                    .fixedSize()
+                    .focusEffectDisabled()
+
                     if !appState.displayedMinutesMarkdown.isEmpty {
                         Button {
                             appState.copyMinutes()
@@ -228,42 +239,40 @@ extension MainView {
                         .fixedSize()
                         .focusEffectDisabled()
 
-                        if (settings.feishuEnabled && !settings.feishuAppID.isEmpty)
-                            || (settings.notionEnabled && !settings.notionToken.isEmpty) {
+                        let canPushFeishu = settings.feishuEnabled
+                            && !settings.feishuAppID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            && !settings.feishuAppSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        let canPushNotion = settings.notionEnabled
+                            && !settings.notionToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        if canPushFeishu || canPushNotion {
+                            let activeTitle = (session.isActive && session.viewingLiveSession
+                                ? session.currentRecording?.title
+                                : library.selectedRecording?.title) ?? "Resona Minutes"
                             Menu {
-                                if settings.feishuEnabled && !settings.feishuAppID.isEmpty {
+                                if canPushFeishu {
                                     Button(l.t("minutes.pushFeishu")) {
-                                        let title = library.selectedRecording?.title ?? "Resona Minutes"
-                                        let md = appState.displayedMinutesMarkdown
-                                        Task {
-                                            if let url = try? await MinutesPushService.pushMinutesToFeishu(
-                                                title: title, markdown: md,
-                                                appID: settings.feishuAppID, appSecret: settings.feishuAppSecret
-                                            ) {
-                                                NSWorkspace.shared.open(url)
-                                            }
-                                        }
+                                        pushMinutes(title: activeTitle, toFeishu: true)
                                     }
                                 }
-                                if settings.notionEnabled && !settings.notionToken.isEmpty {
+                                if canPushNotion {
                                     Button(l.t("minutes.pushNotion")) {
-                                        let title = library.selectedRecording?.title ?? "Resona Minutes"
-                                        let md = appState.displayedMinutesMarkdown
-                                        Task {
-                                            if let url = try? await MinutesPushService.pushMinutesToNotion(
-                                                title: title, markdown: md, token: settings.notionToken
-                                            ) {
-                                                NSWorkspace.shared.open(url)
-                                            }
-                                        }
+                                        pushMinutes(title: activeTitle, toFeishu: false)
                                     }
                                 }
                             } label: {
-                                Label(l.t("minutes.push"), systemImage: "paperplane")
-                                    .font(Theme.TypeScale.toolbarAction)
+                                HStack(spacing: 4) {
+                                    if isPushingMinutes {
+                                        ProgressView().controlSize(.mini)
+                                        Text(l.t("minutes.pushing"))
+                                    } else {
+                                        Label(l.t("minutes.push"), systemImage: "paperplane")
+                                    }
+                                }
+                                .font(Theme.TypeScale.toolbarAction)
                             }
                             .menuStyle(.borderlessButton)
                             .fixedSize()
+                            .disabled(isPushingMinutes)
                         }
                     }
                     if intelligence.state(for: .minutes).isRunning {
@@ -357,34 +366,52 @@ extension MainView {
 
                     if !session.isActive
                         && intelligence.isConfigured
-                        && library.selectedSegments.contains(where: {
-                            ($0.translation ?? "").isEmpty
-                        }) {
-                        Button {
-                            showTranslatePopover = true
-                        } label: {
+                        && !library.selectedSegments.isEmpty {
+                        let hasUntranslated = library.selectedSegments.contains {
+                            !$0.isPartial && ($0.translation ?? "").isEmpty
+                        }
+                        if intelligence.state(for: .batchTranslation).isRunning {
                             HStack(spacing: 5) {
-                                if intelligence.state(for: .batchTranslation).isRunning {
-                                    ProgressView().controlSize(.mini)
-                                    Text(l.tf("transcript.translating",
-                                              Int(intelligence.batchTranslateProgress * 100)))
-                                } else {
-                                    Image(systemName: "translate")
-                                    Text(l.t("transcript.translateAll"))
+                                ProgressView().controlSize(.mini)
+                                Text(l.tf("transcript.translating",
+                                          Int(intelligence.batchTranslateProgress * 100)))
+                                    .font(Theme.TypeScale.toolbarActionSemibold)
+                                    .foregroundStyle(Theme.accent)
+                                Button {
+                                    intelligence.cancelTask(.batchTranslation)
+                                } label: {
+                                    Image(systemName: "stop.fill")
+                                        .font(Theme.TypeScale.microBadgeBold)
+                                        .foregroundStyle(Theme.recordRed)
                                 }
+                                .buttonStyle(.plain)
                             }
-                            .font(Theme.TypeScale.toolbarActionSemibold)
-                            .foregroundStyle(Theme.accent)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 5)
                             .background(Theme.accentTint, in: Capsule())
                             .overlay(Capsule().stroke(Theme.accentBorder, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                        .focusEffectDisabled()
-                        .disabled(intelligence.state(for: .batchTranslation).isRunning)
-                        .popover(isPresented: $showTranslatePopover, arrowEdge: .bottom) {
-                            translateOptionsPopover()
+                        } else {
+                            Button {
+                                retranslateAllExisting = !hasUntranslated
+                                showTranslatePopover = true
+                            } label: {
+                                Label(
+                                    l.t(hasUntranslated ? "transcript.translateAll" : "transcript.retranslateAll"),
+                                    systemImage: "translate"
+                                )
+                                .font(Theme.TypeScale.toolbarActionSemibold)
+                                .foregroundStyle(Theme.accent)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(Theme.accentTint, in: Capsule())
+                                .overlay(Capsule().stroke(Theme.accentBorder, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .focusEffectDisabled()
+                            .fixedSize()
+                            .popover(isPresented: $showTranslatePopover, arrowEdge: .bottom) {
+                                translateOptionsPopover()
+                            }
                         }
                     }
 
@@ -456,6 +483,36 @@ extension MainView {
                 .padding(.vertical, 6)
                 .background(Theme.subtleFill.opacity(0.45))
                 Divider()
+            }
+            if (appState.detailTab == "minutes" || appState.detailTab == "split"),
+               let notice = pushNotice {
+                HStack(spacing: 8) {
+                    Image(systemName: notice.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(notice.ok ? Theme.accent : Theme.recordRed)
+                    Text(notice.text)
+                        .font(Theme.TypeScale.uiControl)
+                        .foregroundStyle(notice.ok ? Color.primary : Theme.recordRed)
+                        .lineLimit(2)
+                    Spacer()
+                    if let url = notice.url {
+                        Button(l.t("minutes.openDoc")) {
+                            NSWorkspace.shared.open(url)
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .controlSize(.small)
+                    }
+                    Button {
+                        pushNotice = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(Theme.TypeScale.metaCaption)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background((notice.ok ? Theme.accent : Theme.recordRed).opacity(0.08))
+                Divider().opacity(0.45)
             }
             if (appState.detailTab == "minutes" || appState.detailTab == "split") && focusPromptExpanded {
                 HStack(spacing: 8) {
@@ -1187,6 +1244,10 @@ extension MainView {
     var detailSearchControl: some View {
         let q = detailSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let matchedIDs = detailSearchMatchedSegmentIDs(query: q)
+        let minutesMatches = detailSearchMatchedMinutesCount(query: q)
+        let totalCount = appState.detailTab == "minutes"
+            ? minutesMatches
+            : (appState.detailTab == "split" ? (minutesMatches + matchedIDs.count) : matchedIDs.count)
         HStack(spacing: 4) {
             if detailSearchExpanded {
                 HStack(spacing: 5) {
@@ -1206,7 +1267,10 @@ extension MainView {
                         }
                     if !q.isEmpty {
                         if !matchedIDs.isEmpty {
-                            Text("\(min(detailSearchMatchIndex + 1, matchedIDs.count))/\(matchedIDs.count)")
+                            let labelCount = appState.detailTab == "split" && minutesMatches > 0
+                                ? "\(min(detailSearchMatchIndex + 1, matchedIDs.count))/\(matchedIDs.count)+\(minutesMatches)"
+                                : "\(min(detailSearchMatchIndex + 1, matchedIDs.count))/\(matchedIDs.count)"
+                            Text(labelCount)
                                 .font(Theme.TypeScale.metaMono)
                                 .foregroundStyle(.secondary)
                             Button {
@@ -1224,9 +1288,9 @@ extension MainView {
                             }
                             .buttonStyle(.plain)
                         } else {
-                            Text("0")
+                            Text("\(totalCount)")
                                 .font(Theme.TypeScale.metaMono)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(totalCount > 0 ? Theme.accent : .secondary)
                         }
                     }
                     Button {
@@ -1264,6 +1328,16 @@ extension MainView {
         }
     }
 
+    func detailSearchMatchedMinutesCount(query: String) -> Int {
+        guard !query.isEmpty else { return 0 }
+        let lower = query.lowercased()
+        let body = MinutesSourceComposer.strippingManaged(from: appState.displayedMinutesMarkdown)
+        return body
+            .split(separator: "\n")
+            .filter { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().contains(lower) }
+            .count
+    }
+
     func detailSearchMatchedSegmentIDs(query: String) -> [UUID] {
         guard !query.isEmpty else { return [] }
         let lower = query.lowercased()
@@ -1290,16 +1364,34 @@ extension MainView {
 
     @ViewBuilder
     func regenerateOptionsPopover() -> some View {
-        let currentCustomTemplates = Self.loadCustomTemplates()
+        let loadedTemplates = CustomTemplateStore.loadValidated(from: DataStoragePaths.templatesURL())
+        let currentCustomTemplates = loadedTemplates.templates
+        let activeRec = (session.isActive && session.viewingLiveSession)
+            ? session.currentRecording : library.selectedRecording
+        let currentTemplateID = activeRec?.minutesTemplate ?? settings.minutesTemplate
+        let currentLanguageID = activeRec?.summaryLanguage ?? settings.summaryLanguage
+        let selectedCustomTpl = currentCustomTemplates.first { $0.id == currentTemplateID }
+
         VStack(alignment: .leading, spacing: 12) {
             Text(l.t("minutes.regenerate"))
                 .font(Theme.TypeScale.sectionTitle)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(l.t("minutes.templateMenu"))
-                    .font(Theme.TypeScale.toolbarAction)
-                    .foregroundStyle(.secondary)
-                Picker("", selection: $settings.minutesTemplate) {
+                HStack {
+                    Text(l.t("minutes.templateMenu"))
+                        .font(Theme.TypeScale.toolbarAction)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(l.t("minutes.openTemplatesFolder")) {
+                        Self.openCustomTemplatesFolder()
+                    }
+                    .buttonStyle(.link)
+                    .font(Theme.TypeScale.metaCaption)
+                }
+                Picker("", selection: Binding(
+                    get: { currentTemplateID },
+                    set: { appState.setMinutesTemplate($0) }
+                )) {
                     ForEach(MinutesTemplate.allCases) { tpl in
                         Text(l.t(tpl.titleKey)).tag(tpl.rawValue)
                     }
@@ -1308,10 +1400,25 @@ extension MainView {
                     }
                 }
                 .labelsHidden()
-                Text(l.t("minutes.tplDesc.\(MinutesTemplate.from(settings.minutesTemplate).rawValue)"))
-                    .font(Theme.TypeScale.metaCaption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let custom = selectedCustomTpl {
+                    if !custom.description.isEmpty {
+                        Text(custom.description)
+                            .font(Theme.TypeScale.metaCaption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Text(l.t("minutes.tplDesc.\(MinutesTemplate.from(currentTemplateID).rawValue)"))
+                        .font(Theme.TypeScale.metaCaption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let tplErr = loadedTemplates.errors.first {
+                    Text(tplErr)
+                        .font(Theme.TypeScale.metaCaption)
+                        .foregroundStyle(Theme.recordRed)
+                        .lineLimit(2)
+                }
             }
 
             VStack(alignment: .leading, spacing: 4) {
@@ -1319,7 +1426,7 @@ extension MainView {
                     .font(Theme.TypeScale.toolbarAction)
                     .foregroundStyle(.secondary)
                 Picker("", selection: Binding(
-                    get: { settings.summaryLanguage },
+                    get: { currentLanguageID },
                     set: { appState.setSummaryLanguage($0) }
                 )) {
                     ForEach(SummaryLanguageOption.allCases) { lang in
@@ -1327,7 +1434,7 @@ extension MainView {
                     }
                 }
                 .labelsHidden()
-                Text(l.t("minutes.tplDesc.\(MinutesTemplate.from(settings.minutesTemplate).rawValue)"))
+                Text(l.t("minutes.languageHint"))
                     .font(Theme.TypeScale.metaCaption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1337,7 +1444,7 @@ extension MainView {
                 Text(l.t("minutes.focus"))
                     .font(Theme.TypeScale.toolbarAction)
                     .foregroundStyle(.secondary)
-                TextField(l.t("minutes.focusPlaceholder"), text: $focusPromptDraft)
+                TextField(l.t("minutes.focusPlaceholder"), text: focusPromptBinding)
                     .textFieldStyle(.roundedBorder)
             }
 
@@ -1352,11 +1459,14 @@ extension MainView {
             }
         }
         .padding(14)
-        .frame(width: 280)
+        .frame(width: 296)
     }
 
     @ViewBuilder
     func translateOptionsPopover() -> some View {
+        let hasAnyExisting = library.selectedSegments.contains {
+            !($0.translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
         VStack(alignment: .leading, spacing: 12) {
             Text(l.t("transcript.translateAll"))
                 .font(Theme.TypeScale.sectionTitle)
@@ -1364,26 +1474,59 @@ extension MainView {
                 Text(l.t("settings.targetLanguage"))
                     .font(Theme.TypeScale.toolbarAction)
                     .foregroundStyle(.secondary)
-                Picker("", selection: $settings.translationTargetLanguage) {
-                    Text("简体中文").tag("zh-Hans")
-                    Text("English").tag("en")
-                    Text("日本語").tag("ja")
-                    Text("한국어").tag("ko")
-                }
-                .labelsHidden()
+                TranslationTargetPicker(language: $settings.translationTargetLanguage)
+            }
+            if hasAnyExisting {
+                Toggle(l.t("transcript.retranslateExisting"), isOn: $retranslateAllExisting)
+                    .font(Theme.TypeScale.toolbarActionRegular)
             }
             HStack {
                 Spacer()
                 Button(l.t("transcript.startTranslate")) {
                     showTranslatePopover = false
-                    intelligence.translateSelectedRecording()
+                    intelligence.translateSelectedRecording(retranslateExisting: retranslateAllExisting)
                 }
                 .buttonStyle(PrimaryPillButtonStyle())
                 .controlSize(.small)
             }
         }
         .padding(14)
-        .frame(width: 240)
+        .frame(width: 256)
+    }
+
+    private func pushMinutes(title: String, toFeishu: Bool) {
+        let md = appState.displayedMinutesMarkdown
+        guard !md.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        isPushingMinutes = true
+        pushNotice = nil
+        Task { @MainActor in
+            defer { isPushingMinutes = false }
+            do {
+                let url: URL
+                if toFeishu {
+                    url = try await MinutesPushService.pushMinutesToFeishu(
+                        title: title, markdown: md,
+                        appID: settings.feishuAppID, appSecret: settings.feishuAppSecret
+                    )
+                } else {
+                    url = try await MinutesPushService.pushMinutesToNotion(
+                        title: title, markdown: md, token: settings.notionToken
+                    )
+                }
+                pushNotice = (
+                    ok: true,
+                    text: l.tf("minutes.pushSuccess", toFeishu ? l.t("settings.feishuTitle") : "Notion"),
+                    url: url
+                )
+                NSWorkspace.shared.open(url)
+            } catch {
+                pushNotice = (
+                    ok: false,
+                    text: l.tf("minutes.pushFailed", error.localizedDescription),
+                    url: nil
+                )
+            }
+        }
     }
 
     @ViewBuilder

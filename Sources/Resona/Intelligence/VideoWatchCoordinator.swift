@@ -41,6 +41,7 @@ final class VideoWatchCoordinator: ObservableObject {
     private var watchTask: Task<Void, Never>?
     private var keyframeTasks: [Task<Void, Never>] = []
     private var activeWindowID: UInt32?
+    private var startedRecordingID: String?
     private var activeContextKey: String = ""
     private var lastFrameSignature: [UInt8] = []
     private var lastCaptureOffset: Double?
@@ -81,24 +82,27 @@ final class VideoWatchCoordinator: ObservableObject {
         lastAudioActiveAt = Date()
     }
 
-    func startVideoWatch(autoPlayIfSilent: Bool = true) {
+    @discardableResult
+    func startVideoWatch(autoPlayIfSilent: Bool = true) -> Bool {
         let l = settings.l10n
-        guard !isActive else { return }
+        guard !isActive else { return false }
         guard let attached = perception.attached,
               let windowID = perception.attachedWindowIDValue
         else {
             perception.showNotice(l.t("videoWatch.needAttach"))
-            return
+            return false
         }
-        guard session.state == .idle || SessionPolicy.isError(session.state) else {
+        guard !session.isImportingMedia,
+              session.state == .idle || SessionPolicy.isError(session.state)
+        else {
             perception.showNotice(l.t("videoWatch.sessionBusy"))
-            return
+            return false
         }
         session.setup.refreshPermissions()
         session.setup.refreshEngineReady()
         guard session.setup.engineReady else {
             perception.showNotice(l.t("error.engineNotReady"))
-            return
+            return false
         }
 
         if !perception.screenCaptureAuthorized {
@@ -129,12 +133,17 @@ final class VideoWatchCoordinator: ObservableObject {
         let initialTitle = attached.windowTitle.isEmpty
             ? "\(attached.appName) 视频分析"
             : attached.windowTitle
-        session.start(
+        guard session.start(
             kind: .meeting,
             trackOverride: CaptureTrackPlan(system: true, mic: false),
             customTitle: initialTitle,
             suppressAutoPostProcessing: true
-        )
+        ) else {
+            phase = .idle
+            statusMessage = nil
+            return false
+        }
+        startedRecordingID = session.currentRecording?.id
 
         let pid = perception.attachedPID
         let windowFrame = perception.attachedWindowFrame
@@ -188,6 +197,7 @@ final class VideoWatchCoordinator: ObservableObject {
                 }
             }
         }
+        return true
     }
 
     func stopAndAnalyze() async {
@@ -225,7 +235,11 @@ final class VideoWatchCoordinator: ObservableObject {
             }
         }
 
-        guard let drained else {
+        let expectedRecID = startedRecordingID
+        startedRecordingID = nil
+        guard let drained,
+              expectedRecID == nil || drained.recording.id == expectedRecID
+        else {
             intelligence.completePetChatStep(id: videoStepID, status: .failed, runID: videoStreamRunID)
             intelligence.clearActivePetChatRun()
             let msg = l.t("videoWatch.noRecording")

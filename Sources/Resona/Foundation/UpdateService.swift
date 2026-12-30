@@ -30,6 +30,14 @@ final class UpdateService: ObservableObject {
     private var downloadSession: URLSession?
     private var downloadTask: URLSessionDownloadTask?
     private var downloadDelegate: DownloadDelegate?
+    private var activeMountPoint: URL?
+    private var activeDownloadRoundDir: URL?
+
+    deinit {
+        if let mount = activeMountPoint {
+            Self.detachDMG(at: mount)
+        }
+    }
 
     var availableRelease: AppReleaseInfo? { state.availableRelease }
 
@@ -40,6 +48,7 @@ final class UpdateService: ObservableObject {
         guard state.canStartCheck else {
             return availableRelease
         }
+        cleanupMountedDMGAndStaleCache(keeping: nil)
         operationGeneration = UUID()
         state = .checking
         var request = URLRequest(url: Self.latestReleaseAPI)
@@ -88,10 +97,18 @@ final class UpdateService: ObservableObject {
         }
     }
 
-    func downloadUpdate(_ info: AppReleaseInfo) {
-        guard let downloadURL = info.downloadURL else {
+    func downloadUpdate(_ info: AppReleaseInfo, useMirrorFallback: Bool = false) {
+        guard let rawURL = info.downloadURL else {
             NSWorkspace.shared.open(info.htmlURL)
             return
+        }
+        let downloadURL: URL
+        if useMirrorFallback,
+           rawURL.host?.lowercased() == "github.com",
+           let mirrored = URL(string: "https://gh-proxy.com/\(rawURL.absoluteString)") {
+            downloadURL = mirrored
+        } else {
+            downloadURL = rawURL
         }
         cancelDownload(resetState: false)
         operationGeneration = UUID()
@@ -131,6 +148,8 @@ final class UpdateService: ObservableObject {
                         let nsError = error as NSError
                         if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
                             self.state = .available(info)
+                        } else if !useMirrorFallback && rawURL.host?.lowercased() == "github.com" {
+                            self.downloadUpdate(info, useMirrorFallback: true)
                         } else {
                             self.state = .failed(.message(error.localizedDescription))
                         }
@@ -152,6 +171,7 @@ final class UpdateService: ObservableObject {
         let info = availableRelease
         downloadTask?.cancel()
         cleanupDownloadSession()
+        cleanupMountedDMGAndStaleCache(keeping: nil)
         if resetState, let info {
             state = .available(info)
         }
@@ -186,6 +206,9 @@ final class UpdateService: ObservableObject {
                         Self.detachDMG(at: mountPoint)
                         return
                     }
+                    self.activeMountPoint = mountPoint
+                    self.activeDownloadRoundDir = fileURL.deletingLastPathComponent()
+                    self.cleanupMountedDMGAndStaleCache(keeping: fileURL.deletingLastPathComponent(), keepMountPoint: mountPoint)
                     self.state = .readyToRestart(
                         info: info,
                         appInDMG: appInDMG,
@@ -210,6 +233,7 @@ final class UpdateService: ObservableObject {
         state = .installing(info)
         let currentBundleURL = Bundle.main.bundleURL
         let pid = ProcessInfo.processInfo.processIdentifier
+        let backupPath = currentBundleURL.path + ".bak.\(pid)"
         let script = """
         i=0
         while kill -0 \(pid) 2>/dev/null && [ $i -lt 15 ]; do
@@ -220,19 +244,26 @@ final class UpdateService: ObservableObject {
           kill -9 \(pid) 2>/dev/null || true
           sleep 0.2
         fi
-        if rm -rf "$1" && ditto "$2" "$1"; then
-          hdiutil detach "$3" -quiet || true
-          open -n "$1"
-        else
-          hdiutil detach "$3" -quiet || true
-          open "$4"
+        rm -rf "$5"
+        if mv "$1" "$5"; then
+          if ditto "$2" "$1"; then
+            rm -rf "$5"
+            hdiutil detach "$3" -quiet || true
+            open -n "$1"
+            exit 0
+          else
+            rm -rf "$1"
+            mv "$5" "$1" || true
+          fi
         fi
+        hdiutil detach "$3" -quiet || true
+        open "$4"
         """
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = [
             "-c", script, "sh",
-            currentBundleURL.path, appInDMG.path, mountPoint.path, dmgURL.path
+            currentBundleURL.path, appInDMG.path, mountPoint.path, dmgURL.path, backupPath
         ]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
@@ -258,9 +289,24 @@ final class UpdateService: ObservableObject {
     /// skipped-version preference itself is written by the composition
     /// root, which owns settings; update state stays owned here.
     func dismissAvailable() {
+        cleanupMountedDMGAndStaleCache(keeping: nil)
         guard case .available = state else { return }
         operationGeneration = UUID()
         state = .idle
+    }
+
+    private func cleanupMountedDMGAndStaleCache(keeping roundDir: URL?, keepMountPoint: URL? = nil) {
+        if let mount = activeMountPoint, mount != keepMountPoint {
+            Self.detachDMG(at: mount)
+            activeMountPoint = keepMountPoint
+        }
+        let fm = FileManager.default
+        let base = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Resona/Updates", isDirectory: true)
+        guard let children = try? fm.contentsOfDirectory(at: base, includingPropertiesForKeys: nil) else { return }
+        for dir in children where dir != roundDir {
+            try? fm.removeItem(at: dir)
+        }
     }
 
     // MARK: - Integrity verification (P1-9)

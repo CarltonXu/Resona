@@ -61,12 +61,23 @@ enum TranscriptExporter {
         recording: Recording,
         segments: [Segment],
         insight: Insight? = nil,
+        scratchpad: String = "",
+        qas: [QAEntry] = [],
+        screenTexts: [ScreenTextEntry] = [],
         isChinese: Bool = true
     ) -> String {
         var out: [String] = [recording.title, ""]
+        if let summary = recording.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !summary.isEmpty {
+            out.append(summary)
+            out.append("")
+        }
         if let insight {
             out.append(isChinese ? "【AI 摘要】" : "[AI Summary]")
             out.append(insight.summary)
+            if !insight.tags.isEmpty {
+                out.append((isChinese ? "标签: " : "Tags: ") + insight.tags.joined(separator: ", "))
+            }
             if !insight.todos.isEmpty {
                 out.append("")
                 out.append(isChinese ? "【待办事项】" : "[Action Items]")
@@ -75,19 +86,42 @@ enum TranscriptExporter {
                 }
             }
             out.append("")
-            out.append(isChinese ? "【逐字稿】" : "[Transcript]")
+        }
+        let cleanScratchpad = scratchpad.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanScratchpad.isEmpty {
+            out.append(isChinese ? "【手写要点】" : "[Scratchpad]")
+            out.append(cleanScratchpad)
+            out.append("")
+        }
+        if !qas.isEmpty {
+            out.append(isChinese ? "【问答记录】" : "[Q&A]")
+            for qa in qas.reversed() {
+                out.append("Q: \(qa.question)")
+                out.append("A: \(qa.answer)")
+                out.append("")
+            }
+        }
+        if !screenTexts.isEmpty {
+            out.append(isChinese ? "【画面文字】" : "[Screen Context]")
+            for entry in screenTexts {
+                out.append("[\(entry.sourceLabel)] \(entry.text)")
+            }
             out.append("")
         }
         let ordered = segments.sorted { $0.start < $1.start }
-        for seg in ordered {
-            let speaker = (seg.speakerName?.isEmpty == false ? seg.speakerName : nil)
-                ?? (seg.track == .mic
-                    ? (isChinese ? "我" : "Me")
-                    : (isChinese ? "对方" : "Speaker"))
-            out.append("[\(seg.timeLabel)] \(speaker): \(seg.text)")
-            if let tr = seg.translation?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !tr.isEmpty {
-                out.append("    \(tr)")
+        if !ordered.isEmpty {
+            out.append(isChinese ? "【逐字稿】" : "[Transcript]")
+            out.append("")
+            for seg in ordered {
+                let speaker = (seg.speakerName?.isEmpty == false ? seg.speakerName : nil)
+                    ?? (seg.track == .mic
+                        ? (isChinese ? "我" : "Me")
+                        : (isChinese ? "对方" : "Speaker"))
+                out.append("[\(seg.timeLabel)] \(speaker): \(seg.text)")
+                if let tr = seg.translation?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !tr.isEmpty {
+                    out.append("    \(tr)")
+                }
             }
         }
         return out.joined(separator: "\n") + "\n"
@@ -107,6 +141,9 @@ enum TranscriptExporter {
         segments: [Segment],
         insight: Insight? = nil,
         minutesMarkdown: String = "",
+        scratchpad: String = "",
+        qas: [QAEntry] = [],
+        screenTexts: [ScreenTextEntry] = [],
         isChinese: Bool = true
     ) -> [(path: String, xml: String)] {
         let contentTypes = """
@@ -147,11 +184,16 @@ enum TranscriptExporter {
 
         let meta = "\(Self.docxDateFormatter.string(from: recording.startedAt)) · \(recording.kind.displayName(L10n(mode: isChinese ? "zh" : "en")))"
         bodyParagraphs.append(docxParagraph(meta, colorHex: "64748B", sizeHalfPts: 20))
+        if let summary = recording.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !summary.isEmpty {
+            bodyParagraphs.append(docxParagraph(summary, colorHex: "334155"))
+        }
 
-        let trimmedMinutes = minutesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedMinutes.isEmpty {
+        let cleanMinutes = MinutesSourceComposer.strippingManaged(from: minutesMarkdown)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanMinutes.isEmpty {
             bodyParagraphs.append(docxParagraph(isChinese ? "智能纪要" : "Smart Minutes", style: "Heading1"))
-            for rawLine in trimmedMinutes.components(separatedBy: .newlines) {
+            for rawLine in cleanMinutes.components(separatedBy: .newlines) {
                 let line = rawLine.trimmingCharacters(in: .whitespaces)
                 guard !line.isEmpty else { continue }
                 if line.hasPrefix("### ") {
@@ -165,9 +207,13 @@ enum TranscriptExporter {
                     bodyParagraphs.append(docxParagraph(clean))
                 }
             }
-        } else if let insight {
+        }
+        if let insight {
             bodyParagraphs.append(docxParagraph(isChinese ? "AI 洞察" : "AI Insight", style: "Heading1"))
             bodyParagraphs.append(docxParagraph(insight.summary))
+            if !insight.tags.isEmpty {
+                bodyParagraphs.append(docxParagraph((isChinese ? "标签：" : "Tags: ") + insight.tags.map { "#\($0)" }.joined(separator: "  "), colorHex: "475569", sizeHalfPts: 20))
+            }
             if !insight.todos.isEmpty {
                 bodyParagraphs.append(docxParagraph(isChinese ? "待办事项" : "Action Items", style: "Heading2"))
                 for todo in insight.todos {
@@ -181,9 +227,30 @@ enum TranscriptExporter {
                 }
             }
         }
+        let cleanScratchpad = scratchpad.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanScratchpad.isEmpty {
+            bodyParagraphs.append(docxParagraph(isChinese ? "手写要点" : "Scratchpad Notes", style: "Heading1"))
+            bodyParagraphs.append(docxParagraph(cleanScratchpad))
+        }
+        if !qas.isEmpty {
+            bodyParagraphs.append(docxParagraph(isChinese ? "问答记录" : "Q&A History", style: "Heading1"))
+            for qa in qas.reversed() {
+                bodyParagraphs.append(docxMixedParagraph(prefix: "Q: ", body: qa.question))
+                bodyParagraphs.append(docxParagraph(qa.answer))
+            }
+        }
+        if !screenTexts.isEmpty {
+            bodyParagraphs.append(docxParagraph(isChinese ? "画面文字 / 所见记录" : "Screen Context", style: "Heading1"))
+            for entry in screenTexts {
+                bodyParagraphs.append(docxMixedParagraph(prefix: "[\(Self.docxDateFormatter.string(from: entry.capturedAt))] ", body: entry.sourceLabel))
+                bodyParagraphs.append(docxParagraph(entry.text))
+            }
+        }
 
-        bodyParagraphs.append(docxParagraph(isChinese ? "逐字稿" : "Transcript", style: "Heading1"))
         let ordered = segments.sorted { $0.start < $1.start }
+        if !ordered.isEmpty {
+            bodyParagraphs.append(docxParagraph(isChinese ? "逐字稿" : "Transcript", style: "Heading1"))
+        }
         for seg in ordered {
             let speaker = (seg.speakerName?.isEmpty == false ? seg.speakerName : nil)
                 ?? seg.track.displayName(L10n(mode: isChinese ? "zh" : "en"))
@@ -221,6 +288,9 @@ enum TranscriptExporter {
         segments: [Segment],
         insight: Insight? = nil,
         minutesMarkdown: String = "",
+        scratchpad: String = "",
+        qas: [QAEntry] = [],
+        screenTexts: [ScreenTextEntry] = [],
         isChinese: Bool = true,
         to destinationURL: URL
     ) throws {
@@ -235,6 +305,9 @@ enum TranscriptExporter {
             segments: segments,
             insight: insight,
             minutesMarkdown: minutesMarkdown,
+            scratchpad: scratchpad,
+            qas: qas,
+            screenTexts: screenTexts,
             isChinese: isChinese
         ) {
             let fileURL = staging.appendingPathComponent(part.path)

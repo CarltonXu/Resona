@@ -241,6 +241,11 @@ final class ExternalAgentRunner: ObservableObject {
             let histText = history.suffix(4).map { "Q: \($0.question)\nA: \($0.answer)" }.joined(separator: "\n\n")
             blocks.append((isChinese ? "近期对话上下文：\n" : "Recent conversation:\n") + histText)
         }
+        let trimmedSkills = installedSkillsSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSkills.isEmpty {
+            blocks.append((isChinese ? "用户已安装的可选技能目录：\n" : "Installed optional skills catalog:\n")
+                + String(trimmedSkills.prefix(2_000)))
+        }
         blocks.append((isChinese ? "用户问题：" : "Question: ") + question)
         return blocks.joined(separator: "\n\n")
     }

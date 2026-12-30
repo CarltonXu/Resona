@@ -19,6 +19,7 @@ struct SettingsRecordingPage: View {
     @State private var localJumpNonce = 0
     @State private var localHighlightID: String?
     @State private var availableMicDevices: [AudioInputDeviceInfo] = []
+    @State private var showGlossaryEditor = false
 
     private var l: L10n { settings.l10n }
     private var activeHighlightID: String? { highlightID ?? localHighlightID }
@@ -172,6 +173,15 @@ struct SettingsRecordingPage: View {
 
                 SettingsRowDivider()
 
+                SettingsControlRow(title: l.t("settings.autoStopMeeting")) {
+                    Toggle("", isOn: $settings.autoStopWhenMeetingEnds)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
+                .settingsAnchor("recording.autoStopMeeting", highlightID: highlightID)
+
+                SettingsRowDivider()
+
                 SettingsControlRow(title: l.t("settings.osNotifications")) {
                     Toggle("", isOn: $settings.osNotificationsEnabled)
                         .labelsHidden()
@@ -302,6 +312,16 @@ struct SettingsRecordingPage: View {
                     Spacer()
                 }
                 .settingsAnchor("recording.engineInstall", highlightID: highlightID)
+
+                SettingsRowDivider()
+
+                SettingsControlRow(title: l.t("setup.mirror")) {
+                    Toggle("", isOn: $setup.setupUseMirror)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
+                .disabled(setup.setupRunning)
+                .settingsAnchor("recording.setupMirror", highlightID: highlightID)
             } header: {
                 SettingsSectionHeader(
                     title: l.t("settings.engineStatus"),
@@ -391,6 +411,19 @@ struct SettingsRecordingPage: View {
 
                 Text(l.tf("settings.engineCurrent", setup.currentEngineLabel))
                     .font(Theme.TypeScale.toolbarActionRegular)
+                    .foregroundStyle(.secondary)
+
+                SettingsRowDivider()
+
+                SettingsControlRow(title: l.t("settings.asrGlossary")) {
+                    Button(l.t("settings.asrGlossaryManage")) {
+                        showGlossaryEditor = true
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                }
+                .settingsAnchor("recording.asrGlossary", highlightID: highlightID)
+                Text(l.t("settings.asrGlossaryHint"))
+                    .font(Theme.TypeScale.metaCaption)
                     .foregroundStyle(.secondary)
             } header: {
                 SettingsSectionHeader(
@@ -660,6 +693,125 @@ struct SettingsRecordingPage: View {
                     notes: notes
                 )
             }
+        }
+        .sheet(isPresented: $showGlossaryEditor) {
+            ASRGlossaryEditorSheet(l: l)
+        }
+    }
+}
+
+private struct ASRGlossaryEditorSheet: View {
+    let l: L10n
+    @Environment(\.dismiss) private var dismiss
+    @State private var userPairs: [(wrong: String, right: String)] = []
+    @State private var bundledPairs: [(wrong: String, right: String)] = []
+    @State private var newWrong = ""
+    @State private var newRight = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(l.t("settings.asrGlossary"))
+                        .font(Theme.TypeScale.pageTitle)
+                    Text(l.t("settings.asrGlossaryHint"))
+                        .font(Theme.TypeScale.toolbarActionRegular)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(l.t("action.close")) { dismiss() }
+                    .buttonStyle(SoftButtonStyle())
+            }
+
+            HStack(spacing: 8) {
+                TextField(l.t("glossary.wrongPlaceholder"), text: $newWrong)
+                    .textFieldStyle(.roundedBorder)
+                Image(systemName: "arrow.right")
+                    .foregroundStyle(.secondary)
+                TextField(l.t("glossary.rightPlaceholder"), text: $newRight)
+                    .textFieldStyle(.roundedBorder)
+                Button(l.t("glossary.add")) {
+                    let w = newWrong.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let r = newRight.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !w.isEmpty, !r.isEmpty, w != r else { return }
+                    userPairs.removeAll { $0.wrong == w }
+                    userPairs.append((wrong: w, right: r))
+                    ASRGlossary.saveUserRules(userPairs)
+                    newWrong = ""
+                    newRight = ""
+                }
+                .buttonStyle(PrimaryPillButtonStyle())
+                .disabled(newWrong.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                          || newRight.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if userPairs.isEmpty {
+                        Text(l.t("glossary.empty"))
+                            .font(Theme.TypeScale.uiControl)
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 12)
+                    } else {
+                        ForEach(Array(userPairs.enumerated()), id: \.offset) { idx, item in
+                            HStack(spacing: 8) {
+                                Text(item.wrong)
+                                    .font(Theme.TypeScale.uiControlMono)
+                                    .foregroundStyle(.secondary)
+                                Image(systemName: "arrow.right")
+                                    .font(Theme.TypeScale.metaCaption)
+                                    .foregroundStyle(.tertiary)
+                                Text(item.right)
+                                    .font(Theme.TypeScale.uiControlSemibold)
+                                Spacer()
+                                Button {
+                                    userPairs.remove(at: idx)
+                                    ASRGlossary.saveUserRules(userPairs)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(Theme.TypeScale.toolbarActionRegular)
+                                        .foregroundStyle(Theme.recordRed)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                    }
+
+                    if !bundledPairs.isEmpty {
+                        DisclosureGroup(l.tf("glossary.bundledCount", bundledPairs.count)) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(Array(bundledPairs.prefix(80).enumerated()), id: \.offset) { _, item in
+                                    HStack(spacing: 6) {
+                                        Text(item.wrong)
+                                            .font(Theme.TypeScale.metaCode)
+                                            .foregroundStyle(.secondary)
+                                        Text("→")
+                                            .font(Theme.TypeScale.metaCaption)
+                                            .foregroundStyle(.tertiary)
+                                        Text(item.right)
+                                            .font(Theme.TypeScale.metaCaptionMedium)
+                                    }
+                                }
+                            }
+                            .padding(.top, 6)
+                        }
+                        .font(Theme.TypeScale.toolbarAction)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(maxHeight: 280)
+        }
+        .padding(22)
+        .frame(width: 520, height: 460)
+        .onAppear {
+            userPairs = ASRGlossary.loadUserRules()
+            bundledPairs = ASRGlossary.loadBundledRules()
         }
     }
 }

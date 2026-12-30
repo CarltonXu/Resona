@@ -36,6 +36,7 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
     /// synthesis cannot start talking after being superseded.
     private var generation = 0
     private var speakTask: Task<Void, Never>?
+    private var systemWatchdogTask: Task<Void, Never>?
     private var playContinuation: CheckedContinuation<Bool, Never>?
 
     init(settings: AppSettings) {
@@ -136,6 +137,11 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
         }
         speakTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer {
+                if gen == self.generation, self.isSpeaking, !self.usingSystemSynthesizer {
+                    self.finish()
+                }
+            }
             var currentTask: Task<Data?, Never>? = Task {
                 await synthesize(chunks[0])
             }
@@ -285,11 +291,25 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func speakSystem(_ text: String, isChinese: Bool) {
+        systemWatchdogTask?.cancel()
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = Self.voice(isChinese: isChinese)
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
         usingSystemSynthesizer = true
         isSpeaking = true
+        let gen = generation
+        let timeoutSec = min(90.0, max(10.0, Double(text.count) * 0.38 + 8.0))
+        systemWatchdogTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(timeoutSec))
+            guard !Task.isCancelled, let self,
+                  self.generation == gen,
+                  self.usingSystemSynthesizer,
+                  self.isSpeaking,
+                  !self.synthesizer.isSpeaking,
+                  !self.synthesizer.isPaused
+            else { return }
+            self.finish()
+        }
         synthesizer.speak(utterance)
     }
 
@@ -297,6 +317,8 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
         generation += 1
         speakTask?.cancel()
         speakTask = nil
+        systemWatchdogTask?.cancel()
+        systemWatchdogTask = nil
         if let cont = playContinuation {
             playContinuation = nil
             cont.resume(returning: false)
@@ -312,6 +334,8 @@ final class SpeechOutput: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func finish() {
+        systemWatchdogTask?.cancel()
+        systemWatchdogTask = nil
         guard isSpeaking else { return }
         hasStartedPlayback = false
         isOutputPausedDuringProbe = false

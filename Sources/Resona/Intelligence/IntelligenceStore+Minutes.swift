@@ -80,14 +80,21 @@ extension IntelligenceStore {
             beginGenerating(recordingID: recording.id)
         }
         let previous = minutesChain
+        taskTargetRecordingID[AITaskDescriptor.minutes.id] = recording.id
         let task = Task { @MainActor [weak self] in
             defer {
                 if trackGenerating {
                     self?.endGenerating(recordingID: recording.id)
                 }
+                if self?.taskTargetRecordingID[AITaskDescriptor.minutes.id] == recording.id {
+                    self?.taskTargetRecordingID.removeValue(forKey: AITaskDescriptor.minutes.id)
+                }
             }
             await previous?.value
             guard let self, !Task.isCancelled else { return }
+            guard self.liveRecordingIDProvider() == recording.id
+                    || self.library.recordings.contains(where: { $0.id == recording.id })
+            else { return }
             await self.executeMinutes(
                 recording: recording, segments: segments, directory: directory,
                 isFinal: isFinal, live: live, manual: manual,
@@ -109,7 +116,7 @@ extension IntelligenceStore {
         let cleanedTexts = OCRTextCleaner.deduped(texts)
             .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let isChinese = settings.l10n.isChinese
-        guard !segments.isEmpty else {
+        guard !segments.isEmpty || !cleanedTexts.isEmpty else {
             if manual {
                 transition(.minutes, .start)
                 transition(.minutes, .fail(
@@ -164,7 +171,6 @@ extension IntelligenceStore {
         let existingArg = plan.mode == .incremental
             ? existingBody
             : ""
-        let allowedScreenTexts = settings.screenTextToLLMEnabled ? texts : []
         // Only stream character-by-character when generating onto a blank page!
         // When minutes already exist on screen (incremental delta append, post-stop
         // consolidation, or manual regenerate), keep the readable draft intact in place
@@ -196,7 +202,7 @@ extension IntelligenceStore {
 
         let backupMarkdown = existing
         do {
-            let templateID = settings.minutesTemplate
+            let templateID = recording.minutesTemplate ?? settings.minutesTemplate
             let template = MinutesTemplate.from(templateID)
             let customTemplate = Self.resolveCustomTemplate(id: templateID)
             let focusPrompt = store.loadFocusPrompt(in: directory)
@@ -206,11 +212,14 @@ extension IntelligenceStore {
             )
 
             let formattedTranscript = InsightService.formatTranscriptForMinutes(segments)
+            let allowedScreenTexts = settings.screenTextToLLMEnabled ? texts : []
+            let extraScreenContext = allowedScreenTexts.map(\.text).joined(separator: "\n")
             let fp = MinutesTranslationCache.fingerprint(
                 transcript: formattedTranscript,
                 templateID: templateID,
                 focusPrompt: focusPrompt,
-                model: settings.translationModel
+                model: settings.translationModel,
+                extraContext: extraScreenContext
             )
 
             let rawMD: String
@@ -287,7 +296,26 @@ extension IntelligenceStore {
             let md = MinutesSourceComposer.applyingPrepared(
                 source: source, cleanedScreenTexts: cleanedTexts, to: mergedBody,
                 isChinese: isChinese)
+            guard liveRecordingIDProvider() == recording.id
+                    || library.recordings.contains(where: { $0.id == recording.id })
+            else {
+                if generation == sessionGeneration {
+                    transition(.minutes, .reset)
+                }
+                activeTaskHandles.removeValue(forKey: AITaskDescriptor.minutes.id)
+                return
+            }
+            if plan.mode == .full && !existingBody.isEmpty && (manual || isFinal) {
+                store.appendMinutesRevision(
+                    backupMarkdown,
+                    templateID: templateID,
+                    language: targetLanguage.rawValue,
+                    note: manual ? "regenerate" : "final",
+                    in: directory
+                )
+            }
             try store.saveMinutesMarkdown(md, in: directory)
+            onMinutesSaved?(recording.id)
             if let updatedCache {
                 store.saveMinutesCache(updatedCache, in: directory)
             }

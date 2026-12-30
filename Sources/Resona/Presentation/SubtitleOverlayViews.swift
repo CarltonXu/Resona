@@ -146,14 +146,24 @@ struct FloatingPanelView: View {
                     .frame(width: contentWidth)
             } else if appState.overlayExpanded {
                 expandedSplitOverlay
-                    .frame(minWidth: 680, maxWidth: .infinity,
-                           minHeight: 380, maxHeight: .infinity)
+                    .frame(minWidth: 780, maxWidth: .infinity,
+                           minHeight: 480, maxHeight: .infinity)
             } else {
                 unifiedCompactOverlay
                     .frame(width: contentWidth)
             }
         }
         .preferredColorScheme(colorScheme)
+        .environment(\.openURL, OpenURLAction { url in
+            guard let link = TimestampCitationPolicy.parseDeepLink(url) else {
+                return .systemAction
+            }
+            if case .recording = link {
+                appState.pet.openMainWindow()
+            }
+            appState.handleResonaDeepLink(link)
+            return .handled
+        })
     }
 
     private var colorScheme: ColorScheme? {
@@ -194,23 +204,26 @@ struct FloatingPanelView: View {
             }
         }
         .background(overlayContainerBackground(cornerRadius: 18))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(Color.white.opacity(0.18), lineWidth: 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: .black.opacity(0.24), radius: 16, y: 6)
-        .padding(8)
+        .shadow(color: .black.opacity(0.18), radius: 6, x: 0, y: 2)
+        .padding(.horizontal, 10)
+        .padding(.top, 8)
+        .padding(.bottom, 12)
     }
 
     /// Expanded resizable two-column split overlay with draggable divider,
     /// rounded outer corners, left transcript + bottom controls, right Live Summary.
     private var expandedSplitOverlay: some View {
         GeometryReader { geo in
-            let minLeft: CGFloat = 300
-            let minRight: CGFloat = 320
-            let totalWidth = max(geo.size.width, minLeft + minRight + 1)
-            let maxLeft = max(minLeft, totalWidth - minRight - 1)
+            let dividerWidth: CGFloat = 8
+            let minLeft: CGFloat = 340
+            let minRight: CGFloat = 360
+            let totalWidth = max(geo.size.width, minLeft + dividerWidth + minRight)
+            let maxLeft = max(minLeft, totalWidth - dividerWidth - minRight)
             let leftWidth = min(max(CGFloat(settings.overlaySplitLeftWidth), minLeft), maxLeft)
 
             HStack(spacing: 0) {
@@ -352,6 +365,7 @@ struct FloatingPanelView: View {
                 .frame(width: leftWidth)
                 .frame(maxHeight: .infinity)
                 .background(Theme.window)
+                .clipped()
 
                 // Draggable split divider
                 SplitResizeDivider(
@@ -371,6 +385,7 @@ struct FloatingPanelView: View {
                                 Text(l.t("tab.minutes"))
                                     .font(Theme.TypeScale.sectionTitle)
                                     .foregroundStyle(.primary)
+                                    .lineLimit(1)
                             }
                         if intelligence.state(for: .minutes).isRunning {
                             HStack(spacing: 6) {
@@ -423,24 +438,28 @@ struct FloatingPanelView: View {
                                     .multilineTextAlignment(.center)
                                     .frame(maxWidth: 300)
                             }
-                            .frame(maxWidth: .infinity, minHeight: 300)
+                            .frame(maxWidth: .infinity, minHeight: 280)
                             .padding(24)
                         } else {
                             RichMarkdownView(markdown: intelligence.liveMinutesMarkdown)
+                                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                                 .padding(20)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: minRight, maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.window)
+                .clipped()
             }
+            .frame(width: geo.size.width, height: geo.size.height)
             .background(Theme.window)
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .stroke(Theme.hairline, lineWidth: 1)
             )
+            .clipped()
         }
         .ignoresSafeArea()
     }
@@ -461,50 +480,14 @@ struct FloatingPanelView: View {
                             .padding(.top, 8)
                     }
                     ForEach(items) { segment in
-                        let speakerColor = Theme.speakerColor(for: segment)
-                        let badgeText = SpeakerAvatarFormatter.badgeText(
-                            speakerName: segment.speakerName,
-                            speakerID: segment.speakerID,
-                            track: segment.track,
-                            isChinese: l.isChinese
+                        OverlayTranscriptRow(
+                            segment: segment,
+                            l: l,
+                            darkSurface: false,
+                            showOriginal: true,
+                            showTranslation: settings.showTranslation,
+                            subtitleFontSize: nil
                         )
-                        HStack(alignment: .top, spacing: 8) {
-                            Text(badgeText)
-                                .font(badgeText.count > 1
-                                      ? Theme.TypeScale.microBadgeBold
-                                      : Theme.TypeScale.metaCaptionSemibold)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                                .foregroundStyle(.white)
-                                .frame(width: 20, height: 20)
-                                .background(
-                                    speakerColor,
-                                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                )
-                                .padding(.top, 2)
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                if let name = segment.speakerName, !name.isEmpty,
-                                   SpeakerAvatarFormatter.isNamedSpeaker(
-                                    speakerName: name, speakerID: segment.speakerID
-                                   ) {
-                                    Text(name)
-                                        .font(Theme.TypeScale.metaCaptionSemibold)
-                                        .foregroundStyle(speakerColor)
-                                }
-                                Text(segment.text)
-                                    .font(Theme.TypeScale.readingBody)
-                                    .foregroundStyle(segment.isPartial ? .secondary : .primary)
-                                    .italic(segment.isPartial)
-                                if settings.showTranslation,
-                                   let translation = segment.translation,
-                                   !translation.isEmpty {
-                                    Text(translation)
-                                        .font(Theme.TypeScale.uiControl)
-                                        .foregroundStyle(Theme.accent)
-                                }
-                            }
-                        }
                         .id(segment.id)
                     }
                 }
@@ -521,12 +504,17 @@ struct FloatingPanelView: View {
 
     private func overlayContainerBackground(cornerRadius: CGFloat) -> some View {
         ZStack {
-            VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
-                .allowsHitTesting(false)
+            VisualEffectBlur(
+                material: .hudWindow,
+                blendingMode: .behindWindow,
+                cornerRadius: cornerRadius
+            )
+            .allowsHitTesting(false)
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .fill(Color.black.opacity(max(settings.overlayOpacity * 0.72, 0.45)))
             WindowDragHandle()
         }
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 
     private var collapsedCapsule: some View {
@@ -560,19 +548,25 @@ struct FloatingPanelView: View {
         .padding(.vertical, 8)
         .background(
             ZStack {
-                VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow)
-                    .allowsHitTesting(false)
+                VisualEffectBlur(
+                    material: .hudWindow,
+                    blendingMode: .behindWindow,
+                    cornerRadius: 24
+                )
+                .allowsHitTesting(false)
                 Capsule().fill(Color.black.opacity(settings.overlayOpacity * 0.65))
                 WindowDragHandle()
             }
             .clipShape(Capsule())
         )
+        .clipShape(Capsule())
         .overlay(
             Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1)
         )
-        .shadow(color: .black.opacity(0.25), radius: 14, y: 6)
+        .shadow(color: .black.opacity(0.18), radius: 6, x: 0, y: 2)
         .frame(maxWidth: .infinity, alignment: .center)
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 12)
     }
 
     private func subtitleScrollList(maxHeight: CGFloat, items: [Segment]) -> some View {
@@ -600,55 +594,14 @@ struct FloatingPanelView: View {
                         }
                     }
                     ForEach(items) { segment in
-                        let speakerColor = Theme.speakerColor(for: segment)
-                        let badgeText = SpeakerAvatarFormatter.badgeText(
-                            speakerName: segment.speakerName,
-                            speakerID: segment.speakerID,
-                            track: segment.track,
-                            isChinese: l.isChinese
+                        OverlayTranscriptRow(
+                            segment: segment,
+                            l: l,
+                            darkSurface: true,
+                            showOriginal: settings.showOriginal,
+                            showTranslation: settings.showTranslation,
+                            subtitleFontSize: settings.subtitleFontSize
                         )
-                        HStack(alignment: .top, spacing: 10) {
-                            Text(badgeText)
-                                .font(badgeText.count > 1
-                                      ? Theme.TypeScale.microBadgeBold
-                                      : Theme.TypeScale.metaCaptionSemibold)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                                .foregroundStyle(.white)
-                                .frame(width: 22, height: 22)
-                                .background(
-                                    speakerColor.opacity(0.88),
-                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                )
-                                .padding(.top, 3)
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                if let name = segment.speakerName, !name.isEmpty,
-                                   SpeakerAvatarFormatter.isNamedSpeaker(
-                                    speakerName: name, speakerID: segment.speakerID
-                                   ) {
-                                    Text(name)
-                                        .font(Theme.TypeScale.metaCaptionSemibold)
-                                        .foregroundStyle(.white.opacity(0.72))
-                                }
-                                if settings.showOriginal {
-                                    Text(segment.text)
-                                        .font(.system(size: settings.subtitleFontSize,
-                                                      weight: .semibold))
-                                        .foregroundStyle(
-                                            segment.isPartial
-                                                ? .white.opacity(0.65) : .white)
-                                        .italic(segment.isPartial)
-                                }
-                                if settings.showTranslation,
-                                   let translation = segment.translation,
-                                   !translation.isEmpty {
-                                    Text(translation)
-                                        .font(.system(size: settings.subtitleFontSize - 2))
-                                        .foregroundStyle(Color(red: 0.85, green: 0.82, blue: 1.0))
-                                }
-                            }
-                        }
                         .id(segment.id)
                     }
                 }
@@ -808,31 +761,29 @@ struct OverlayStylePreview: View {
         VStack(alignment: .leading, spacing: 6) {
             VStack(spacing: 0) {
                 if settings.showOverlay {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
                             Text(l.t("track.systemShort"))
-                                .font(.caption2.weight(.bold))
+                                .font(.system(size: 10, weight: .bold))
                                 .foregroundStyle(.white)
                                 .frame(width: 18, height: 18)
-                                .background(Theme.accent.opacity(0.85),
-                                            in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                .padding(.top, 2)
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                if settings.showOriginal {
-                                    Text(l.t("overlay.previewSample"))
-                                        .font(.system(size: settings.subtitleFontSize,
-                                                      weight: .semibold))
-                                        .foregroundStyle(.white)
-                                        .lineLimit(2)
-                                }
-                                if settings.showTranslation {
-                                    Text(l.t("overlay.previewTrans"))
-                                        .font(.system(size: settings.subtitleFontSize - 2))
-                                        .foregroundStyle(Color(red: 0.85, green: 0.82, blue: 1.0))
-                                        .lineLimit(2)
-                                }
-                            }
+                                .background(Theme.accent.opacity(0.88), in: Circle())
+                            Text(l.t("track.system"))
+                                .font(Theme.TypeScale.metaCaptionSemibold)
+                                .foregroundStyle(.white.opacity(0.78))
+                        }
+                        if settings.showOriginal {
+                            Text(l.t("overlay.previewSample"))
+                                .font(.system(size: settings.subtitleFontSize,
+                                              weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(2)
+                        }
+                        if settings.showTranslation {
+                            Text(l.t("overlay.previewTrans"))
+                                .font(.system(size: settings.subtitleFontSize - 2))
+                                .foregroundStyle(Color(red: 0.85, green: 0.82, blue: 1.0))
+                                .lineLimit(2)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -881,5 +832,100 @@ struct OverlayStylePreview: View {
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .frame(maxWidth: .infinity, alignment: .center)
         }
+    }
+}
+
+/// Feishu-style two-row subtitle block: circular avatar + speaker name on row 1,
+/// full-width live transcript & optional translation below on row 2.
+private struct OverlayTranscriptRow: View {
+    let segment: Segment
+    let l: L10n
+    let darkSurface: Bool
+    let showOriginal: Bool
+    let showTranslation: Bool
+    let subtitleFontSize: Double?
+
+    private var speakerColor: Color {
+        Theme.speakerColor(for: segment)
+    }
+
+    private var badgeText: String {
+        SpeakerAvatarFormatter.badgeText(
+            speakerName: segment.speakerName,
+            speakerID: segment.speakerID,
+            track: segment.track,
+            isChinese: l.isChinese
+        )
+    }
+
+    private var displayName: String {
+        let trimmed = segment.speakerName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmed.isEmpty { return trimmed }
+        return segment.track.displayName(l)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 7) {
+                Text(badgeText)
+                    .font(badgeText.count > 1
+                          ? Theme.TypeScale.microBadgeBold
+                          : Theme.TypeScale.metaCaptionSemibold)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+                    .foregroundStyle(.white)
+                    .frame(width: 20, height: 20)
+                    .background(
+                        darkSurface ? speakerColor.opacity(0.92) : speakerColor,
+                        in: Circle()
+                    )
+
+                Text(displayName)
+                    .font(Theme.TypeScale.metaCaptionSemibold)
+                    .foregroundStyle(darkSurface ? .white.opacity(0.82) : speakerColor)
+                    .lineLimit(1)
+
+                if let role = segment.speakerRole, !role.isEmpty {
+                    Text("· \(role)")
+                        .font(Theme.TypeScale.metaCaption)
+                        .foregroundStyle(darkSurface ? Color.white.opacity(0.55) : Color.secondary)
+                        .lineLimit(1)
+                }
+
+                if !darkSurface {
+                    Text(segment.timeLabel)
+                        .font(Theme.TypeScale.metaMono)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            if showOriginal {
+                Text(segment.text)
+                    .font(subtitleFontSize.map { .system(size: $0, weight: .semibold) }
+                          ?? Theme.TypeScale.readingBody)
+                    .foregroundStyle(
+                        darkSurface
+                            ? (segment.isPartial ? Color.white.opacity(0.65) : Color.white)
+                            : (segment.isPartial ? Color.secondary : Color.primary)
+                    )
+                    .italic(segment.isPartial)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if showTranslation,
+               let translation = segment.translation,
+               !translation.isEmpty {
+                Text(translation)
+                    .font(subtitleFontSize.map { .system(size: $0 - 2) }
+                          ?? Theme.TypeScale.uiControl)
+                    .foregroundStyle(
+                        darkSurface
+                            ? Color(red: 0.85, green: 0.82, blue: 1.0)
+                            : Theme.accent
+                    )
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

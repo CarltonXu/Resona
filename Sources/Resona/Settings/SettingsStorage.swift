@@ -117,6 +117,43 @@ struct SettingsStoragePage: View {
                         Spacer()
                     }
 
+                    HStack(spacing: 10) {
+                        Button {
+                            appState.exportBackupArchive()
+                        } label: {
+                            Label(l.t("storage.backupExport"), systemImage: "archivebox")
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .disabled(isBusyCapturing || appState.isMigratingStorage || appState.isBackupBusy)
+                        .settingsAnchor("storage.backupExport", highlightID: highlightID)
+
+                        Button {
+                            appState.importBackupArchive()
+                        } label: {
+                            Label(l.t("storage.backupImport"), systemImage: "tray.and.arrow.down")
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .disabled(isBusyCapturing || appState.isMigratingStorage || appState.isBackupBusy)
+                        .settingsAnchor("storage.backupImport", highlightID: highlightID)
+
+                        Spacer()
+                    }
+
+                    if appState.isBackupBusy {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            if let msg = appState.backupStatusMessage {
+                                Text(msg)
+                                    .font(Theme.TypeScale.toolbarActionRegular)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    } else if let msg = appState.backupStatusMessage {
+                        Text(msg)
+                            .font(Theme.TypeScale.toolbarActionRegular)
+                            .foregroundStyle(.secondary)
+                    }
+
                     if appState.isMigratingStorage {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)

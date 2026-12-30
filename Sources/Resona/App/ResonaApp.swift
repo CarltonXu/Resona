@@ -32,6 +32,9 @@ struct ResonaApp: App {
                 .onChange(of: appState.settings.hasCompletedOnboarding) {
                     appState.pet.updateVisibility(appState: appState)
                 }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    appState.refreshRuntimeStatesOnActivate()
+                }
         }
         .windowToolbarStyle(.unifiedCompact)
 
@@ -125,13 +128,19 @@ final class ResonaAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let session = appState?.session,
-              session.isFinalizing || session.state == .stopping
-        else { return .terminateNow }
-        // Wait briefly for in-flight .m4a / recording.json finalization before quitting.
+        guard let session = appState?.session else { return .terminateNow }
+        let busyStopping = session.isFinalizing || session.state == .stopping
+        let busyImporting = session.isImportingMedia
+        guard busyStopping || busyImporting else { return .terminateNow }
+        // Cancel any in-flight media import cleanly and allow up to 12s
+        // for ASR drain + audio checkpoint/mic merge before terminating.
+        if busyImporting {
+            session.cancelMediaImport()
+        }
         Task { @MainActor in
-            let deadline = Date().addingTimeInterval(2.5)
-            while (session.isFinalizing || session.state == .stopping) && Date() < deadline {
+            let deadline = Date().addingTimeInterval(busyStopping ? 12.0 : 2.5)
+            while (session.isFinalizing || session.state == .stopping || session.isImportingMedia)
+                    && Date() < deadline {
                 try? await Task.sleep(for: .milliseconds(80))
             }
             NSApp.reply(toApplicationShouldTerminate: true)

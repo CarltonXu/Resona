@@ -284,7 +284,15 @@ final class MicrophoneRecorder {
 
 final class SystemTapRecorder {
     /// When true, buffers are dropped: nothing is written or transcribed.
-    var isPaused = false
+    var isPaused = false {
+        didSet {
+            if oldValue != isPaused {
+                writeQueue.async { [weak self] in
+                    self?.gapAligner.reset()
+                }
+            }
+        }
+    }
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?

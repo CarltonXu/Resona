@@ -478,10 +478,28 @@ enum AudioOutputRouter {
         if AudioObjectGetPropertyData(devID, &tAddr, 0, nil, &tSize, &transport) == noErr {
             if transport == kAudioDeviceTransportTypeBluetooth
                 || transport == kAudioDeviceTransportTypeBluetoothLE {
-                return true
+                let nameLower = deviceName(devID)?.lowercased() ?? ""
+                let looksLikeExternalSpeaker = [
+                    "speaker", "soundbar", "homepod", "jbl", "bose soundlink", "marshall", "音箱", "音响"
+                ].contains { nameLower.contains($0) }
+                return !looksLikeExternalSpeaker
             }
         }
         return false
+    }
+
+    private static func deviceName(_ devID: AudioDeviceID) -> String? {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceNameCFString,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var cfStr: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(devID, &addr, 0, nil, &size, &cfStr) == noErr,
+              let name = cfStr?.takeRetainedValue()
+        else { return nil }
+        return name as String
     }
 }
 
@@ -518,6 +536,15 @@ final class AudioDataPlayer: NSObject, AVAudioPlayerDelegate {
 
     nonisolated func audioPlayerDidFinishPlaying(
         _ player: AVAudioPlayer, successfully flag: Bool
+    ) {
+        Task { @MainActor in
+            self.player = nil
+            self.onFinished?()
+        }
+    }
+
+    nonisolated func audioPlayerDecodeErrorDidOccur(
+        _ player: AVAudioPlayer, error: Error?
     ) {
         Task { @MainActor in
             self.player = nil

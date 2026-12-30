@@ -73,9 +73,6 @@ struct SettingsPrivacyPage: View {
     }
 
     private var connectorStatus: String {
-        guard settings.proactiveScoutEnabled else {
-            return l.t("settings.privacyScoutOff")
-        }
         let count = settings.activeExternalConnectorCount
         guard count > 0 else {
             return l.t("settings.privacyNoExternalConnector")
@@ -88,7 +85,7 @@ struct SettingsPrivacyPage: View {
     }
 
     private var connectorBadge: SettingsPrivacyKind {
-        settings.proactiveScoutEnabled && settings.externalConnectorsSendOffDevice
+        settings.activeExternalConnectorCount > 0 && settings.externalConnectorsSendOffDevice
             ? .network : .local
     }
 

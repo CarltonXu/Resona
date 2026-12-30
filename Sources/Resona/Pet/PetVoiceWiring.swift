@@ -30,6 +30,13 @@ extension AppState {
             isFinalizing: { [weak self] in
                 self?.session.isFinalizing ?? false
             },
+            isSpeakerphoneAudioPlaying: { [weak self] in
+                guard let self, self.session.isRecording,
+                      let lastSys = self.session.lastSystemActiveAt
+                else { return false }
+                return Date().timeIntervalSince(lastSys) < 1.5
+                    && !AudioOutputRouter.isHeadphonesConnected()
+            },
             isChatOpen: { [weak self] in
                 self?.pet.chatOpen ?? false
             },
@@ -70,6 +77,10 @@ extension AppState {
         settings.$hasCompletedOnboarding
             .dropFirst()
             .sink { [weak self] _ in self?.voice.applySettings() }
+            .store(in: &voiceCancellables)
+        settings.$preferredMicUID
+            .dropFirst()
+            .sink { [weak self] _ in self?.voice.handlePreferredMicChanged() }
             .store(in: &voiceCancellables)
         // Wake model (or the native library via engine setup)
         // landing starts listening without a relaunch.
@@ -214,7 +225,9 @@ extension AppState {
                     return l.t("voice.fb.notAttached")
                 }
             }
-            videoWatch.startVideoWatch(autoPlayIfSilent: true)
+            guard videoWatch.startVideoWatch(autoPlayIfSilent: true) else {
+                return l.t("videoWatch.sessionBusy")
+            }
             return l.t("voice.fb.watchVideo")
         case .pauseWatching:
             guard perception.isAttached else {

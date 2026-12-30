@@ -162,6 +162,7 @@ extension IntelligenceStore {
         recording: Recording,
         segments: [Segment],
         screenTexts: [ScreenTextEntry],
+        history: [(question: String, answer: String)] = [],
         onPartial: (@Sendable (String) -> Void)?
     ) async throws -> (answer: String, modelLabel: String) {
         let mode = AgentExecutionMode(rawValue: settings.agentExecutionMode) ?? .builtIn
@@ -171,6 +172,7 @@ extension IntelligenceStore {
                 recording: recording,
                 segments: segments,
                 screenTexts: screenTexts,
+                history: history,
                 emptyTranscriptMessage: settings.l10n.t("insight.noTranscript"),
                 onPartial: onPartial
             )
@@ -197,7 +199,7 @@ extension IntelligenceStore {
                 question: question,
                 transcriptExcerpt: transcript,
                 screenContext: combinedContext,
-                history: [],
+                history: history,
                 installedSkillsSummary: skillsBlock,
                 isChinese: isChinese,
                 onStatus: { status in
@@ -217,7 +219,7 @@ extension IntelligenceStore {
                 recentSegments: segments,
                 recordingID: recording.id,
                 screenContext: combinedContext,
-                history: [],
+                history: history,
                 client: client,
                 settings: settings,
                 library: library,
@@ -241,6 +243,7 @@ extension IntelligenceStore {
                 recording: recording,
                 segments: segments,
                 screenTexts: screenTexts,
+                history: history,
                 emptyTranscriptMessage: settings.l10n.t("insight.noTranscript"),
                 onPartial: onPartial
             )
@@ -251,6 +254,7 @@ extension IntelligenceStore {
     func executeAgentLibraryQA(
         question: String,
         candidates: [(recording: Recording, segments: [Segment], insight: Insight?, minutes: String)],
+        history: [(question: String, answer: String)] = [],
         onPartial: (@Sendable (String) -> Void)?
     ) async throws -> (answer: String, modelLabel: String) {
         let chunks = LibrarySearchScorer.selectEvidence(question: question, candidates: candidates)
@@ -263,6 +267,7 @@ extension IntelligenceStore {
             let answer = try await insightService.askAcrossLibrary(
                 question: question,
                 chunks: chunks,
+                history: history,
                 onPartial: onPartial
             )
             return (answer, currentModelName)
@@ -292,7 +297,7 @@ extension IntelligenceStore {
                 question: question,
                 transcriptExcerpt: evidenceContext,
                 screenContext: "",
-                history: [],
+                history: history,
                 installedSkillsSummary: skillsBlock,
                 isChinese: isChinese,
                 onStatus: { status in
@@ -312,7 +317,7 @@ extension IntelligenceStore {
                 recentSegments: [],
                 recordingID: nil,
                 screenContext: evidenceContext,
-                history: [],
+                history: history,
                 client: client,
                 settings: settings,
                 library: library,
@@ -336,6 +341,7 @@ extension IntelligenceStore {
             let answer = try await insightService.askAcrossLibrary(
                 question: question,
                 chunks: chunks,
+                history: history,
                 onPartial: onPartial
             )
             return (answer, currentModelName)

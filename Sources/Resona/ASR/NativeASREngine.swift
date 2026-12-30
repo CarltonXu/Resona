@@ -15,6 +15,7 @@ final class NativeASREngine: ASREngine {
     private var handle: OpaquePointer?
     private let queue = DispatchQueue(label: "resona.asr.native")
     private var compiledGlossary = FuzzyGlossaryMatcher.compile([])
+    private var glossaryObserver: NSObjectProtocol?
     private let enableVoiceprint: Bool
 
     private let batchMode: Bool
@@ -39,12 +40,27 @@ final class NativeASREngine: ASREngine {
             throw CaptureError.message(settings.l10n.t("engine.setupFirst"))
         }
         compiledGlossary = FuzzyGlossaryMatcher.compile(ASRGlossary.load())
+        if let glossaryObserver {
+            NotificationCenter.default.removeObserver(glossaryObserver)
+        }
+        glossaryObserver = NotificationCenter.default.addObserver(
+            forName: .resonaGlossaryDidChange,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            let next = FuzzyGlossaryMatcher.compile(ASRGlossary.load())
+            self.queue.async {
+                self.compiledGlossary = next
+            }
+        }
 
-        let threads = Int32(2)
-        var err = [CChar](repeating: 0, count: 512)
-        let created: OpaquePointer?
         let effectiveFamily = overrides.modelFamily ?? settings.asrModelFamily
         let effectiveLang = overrides.languageHint ?? settings.asrLanguageHint
+        let cores = max(2, ProcessInfo.processInfo.activeProcessorCount)
+        let threads = Int32(effectiveFamily == "whisper" ? min(6, max(2, cores / 2)) : min(4, max(2, cores / 2)))
+        var err = [CChar](repeating: 0, count: 512)
+        let created: OpaquePointer?
 
         if effectiveFamily == "whisper",
            !settings.whisperModelDir.isEmpty,
@@ -125,6 +141,10 @@ final class NativeASREngine: ASREngine {
     }
 
     func stop() {
+        if let glossaryObserver {
+            NotificationCenter.default.removeObserver(glossaryObserver)
+            self.glossaryObserver = nil
+        }
         queue.sync {
             if let handle {
                 for track in Track.allCases {

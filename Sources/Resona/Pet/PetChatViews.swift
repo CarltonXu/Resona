@@ -212,6 +212,16 @@ struct PetChatContainerView: View {
                 controller.closeChat()
             }
         }
+        .environment(\.openURL, OpenURLAction { url in
+            guard let link = TimestampCitationPolicy.parseDeepLink(url) else {
+                return .systemAction
+            }
+            if case .recording = link {
+                appState.pet.openMainWindow()
+            }
+            appState.handleResonaDeepLink(link)
+            return .handled
+        })
     }
 
     private var header: some View {

@@ -119,6 +119,8 @@ struct MicTrackContext: Equatable {
     let activeDeviceID: String?
     let newDefaultDeviceID: String?
     let newDefaultAvailable: Bool
+    var preferredDeviceID: String? = nil
+    var preferredDeviceAvailable: Bool = false
 }
 
 enum MicDeviceDecision: Equatable {
@@ -141,12 +143,22 @@ enum MicDeviceChangePolicy {
         guard SessionPolicy.isActive(context.state), context.micDesired else {
             return .ignore
         }
-        guard context.newDefaultAvailable else {
+        guard context.newDefaultAvailable || context.preferredDeviceAvailable else {
             // Nothing to recover onto. Only announce the transition
             // once; repeated events while already down are noise.
             return context.micRunning ? .markMicUnavailable : .ignore
         }
         if context.micRunning,
+           let preferred = context.preferredDeviceID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !preferred.isEmpty,
+           context.activeDeviceID == preferred,
+           context.preferredDeviceAvailable,
+           event != .engineConfigurationChanged {
+            // Pinned preferred device is still connected and active: ignore unrelated device events.
+            return .ignore
+        }
+        if context.micRunning,
+           (context.preferredDeviceID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
            let active = context.activeDeviceID,
            active == context.newDefaultDeviceID,
            event != .engineConfigurationChanged {
@@ -187,7 +199,7 @@ enum InterruptedRecordingRecoveryPolicy {
         micPartFilenames: [String],
         hasCheckpoints: Bool = false
     ) -> Bool {
-        guard recording.kind.isLiveCaptureKind else { return false }
+        guard recording.kind.isLiveCaptureKind || recording.kind == .imported else { return false }
         return recording.endedAt == nil || !micPartFilenames.isEmpty || hasCheckpoints
     }
 
@@ -344,6 +356,11 @@ enum MeetingAlertPolicy {
     static let holdSeconds: TimeInterval = 8
     static let snoozeSeconds: TimeInterval = 1200
 
+    struct AudioProcessActivity: Equatable {
+        let bundleID: String
+        let isRunningInput: Bool
+    }
+
     struct KnownApp: Equatable {
         let bundleID: String
         let displayNameZH: String
@@ -361,11 +378,109 @@ enum MeetingAlertPolicy {
         .init(bundleID: "com.cisco.webexmeetingsapp", displayNameZH: "Webex", displayNameEN: "Webex"),
     ]
 
+    static func detectActiveMeetingApp(
+        processes: [AudioProcessActivity],
+        runningBundleIDs: [String],
+        ownMicOnly: Bool,
+        defaultInputRunning: Bool,
+        isChinese: Bool
+    ) -> String? {
+        for proc in processes where proc.isRunningInput {
+            let pidBundle = proc.bundleID
+            for app in knownApps
+            where pidBundle == app.bundleID || pidBundle.hasPrefix(app.bundleID + ".") {
+                return isChinese ? app.displayNameZH : app.displayNameEN
+            }
+        }
+        guard !ownMicOnly && defaultInputRunning else { return nil }
+        return matchApp(bundleIDs: runningBundleIDs, isChinese: isChinese)
+    }
+
     static func matchApp(bundleIDs: [String], isChinese: Bool) -> String? {
         let set = Set(bundleIDs)
         for app in knownApps where set.contains(app.bundleID) {
             return isChinese ? app.displayNameZH : app.displayNameEN
         }
         return nil
+    }
+}
+
+/// Automatically stops a live `.meeting` recording after an active meeting call ends
+/// (either the meeting app closes or stops capturing audio) and channels stay quiet.
+struct MeetingAutoStopTracker: Equatable {
+    static let quietAfterCallEndedSeconds: TimeInterval = 45
+    static let quietAfterAppExitSeconds: TimeInterval = 20
+    /// Apps whose sole purpose is conferencing (exiting them while quiet strongly implies call end).
+    static let dedicatedMeetingBundleIDs: Set<String> = [
+        "com.tencent.meeting",
+        "us.zoom.xos",
+        "com.microsoft.teams2",
+        "com.microsoft.teams",
+        "com.cisco.webexmeetingsapp",
+    ]
+
+    private(set) var trackedBundleIDs: Set<String> = []
+    private(set) var sawRunningInput = false
+    private(set) var quietSince: Date?
+
+    mutating func reset() {
+        trackedBundleIDs.removeAll()
+        sawRunningInput = false
+        quietSince = nil
+    }
+
+    mutating func update(
+        enabled: Bool,
+        isMeetingRecording: Bool,
+        processes: [MeetingAlertPolicy.AudioProcessActivity],
+        runningBundleIDs: [String],
+        maxLevel: Double,
+        now: Date = Date()
+    ) -> Bool {
+        guard enabled, isMeetingRecording else {
+            quietSince = nil
+            return false
+        }
+        let runningSet = Set(runningBundleIDs)
+        var anyTrackedRunningInput = false
+        for proc in processes where proc.isRunningInput {
+            for known in MeetingAlertPolicy.knownApps
+            where proc.bundleID == known.bundleID || proc.bundleID.hasPrefix(known.bundleID + ".") {
+                trackedBundleIDs.insert(known.bundleID)
+                sawRunningInput = true
+                anyTrackedRunningInput = true
+            }
+        }
+        if trackedBundleIDs.isEmpty, maxLevel >= SilenceMonitor.voiceActivityRMS {
+            for known in MeetingAlertPolicy.knownApps
+            where Self.dedicatedMeetingBundleIDs.contains(known.bundleID)
+                && runningSet.contains(known.bundleID) {
+                trackedBundleIDs.insert(known.bundleID)
+            }
+        }
+        guard !trackedBundleIDs.isEmpty else {
+            quietSince = nil
+            return false
+        }
+        if anyTrackedRunningInput || maxLevel >= SilenceMonitor.voiceActivityRMS {
+            quietSince = nil
+            return false
+        }
+        let anyTrackedProcessOpen = !trackedBundleIDs.isDisjoint(with: runningSet)
+        if anyTrackedProcessOpen && !sawRunningInput {
+            return false
+        }
+        if quietSince == nil {
+            quietSince = now
+            return false
+        }
+        let threshold = anyTrackedProcessOpen
+            ? Self.quietAfterCallEndedSeconds
+            : Self.quietAfterAppExitSeconds
+        guard let since = quietSince, now.timeIntervalSince(since) >= threshold else {
+            return false
+        }
+        quietSince = nil
+        return true
     }
 }

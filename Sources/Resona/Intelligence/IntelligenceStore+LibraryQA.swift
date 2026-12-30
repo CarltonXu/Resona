@@ -2,7 +2,7 @@ import Foundation
 
 /// Cross-library global Q&A & lightweight memo text polish extension on `IntelligenceStore`.
 extension IntelligenceStore {
-    private var libraryQAFileURL: URL {
+    var libraryQAFileURL: URL {
         DataStoragePaths.currentRootURL.appendingPathComponent("library-qa.json")
     }
 
@@ -16,7 +16,7 @@ extension IntelligenceStore {
         libraryQAs = entries
     }
 
-    private func saveLibraryQAs(_ entries: [QAEntry]) {
+    func saveLibraryQAs(_ entries: [QAEntry]) {
         let encoder = RecordingStore.encoder()
         if let data = try? encoder.encode(Array(entries.prefix(50))) {
             try? data.write(to: libraryQAFileURL, options: .atomic)
@@ -50,9 +50,11 @@ extension IntelligenceStore {
         streamingQAAnswer = ""
 
         let store = self.store
-        let candidateMeta = library.recordings.prefix(80).map {
+        let scoredRecs = library.searchHistoryCandidates(for: question, limit: 24)
+        let candidateMeta = scoredRecs.map {
             (recording: $0, directory: store.directory(for: $0))
         }
+        let history = Array(libraryQAs.prefix(3).map { ($0.question, $0.answer) })
         let throttle = PartialStreamThrottle(interval: 0.08)
         let onPartialHandler: @Sendable (String) -> Void = { [weak self] partial in
             guard throttle.shouldEmit(partial) else { return }
@@ -77,6 +79,7 @@ extension IntelligenceStore {
                 let result = try await self.executeAgentLibraryQA(
                     question: question,
                     candidates: candidates,
+                    history: history,
                     onPartial: onPartialHandler
                 )
                 let entry = QAEntry(

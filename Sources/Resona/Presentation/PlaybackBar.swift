@@ -188,7 +188,54 @@ struct PlaybackBar: View {
                 HStack(spacing: 6) {
                     Button {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                            appState.qaExpanded.toggle()
+                            if appState.insightExpanded {
+                                appState.insightExpanded = false
+                            } else {
+                                appState.insightExpanded = true
+                                appState.qaExpanded = false
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "sparkles")
+                                .font(Theme.TypeScale.toolbarActionSemibold)
+                            Text(l.t("insight.title"))
+                                .font(Theme.TypeScale.toolbarActionSemibold)
+                                .lineLimit(1)
+                            if library.selectedInsight != nil && !appState.insightExpanded {
+                                Circle()
+                                    .fill(Theme.accent)
+                                    .frame(width: 6, height: 6)
+                            }
+                        }
+                        .foregroundStyle(appState.insightExpanded ? Theme.accent : .secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            appState.insightExpanded ? Theme.accentTint : Theme.subtleFill,
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule().stroke(
+                                appState.insightExpanded ? Theme.accentBorder : Color.clear,
+                                lineWidth: 1
+                            )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                    .fixedSize()
+                    .help(l.t("insight.title"))
+
+                    Button {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            let isQAActive = !appState.insightExpanded && appState.qaExpanded
+                            if isQAActive {
+                                appState.qaExpanded = false
+                            } else {
+                                appState.insightExpanded = false
+                                appState.qaExpanded = true
+                            }
                         }
                     } label: {
                         HStack(spacing: 5) {
@@ -197,22 +244,22 @@ struct PlaybackBar: View {
                             Text(l.t("qa.buttonTitle"))
                                 .font(Theme.TypeScale.toolbarActionSemibold)
                                 .lineLimit(1)
-                            if !library.selectedQAs.isEmpty && !appState.qaExpanded {
+                            if !library.selectedQAs.isEmpty && !(!appState.insightExpanded && appState.qaExpanded) {
                                 Circle()
                                     .fill(Theme.memoAccent)
                                     .frame(width: 6, height: 6)
                             }
                         }
-                        .foregroundStyle(appState.qaExpanded ? Theme.memoAccent : .secondary)
+                        .foregroundStyle(!appState.insightExpanded && appState.qaExpanded ? Theme.memoAccent : .secondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(
-                            appState.qaExpanded ? Theme.memoAccent.opacity(0.14) : Theme.subtleFill,
+                            !appState.insightExpanded && appState.qaExpanded ? Theme.memoAccent.opacity(0.14) : Theme.subtleFill,
                             in: Capsule()
                         )
                         .overlay(
                             Capsule().stroke(
-                                appState.qaExpanded ? Theme.memoAccent.opacity(0.35) : Color.clear,
+                                !appState.insightExpanded && appState.qaExpanded ? Theme.memoAccent.opacity(0.35) : Color.clear,
                                 lineWidth: 1
                             )
                         )

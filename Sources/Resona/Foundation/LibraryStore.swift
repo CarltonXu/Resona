@@ -34,6 +34,7 @@ final class LibraryStore: ObservableObject {
     @Published var storageBytes: Int64 = 0
     @Published var weeklyRecordingCount: Int = 0
     @Published var recentSprouts: [(recordingID: String, text: String, isTodo: Bool)] = []
+    @Published var homeActionItems: [WorkspaceActionItem] = []
     // Rename / delete confirmation state (no State wrapper available).
     @Published var renamingRecordingID: String?
     @Published var renameDraft: String = ""
@@ -52,6 +53,7 @@ final class LibraryStore: ObservableObject {
     /// the app's existing error banner.
     var onSelectionChanged: (() -> Void)?
     var onError: ((String) -> Void)?
+    var onRecordingDeleted: ((String) -> Void)?
 
     private let store: RecordingStore
     private let settings: AppSettings
@@ -189,6 +191,9 @@ final class LibraryStore: ObservableObject {
             segments: isSelected ? selectedSegments : store.loadSegments(in: directory),
             insight: isSelected ? selectedInsight : store.loadInsight(in: directory),
             minutesMarkdown: isSelected ? selectedMinutesMarkdown : store.loadMinutesMarkdown(in: directory),
+            scratchpad: store.loadScratchpad(in: directory),
+            qas: isSelected ? selectedQAs : store.loadQAs(in: directory),
+            screenTexts: store.loadScreenTexts(in: directory),
             isChinese: settings.l10n.isChinese
         )
     }
@@ -225,10 +230,11 @@ final class LibraryStore: ObservableObject {
             self.recomputeDerivedCounts()
 
             self.indexTask = Task { [weak self] in
-                let (bytes, index, history, sprouts) = await Task.detached(priority: .utility) {
+                let (bytes, index, history, sprouts, actionItems) = await Task.detached(priority: .utility) {
                     var built: [String: LibrarySearch.IndexEntry] = [:]
                     var builtHistory: [String: HistoryIndexEntry] = [:]
                     var collectedSprouts: [(recordingID: String, text: String, isTodo: Bool)] = []
+                    var actionSources: [(id: String, title: String, minutesMarkdown: String, insightTodos: [String])] = []
                     for recording in listed {
                         if Task.isCancelled { break }
                         let directory = store.directory(for: recording)
@@ -237,6 +243,14 @@ final class LibraryStore: ObservableObject {
                         let speakerNames = Array(Set(loadedSegments.compactMap { $0.speakerName })).filter { !$0.isEmpty }
                         let minutes = store.loadMinutesMarkdown(in: directory)
                         let loadedInsight = store.loadInsight(in: directory)
+                        if recording.kind != .screenWatch {
+                            actionSources.append((
+                                id: recording.id,
+                                title: recording.title,
+                                minutesMarkdown: minutes,
+                                insightTodos: loadedInsight?.todos ?? []
+                            ))
+                        }
                         var extraParts: [String] = []
                         if let sum = recording.summary, !sum.isEmpty { extraParts.append(sum) }
                         if !speakerNames.isEmpty { extraParts.append(speakerNames.joined(separator: " ")) }
@@ -279,13 +293,15 @@ final class LibraryStore: ObservableObject {
                             }
                         }
                     }
-                    return (store.totalBytes(), built, builtHistory, sprouts: collectedSprouts)
+                    let extractedItems = ActionItemsExtractor.extract(from: actionSources, limit: 8)
+                    return (store.totalBytes(), built, builtHistory, sprouts: collectedSprouts, actionItems: extractedItems)
                 }.value
                 guard !Task.isCancelled, let self, self.refreshGeneration == generation else { return }
                 self.storageBytes = bytes
                 self.searchIndex = index
                 self.historyIndex = history
                 self.recentSprouts = sprouts
+                self.homeActionItems = actionItems
             }
         }
     }
@@ -708,13 +724,71 @@ final class LibraryStore: ObservableObject {
     }
 
     func delete(_ recording: Recording) {
+        let wasSelected = selectedRecordingID == recording.id
         artifactCache.removeValue(forKey: recording.id)
         artifactCacheOrder.removeAll { $0 == recording.id }
         let deletedBytes = store.bytes(of: recording)
         try? store.delete(recording: recording)
         deletingRecording = nil
+        onRecordingDeleted?(recording.id)
         removeRecord(id: recording.id)
+        homeActionItems.removeAll { $0.recordingID == recording.id }
+        if wasSelected {
+            playback.load(directory: nil, segments: [])
+        }
         storageBytes = max(0, storageBytes - deletedBytes)
+    }
+
+    func refreshActionItemsSnapshot() {
+        let listed = recordings.filter { $0.kind != .screenWatch }
+        let store = self.store
+        Task { [weak self] in
+            let items = await Task.detached(priority: .utility) {
+                let sources = listed.map { rec in
+                    let dir = store.directory(for: rec)
+                    return (
+                        id: rec.id,
+                        title: rec.title,
+                        minutesMarkdown: store.loadMinutesMarkdown(in: dir),
+                        insightTodos: store.loadInsight(in: dir)?.todos ?? []
+                    )
+                }
+                return ActionItemsExtractor.extract(from: sources, limit: 8)
+            }.value
+            guard let self else { return }
+            self.homeActionItems = items
+        }
+    }
+
+    /// Search across ALL recordings using the pre-built `historyIndex` (no 80-item truncation),
+    /// returning top matching records so Cross-Library Q&A reaches older meetings too.
+    func searchHistoryCandidates(for query: String, limit: Int = 24) -> [Recording] {
+        let nonScreen = recordings.filter { $0.kind != .screenWatch }
+        guard !historyIndex.isEmpty else {
+            return Array(nonScreen.prefix(limit))
+        }
+        let terms = LibrarySearch.terms(from: query)
+        guard !terms.isEmpty else {
+            return Array(nonScreen.prefix(limit))
+        }
+        let scored = nonScreen.compactMap { rec -> (Recording, Int)? in
+            guard let entry = historyIndex[rec.id] else { return nil }
+            let count = LibrarySearch.matchCount(index: entry.entry, terms: terms)
+            return count > 0 ? (rec, count) : nil
+        }.sorted { lhs, rhs in
+            if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
+            return lhs.0.startedAt > rhs.0.startedAt
+        }
+        return Array(scored.prefix(limit).map(\.0))
+    }
+
+    func invalidateAfterAudioCleanup() {
+        artifactCache.removeAll()
+        artifactCacheOrder.removeAll()
+        if selectedRecordingID != nil {
+            reloadSelectedPlayback()
+        }
+        refresh()
     }
 
     // MARK: - Export (registry, blueprint §3.3)
@@ -767,6 +841,9 @@ struct RecordingSnapshot {
     let segments: [Segment]
     let insight: Insight?
     let minutesMarkdown: String
+    var scratchpad: String = ""
+    var qas: [QAEntry] = []
+    var screenTexts: [ScreenTextEntry] = []
     let isChinese: Bool
 
     func audioURL(for track: Track) -> URL? {
@@ -840,6 +917,9 @@ enum ExportRegistry {
                 segments: snapshot.segments,
                 insight: snapshot.insight,
                 minutesMarkdown: snapshot.minutesMarkdown,
+                scratchpad: snapshot.scratchpad,
+                qas: snapshot.qas,
+                screenTexts: snapshot.screenTexts,
                 isChinese: snapshot.isChinese)
             try text.write(to: url, atomically: true, encoding: .utf8)
         }),
@@ -860,6 +940,9 @@ enum ExportRegistry {
                 segments: snapshot.segments,
                 insight: snapshot.insight,
                 minutesMarkdown: snapshot.minutesMarkdown,
+                scratchpad: snapshot.scratchpad,
+                qas: snapshot.qas,
+                screenTexts: snapshot.screenTexts,
                 isChinese: snapshot.isChinese,
                 to: url
             )
@@ -912,6 +995,9 @@ enum ExportRegistry {
                 recording: snapshot.recording,
                 segments: snapshot.segments,
                 insight: snapshot.insight,
+                scratchpad: snapshot.scratchpad,
+                qas: snapshot.qas,
+                screenTexts: snapshot.screenTexts,
                 isChinese: snapshot.isChinese
             )
             try text.write(to: url, atomically: true, encoding: .utf8)
@@ -933,6 +1019,9 @@ enum ExportRegistry {
                 segments: snapshot.segments,
                 insight: snapshot.insight,
                 minutesMarkdown: snapshot.minutesMarkdown,
+                scratchpad: snapshot.scratchpad,
+                qas: snapshot.qas,
+                screenTexts: snapshot.screenTexts,
                 isChinese: snapshot.isChinese)
         }),
         systemImage: "doc.on.doc"
@@ -948,6 +1037,10 @@ enum ExportRegistry {
                 mic: snapshot.audioURL(for: .mic),
                 to: url)
         }),
+        unavailableReason: { snapshot in
+            (snapshot.audioURL(for: .system) == nil && snapshot.audioURL(for: .mic) == nil)
+                ? "playback.noAudio" : nil
+        },
         suggestedFilename: {
             TranscriptExporter.sanitizedFilename($0.recording.title, suffix: "mixed", extension: "m4a")
         },

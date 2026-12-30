@@ -279,7 +279,8 @@ struct MinutesTranslationCache: Codable, Equatable {
         transcript: String,
         templateID: String,
         focusPrompt: String,
-        model: String
+        model: String,
+        extraContext: String = ""
     ) -> String {
         // Stable FNV-1a 64-bit fingerprint (deterministic across launches).
         var hash: UInt64 = 14_695_981_039_346_656_037
@@ -295,6 +296,9 @@ struct MinutesTranslationCache: Codable, Equatable {
         mix(templateID)
         mix(focusPrompt)
         mix(model)
+        if !extraContext.isEmpty {
+            mix(extraContext)
+        }
         return String(hash, radix: 16)
     }
 }

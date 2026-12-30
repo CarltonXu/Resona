@@ -6008,6 +6008,323 @@ do {
                "seenIsolation: active session screen text routes to live recording")
     check(!ScreenTextSessionIsolation.inheritPreSessionEntriesOnBegin,
           "seenIsolation: pre-session 所见 buffer must never carry into later meetings")
+
+    // 21. Closed-Loop Phases 1–4 hardening (Meeting alert, Pinned mic, Desktop safety,
+    //     Library Q&A scoring, Interactive Minutes todos, ScreenWatch exports,
+    //     Meeting auto-stop tracker, Backup merge & Sanitized diagnostics).
+    checkEqual(
+        MeetingAlertPolicy.detectActiveMeetingApp(
+            processes: [.init(bundleID: "com.carlton.resona", isRunningInput: true)],
+            runningBundleIDs: ["com.bytedance.feishu"],
+            ownMicOnly: true,
+            defaultInputRunning: true,
+            isChinese: true
+        ),
+        nil,
+        "meetingAlert: Resona wake mic alone does not false-trigger background Feishu"
+    )
+    checkEqual(
+        MeetingAlertPolicy.detectActiveMeetingApp(
+            processes: [.init(bundleID: "com.bytedance.feishu", isRunningInput: true)],
+            runningBundleIDs: ["com.bytedance.feishu"],
+            ownMicOnly: false,
+            defaultInputRunning: true,
+            isChinese: true
+        ),
+        "飞书",
+        "meetingAlert: active CoreAudio input process detects Feishu call"
+    )
+
+    let pinnedContext = MicTrackContext(
+        state: .recording,
+        micDesired: true,
+        micRunning: true,
+        systemRunning: true,
+        activeDeviceID: "usb-shure-uid",
+        newDefaultDeviceID: "airpods-uid",
+        newDefaultAvailable: true,
+        preferredDeviceID: "usb-shure-uid",
+        preferredDeviceAvailable: true
+    )
+    checkEqual(
+        MicDeviceChangePolicy.decide(event: .defaultInputChanged, context: pinnedContext),
+        .ignore,
+        "micPolicy: pinned available device ignores default input change"
+    )
+    checkEqual(
+        MicDeviceChangePolicy.decide(event: .engineConfigurationChanged, context: pinnedContext),
+        .restartMicTrack,
+        "micPolicy: engineConfigurationChanged still recovers pinned mic track"
+    )
+
+    let secureBox = PetRect(origin: PetPoint(x: 100, y: 100), size: PetSize(width: 200, height: 32))
+    let riskyBtn = DesktopElementEntry(
+        id: 7, role: "AXButton", name: "删除账号", value: nil,
+        x: 300, y: 300, width: 90, height: 30, isEnabled: true, isSecure: false, isInteractive: true
+    )
+    check(
+        DesktopSafetyGate.requiresConfirmation(
+            command: .clickPoint(x: 150, y: 116),
+            targetElement: nil,
+            secureRects: [secureBox],
+            elements: [riskyBtn],
+            targetGlobalPoint: PetPoint(x: 150, y: 116)
+        ) != nil,
+        "safetyGate: clickPoint inside secure rect requires confirmation"
+    )
+    check(
+        DesktopSafetyGate.requiresConfirmation(
+            command: .doubleClickPoint(x: 320, y: 315),
+            targetElement: nil,
+            secureRects: [],
+            elements: [riskyBtn],
+            targetGlobalPoint: PetPoint(x: 320, y: 315)
+        ) != nil,
+        "safetyGate: clickPoint hitting risky AX element requires confirmation"
+    )
+    check(
+        DesktopSafetyGate.requiresConfirmation(
+            command: .typeElement(elementID: nil, text: "hello"),
+            targetElement: nil,
+            secureRects: [secureBox]
+        ) != nil,
+        "safetyGate: unpinned typeElement with secure field visible requires confirmation"
+    )
+    check(
+        DesktopSafetyGate.requiresConfirmation(command: .pressKey("Cmd+Q"), targetElement: nil) != nil,
+        "safetyGate: destructive key chord Cmd+Q requires confirmation"
+    )
+    checkEqual(
+        DesktopSafetyGate.requiresConfirmation(command: .pressKey("Return"), targetElement: nil),
+        nil,
+        "safetyGate: harmless Return key executes without confirmation"
+    )
+
+    let fpBase = MinutesTranslationCache.fingerprint(
+        transcript: "hello", templateID: "default", focusPrompt: "", model: "gpt", extraContext: "a"
+    )
+    let fpChanged = MinutesTranslationCache.fingerprint(
+        transcript: "hello", templateID: "default", focusPrompt: "", model: "gpt", extraContext: "b"
+    )
+    check(fpBase != fpChanged, "minutesCache: extraContext shifts cache fingerprint")
+
+    let todoMd = "- [ ] 确认报价\n- [ ] 确认报价\n- [x] 已归档"
+    let toggledFirst = MinutesTodoToggler.toggleTodo(in: todoMd, lineIndex: 0, expectedText: "确认报价")
+    checkEqual(toggledFirst, "- [x] 确认报价\n- [ ] 确认报价\n- [x] 已归档",
+               "todoToggler: toggles target lineIndex cleanly when duplicates exist")
+    let toggledBack = MinutesTodoToggler.toggleTodo(in: toggledFirst ?? "", lineIndex: 0, expectedText: "确认报价")
+    checkEqual(toggledBack, todoMd, "todoToggler: toggles checked item back to unchecked")
+
+    let qaMeeting = Recording(
+        id: "qa-m1", kind: .meeting, title: "Q4 预算会",
+        startedAt: Date(timeIntervalSince1970: 1_760_000_000),
+        endedAt: Date(timeIntervalSince1970: 1_760_000_600),
+        directoryName: "qa-m1"
+    )
+    let qaSeen = Recording(
+        id: "qa-sw1", kind: .screenWatch, title: "今日所见",
+        startedAt: Date(timeIntervalSince1970: 1_760_001_000),
+        endedAt: Date(timeIntervalSince1970: 1_760_001_200),
+        directoryName: "qa-sw1"
+    )
+    let noMatchChunks = LibrarySearchScorer.selectEvidence(
+        question: "完全不存在的量子加密议题",
+        candidates: [(qaMeeting, [final("今天讨论服务器扩容")], nil, "## 结论\n按计划推进")]
+    )
+    checkEqual(noMatchChunks, [], "libraryQA: unmatched query returns empty instead of unrelated meetings")
+    let minutesHitChunks = LibrarySearchScorer.selectEvidence(
+        question: "预算",
+        candidates: [
+            (qaMeeting, [], nil, "## 预算分配\n\n今年 Q4 预算上限为 200 万。"),
+            (qaSeen, [], nil, "## 预算屏幕记录")
+        ]
+    )
+    check(minutesHitChunks.count == 2
+          && minutesHitChunks.allSatisfy { $0.recordingID == "qa-m1" }
+          && minutesHitChunks.contains { $0.excerpt.contains("200 万") },
+          "libraryQA: retrieves matching Smart Minutes paragraph and excludes .screenWatch")
+
+    var seenExportRec = qaSeen
+    seenExportRec.summary = "浏览器页面巡检摘要"
+    let seenEntry = ScreenTextEntry(
+        capturedAt: Date(timeIntervalSince1970: 1_760_001_100),
+        appName: "Safari", windowTitle: "Dashboard", text: "Cluster healthy: 12 nodes"
+    )
+    let qaTurn = QAEntry(
+        question: "节点状态如何？", answer: "12 个节点全部健康。",
+        createdAt: Date(timeIntervalSince1970: 1_760_001_150), model: "test"
+    )
+    let seenMd = LibraryMarkdown.document(
+        recording: seenExportRec, segments: [], insight: nil,
+        minutesMarkdown: "", scratchpad: "记住检查证书", qas: [qaTurn], screenTexts: [seenEntry], isChinese: true
+    )
+    check(seenMd.contains("浏览器页面巡检摘要") && seenMd.contains("Cluster healthy")
+          && seenMd.contains("12 个节点全部健康") && seenMd.contains("记住检查证书"),
+          "export: Markdown includes summary, scratchpad, Q&A, and .screenWatch screenTexts")
+    let seenTxt = TranscriptExporter.plainText(
+        recording: seenExportRec, segments: [], insight: nil,
+        scratchpad: "记住检查证书", qas: [qaTurn], screenTexts: [seenEntry], isChinese: true
+    )
+    check(seenTxt.contains("Cluster healthy") && seenTxt.contains("记住检查证书"),
+          "export: plainText includes .screenWatch screenTexts and scratchpad")
+    let seenDocx = TranscriptExporter.docxXMLParts(
+        recording: seenExportRec, segments: [], insight: nil,
+        minutesMarkdown: "", scratchpad: "记住检查证书", qas: [qaTurn], screenTexts: [seenEntry], isChinese: true
+    )
+    check(seenDocx.contains(where: { $0.path == "word/document.xml" && $0.xml.contains("Cluster healthy") }),
+          "export: DOCX includes .screenWatch screenTexts")
+
+    var autoStop = MeetingAutoStopTracker()
+    let tStart = Date(timeIntervalSince1970: 10_000)
+    // Background Feishu open without running input must never false-stop on exit.
+    check(!autoStop.update(
+        enabled: true, isMeetingRecording: true, processes: [],
+        runningBundleIDs: ["com.bytedance.feishu"], maxLevel: 0.05, now: tStart
+    ), "autoStop: idle background Feishu does not attach tracker")
+    check(!autoStop.update(
+        enabled: true, isMeetingRecording: true, processes: [],
+        runningBundleIDs: [], maxLevel: 0.0, now: tStart.addingTimeInterval(60)
+    ), "autoStop: closing background Feishu does not stop unrelated recording")
+
+    // Active Zoom call stops after exit + quiet grace, or stays open if audio remains active.
+    check(!autoStop.update(
+        enabled: true, isMeetingRecording: true,
+        processes: [.init(bundleID: "us.zoom.xos", isRunningInput: true)],
+        runningBundleIDs: ["us.zoom.xos"], maxLevel: 0.04, now: tStart
+    ), "autoStop: running Zoom call keeps recording")
+    check(!autoStop.update(
+        enabled: true, isMeetingRecording: true, processes: [],
+        runningBundleIDs: [], maxLevel: 0.0, now: tStart.addingTimeInterval(10)
+    ), "autoStop: exit arms quiet countdown without immediate stop")
+    check(autoStop.update(
+        enabled: true, isMeetingRecording: true, processes: [],
+        runningBundleIDs: [], maxLevel: 0.0, now: tStart.addingTimeInterval(35)
+    ), "autoStop: exited Zoom + quiet >= 20s stops meeting recording")
+
+    autoStop.reset()
+    _ = autoStop.update(
+        enabled: true, isMeetingRecording: true,
+        processes: [.init(bundleID: "com.bytedance.feishu", isRunningInput: true)],
+        runningBundleIDs: ["com.bytedance.feishu"], maxLevel: 0.04, now: tStart
+    )
+    check(!autoStop.update(
+        enabled: true, isMeetingRecording: true, processes: [],
+        runningBundleIDs: ["com.bytedance.feishu"], maxLevel: 0.0, now: tStart.addingTimeInterval(30)
+    ), "autoStop: Feishu still open waits full 45s quiet window after call ends")
+    check(autoStop.update(
+        enabled: true, isMeetingRecording: true, processes: [],
+        runningBundleIDs: ["com.bytedance.feishu"], maxLevel: 0.0, now: tStart.addingTimeInterval(80)
+    ), "autoStop: Feishu call ended + silent >= 45s stops even if chat window stays open")
+
+    // Backup staging root resolution, non-destructive merge, and diagnostics sanitization.
+    let fmTest = FileManager.default
+    let sandbox = fmTest.temporaryDirectory.appendingPathComponent("resona-core-test-\(UUID().uuidString)", isDirectory: true)
+    try? fmTest.createDirectory(at: sandbox, withIntermediateDirectories: true)
+    defer { try? fmTest.removeItem(at: sandbox) }
+
+    let wrappedStaging = sandbox.appendingPathComponent("staging", isDirectory: true)
+    let nestedRoot = wrappedStaging.appendingPathComponent("MyBackup", isDirectory: true)
+    let srcRecs = nestedRoot.appendingPathComponent("recordings/r-new", isDirectory: true)
+    try? fmTest.createDirectory(at: srcRecs, withIntermediateDirectories: true)
+    try? "wrong\tright\nold\tnew\n".write(
+        to: nestedRoot.appendingPathComponent("glossary-asr.tsv"), atomically: true, encoding: .utf8
+    )
+    let vp1 = SpeakerProfile(id: "sp1", name: "Alice", role: "PM", relationship: "", notes: "", centroid: [1, 0], sampleCount: 1)
+    let vp2 = SpeakerProfile(id: "sp2", name: "Bob", role: "Eng", relationship: "", notes: "", centroid: [0, 1], sampleCount: 2)
+    if let vpData2 = try? RecordingStore.encoder().encode([vp2]) {
+        try? vpData2.write(to: nestedRoot.appendingPathComponent("voiceprints.json"))
+    }
+    checkEqual(
+        DataStoragePaths.resolveUnpackedBackupRoot(in: wrappedStaging)?.lastPathComponent,
+        "MyBackup",
+        "backup: resolves wrapped subfolder automatically"
+    )
+    let targetRoot = sandbox.appendingPathComponent("target", isDirectory: true)
+    try? fmTest.createDirectory(at: targetRoot, withIntermediateDirectories: true)
+    try? "wrong\tright\n".write(
+        to: targetRoot.appendingPathComponent("glossary-asr.tsv"), atomically: true, encoding: .utf8
+    )
+    if let vpData1 = try? RecordingStore.encoder().encode([vp1]) {
+        try? vpData1.write(to: targetRoot.appendingPathComponent("voiceprints.json"))
+    }
+    if let srcResolved = DataStoragePaths.resolveUnpackedBackupRoot(in: wrappedStaging) {
+        let mergedCount = (try? DataStoragePaths.mergeBackupData(from: srcResolved, to: targetRoot)) ?? 0
+        check(mergedCount >= 3, "backup: merges new recordings, glossary rules, and voiceprints")
+    } else {
+        check(false, "backup: should resolve staging folder")
+    }
+    if let mergedVPData = try? Data(contentsOf: targetRoot.appendingPathComponent("voiceprints.json")),
+       let mergedProfiles = try? RecordingStore.decoder().decode([SpeakerProfile].self, from: mergedVPData) {
+        checkEqual(Set(mergedProfiles.map(\.id)), Set(["sp1", "sp2"]),
+                   "backup: merges voiceprint profiles without clobbering existing profiles")
+    } else {
+        check(false, "backup: merged voiceprints.json readable")
+    }
+    if let mergedGloss = try? String(contentsOf: targetRoot.appendingPathComponent("glossary-asr.tsv"), encoding: .utf8) {
+        let lines = mergedGloss.components(separatedBy: .newlines).filter { !$0.isEmpty }
+        checkEqual(lines.count, 2, "backup: glossary union deduplicates existing rules")
+    } else {
+        check(false, "backup: merged glossary readable")
+    }
+
+    let diagText = DiagnosticsReportBuilder.format(
+        DiagnosticsReportBuilder.Snapshot(
+            appVersion: "0.15.4",
+            osVersion: "macOS 15.0",
+            architecture: "arm64",
+            dataDirectoryPath: "/Users/alice/Library/Application Support/Resona",
+            asrEngineMode: "auto",
+            asrModelFamily: "sensevoice",
+            engineReady: true,
+            whisperReady: false,
+            pythonFallbackAvailable: false,
+            hasMicrophone: true,
+            micDevices: ["Built-in Mic [builtIn] *"],
+            recordingCount: 12,
+            storageFormatted: "24 MB",
+            saveAudioFiles: true,
+            autoStopWhenMeetingEnds: true,
+            proactiveScoutEnabled: true,
+            screenTextToLLMEnabled: false,
+            ttsProvider: "system",
+            skillCount: 2,
+            mcpCount: 1,
+            recentSetupLogs: ["Loaded /Users/alice/Library/Application Support/Resona/vad.onnx"]
+        ),
+        homeDirectory: "/Users/alice"
+    )
+    check(diagText.contains("~/Library/Application Support/Resona") && !diagText.contains("/Users/alice"),
+          "diagnostics: sanitizes user home path while keeping non-secret diagnostics")
+
+    // Voiceprint non-overmerging: moderately similar (~0.48) distinct speaker is NOT merged.
+    let vpHost = Segment(track: .system, start: 1, end: 4, language: "zh", rawText: "主持人发言", text: "主持人发言",
+                         speakerID: "sys-1", speakerName: "说话人 A")
+    let vpGuest = Segment(track: .system, start: 5, end: 9, language: "zh", rawText: "嘉宾回答", text: "嘉宾回答",
+                          speakerID: "sys-2", speakerName: "说话人 B")
+    let vpNonMergeEmbs: [UUID: [Float]] = [
+        vpHost.id: [1, 0, 0, 0],
+        vpGuest.id: [0.48, 0.877, 0, 0], // cosine ~0.48 < 0.56 (must stay separate)
+    ]
+    let nonMergePlan = VoiceprintTagPlanner.plan(
+        for: vpHost,
+        in: [vpHost, vpGuest],
+        embeddingsBySegmentID: vpNonMergeEmbs,
+        enrolledProfileIDs: [],
+        includeSimilarClusters: true
+    )
+    check(!nonMergePlan.matchedSegmentIDs.contains(vpGuest.id),
+          "voiceprint: distinct speaker with 0.48 cosine is not auto-merged when tagging")
+
+    var nonMergeSegs = [vpHost, vpGuest]
+    let nonMergeRC = VoiceprintTagPlanner.reclusterRecording(
+        segments: &nonMergeSegs,
+        embeddingsBySegmentID: vpNonMergeEmbs,
+        profiles: [SpeakerProfile(id: "host-1", name: "Host", role: "", relationship: "",
+                                  notes: "", centroid: [1, 0, 0, 0], sampleCount: 1)],
+        isChinese: true
+    )
+    check(nonMergeRC >= 0 && nonMergeSegs[0].speakerID == "host-1" && nonMergeSegs[1].speakerID == "sys-2",
+          "voiceprint: recluster matches host >=0.56 while keeping 0.48 guest speaker separate")
 }
 
 // MARK: - Result

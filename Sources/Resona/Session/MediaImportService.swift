@@ -96,10 +96,37 @@ extension SessionStore {
             }
         }
         group.notify(queue: .main) { [weak self] in
-            guard let self, !urls.isEmpty else { return }
-            self.enqueueMediaImports(urls)
+            guard let self else { return }
+            let expanded = Self.expandDroppedMediaURLs(urls)
+            guard !expanded.isEmpty else {
+                self.onError?(self.settings.l10n.t("import.unsupportedFormat"))
+                return
+            }
+            self.enqueueMediaImports(expanded)
         }
         return true
+    }
+
+    private static func expandDroppedMediaURLs(_ urls: [URL]) -> [URL] {
+        let fm = FileManager.default
+        var results: [URL] = []
+        for url in urls {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                let children = (try? fm.contentsOfDirectory(
+                    at: url,
+                    includingPropertiesForKeys: nil,
+                    options: [.skipsHiddenFiles]
+                )) ?? []
+                for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
+                where supportedImportExtensions.contains(child.pathExtension.lowercased()) {
+                    results.append(child)
+                }
+            } else if supportedImportExtensions.contains(url.pathExtension.lowercased()) {
+                results.append(url)
+            }
+        }
+        return results
     }
 
     func importMedia(from sourceURL: URL) {
@@ -108,8 +135,11 @@ extension SessionStore {
 
     func enqueueMediaImports(_ urls: [URL]) {
         guard state == .idle else { return }
-        let valid = urls.filter { Self.supportedImportExtensions.contains($0.pathExtension.lowercased()) }
-        guard !valid.isEmpty else { return }
+        let expanded = Self.expandDroppedMediaURLs(urls)
+        guard !expanded.isEmpty else {
+            onError?(settings.l10n.t("import.unsupportedFormat"))
+            return
+        }
         setup.refreshEngineReady()
         guard setup.engineReady else {
             onError?(settings.l10n.t("error.engineNotReady"))
@@ -117,21 +147,24 @@ extension SessionStore {
         }
 
         if isImportingMedia {
-            pendingImportQueue.append(contentsOf: valid)
+            pendingImportQueue.append(contentsOf: expanded)
             importQueueCount = pendingImportQueue.count
             return
         }
 
-        let first = valid[0]
-        if valid.count > 1 {
-            pendingImportQueue.append(contentsOf: valid.dropFirst())
+        batchImportFailures.removeAll()
+        let first = expanded[0]
+        if expanded.count > 1 {
+            pendingImportQueue.append(contentsOf: expanded.dropFirst())
         }
         importQueueCount = pendingImportQueue.count
         startSingleMediaImport(from: first)
     }
 
     private func startSingleMediaImport(from sourceURL: URL) {
-        onError?(nil)
+        if batchImportFailures.isEmpty {
+            onError?(nil)
+        }
         isImportingMedia = true
         importProgress = 0
         importMediaTitle = sourceURL.deletingPathExtension().lastPathComponent
@@ -144,6 +177,7 @@ extension SessionStore {
 
     func cancelMediaImport() {
         pendingImportQueue.removeAll()
+        batchImportFailures.removeAll()
         importQueueCount = 0
         importTask?.cancel()
         importTask = nil
@@ -159,6 +193,8 @@ extension SessionStore {
         var engine: ASREngine?
         var acceptsSegments = true
         var tempTranscodedURL: URL?
+        var collectedEmbeddings: [UUID: [Float]] = [:]
+        var collectedSegments: [Segment] = []
         defer {
             if let tempTranscodedURL {
                 try? fm.removeItem(at: tempTranscodedURL)
@@ -174,24 +210,33 @@ extension SessionStore {
                 }
                 let scratch = fm.temporaryDirectory
                     .appendingPathComponent("resona-import-\(UUID().uuidString).m4a")
-                try await Task.detached(priority: .userInitiated) {
-                    let proc = Process()
-                    proc.executableURL = ffmpeg
-                    proc.arguments = [
-                        "-y", "-i", sourceURL.path,
-                        "-vn", "-ac", "2", "-ar", "48000",
-                        "-c:a", "aac", "-b:a", "128k",
-                        scratch.path
-                    ]
-                    let errPipe = Pipe()
-                    proc.standardError = errPipe
-                    proc.standardOutput = Pipe()
-                    try proc.run()
-                    proc.waitUntilExit()
-                    guard proc.terminationStatus == 0 else {
-                        throw CaptureError.message("FFmpeg failed converting .\(ext) media")
-                    }
-                }.value
+                let procHolder = CancelableProcessHolder()
+                try await withTaskCancellationHandler {
+                    try await Task.detached(priority: .userInitiated) {
+                        try Task.checkCancellation()
+                        let proc = Process()
+                        proc.executableURL = ffmpeg
+                        proc.arguments = [
+                            "-y", "-i", sourceURL.path,
+                            "-vn", "-ac", "2", "-ar", "48000",
+                            "-c:a", "aac", "-b:a", "128k",
+                            scratch.path
+                        ]
+                        let errPipe = Pipe()
+                        proc.standardError = errPipe
+                        proc.standardOutput = Pipe()
+                        try proc.run()
+                        procHolder.set(proc)
+                        proc.waitUntilExit()
+                        procHolder.set(nil)
+                        try Task.checkCancellation()
+                        guard proc.terminationStatus == 0 else {
+                            throw CaptureError.message("FFmpeg failed converting .\(ext) media")
+                        }
+                    }.value
+                } onCancel: {
+                    procHolder.cancel()
+                }
                 tempTranscodedURL = scratch
                 readableURL = scratch
             } else {
@@ -200,7 +245,7 @@ extension SessionStore {
 
             let asset = AVURLAsset(url: readableURL)
             let audioTracks = try await asset.loadTracks(withMediaType: .audio)
-            guard let audioTrack = audioTracks.first else {
+            guard !audioTracks.isEmpty else {
                 throw CaptureError.message(settings.l10n.t("import.noAudioTrack"))
             }
             let durationTime = try await asset.load(.duration)
@@ -209,6 +254,7 @@ extension SessionStore {
                 throw CaptureError.message(settings.l10n.t("import.tooShort"))
             }
             let videoTracks = try await asset.loadTracks(withMediaType: .video)
+            let saveAudioToDisk = settings.saveAudioFiles
             let isPureM4A = readableURL.pathExtension.lowercased() == "m4a" && videoTracks.isEmpty
 
             let (recording, directory) = try store.create(kind: .imported, title: title)
@@ -216,7 +262,7 @@ extension SessionStore {
             createdDir = directory
 
             let systemM4AURL = directory.appendingPathComponent("system.m4a")
-            if isPureM4A {
+            if saveAudioToDisk && isPureM4A {
                 try fm.copyItem(at: readableURL, to: systemM4AURL)
             }
 
@@ -224,10 +270,8 @@ extension SessionStore {
             engine = asr
 
             let importTracker = SessionSpeakerTracker()
-            var collectedEmbeddings: [UUID: [Float]] = [:]
             let voiceprintOn = settings.voiceprintEnabled
             let isChinese = settings.l10n.isChinese
-            var collectedSegments: [Segment] = []
             // acceptsSegments closes once import saves/cancels: late
             // callbacks after a drain timeout must not mutate UI state
             // that no longer matches what was persisted.
@@ -292,11 +336,22 @@ extension SessionStore {
                     AVLinearPCMIsNonInterleaved: false,
                     AVLinearPCMIsBigEndianKey: false,
                 ]
-                let trackOutput = AVAssetReaderTrackOutput(
-                    track: audioTrack,
-                    outputSettings: outputSettings
-                )
-                trackOutput.alwaysCopiesSampleData = false
+                let trackOutput: AVAssetReaderOutput
+                if audioTracks.count > 1 {
+                    let mix = AVAssetReaderAudioMixOutput(
+                        audioTracks: audioTracks,
+                        audioSettings: outputSettings
+                    )
+                    mix.alwaysCopiesSampleData = false
+                    trackOutput = mix
+                } else {
+                    let single = AVAssetReaderTrackOutput(
+                        track: audioTracks[0],
+                        outputSettings: outputSettings
+                    )
+                    single.alwaysCopiesSampleData = false
+                    trackOutput = single
+                }
                 guard reader.canAdd(trackOutput) else {
                     throw CaptureError.message("Cannot configure audio reader output")
                 }
@@ -314,7 +369,7 @@ extension SessionStore {
                     try Task.checkCancellation()
 
                     if let pcmBuffer = Self.pcmBuffer(from: sampleBuffer) {
-                        if !isPureM4A {
+                        if saveAudioToDisk && !isPureM4A {
                             if writer == nil {
                                 writer = try M4AAudioWriter(
                                     outputURL: systemM4AURL,
@@ -405,9 +460,14 @@ extension SessionStore {
                 let nextURL = pendingImportQueue.removeFirst()
                 importQueueCount = pendingImportQueue.count
                 startSingleMediaImport(from: nextURL)
+            } else if !batchImportFailures.isEmpty {
+                let summary = batchImportFailures.joined(separator: "; ")
+                batchImportFailures.removeAll()
+                onError?(summary)
             }
         } catch is CancellationError {
             pendingImportQueue.removeAll()
+            batchImportFailures.removeAll()
             importQueueCount = 0
             acceptsSegments = false
             if let engine {
@@ -428,15 +488,36 @@ extension SessionStore {
             if let engine {
                 Task.detached(priority: .utility) { engine.stop() }
             }
-            if let createdDir {
-                try? fm.removeItem(at: createdDir)
+            // If partial transcript segments already arrived before decode failure, preserve them cleanly.
+            if let rec = createdRecording, let dir = createdDir, !collectedSegments.isEmpty {
+                var partial = rec
+                let span = collectedSegments.map(\.end).max() ?? 1
+                partial.endedAt = rec.startedAt.addingTimeInterval(max(1, span))
+                try? store.save(recording: partial, segments: collectedSegments, in: dir)
+                voiceprints.saveRecordingEmbeddings(collectedEmbeddings, in: dir)
+                onImportFinished?(partial, collectedSegments, dir)
+            } else {
+                if let createdDir {
+                    try? fm.removeItem(at: createdDir)
+                }
+                onImportAborted?(createdRecording?.id)
             }
-            onImportAborted?(createdRecording?.id)
-            onError?("\(error)")
+            batchImportFailures.append("\(sourceURL.lastPathComponent): \(error.localizedDescription)")
             isImportingMedia = false
             importProgress = 0
             importStatusText = ""
             importTask = nil
+            if !pendingImportQueue.isEmpty && state == .idle {
+                let nextURL = pendingImportQueue.removeFirst()
+                importQueueCount = pendingImportQueue.count
+                onError?(batchImportFailures.joined(separator: "; "))
+                startSingleMediaImport(from: nextURL)
+            } else {
+                importQueueCount = 0
+                let summary = batchImportFailures.joined(separator: "; ")
+                batchImportFailures.removeAll()
+                onError?(summary)
+            }
         }
     }
 
@@ -472,5 +553,25 @@ extension SessionStore {
             return String(format: "%d:%02d:%02d", h, m, s)
         }
         return String(format: "%02d:%02d", m, s)
+    }
+}
+
+private final class CancelableProcessHolder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+
+    func set(_ proc: Process?) {
+        lock.lock()
+        process = proc
+        lock.unlock()
+    }
+
+    func cancel() {
+        lock.lock()
+        let proc = process
+        lock.unlock()
+        if let proc, proc.isRunning {
+            proc.terminate()
+        }
     }
 }

@@ -52,6 +52,8 @@ struct RichMarkdownView: View {
 
     let markdown: String
     let style: Style
+    let searchQuery: String
+    var onToggleTodo: ((Int, String) -> Void)?
 
     /// Parsed blocks, cached across body evaluations. Parsing used
     /// to run inline in `body` (and every block built an
@@ -69,9 +71,16 @@ struct RichMarkdownView: View {
     @State private var blocks: [Block]
     @State private var parsedMarkdown: String
 
-    init(markdown: String, style: Style = .document) {
+    init(
+        markdown: String,
+        style: Style = .document,
+        searchQuery: String = "",
+        onToggleTodo: ((Int, String) -> Void)? = nil
+    ) {
         self.markdown = markdown
         self.style = style
+        self.searchQuery = searchQuery
+        self.onToggleTodo = onToggleTodo
         if let cached = Self.cachedBlocks(for: markdown) {
             _blocks = State(initialValue: cached)
             _parsedMarkdown = State(initialValue: markdown)
@@ -121,7 +130,7 @@ struct RichMarkdownView: View {
     private enum Block: Identifiable, Sendable {
         case heading(id: Int, level: Int, text: String)
         case quote(id: Int, text: String)
-        case todo(id: Int, checked: Bool, text: String)
+        case todo(id: Int, lineIndex: Int, checked: Bool, text: String)
         case bullet(id: Int, indent: Int, text: String)
         case ordered(id: Int, indent: Int, marker: String, text: String)
         case paragraph(id: Int, text: String)
@@ -134,7 +143,7 @@ struct RichMarkdownView: View {
             switch self {
             case .heading(let id, _, _),
                  .quote(let id, _),
-                 .todo(let id, _, _),
+                 .todo(let id, _, _, _),
                  .bullet(let id, _, _),
                  .ordered(let id, _, _, _),
                  .paragraph(let id, _),
@@ -240,12 +249,25 @@ struct RichMarkdownView: View {
                             in: RoundedRectangle(cornerRadius: style.isCompact ? 8 : 10,
                                                  style: .continuous))
 
-            case .todo(_, let checked, let text):
+            case .todo(_, let lineIndex, let checked, let text):
                 HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: checked ? "checkmark.square.fill" : "square")
-                        .font(bodyFont)
-                        .foregroundStyle(checked ? Theme.memoAccent : style.accent)
-                        .padding(.top, 2)
+                    if let onToggleTodo {
+                        Button {
+                            onToggleTodo(lineIndex, text)
+                        } label: {
+                            Image(systemName: checked ? "checkmark.square.fill" : "square")
+                                .font(bodyFont)
+                                .foregroundStyle(checked ? Theme.memoAccent : style.accent)
+                                .padding(.top, 2)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Image(systemName: checked ? "checkmark.square.fill" : "square")
+                            .font(bodyFont)
+                            .foregroundStyle(checked ? Theme.memoAccent : style.accent)
+                            .padding(.top, 2)
+                    }
                     inlineMarkdown(text)
                         .font(bodyFont)
                         .strikethrough(checked, color: style.secondaryText)
@@ -346,24 +368,39 @@ struct RichMarkdownView: View {
         return cache
     }()
 
-    static func inlineText(_ text: String) -> Text {
-        if let cached = inlineCache.object(forKey: text as NSString) {
+    static func inlineText(_ text: String, searchQuery: String = "") -> Text {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if q.isEmpty, let cached = inlineCache.object(forKey: text as NSString) {
             return Text(AttributedString(cached))
         }
         let processed = TimestampCitationPolicy.linkifyTimestamps(in: text)
         let opts = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace
         )
-        if let attr = try? AttributedString(markdown: processed, options: opts) {
-            inlineCache.setObject(
-                NSAttributedString(attr), forKey: text as NSString)
+        var attr = (try? AttributedString(markdown: processed, options: opts))
+            ?? AttributedString(text)
+        if q.isEmpty {
+            inlineCache.setObject(NSAttributedString(attr), forKey: text as NSString)
             return Text(attr)
         }
-        return Text(text)
+        let plain = String(attr.characters)
+        var cursor = plain.startIndex
+        let lowerPlain = plain.lowercased()
+        let lowerQ = q.lowercased()
+        while let range = lowerPlain.range(of: lowerQ, range: cursor..<lowerPlain.endIndex) {
+            let startOffset = plain.distance(from: plain.startIndex, to: range.lowerBound)
+            let len = plain.distance(from: range.lowerBound, to: range.upperBound)
+            let aStart = attr.index(attr.startIndex, offsetByCharacters: startOffset)
+            let aEnd = attr.index(aStart, offsetByCharacters: len)
+            attr[aStart..<aEnd].backgroundColor = Color.yellow.opacity(0.42)
+            attr[aStart..<aEnd].foregroundColor = .primary
+            cursor = range.upperBound
+        }
+        return Text(attr)
     }
 
     private func inlineMarkdown(_ text: String) -> Text {
-        Self.inlineText(text)
+        Self.inlineText(text, searchQuery: searchQuery)
     }
 
     private func tableView(headers: [String], rows: [[String]]) -> some View {
@@ -643,7 +680,7 @@ struct RichMarkdownView: View {
             // Checklist
             if trimmed.hasPrefix("- [ ] ") || trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ") {
                 let checked = !trimmed.hasPrefix("- [ ] ")
-                blocks.append(.todo(id: allocID(), checked: checked, text: String(trimmed.dropFirst(6))))
+                blocks.append(.todo(id: allocID(), lineIndex: i, checked: checked, text: String(trimmed.dropFirst(6))))
                 i += 1; continue
             }
 

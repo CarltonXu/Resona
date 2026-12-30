@@ -500,6 +500,69 @@ struct OnboardingView: View {
             }
             .padding(20)
             .cardStyle()
+
+            // Optional Desktop Pet / Screen Perception permissions (Screen Recording + Accessibility)
+            HStack(alignment: .top, spacing: 16) {
+                let screenOK = CGPreflightScreenCaptureAccess()
+                let axOK = AXIsProcessTrusted()
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(((screenOK && axOK) ? Color.green : Theme.accentSecondary).opacity(0.14))
+                        .frame(width: 44, height: 44)
+                    Image(systemName: "macwindow.on.rectangle")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle((screenOK && axOK) ? .green : Theme.accentSecondary)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(l.t("onboard.permDesktop"))
+                        .font(Theme.TypeScale.sectionTitle)
+                    Text(l.t("onboard.permDesktopBody"))
+                        .font(Theme.TypeScale.uiControl)
+                        .lineSpacing(3)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 12) {
+                        Label(
+                            l.t("settings.permScreenRecording"),
+                            systemImage: screenOK ? "checkmark.circle.fill" : "circle.dashed"
+                        )
+                        .font(Theme.TypeScale.toolbarAction)
+                        .foregroundStyle(screenOK ? .green : .secondary)
+
+                        Label(
+                            l.t("settings.permAccessibility"),
+                            systemImage: axOK ? "checkmark.circle.fill" : "circle.dashed"
+                        )
+                        .font(Theme.TypeScale.toolbarAction)
+                        .foregroundStyle(axOK ? .green : .secondary)
+                    }
+                    .padding(.top, 2)
+                }
+                Spacer()
+                if screenOK && axOK {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(.green)
+                } else {
+                    VStack(alignment: .trailing, spacing: 8) {
+                        if !screenOK {
+                            Button(l.t("home.permScreen")) {
+                                _ = CGRequestScreenCaptureAccess()
+                            }
+                            .buttonStyle(SoftButtonStyle())
+                        }
+                        if !axOK {
+                            Button(l.t("home.permAccessibility")) {
+                                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                            .buttonStyle(SoftButtonStyle())
+                        }
+                    }
+                }
+            }
+            .padding(20)
+            .cardStyle()
         }
     }
 
@@ -551,16 +614,6 @@ struct OnboardingView: View {
                 .labelsHidden()
                 .onChange(of: settings.asrModelFamily) { _, _ in
                     setup.refreshEngineReady()
-                }
-
-                if settings.asrModelFamily == "whisper" && !setup.isWhisperInstalled {
-                    HStack(spacing: 10) {
-                        Button(l.t("settings.whisperDownload")) {
-                            setup.runWhisperSetup()
-                        }
-                        .buttonStyle(SoftButtonStyle())
-                        .disabled(setup.setupRunning)
-                    }
                 }
 
                 HStack {

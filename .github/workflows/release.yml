@@ -89,6 +89,32 @@ jobs:
           shasum -a 256 "$OUT_DMG" > "${OUT_DMG}.sha256"
           ls -lh dist/
 
+      - name: Notarize & staple DMG (when Apple Developer credentials configured)
+        env:
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          MACOS_SIGNING_IDENTITY_HINT: ${{ vars.MACOS_SIGNING_IDENTITY }}
+        run: |
+          if [ -z "$APPLE_NOTARY_KEY_ID" ] || [ -z "$APPLE_NOTARY_ISSUER_ID" ] || [ -z "$APPLE_NOTARY_KEY" ]; then
+            echo "Apple notarization credentials not configured; skipping notarization"
+            exit 0
+          fi
+          DMG_PATH="$(ls dist/Resona-*.dmg | head -n 1)"
+          if [ -n "${MACOS_SIGNING_IDENTITY:-}" ]; then
+            codesign --force --sign "$MACOS_SIGNING_IDENTITY" --timestamp "$DMG_PATH"
+          fi
+          KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_NOTARY_KEY_ID}.p8"
+          echo "$APPLE_NOTARY_KEY" > "$KEY_PATH"
+          xcrun notarytool submit "$DMG_PATH" \
+            --key "$KEY_PATH" \
+            --key-id "$APPLE_NOTARY_KEY_ID" \
+            --issuer "$APPLE_NOTARY_ISSUER_ID" \
+            --wait
+          rm -f "$KEY_PATH"
+          xcrun stapler staple "$DMG_PATH"
+          shasum -a 256 "$DMG_PATH" > "${DMG_PATH}.sha256"
+
       - name: Cleanup macOS signing keychain
         if: always()
         run: |

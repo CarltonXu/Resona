@@ -47,7 +47,7 @@ final class VoiceprintStore: ObservableObject {
         VoiceprintPolicy.matchProfile(embedding: embedding, profiles: profiles, threshold: threshold)
     }
 
-    /// Enroll a new speaker or merge additional embeddings into an existing profile.
+    /// Enroll a new speaker or merge/rebuild embeddings into an existing profile.
     /// Returns `nil` when creating a new profile without any valid embeddings, so
     /// empty-centroid profiles never pollute `voiceprints.json`.
     @discardableResult
@@ -57,7 +57,8 @@ final class VoiceprintStore: ObservableObject {
         role: String,
         relationship: String,
         notes: String = "",
-        embeddings: [[Float]]
+        embeddings: [[Float]],
+        replaceCentroid: Bool = false
     ) -> SpeakerProfile? {
         let normalizedList = embeddings.map(VoiceprintVector.l2Normalize).filter { !$0.isEmpty }
         if let existingID, let idx = profiles.firstIndex(where: { $0.id == existingID }) {
@@ -67,12 +68,21 @@ final class VoiceprintStore: ObservableObject {
             p.relationship = relationship
             if !notes.isEmpty { p.notes = notes }
             if !normalizedList.isEmpty {
-                p.centroid = VoiceprintVector.mergeCentroid(
-                    existing: p.centroid,
-                    existingCount: p.sampleCount,
-                    newSamples: normalizedList
-                )
-                p.sampleCount += normalizedList.count
+                if replaceCentroid {
+                    p.centroid = VoiceprintVector.mergeCentroid(
+                        existing: [],
+                        existingCount: 0,
+                        newSamples: normalizedList
+                    )
+                    p.sampleCount = normalizedList.count
+                } else {
+                    p.centroid = VoiceprintVector.mergeCentroid(
+                        existing: p.centroid,
+                        existingCount: p.sampleCount,
+                        newSamples: normalizedList
+                    )
+                    p.sampleCount += normalizedList.count
+                }
             }
             p.updatedAt = Date()
             profiles[idx] = p

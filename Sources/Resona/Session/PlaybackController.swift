@@ -131,6 +131,10 @@ final class PlaybackController: ObservableObject {
     }
 
     func toggle() {
+        if isPlaying && players.values.allSatisfy({ !$0.isPlaying }) {
+            isPlaying = false
+            stopTimer()
+        }
         isPlaying ? pause() : play()
     }
 

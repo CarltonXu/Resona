@@ -224,6 +224,7 @@ def main() -> int:
         user_pairs = load_glossary(args.user_glossary)
         user_keys = {src for src, _ in user_pairs}
         glossary = [p for p in glossary if p[0] not in user_keys] + user_pairs
+    glossary.sort(key=lambda pair: len(pair[0]), reverse=True)
     pipelines = {
         track_id: TrackPipeline(name, args.vad_model, recognizer, glossary, batch_mode=args.batch)
         for track_id, name in TRACK_NAMES.items()

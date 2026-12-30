@@ -122,6 +122,14 @@ final class MenuBarStatusController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        let openMainItem = NSMenuItem(
+            title: l.t("pet.openMain"),
+            action: #selector(handleOpenMainWindow),
+            keyEquivalent: ""
+        )
+        openMainItem.target = self
+        menu.addItem(openMainItem)
+
         let settingsItem = NSMenuItem(
             title: l.t("menu.settings"),
             action: #selector(handleOpenSettings),
@@ -159,11 +167,16 @@ final class MenuBarStatusController: NSObject, NSMenuDelegate {
         appState?.session.togglePause()
     }
 
+    @objc private func handleOpenMainWindow() {
+        appState?.pet.openMainWindow()
+    }
+
     @objc private func handleOpenSettings() {
         appState?.openSettingsWindow()
     }
 
     @objc private func handleCheckUpdates() {
+        appState?.pet.openMainWindow()
         appState?.checkForUpdates(manual: true)
         appState?.showUpdateSheet = true
         NSApp.activate(ignoringOtherApps: true)

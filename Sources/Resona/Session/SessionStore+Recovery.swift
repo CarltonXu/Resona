@@ -85,6 +85,8 @@ extension SessionStore {
     }
 
     func handleMicDeviceEvent(_ event: MicDeviceEvent, attempt: Int = 0) {
+        let preferredUID = settings.preferredMicUID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let preferredAvailable = !preferredUID.isEmpty && AudioDeviceCatalog.deviceID(forUID: preferredUID) != nil
         let context = MicTrackContext(
             state: state,
             micDesired: micDesired,
@@ -92,7 +94,9 @@ extension SessionStore {
             systemRunning: systemRecorder != nil,
             activeDeviceID: activeMicDeviceID,
             newDefaultDeviceID: MicrophoneRecorder.defaultInputDeviceUID(),
-            newDefaultAvailable: MicrophoneRecorder.hasValidDefaultInputDevice())
+            newDefaultAvailable: MicrophoneRecorder.hasValidDefaultInputDevice(),
+            preferredDeviceID: preferredUID.isEmpty ? nil : preferredUID,
+            preferredDeviceAvailable: preferredAvailable)
         switch MicDeviceChangePolicy.decide(event: event, context: context) {
         case .ignore:
             break
@@ -131,6 +135,11 @@ extension SessionStore {
             if persistAudioFilesToDisk {
                 micPartURLs.append(partURL)
                 micPartOffsets.append(currentCaptureElapsed)
+                Self.saveMicPartOffsets(
+                    urls: micPartURLs,
+                    offsets: micPartOffsets,
+                    in: outputURL.deletingLastPathComponent()
+                )
             }
             recorder.isPaused = state == .paused
             micRecorder = recorder
@@ -180,6 +189,17 @@ extension SessionStore {
             let fm = FileManager.default
             var recoveredTitles: [String] = []
             for (var recording, dir, micParts) in candidates {
+                // Clean any stranded intermediate merge files from an interrupted finalization.
+                let orphanedMerged = dir.appendingPathComponent("mic-merged.m4a")
+                if fm.fileExists(atPath: orphanedMerged.path) {
+                    try? fm.removeItem(at: orphanedMerged)
+                }
+                if let dirNames = try? fm.contentsOfDirectory(atPath: dir.path) {
+                    for name in dirNames where name.contains("-ckpt-merged.m4a") {
+                        try? fm.removeItem(at: dir.appendingPathComponent(name))
+                    }
+                }
+
                 // Step 1: Rescue closed 30s checkpoints for system and mic tracks.
                 let sysURL = dir.appendingPathComponent("system.m4a")
                 _ = try? CheckpointM4AAudioWriter.finalizeCheckpoints(
@@ -231,11 +251,27 @@ extension SessionStore {
                         }
                     } else if healthyParts.count > 1 {
                         let mergedURL = dir.appendingPathComponent("mic-merged.m4a")
+                        let savedOffsets = Self.loadMicPartOffsets(in: dir)
                         do {
-                            try MicPartMerger.merge(parts: healthyParts, into: mergedURL)
+                            if !savedOffsets.isEmpty {
+                                var timedParts: [MicPartMerger.TimedPart] = []
+                                for part in healthyParts {
+                                    let offset: TimeInterval
+                                    if part.lastPathComponent == "mic.m4a" {
+                                        offset = 0
+                                    } else {
+                                        offset = savedOffsets[part.lastPathComponent] ?? -1
+                                    }
+                                    timedParts.append(.init(url: part, startOffset: offset))
+                                }
+                                try MicPartMerger.merge(timedParts: timedParts, into: mergedURL)
+                            } else {
+                                try MicPartMerger.merge(parts: healthyParts, into: mergedURL)
+                            }
                             try? fm.removeItem(at: micURL)
                             try fm.moveItem(at: mergedURL, to: micURL)
                             for part in partFiles { try? fm.removeItem(at: part) }
+                            Self.removeMicPartOffsets(in: dir)
                         } catch {
                             try? fm.removeItem(at: mergedURL)
                             // Quarantine broken crash parts so startup recovery never loops indefinitely.
@@ -272,5 +308,31 @@ extension SessionStore {
             }
             return recoveredTitles
         }.value
+    }
+
+    nonisolated static let micPartOffsetsFilename = "mic-part-offsets.json"
+
+    nonisolated static func saveMicPartOffsets(urls: [URL], offsets: [TimeInterval], in directory: URL) {
+        var map: [String: TimeInterval] = [:]
+        for (idx, url) in urls.enumerated() where idx < offsets.count {
+            map[url.lastPathComponent] = offsets[idx]
+        }
+        let target = directory.appendingPathComponent(micPartOffsetsFilename)
+        if let data = try? JSONEncoder().encode(map) {
+            try? data.write(to: target, options: .atomic)
+        }
+    }
+
+    nonisolated static func loadMicPartOffsets(in directory: URL) -> [String: TimeInterval] {
+        let target = directory.appendingPathComponent(micPartOffsetsFilename)
+        guard let data = try? Data(contentsOf: target),
+              let map = try? JSONDecoder().decode([String: TimeInterval].self, from: data)
+        else { return [:] }
+        return map
+    }
+
+    nonisolated static func removeMicPartOffsets(in directory: URL) {
+        let target = directory.appendingPathComponent(micPartOffsetsFilename)
+        try? FileManager.default.removeItem(at: target)
     }
 }

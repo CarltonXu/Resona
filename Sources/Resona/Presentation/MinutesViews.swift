@@ -21,7 +21,18 @@ struct SmartMinutesView: View {
     @State private var scratchpadSaveTask: Task<Void, Never>?
     @State private var isEditingMinutes = false
     @State private var minutesDraft = ""
-    @State private var loadedMinutesEditKey = ""
+    @State private var editingTarget: (recordingID: String?, directory: URL)? = nil
+    @State private var minutesHistory: [MinutesRevision] = []
+    @State private var videoKeyframes: [VideoKeyframeNote] = []
+    @State private var loadedKeyframesKey = ""
+    @State private var previewKeyframe: VideoKeyframeNote? = nil
+
+    private var activeRecordingID: String? {
+        if session.isActive && session.viewingLiveSession {
+            return session.currentRecording?.id
+        }
+        return library.selectedRecordingID
+    }
 
     private var activeDirectory: URL? {
         if session.isActive && session.viewingLiveSession {
@@ -81,25 +92,102 @@ struct SmartMinutesView: View {
 
     private func commitMinutesEdit() {
         guard isEditingMinutes else { return }
-        appState.saveEditedMinutes(minutesDraft)
+        let target = editingTarget
+        appState.saveEditedMinutes(
+            minutesDraft,
+            recordingID: target?.recordingID,
+            directory: target?.directory
+        )
         isEditingMinutes = false
+        editingTarget = nil
+        refreshMinutesHistory()
+    }
+
+    private func refreshMinutesHistory() {
+        if let dir = activeDirectory {
+            minutesHistory = appState.store.loadMinutesHistory(in: dir)
+            let key = dir.path
+            if loadedKeyframesKey != key {
+                loadedKeyframesKey = key
+                videoKeyframes = appState.store.loadVideoKeyframes(in: dir)
+            }
+        } else {
+            minutesHistory = []
+            loadedKeyframesKey = ""
+            videoKeyframes = []
+        }
     }
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 let md = markdown
+                if !videoKeyframes.isEmpty, let dir = activeDirectory {
+                    VideoKeyframeGalleryStrip(
+                        keyframes: videoKeyframes,
+                        keyframesDirectory: appState.store.keyframesDirectory(in: dir),
+                        l: l,
+                        onJump: { sec in appState.locateTranscriptTimestamp(sec) },
+                        onPreview: { kf in previewKeyframe = kf }
+                    )
+                }
                 if timeline == nil, activeDirectory != nil {
                     scratchpadCard
+                }
+                if let recID = activeRecordingID,
+                   appState.staleMinutesRecordingIDs.contains(recID),
+                   timeline == nil {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                            .foregroundStyle(Color.orange)
+                        Text(l.t("minutes.staleNotice"))
+                            .font(Theme.TypeScale.toolbarActionRegular)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button(l.t("minutes.regenerate")) {
+                            appState.generateMinutes()
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color.orange.opacity(0.08),
+                                in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(Color.orange.opacity(0.25), lineWidth: 1))
                 }
                 if timeline == nil,
                    md.contains(where: { !$0.isWhitespace }) {
                     HStack(spacing: 8) {
                         Spacer()
+                        if !isEditingMinutes && !minutesHistory.isEmpty {
+                            Menu {
+                                ForEach(minutesHistory) { rev in
+                                    Button {
+                                        appState.restoreMinutesRevision(rev)
+                                        refreshMinutesHistory()
+                                    } label: {
+                                        let ts = rev.createdAt.formatted(date: .abbreviated, time: .shortened)
+                                        let tag = rev.note.map { " · \($0)" } ?? ""
+                                        Text("\(ts)\(tag)")
+                                    }
+                                }
+                            } label: {
+                                Label(
+                                    l.tf("minutes.historyCount", minutesHistory.count),
+                                    systemImage: "clock.arrow.circlepath"
+                                )
+                                .font(Theme.TypeScale.toolbarAction)
+                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
+                        }
                         if isEditingMinutes {
                             Button {
                                 minutesDraft = md
                                 isEditingMinutes = false
+                                editingTarget = nil
                             } label: {
                                 Text(l.t("action.cancel"))
                             }
@@ -116,7 +204,7 @@ struct SmartMinutesView: View {
                         } else {
                             Button {
                                 minutesDraft = md
-                                loadedMinutesEditKey = activeDirectory?.path ?? ""
+                                editingTarget = activeDirectory.map { (activeRecordingID, $0) }
                                 isEditingMinutes = true
                             } label: {
                                 Label(l.t("minutes.edit"), systemImage: "pencil")
@@ -131,7 +219,16 @@ struct SmartMinutesView: View {
                 // No trimmingCharacters here: it copies the whole
                 // (possibly hundreds-of-KB) document per body eval.
                 if let timeline, timelineCount == md.utf8.count {
-                    SeenTimelineView(timeline: timeline, l: l)
+                    SeenTimelineView(
+                        timeline: timeline,
+                        l: l,
+                        onAskEntry: { entry in
+                            appState.askAboutSeenEntry(entry.text)
+                        },
+                        onDeleteEntry: { entry in
+                            appState.deleteSeenEntry(recordingID: activeRecordingID, text: entry.text)
+                        }
+                    )
                 } else if isEditingMinutes {
                     VStack(alignment: .leading, spacing: 6) {
                         TextEditor(text: $minutesDraft)
@@ -154,7 +251,17 @@ struct SmartMinutesView: View {
                     if !q.isEmpty {
                         minutesSearchMatchesBanner(markdown: md, query: q)
                     }
-                    RichMarkdownView(markdown: md)
+                    RichMarkdownView(
+                        markdown: md,
+                        searchQuery: q,
+                        onToggleTodo: { lineIdx, itemText in
+                            appState.toggleTodoInMinutes(
+                                recordingID: activeRecordingID,
+                                lineIndex: lineIdx,
+                                itemText: itemText
+                            )
+                        }
+                    )
                 } else if library.isLoadingSelection {
                     // First load of a large record (所见 loads
                     // off-main): an honest spinner, not the
@@ -198,7 +305,22 @@ struct SmartMinutesView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxHeight: .infinity)
-        .onAppear { loadScratchpadIfNeeded() }
+        .onAppear {
+            loadScratchpadIfNeeded()
+            refreshMinutesHistory()
+        }
+        .sheet(item: $previewKeyframe) { kf in
+            if let dir = activeDirectory, let filename = kf.imageFilename {
+                VideoKeyframePreviewSheet(
+                    keyframe: kf,
+                    imageURL: appState.store.keyframesDirectory(in: dir).appendingPathComponent(filename),
+                    l: l
+                ) {
+                    previewKeyframe = nil
+                    appState.locateTranscriptTimestamp(kf.offsetSeconds)
+                }
+            }
+        }
         .onDisappear {
             flushScratchpad()
             if isEditingMinutes {
@@ -210,11 +332,13 @@ struct SmartMinutesView: View {
                 commitMinutesEdit()
             }
             loadScratchpadIfNeeded()
+            refreshMinutesHistory()
         }
         .onChange(of: markdown) {
             timeline = MinutesTimelineCache.shared
                 .timeline(for: markdown)
             timelineCount = markdown.utf8.count
+            refreshMinutesHistory()
         }
     }
 
@@ -284,7 +408,27 @@ struct SmartMinutesView: View {
 private struct SeenTimelineView: View {
     let timeline: SeenTimeline
     let l: L10n
+    var onAskEntry: ((SeenTimelineEntry) -> Void)? = nil
+    var onDeleteEntry: ((SeenTimelineEntry) -> Void)? = nil
     @State private var expanded: Set<Int> = []
+    @State private var sourceFilter: String? = nil
+
+    private var distinctSourceNames: [String] {
+        var out: [String] = []
+        var seen: Set<String> = []
+        for entry in timeline.entries where !entry.source.isEmpty {
+            if seen.insert(entry.source).inserted {
+                out.append(entry.source)
+            }
+        }
+        return out
+    }
+
+    private var filteredEntries: [SeenTimelineEntry] {
+        let base = timeline.entries.reversed()
+        guard let sourceFilter else { return Array(base) }
+        return base.filter { $0.source == sourceFilter }
+    }
 
     var body: some View {
         if !timeline.summaryMarkdown.isEmpty {
@@ -300,9 +444,35 @@ private struct SeenTimelineView: View {
                 .foregroundStyle(.secondary)
             Spacer()
         }
-        ForEach(timeline.entries.reversed()) { entry in
+        let sources = distinctSourceNames
+        if sources.count > 1 {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    sourceChip(title: l.t("library.all"), active: sourceFilter == nil) {
+                        sourceFilter = nil
+                    }
+                    ForEach(sources, id: \.self) { src in
+                        sourceChip(title: src, active: sourceFilter == src) {
+                            sourceFilter = (sourceFilter == src) ? nil : src
+                        }
+                    }
+                }
+            }
+        }
+        ForEach(filteredEntries) { entry in
             entryCard(entry)
         }
+    }
+
+    private func sourceChip(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.plain)
+            .font(Theme.TypeScale.metaCaptionMedium)
+            .foregroundStyle(active ? Theme.accentSecondary : .secondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(active ? Theme.accentSecondary.opacity(0.14) : Theme.subtleFill, in: Capsule())
+            .overlay(Capsule().stroke(active ? Theme.accentSecondary.opacity(0.35) : Theme.hairline, lineWidth: 1))
     }
 
     private var headerText: String {
@@ -333,11 +503,36 @@ private struct SeenTimelineView: View {
             }
             .frame(width: 44)
             VStack(alignment: .leading, spacing: 6) {
-                if !entry.source.isEmpty {
-                    Text(entry.source)
-                        .font(Theme.TypeScale.uiControlSemibold)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                HStack(spacing: 6) {
+                    if !entry.source.isEmpty {
+                        Text(entry.source)
+                            .font(Theme.TypeScale.uiControlSemibold)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    if let onAskEntry {
+                        Button {
+                            onAskEntry(entry)
+                        } label: {
+                            Image(systemName: "sparkles")
+                                .font(Theme.TypeScale.metaCaption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(l.t("seen.askEntry"))
+                    }
+                    if let onDeleteEntry {
+                        Button {
+                            onDeleteEntry(entry)
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(Theme.TypeScale.metaCaption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(l.t("action.delete"))
+                    }
                 }
                 if isExpanded {
                     RichMarkdownView(
@@ -422,5 +617,116 @@ private extension SmartMinutesView {
             searchStart = range.upperBound
         }
         return attr
+    }
+}
+
+private struct VideoKeyframeGalleryStrip: View {
+    let keyframes: [VideoKeyframeNote]
+    let keyframesDirectory: URL
+    let l: L10n
+    let onJump: (Double) -> Void
+    let onPreview: (VideoKeyframeNote) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "photo.on.rectangle.angled")
+                    .font(Theme.TypeScale.toolbarActionSemibold)
+                    .foregroundStyle(Theme.accent)
+                Text(l.tf("videoWatch.keyframesTitle", keyframes.count))
+                    .font(Theme.TypeScale.toolbarActionSemibold)
+                Spacer()
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(keyframes) { kf in
+                        let imgURL = kf.imageFilename.map { keyframesDirectory.appendingPathComponent($0) }
+                        let captionText: String = {
+                            let cap = kf.visualCaption?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            if !cap.isEmpty { return cap }
+                            if !kf.windowTitle.isEmpty { return kf.windowTitle }
+                            return kf.ocrText
+                        }()
+                        VStack(alignment: .leading, spacing: 4) {
+                            Button {
+                                onPreview(kf)
+                            } label: {
+                                if let imgURL, let nsImg = NSImage(contentsOf: imgURL) {
+                                    Image(nsImage: nsImg)
+                                        .resizable()
+                                        .aspectRatio(contentMode: .fill)
+                                        .frame(width: 148, height: 84)
+                                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                } else {
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(Theme.subtleFill)
+                                        .frame(width: 148, height: 84)
+                                }
+                            }
+                            .buttonStyle(.plain)
+
+                            HStack(spacing: 4) {
+                                Button(kf.formattedTimestamp) {
+                                    onJump(kf.offsetSeconds)
+                                }
+                                .buttonStyle(.link)
+                                .font(Theme.TypeScale.metaMono)
+                                Text(captionText)
+                                    .font(Theme.TypeScale.metaCaption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(width: 148, alignment: .leading)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(11)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.hairline, lineWidth: 1))
+    }
+}
+
+private struct VideoKeyframePreviewSheet: View {
+    let keyframe: VideoKeyframeNote
+    let imageURL: URL
+    let l: L10n
+    let onJump: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    private var captionText: String {
+        let cap = keyframe.visualCaption?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !cap.isEmpty { return cap }
+        if !keyframe.windowTitle.isEmpty { return keyframe.windowTitle }
+        return keyframe.ocrText
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("[\(keyframe.formattedTimestamp)] \(captionText)")
+                    .font(Theme.TypeScale.sectionTitle)
+                    .lineLimit(2)
+                Spacer()
+                Button(l.t("videoWatch.jumpTimestamp")) {
+                    onJump()
+                }
+                .buttonStyle(PrimaryPillButtonStyle())
+                .controlSize(.small)
+                Button(l.t("action.close")) { dismiss() }
+                    .buttonStyle(SoftButtonStyle())
+                    .controlSize(.small)
+            }
+            if let nsImg = NSImage(contentsOf: imageURL) {
+                Image(nsImage: nsImg)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: 760, maxHeight: 480)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
+        .padding(18)
+        .frame(minWidth: 520, minHeight: 360)
     }
 }

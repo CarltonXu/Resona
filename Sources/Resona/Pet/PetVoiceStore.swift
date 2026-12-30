@@ -28,6 +28,7 @@ struct PetVoiceActions {
     var ask: (String) -> Bool
     var isRecording: () -> Bool
     var isFinalizing: () -> Bool
+    var isSpeakerphoneAudioPlaying: () -> Bool = { false }
     var isChatOpen: () -> Bool
     /// Wake reaction: unhide + poke the pet.
     var reactToWake: () -> Void
@@ -285,8 +286,14 @@ final class PetVoiceStore: ObservableObject {
 
     // MARK: - Voice input (wake / click / menu / chat mic)
 
+    /// Continuous passive mic state (exposed read-only for cross-domain alert filtering).
+    var isWakeMicRunning: Bool { micRunning }
+
     private func wakeDetected(tokens: String = "",
                               duration: Double = 0) {
+        if externalMicActive && actions?.isSpeakerphoneAudioPlaying() == true {
+            return
+        }
         if isSpeaking {
             let allowWake = VoiceBargeInMode.from(settings.voiceBargeInMode) == .wakeOnly
                 || continuousVoiceMode
@@ -704,11 +711,23 @@ final class PetVoiceStore: ObservableObject {
             if speech.hasStartedPlayback {
                 handlePlaybackStarted()
             }
-            if continuousVoiceMode || settings.petWakeEnabled {
+            if continuousVoiceMode || settings.petWakeEnabled
+                || VoiceBargeInMode.from(settings.voiceBargeInMode) == .auto {
                 _ = startMic()
             }
         } else if continuousVoiceMode && !awaitingContinuousAnswer {
             scheduleContinuousResume(after: 0.4)
+        }
+    }
+
+    func handlePreferredMicChanged() {
+        guard micRunning, !externalMicActive else { return }
+        micEngine.inputNode.removeTap(onBus: 0)
+        micEngine.stop()
+        micRunning = false
+        micIsRunning = false
+        if settings.petWakeEnabled || continuousVoiceMode || isSpeaking || machine.isCommandListening {
+            _ = startMic()
         }
     }
 
@@ -727,6 +746,7 @@ final class PetVoiceStore: ObservableObject {
         bargeInDetector.reset()
         bargeInPreRoll.removeAll()
         refreshSpokenEchoTailWindow(seconds: 6.0)
+        stopMicIfIdle()
         if continuousVoiceMode && !machine.isCommandListening && !awaitingContinuousAnswer {
             scheduleContinuousResume(after: 0.42)
         }
@@ -752,6 +772,7 @@ final class PetVoiceStore: ObservableObject {
         speakingMessageID = nil
         bargeInDetector.reset()
         refreshSpokenEchoTailWindow(seconds: 6.0)
+        stopMicIfIdle()
     }
 
     private func recordSpokenForEchoGuard(_ text: String, ttl: TimeInterval) {
@@ -864,7 +885,21 @@ final class PetVoiceStore: ObservableObject {
         if micRunning { return true }
         guard MicrophoneRecorder.hasValidDefaultInputDevice()
         else { return false }
+        observeMicConfigChange()
         let input = micEngine.inputNode
+        let preferredUID = settings.preferredMicUID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !preferredUID.isEmpty,
+           var targetDeviceID = AudioDeviceCatalog.deviceID(forUID: preferredUID),
+           let audioUnit = input.audioUnit {
+            _ = AudioUnitSetProperty(
+                audioUnit,
+                kAudioOutputUnitProperty_CurrentDevice,
+                kAudioUnitScope_Global,
+                0,
+                &targetDeviceID,
+                UInt32(MemoryLayout<AudioDeviceID>.size)
+            )
+        }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0
         else { return false }
@@ -883,7 +918,6 @@ final class PetVoiceStore: ObservableObject {
             try micEngine.start()
             micRunning = true
             micIsRunning = true
-            observeMicConfigChange()
             return true
         } catch {
             input.removeTap(onBus: 0)
@@ -921,9 +955,11 @@ final class PetVoiceStore: ObservableObject {
     }
 
     private func stopMicIfIdle() {
+        let keepForBargeIn = isSpeaking
+            && (settings.petWakeEnabled || VoiceBargeInMode.from(settings.voiceBargeInMode) == .auto)
         guard micRunning, !machine.isCommandListening,
               !continuousVoiceMode,
-              !(isSpeaking && settings.petWakeEnabled),
+              !keepForBargeIn,
               machine.state == .off || !settings.petWakeEnabled
         else { return }
         micEngine.inputNode.removeTap(onBus: 0)
@@ -942,8 +978,7 @@ final class PetVoiceStore: ObservableObject {
             micFramesReceived += framesSincePublish
             framesSincePublish = 0
         }
-        if isSpeaking && !machine.isCommandListening && !externalMicActive
-            && continuousVoiceMode {
+        if isSpeaking && !machine.isCommandListening && !externalMicActive {
             let bargeMode = VoiceBargeInMode.from(settings.voiceBargeInMode)
             if bargeMode == .auto {
                 let nowDate = Date()
@@ -973,6 +1008,10 @@ final class PetVoiceStore: ObservableObject {
         }
         switch machine.state {
         case .wakeListening:
+            if externalMicActive && actions?.isSpeakerphoneAudioPlaying() == true {
+                meterState.wakeLevel = 0
+                return
+            }
             let wakeLvl = min(1, rms * 6)
             meterState.wakeLevel = wakeLvl
             wakePeakLevel = max(wakePeakLevel * 0.98, wakeLvl)

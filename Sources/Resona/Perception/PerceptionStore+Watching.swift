@@ -273,17 +273,17 @@ extension PerceptionStore {
             guard isAttached, attachedWindowID == windowID,
                   !watchingPaused, !attachedOffSpace else { return }
             setCachedWindowFrame(windowID: windowID, image: frame)
-            if let current = attached,
-               current.bundleID == "com.tencent.xinWeChat",
-               current.windowTitle.isEmpty || current.windowTitle == "微信" || current.windowTitle == "WeChat",
-               let headerTitle = await service.detectWeChatHeaderTitle(in: frame),
-               !headerTitle.isEmpty {
-                updateAttachedTitle(headerTitle)
-            }
             let signature = WindowAttachService
                 .frameSignature(of: frame)
             let frameChanged = FrameDiffPolicy.isChanged(
                 previous: lastFrameSignature, next: signature)
+            if let current = attached,
+               current.bundleID == "com.tencent.xinWeChat",
+               current.windowTitle.isEmpty || current.windowTitle == "微信" || current.windowTitle == "WeChat" || frameChanged,
+               let headerTitle = await service.detectWeChatHeaderTitle(in: frame),
+               !headerTitle.isEmpty {
+                updateAttachedTitle(headerTitle)
+            }
             if !frameChanged,
                !staticHeartbeat.heartbeatDue(now: Date()) {
                 if let entry = latestScreenEntry {

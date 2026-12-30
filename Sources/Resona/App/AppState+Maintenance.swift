@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import UniformTypeIdentifiers
 
 /// Cross-domain maintenance, re-transcription, offline speaker cleanup,
 /// and audio retention operations separated from `AppState.swift`.
@@ -60,6 +61,9 @@ extension AppState {
             guard let seg = session.segments.first(where: { $0.id == segmentID }),
                   !seg.rawText.isEmpty, seg.rawText != seg.text else { return }
             session.updateSegmentText(id: segmentID, text: seg.rawText)
+            if let recID = session.currentRecording?.id {
+                markTranscriptMutated(recordingID: recID, directory: session.currentDirectory)
+            }
         } else if let rec = library.selectedRecording {
             var changed = false
             library.updateSelectedSegments(for: rec.id) { selected in
@@ -73,6 +77,7 @@ extension AppState {
                 let dir = store.directory(for: rec)
                 try? store.save(recording: rec, segments: library.selectedSegments, in: dir)
                 library.upsertRecord(rec, segments: library.selectedSegments)
+                markTranscriptMutated(recordingID: rec.id, directory: dir)
             }
         }
     }
@@ -93,6 +98,7 @@ extension AppState {
         let dir = store.directory(for: rec)
         try? store.save(recording: rec, segments: library.selectedSegments, in: dir)
         library.upsertRecord(rec, segments: library.selectedSegments)
+        markTranscriptMutated(recordingID: rec.id, directory: dir)
         showTranscriptNotice(settings.l10n.tf("transcript.restoredOriginal", restored))
     }
 
@@ -252,7 +258,7 @@ extension AppState {
     func cleanExpiredAudioNow() -> (cleanedRecordings: Int, freedBytes: Int64) {
         let result = store.cleanExpiredAudio(retentionDays: settings.audioRetentionDays)
         if result.cleanedRecordings > 0 {
-            library.refresh()
+            library.invalidateAfterAudioCleanup()
         }
         return result
     }
@@ -270,5 +276,184 @@ extension AppState {
     func snoozeMeetingAlert() {
         detectedMeetingApp = nil
         meetingMonitor.snooze()
+    }
+
+    // MARK: - Portable .resona Backup & Sanitized Diagnostics
+
+    func exportBackupArchive() {
+        guard !session.isActive, !session.isFinalizing, !session.isImportingMedia,
+              !isMigratingStorage, !isBackupBusy else {
+            lastError = settings.l10n.t("storage.busyError")
+            return
+        }
+        let entries = DataStoragePaths.presentBackupEntries(in: currentDataDirectoryURL)
+        guard !entries.isEmpty else {
+            backupStatusMessage = settings.l10n.t("storage.backupEmpty")
+            return
+        }
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyyMMdd-HHmm"
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Resona-Backup-\(fmt.string(from: Date())).resona"
+        panel.allowedContentTypes = [UTType(filenameExtension: "resona") ?? .zip, .zip]
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let destURL = panel.url else { return }
+
+        let rootURL = currentDataDirectoryURL
+        isBackupBusy = true
+        backupStatusMessage = settings.l10n.t("storage.backupExporting")
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    let fm = FileManager.default
+                    let tempZip = fm.temporaryDirectory
+                        .appendingPathComponent("resona-backup-\(UUID().uuidString).zip")
+                    defer { try? fm.removeItem(at: tempZip) }
+
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+                    proc.currentDirectoryURL = rootURL
+                    proc.arguments = ["-r", "-y", "-q", tempZip.path] + entries
+                    let errPipe = Pipe()
+                    proc.standardOutput = FileHandle.nullDevice
+                    proc.standardError = errPipe
+                    try proc.run()
+                    proc.waitUntilExit()
+                    guard proc.terminationStatus == 0 else {
+                        let msg = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                        throw NSError(domain: "ResonaBackup", code: Int(proc.terminationStatus), userInfo: [
+                            NSLocalizedDescriptionKey: msg.isEmpty ? "zip exit \(proc.terminationStatus)" : msg
+                        ])
+                    }
+                    if fm.fileExists(atPath: destURL.path) {
+                        try fm.removeItem(at: destURL)
+                    }
+                    try fm.copyItem(at: tempZip, to: destURL)
+                }.value
+                self.backupStatusMessage = self.settings.l10n.tf("storage.backupExportDone", destURL.lastPathComponent)
+            } catch {
+                self.backupStatusMessage = self.settings.l10n.tf("storage.backupFailed", error.localizedDescription)
+            }
+            self.isBackupBusy = false
+        }
+    }
+
+    func importBackupArchive() {
+        guard !session.isActive, !session.isFinalizing, !session.isImportingMedia,
+              !isMigratingStorage, !isBackupBusy else {
+            lastError = settings.l10n.t("storage.busyError")
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [UTType(filenameExtension: "resona") ?? .zip, .zip]
+        guard panel.runModal() == .OK, let archiveURL = panel.url else { return }
+
+        let targetRoot = currentDataDirectoryURL
+        isBackupBusy = true
+        backupStatusMessage = settings.l10n.t("storage.backupImporting")
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let importedCount = try await Task.detached(priority: .userInitiated) {
+                    let fm = FileManager.default
+                    let stagingDir = fm.temporaryDirectory
+                        .appendingPathComponent("resona-restore-\(UUID().uuidString)", isDirectory: true)
+                    try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+                    defer { try? fm.removeItem(at: stagingDir) }
+
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+                    proc.arguments = ["-q", "-o", archiveURL.path, "-d", stagingDir.path]
+                    let errPipe = Pipe()
+                    proc.standardOutput = FileHandle.nullDevice
+                    proc.standardError = errPipe
+                    try proc.run()
+                    proc.waitUntilExit()
+                    guard proc.terminationStatus == 0 else {
+                        let msg = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                        throw NSError(domain: "ResonaBackup", code: Int(proc.terminationStatus), userInfo: [
+                            NSLocalizedDescriptionKey: msg.isEmpty ? "unzip exit \(proc.terminationStatus)" : msg
+                        ])
+                    }
+                    guard let backupRoot = DataStoragePaths.resolveUnpackedBackupRoot(in: stagingDir) else {
+                        throw NSError(domain: "ResonaBackup", code: -1, userInfo: [
+                            NSLocalizedDescriptionKey: "Invalid backup archive structure"
+                        ])
+                    }
+                    return try DataStoragePaths.mergeBackupData(from: backupRoot, to: targetRoot)
+                }.value
+
+                self.voiceprints.reload(fromBaseDirectory: targetRoot)
+                self.library.refresh()
+                self.intelligence.reloadForStorageSwitch(
+                    currentPetChatContextKey: OctopusPetController.chatContextKey(appState: self))
+                NotificationCenter.default.post(name: .resonaGlossaryDidChange, object: nil)
+                self.backupStatusMessage = self.settings.l10n.tf("storage.backupImportDone", importedCount)
+            } catch {
+                self.backupStatusMessage = self.settings.l10n.tf("storage.backupFailed", error.localizedDescription)
+            }
+            self.isBackupBusy = false
+        }
+    }
+
+    func exportSanitizedDiagnostics() {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyyMMdd-HHmm"
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Resona-Diagnostics-\(fmt.string(from: Date())).txt"
+        panel.allowedContentTypes = [.plainText]
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let destURL = panel.url else { return }
+
+        #if arch(arm64)
+        let archName = "arm64"
+        #elseif arch(x86_64)
+        let archName = "x86_64"
+        #else
+        let archName = "unknown"
+        #endif
+        let inputDevices = AudioDeviceCatalog.inputDevices().map {
+            "\($0.name) [\($0.transport)]\( $0.isDefault ? " *" : "" )"
+        }
+        let logLines = setup.setupLog
+            .components(separatedBy: .newlines)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let snapshot = DiagnosticsReportBuilder.Snapshot(
+            appVersion: UpdateService.currentVersion,
+            osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+            architecture: archName,
+            dataDirectoryPath: currentDataDirectoryURL.path,
+            asrEngineMode: settings.asrEngineMode,
+            asrModelFamily: settings.asrModelFamily,
+            engineReady: setup.engineReady,
+            whisperReady: setup.isWhisperInstalled,
+            pythonFallbackAvailable: !settings.pythonPath.isEmpty && FileManager.default.fileExists(atPath: settings.pythonPath),
+            hasMicrophone: setup.hasMicrophoneDevice,
+            micDevices: inputDevices,
+            recordingCount: library.recordings.count,
+            storageFormatted: RecordingStore.formatBytes(library.storageBytes),
+            saveAudioFiles: settings.saveAudioFiles,
+            autoStopWhenMeetingEnds: settings.autoStopWhenMeetingEnds,
+            proactiveScoutEnabled: settings.proactiveScoutEnabled,
+            screenTextToLLMEnabled: settings.screenTextToLLMEnabled,
+            ttsProvider: settings.ttsProvider,
+            skillCount: intelligence.agentHub.skillService.skills.count,
+            mcpCount: intelligence.agentHub.mcpService.servers.count,
+            recentSetupLogs: logLines
+        )
+        let report = DiagnosticsReportBuilder.format(
+            snapshot,
+            homeDirectory: FileManager.default.homeDirectoryForCurrentUser.path
+        )
+        do {
+            try report.write(to: destURL, atomically: true, encoding: .utf8)
+            diagnosticsExportNotice = settings.l10n.tf("general.diagnosticsSaved", destURL.lastPathComponent)
+        } catch {
+            diagnosticsExportNotice = settings.l10n.tf("storage.backupFailed", error.localizedDescription)
+        }
     }
 }

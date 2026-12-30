@@ -203,8 +203,14 @@ final class PerceptionStore: ObservableObject {
     }
 
     func updateAttachedTitle(_ title: String) {
-        guard let current = attached else { return }
-        attached = current.withTitle(title)
+        guard let current = attached, current.windowTitle != title else { return }
+        let updated = current.withTitle(title)
+        attached = updated
+        latestScreenEntry = nil
+        lastContinuousText = ""
+        lastFrameSignature = []
+        staticHeartbeat.reset()
+        onBindingChanged?(updated)
     }
     func recentCachedWindowFrame(for windowID: UInt32, maxAge: TimeInterval = 1.4) -> CGImage? {
         guard !attachedOffSpace,

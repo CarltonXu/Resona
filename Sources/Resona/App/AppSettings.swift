@@ -150,6 +150,10 @@ final class AppSettings: ObservableObject {
     @Published var meetingAlertEnabled: Bool {
         didSet { UserDefaults.standard.set(meetingAlertEnabled, forKey: "meetingAlertEnabled") }
     }
+    /// Automatically stop a live `.meeting` recording once the detected meeting app ends/exits and audio stays silent.
+    @Published var autoStopWhenMeetingEnds: Bool {
+        didSet { UserDefaults.standard.set(autoStopWhenMeetingEnds, forKey: "autoStopWhenMeetingEnds") }
+    }
     /// ASR engine selection: "auto" | "native" | "python".
     @Published var asrEngineMode: String {
         didSet { UserDefaults.standard.set(asrEngineMode, forKey: "asrEngineMode") }
@@ -458,6 +462,7 @@ final class AppSettings: ObservableObject {
             ? defaults.integer(forKey: "audioRetentionDays")
             : 0
         meetingAlertEnabled = defaults.object(forKey: "meetingAlertEnabled") as? Bool ?? true
+        autoStopWhenMeetingEnds = defaults.object(forKey: "autoStopWhenMeetingEnds") as? Bool ?? false
         asrEngineMode = defaults.string(forKey: "asrEngineMode") ?? "auto"
         languageMode = defaults.string(forKey: "languageMode") ?? "system"
         appearanceMode = defaults.string(forKey: "appearanceMode") ?? "system"

@@ -52,7 +52,9 @@ enum LibrarySearchScorer {
             return lhs.entry.recording.startedAt > rhs.entry.recording.startedAt
         }
 
-        let chosen = sorted.prefix(maxRecordings)
+        let matched = terms.isEmpty ? sorted : sorted.filter { $0.score > 0 }
+        let chosen = matched.prefix(maxRecordings)
+        guard !chosen.isEmpty else { return [] }
         var chunks: [LibraryEvidenceChunk] = []
         var usedChars = 0
 
@@ -108,6 +110,44 @@ enum LibrarySearchScorer {
                 )
                 chunks.append(sChunk)
                 usedChars += summary.count
+            }
+
+            let minutesBody = MinutesSourceComposer.strippingManaged(from: picked.entry.minutes)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !minutesBody.isEmpty, usedChars < maxCharBudget {
+                let paras = minutesBody
+                    .components(separatedBy: "\n\n")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                let relevantParas: [String]
+                if terms.isEmpty {
+                    relevantParas = Array(paras.prefix(2))
+                } else {
+                    let scoredParas = paras.compactMap { p -> (String, Int)? in
+                        let sc = LibrarySearch.matchCount(
+                            index: LibrarySearch.IndexEntry(text: p.lowercased()),
+                            terms: terms
+                        )
+                        return sc > 0 ? (p, sc) : nil
+                    }.sorted { $0.1 > $1.1 }
+                    relevantParas = scoredParas.isEmpty
+                        ? Array(paras.prefix(1))
+                        : Array(scoredParas.prefix(3).map(\.0))
+                }
+                for para in relevantParas {
+                    guard usedChars < maxCharBudget else { break }
+                    let snippet = String(para.prefix(650))
+                    chunks.append(LibraryEvidenceChunk(
+                        recordingID: rec.id,
+                        title: rec.title,
+                        startedAt: rec.startedAt,
+                        timestampLabel: "00:00",
+                        timestampSeconds: segs.first?.start ?? 0,
+                        excerpt: "【纪要摘要】\(snippet)",
+                        score: picked.score + 1
+                    ))
+                    usedChars += snippet.count
+                }
             }
 
             for seg in pickedSegs {

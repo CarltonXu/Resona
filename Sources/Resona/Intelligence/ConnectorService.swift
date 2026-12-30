@@ -181,8 +181,20 @@ struct FeishuKnowledgeSource: KnowledgeSource {
     let appSecret: String
 
     func search(query: String, limit: Int) async -> SourceSearchOutcome<SourceHit> {
+        await performSearch(query: query, limit: limit, forceTokenRefresh: false)
+    }
+
+    private func performSearch(
+        query: String,
+        limit: Int,
+        forceTokenRefresh: Bool
+    ) async -> SourceSearchOutcome<SourceHit> {
         guard !appID.isEmpty, !appSecret.isEmpty else { return .failed(.notConfigured) }
-        guard let token = await Self.fetchTenantToken(appID: appID, appSecret: appSecret) else {
+        guard let token = await Self.fetchTenantToken(
+            appID: appID,
+            appSecret: appSecret,
+            forceRefresh: forceTokenRefresh
+        ) else {
             return .failed(.network("Feishu auth failed"))
         }
         guard let url = URL(string: "https://open.feishu.cn/open-apis/suite/docs-api/search/object")
@@ -199,12 +211,22 @@ struct FeishuKnowledgeSource: KnowledgeSource {
         do {
             let (body, resp) = try await URLSession.shared.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            if code == 401, !forceTokenRefresh {
+                return await performSearch(query: query, limit: limit, forceTokenRefresh: true)
+            }
             guard (200..<300).contains(code) else { return .failed(.http(code)) }
             data = body
         } catch {
             return .failed(.network(error.localizedDescription))
         }
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return .failed(.invalidResponse)
+        }
+        let apiCode = obj["code"] as? Int ?? -1
+        if [99991661, 99991663, 99991664].contains(apiCode), !forceTokenRefresh {
+            return await performSearch(query: query, limit: limit, forceTokenRefresh: true)
+        }
+        guard apiCode == 0,
               let dataObj = obj["data"] as? [String: Any],
               let docs = dataObj["docs_entities"] as? [[String: Any]]
         else { return .failed(.invalidResponse) }
@@ -549,7 +571,135 @@ private extension Optional where Wrapped == String {
 
 
 enum MinutesPushService {
-    /// Create a Feishu Docx document with the recording title (returns document URL).
+    private enum ParsedBlock {
+        case heading(level: Int, text: String)
+        case todo(checked: Bool, text: String)
+        case bullet(String)
+        case ordered(String)
+        case quote(String)
+        case code(String)
+        case divider
+        case paragraph(String)
+    }
+
+    private static func parseMarkdownBlocks(_ markdown: String) -> [ParsedBlock] {
+        var blocks: [ParsedBlock] = []
+        let lines = markdown.components(separatedBy: .newlines)
+        var inCodeBlock = false
+        var codeLines: [String] = []
+
+        func flushCodeBlock() {
+            let joined = codeLines.joined(separator: "\n")
+            if !joined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                blocks.append(.code(String(joined.prefix(1800))))
+            }
+            codeLines.removeAll()
+        }
+
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                if inCodeBlock {
+                    flushCodeBlock()
+                    inCodeBlock = false
+                } else {
+                    inCodeBlock = true
+                    codeLines.removeAll()
+                }
+                continue
+            }
+            if inCodeBlock {
+                codeLines.append(rawLine)
+                continue
+            }
+            if trimmed.hasPrefix("<!--") && trimmed.hasSuffix("-->") {
+                continue
+            }
+            if trimmed.isEmpty {
+                continue
+            }
+            if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+                blocks.append(.divider)
+            } else if trimmed.hasPrefix("### ") {
+                blocks.append(.heading(level: 3, text: String(trimmed.dropFirst(4))))
+            } else if trimmed.hasPrefix("## ") {
+                blocks.append(.heading(level: 2, text: String(trimmed.dropFirst(3))))
+            } else if trimmed.hasPrefix("# ") {
+                blocks.append(.heading(level: 1, text: String(trimmed.dropFirst(2))))
+            } else if trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ") {
+                blocks.append(.todo(checked: true, text: String(trimmed.dropFirst(6))))
+            } else if trimmed.hasPrefix("- [ ] ") {
+                blocks.append(.todo(checked: false, text: String(trimmed.dropFirst(6))))
+            } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+                blocks.append(.bullet(String(trimmed.dropFirst(2))))
+            } else if trimmed.hasPrefix("> ") {
+                blocks.append(.quote(String(trimmed.dropFirst(2))))
+            } else if let dotRange = trimmed.range(of: #"^\d+[\.)]\s+"#, options: .regularExpression) {
+                blocks.append(.ordered(String(trimmed[dotRange.upperBound...])))
+            } else {
+                blocks.append(.paragraph(trimmed))
+            }
+        }
+        if inCodeBlock {
+            flushCodeBlock()
+        }
+        return blocks
+    }
+
+    private static func feishuBlockDict(_ block: ParsedBlock) -> [String: Any] {
+        func textElements(_ raw: String) -> [[String: Any]] {
+            [["text_run": ["content": String(raw.prefix(1800))]]]
+        }
+        switch block {
+        case .heading(let level, let text):
+            switch level {
+            case 1: return ["block_type": 3, "heading1": ["elements": textElements(text)]]
+            case 2: return ["block_type": 4, "heading2": ["elements": textElements(text)]]
+            default: return ["block_type": 5, "heading3": ["elements": textElements(text)]]
+            }
+        case .todo(let checked, let text):
+            return ["block_type": 17, "todo": ["elements": textElements(text), "style": ["done": checked]]]
+        case .bullet(let text):
+            return ["block_type": 12, "bullet": ["elements": textElements(text)]]
+        case .ordered(let text):
+            return ["block_type": 13, "ordered": ["elements": textElements(text)]]
+        case .quote(let text):
+            return ["block_type": 15, "quote": ["elements": textElements(text)]]
+        case .code(let text):
+            return ["block_type": 14, "code": ["elements": textElements(text)]]
+        case .divider:
+            return ["block_type": 22, "divider": [String: Any]()]
+        case .paragraph(let text):
+            return ["block_type": 2, "text": ["elements": textElements(text)]]
+        }
+    }
+
+    private static func notionBlockDict(_ block: ParsedBlock) -> [String: Any] {
+        func richText(_ raw: String) -> [[String: Any]] {
+            [["type": "text", "text": ["content": String(raw.prefix(1800))]]]
+        }
+        switch block {
+        case .heading(let level, let text):
+            let key = level == 1 ? "heading_1" : (level == 2 ? "heading_2" : "heading_3")
+            return ["object": "block", "type": key, key: ["rich_text": richText(text)]]
+        case .todo(let checked, let text):
+            return ["object": "block", "type": "to_do", "to_do": ["rich_text": richText(text), "checked": checked]]
+        case .bullet(let text):
+            return ["object": "block", "type": "bulleted_list_item", "bulleted_list_item": ["rich_text": richText(text)]]
+        case .ordered(let text):
+            return ["object": "block", "type": "numbered_list_item", "numbered_list_item": ["rich_text": richText(text)]]
+        case .quote(let text):
+            return ["object": "block", "type": "quote", "quote": ["rich_text": richText(text)]]
+        case .code(let text):
+            return ["object": "block", "type": "code", "code": ["rich_text": richText(text), "language": "plain text"]]
+        case .divider:
+            return ["object": "block", "type": "divider", "divider": [String: Any]()]
+        case .paragraph(let text):
+            return ["object": "block", "type": "paragraph", "paragraph": ["rich_text": richText(text)]]
+        }
+    }
+
+    /// Create a Feishu Docx document and append parsed Markdown content blocks.
     static func pushMinutesToFeishu(
         title: String,
         markdown: String,
@@ -564,10 +714,14 @@ enum MinutesPushService {
         }
         var tokenReq = URLRequest(url: tokenURL)
         tokenReq.httpMethod = "POST"
+        tokenReq.timeoutInterval = 15
         tokenReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
         tokenReq.httpBody = try JSONSerialization.data(withJSONObject: ["app_id": appID, "app_secret": appSecret])
-        let (tData, _) = try await URLSession.shared.data(for: tokenReq)
-        guard let tJson = try JSONSerialization.jsonObject(with: tData) as? [String: Any],
+        let (tData, tResp) = try await URLSession.shared.data(for: tokenReq)
+        let tStatus = (tResp as? HTTPURLResponse)?.statusCode ?? -1
+        guard (200..<300).contains(tStatus),
+              let tJson = try JSONSerialization.jsonObject(with: tData) as? [String: Any],
+              (tJson["code"] as? Int) == 0,
               let tenantToken = tJson["tenant_access_token"] as? String,
               !tenantToken.isEmpty
         else {
@@ -579,23 +733,50 @@ enum MinutesPushService {
         }
         var req = URLRequest(url: createURL)
         req.httpMethod = "POST"
+        req.timeoutInterval = 15
         req.setValue("Bearer \(tenantToken)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: ["title": title.isEmpty ? "Resona Minutes" : title])
-        let (data, _) = try await URLSession.shared.data(for: req)
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? -1
+        guard (200..<300).contains(status),
+              let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (json["code"] as? Int) == 0,
               let docData = json["data"] as? [String: Any],
               let doc = docData["document"] as? [String: Any],
               let docID = doc["document_id"] as? String,
               let docURL = URL(string: "https://feishu.cn/docx/\(docID)")
         else {
-            throw NSError(domain: "ConnectorService", code: 500, userInfo: [NSLocalizedDescriptionKey: "Feishu document creation failed"])
+            let errMsg = ((try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["msg"] as? String)
+                ?? "Feishu document creation failed (HTTP \(status))"
+            throw NSError(domain: "ConnectorService", code: 500, userInfo: [NSLocalizedDescriptionKey: errMsg])
         }
-        _ = markdown
+
+        let children = parseMarkdownBlocks(markdown).map(feishuBlockDict)
+        if !children.isEmpty,
+           let appendURL = URL(string: "https://open.feishu.cn/open-apis/docx/v1/documents/\(docID)/blocks/\(docID)/children?document_revision_id=-1") {
+            for start in stride(from: 0, to: children.count, by: 50) {
+                let chunk = Array(children[start..<min(start + 50, children.count)])
+                var appendReq = URLRequest(url: appendURL)
+                appendReq.httpMethod = "POST"
+                appendReq.timeoutInterval = 20
+                appendReq.setValue("Bearer \(tenantToken)", forHTTPHeaderField: "Authorization")
+                appendReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                appendReq.httpBody = try JSONSerialization.data(withJSONObject: ["children": chunk])
+                let (bData, bResp) = try await URLSession.shared.data(for: appendReq)
+                let bStatus = (bResp as? HTTPURLResponse)?.statusCode ?? -1
+                let bJson = try? JSONSerialization.jsonObject(with: bData) as? [String: Any]
+                let bCode = bJson?["code"] as? Int ?? -1
+                guard (200..<300).contains(bStatus), bCode == 0 else {
+                    let msg = (bJson?["msg"] as? String) ?? "Failed to write Feishu Docx blocks (code \(bCode))"
+                    throw NSError(domain: "ConnectorService", code: 500, userInfo: [NSLocalizedDescriptionKey: msg])
+                }
+            }
+        }
         return docURL
     }
 
-    /// Create a Notion page under the first accessible parent page.
+    /// Create a Notion page under the first accessible parent page and append all blocks in chunks of 100.
     static func pushMinutesToNotion(
         title: String,
         markdown: String,
@@ -607,46 +788,67 @@ enum MinutesPushService {
         guard let searchURL = URL(string: "https://api.notion.com/v1/search") else { throw URLError(.badURL) }
         var searchReq = URLRequest(url: searchURL)
         searchReq.httpMethod = "POST"
+        searchReq.timeoutInterval = 15
         searchReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         searchReq.setValue("2022-06-28", forHTTPHeaderField: "Notion-Version")
         searchReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
         searchReq.httpBody = try JSONSerialization.data(withJSONObject: ["filter": ["value": "page", "property": "object"], "page_size": 1])
-        let (sData, _) = try await URLSession.shared.data(for: searchReq)
-        guard let sJson = try JSONSerialization.jsonObject(with: sData) as? [String: Any],
-              let results = sJson["results"] as? [[String: Any]],
+        let (sData, sResp) = try await URLSession.shared.data(for: searchReq)
+        let sStatus = (sResp as? HTTPURLResponse)?.statusCode ?? -1
+        let sJson = try? JSONSerialization.jsonObject(with: sData) as? [String: Any]
+        guard (200..<300).contains(sStatus),
+              let results = sJson?["results"] as? [[String: Any]],
               let parentID = results.first?["id"] as? String,
               let pageURL = URL(string: "https://api.notion.com/v1/pages")
         else {
-            throw NSError(domain: "ConnectorService", code: 404, userInfo: [NSLocalizedDescriptionKey: "No accessible Notion parent page found"])
+            let msg = (sJson?["message"] as? String) ?? "No accessible Notion parent page found"
+            throw NSError(domain: "ConnectorService", code: sStatus == 401 ? 401 : 404, userInfo: [NSLocalizedDescriptionKey: msg])
         }
-        let paragraphs = markdown
-            .split(separator: "\n")
-            .prefix(40)
-            .map { line -> [String: Any] in
-                [
-                    "object": "block",
-                    "type": "paragraph",
-                    "paragraph": [
-                        "rich_text": [["type": "text", "text": ["content": String(line.prefix(1800))]]]
-                    ]
-                ]
-            }
+
+        let blocks = parseMarkdownBlocks(markdown).map(notionBlockDict)
+        let firstBatch = Array(blocks.prefix(100))
         var createReq = URLRequest(url: pageURL)
         createReq.httpMethod = "POST"
+        createReq.timeoutInterval = 20
         createReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         createReq.setValue("2022-06-28", forHTTPHeaderField: "Notion-Version")
         createReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
         createReq.httpBody = try JSONSerialization.data(withJSONObject: [
             "parent": ["page_id": parentID],
             "properties": ["title": ["title": [["text": ["content": title.isEmpty ? "Resona Minutes" : title]]]]],
-            "children": paragraphs
+            "children": firstBatch
         ])
-        let (cData, _) = try await URLSession.shared.data(for: createReq)
-        guard let cJson = try JSONSerialization.jsonObject(with: cData) as? [String: Any],
-              let urlStr = cJson["url"] as? String,
+        let (cData, cResp) = try await URLSession.shared.data(for: createReq)
+        let cStatus = (cResp as? HTTPURLResponse)?.statusCode ?? -1
+        let cJson = try? JSONSerialization.jsonObject(with: cData) as? [String: Any]
+        guard (200..<300).contains(cStatus),
+              let pageID = cJson?["id"] as? String,
+              let urlStr = cJson?["url"] as? String,
               let outURL = URL(string: urlStr)
         else {
-            throw NSError(domain: "ConnectorService", code: 500, userInfo: [NSLocalizedDescriptionKey: "Notion page creation failed"])
+            let msg = (cJson?["message"] as? String) ?? "Notion page creation failed (HTTP \(cStatus))"
+            throw NSError(domain: "ConnectorService", code: 500, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+
+        if blocks.count > 100,
+           let appendURL = URL(string: "https://api.notion.com/v1/blocks/\(pageID)/children") {
+            for start in stride(from: 100, to: blocks.count, by: 100) {
+                let chunk = Array(blocks[start..<min(start + 100, blocks.count)])
+                var appendReq = URLRequest(url: appendURL)
+                appendReq.httpMethod = "PATCH"
+                appendReq.timeoutInterval = 20
+                appendReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                appendReq.setValue("2022-06-28", forHTTPHeaderField: "Notion-Version")
+                appendReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                appendReq.httpBody = try JSONSerialization.data(withJSONObject: ["children": chunk])
+                let (bData, bResp) = try await URLSession.shared.data(for: appendReq)
+                let bStatus = (bResp as? HTTPURLResponse)?.statusCode ?? -1
+                if !(200..<300).contains(bStatus) {
+                    let bJson = try? JSONSerialization.jsonObject(with: bData) as? [String: Any]
+                    let msg = (bJson?["message"] as? String) ?? "Failed to append remaining Notion blocks (HTTP \(bStatus))"
+                    throw NSError(domain: "ConnectorService", code: 500, userInfo: [NSLocalizedDescriptionKey: msg])
+                }
+            }
         }
         return outURL
     }

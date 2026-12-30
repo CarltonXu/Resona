@@ -83,6 +83,12 @@ fi
 
 SIGN_IDENTITY="${MACOS_SIGNING_IDENTITY:--}"
 SIGN_ARGS=(--force --deep --sign "$SIGN_IDENTITY" --identifier com.carlton.resona)
+if [ "$SIGN_IDENTITY" != "-" ]; then
+  SIGN_ARGS+=(--options runtime)
+fi
+if [ -f "Assets/Resona.entitlements" ]; then
+  SIGN_ARGS+=(--entitlements Assets/Resona.entitlements)
+fi
 if [ -n "${MACOS_SIGNING_KEYCHAIN:-}" ]; then
   SIGN_ARGS+=(--keychain "$MACOS_SIGNING_KEYCHAIN")
 fi

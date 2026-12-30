@@ -40,6 +40,7 @@ final class MCPClientService: ObservableObject {
     private let configDirProvider: () -> URL
     private var stdioSessions: [String: MCPStdioSession] = [:]
     private var httpSessionIDs: [String: String] = [:]
+    private(set) var lastFailureAtByServer: [String: Date] = [:]
     private let httpSession: URLSession
 
     init(configDirProvider: @escaping () -> URL = { DataStoragePaths.agentConfigURL() }) {
@@ -68,6 +69,7 @@ final class MCPClientService: ObservableObject {
             return
         }
         servers = decoded
+        lastFailureAtByServer.removeAll()
     }
 
     func saveServers() {
@@ -112,14 +114,28 @@ final class MCPClientService: ObservableObject {
         let serverID = sanitizeID(id ?? name)
         closeSession(for: serverID)
 
-        let sortedEnvKeys = envVars.keys.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .sorted()
-        for (k, v) in envVars where !v.isEmpty {
-            setEnvSecret(v, serverID: serverID, key: k.trimmingCharacters(in: .whitespacesAndNewlines))
+        let existing = servers.first(where: { $0.id == serverID })
+        var cleanedEnv: [String: String] = [:]
+        for (rawKey, rawVal) in envVars {
+            let cleanKey = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanKey.isEmpty else { continue }
+            cleanedEnv[cleanKey] = rawVal
         }
-        if !bearerToken.isEmpty {
-            setBearerSecret(bearerToken, serverID: serverID)
+        let sortedEnvKeys = cleanedEnv.filter { !$0.value.isEmpty }.keys.sorted()
+        let activeEnvKeySet = Set(sortedEnvKeys)
+        for oldKey in existing?.envKeys ?? [] where !activeEnvKeySet.contains(oldKey) {
+            AppKeychain.delete(account: "resona.mcp.\(serverID).env.\(oldKey)")
+        }
+        for key in sortedEnvKeys {
+            if let value = cleanedEnv[key] {
+                setEnvSecret(value, serverID: serverID, key: key)
+            }
+        }
+        let trimmedBearer = bearerToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedBearer.isEmpty {
+            AppKeychain.delete(account: "resona.mcp.\(serverID).bearer")
+        } else {
+            setBearerSecret(trimmedBearer, serverID: serverID)
         }
         let hasBearer = !bearerSecret(serverID: serverID).isEmpty
 
@@ -141,6 +157,7 @@ final class MCPClientService: ObservableObject {
         }
         toolsByServer[serverID] = nil
         statusByServer[serverID] = nil
+        lastFailureAtByServer[serverID] = nil
         saveServers()
         return config
     }
@@ -148,6 +165,7 @@ final class MCPClientService: ObservableObject {
     func setEnabled(_ enabled: Bool, for serverID: String) {
         guard let idx = servers.firstIndex(where: { $0.id == serverID }) else { return }
         servers[idx].enabled = enabled
+        lastFailureAtByServer[serverID] = nil
         if !enabled {
             closeSession(for: serverID)
             toolsByServer[serverID] = nil
@@ -167,6 +185,7 @@ final class MCPClientService: ObservableObject {
         servers.removeAll { $0.id == id }
         toolsByServer[id] = nil
         statusByServer[id] = nil
+        lastFailureAtByServer[id] = nil
         saveServers()
     }
 
@@ -192,6 +211,12 @@ final class MCPClientService: ObservableObject {
             .sorted { $0.id < $1.id }
     }
 
+    func shouldAttemptDiscovery(for serverID: String, now: Date = Date()) -> Bool {
+        guard toolsByServer[serverID] == nil else { return false }
+        guard let lastFailure = lastFailureAtByServer[serverID] else { return true }
+        return now.timeIntervalSince(lastFailure) >= 60
+    }
+
     /// Initializes the MCP server, fetches `tools/list`, caches them in memory, and returns the count.
     @discardableResult
     func refreshTools(for serverID: String) async throws -> [MCPToolInfo] {
@@ -202,6 +227,7 @@ final class MCPClientService: ObservableObject {
         do {
             result = try await sendRPC(server: server, method: "tools/list", params: [:])
         } catch {
+            lastFailureAtByServer[server.id] = Date()
             statusByServer[server.id] = error.localizedDescription
             throw error
         }
@@ -227,6 +253,7 @@ final class MCPClientService: ObservableObject {
                 inputSchema: schema
             )
         }
+        lastFailureAtByServer[server.id] = nil
         toolsByServer[server.id] = parsed
         statusByServer[server.id] = "OK · \(parsed.count) tools"
         return parsed
@@ -433,10 +460,12 @@ private final class MCPStdioSession: @unchecked Sendable {
     private let process = Process()
     private let stdinPipe = Pipe()
     private let stdoutPipe = Pipe()
+    private let stderrPipe = Pipe()
     private let lock = NSLock()
     private var nextID: Int = 1
     private var pending: [Int: (continuation: CheckedContinuation<[String: Any], Error>, timer: DispatchWorkItem)] = [:]
     private var buffer = Data()
+    private var stderrTail = Data()
     private var closed = false
 
     var isRunning: Bool {
@@ -457,7 +486,7 @@ private final class MCPStdioSession: @unchecked Sendable {
 
         process.standardInput = stdinPipe
         process.standardOutput = stdoutPipe
-        process.standardError = FileHandle.nullDevice
+        process.standardError = stderrPipe
 
         stdoutPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let chunk = handle.availableData
@@ -468,10 +497,24 @@ private final class MCPStdioSession: @unchecked Sendable {
                 self.consumeStdoutChunk(chunk)
             }
         }
+        stderrPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let chunk = handle.availableData
+            guard let self, !chunk.isEmpty else { return }
+            self.appendStderr(chunk)
+        }
         process.terminationHandler = { [weak self] _ in
             self?.handleEOF()
         }
         try process.run()
+    }
+
+    private func appendStderr(_ chunk: Data) {
+        lock.lock()
+        stderrTail.append(chunk)
+        if stderrTail.count > 1600 {
+            stderrTail = Data(stderrTail.suffix(1600))
+        }
+        lock.unlock()
     }
 
     func sendNotification(method: String, params: [String: Any]) throws {
@@ -545,6 +588,7 @@ private final class MCPStdioSession: @unchecked Sendable {
         lock.unlock()
 
         stdoutPipe.fileHandleForReading.readabilityHandler = nil
+        stderrPipe.fileHandleForReading.readabilityHandler = nil
         try? stdinPipe.fileHandleForWriting.close()
         if process.isRunning { process.terminate() }
         for (_, entry) in leftover {
@@ -595,11 +639,18 @@ private final class MCPStdioSession: @unchecked Sendable {
         closed = true
         let leftover = pending
         pending.removeAll()
+        let errSnippet = String(data: stderrTail, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         lock.unlock()
+        stdoutPipe.fileHandleForReading.readabilityHandler = nil
+        stderrPipe.fileHandleForReading.readabilityHandler = nil
         guard !wasClosed else { return }
+        let msg = errSnippet.isEmpty
+            ? "MCP stdio process exited"
+            : "MCP stdio process exited: \(String(errSnippet.suffix(360)))"
         for (_, entry) in leftover {
             entry.timer.cancel()
-            entry.continuation.resume(throwing: MCPClientError.transportError("MCP stdio process exited"))
+            entry.continuation.resume(throwing: MCPClientError.transportError(msg))
         }
     }
 }

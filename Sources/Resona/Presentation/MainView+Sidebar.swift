@@ -276,6 +276,18 @@ extension MainView {
                         .buttonStyle(SoftButtonStyle(destructive: true))
                         .controlSize(.small)
                         .help(l.t("askPet.stopReading"))
+                    } else if !intelligence.digestFiles.isEmpty {
+                        Button {
+                            if let first = intelligence.digestFiles.first {
+                                intelligence.openDigest(first)
+                            }
+                        } label: {
+                            Image(systemName: "doc.text")
+                                .font(Theme.TypeScale.toolbarActionRegular)
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .controlSize(.small)
+                        .help(l.t("digest.history"))
                     }
                 }
                 if let status = intelligence.digestStatus {
@@ -321,6 +333,14 @@ extension MainView {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
+            .onAppear {
+                intelligence.loadDigestHistory()
+            }
+            .sheet(isPresented: $intelligence.showDigestSheet) {
+                DigestViewerSheet(l: l)
+                    .environmentObject(intelligence)
+                    .environmentObject(appState)
+            }
 
             Divider()
             HStack(spacing: 6) {
@@ -629,5 +649,82 @@ private struct SidebarProcessingIcon: View {
                 pulsing = true
             }
         }
+    }
+}
+
+private struct DigestViewerSheet: View {
+    let l: L10n
+    @EnvironmentObject var intelligence: IntelligenceStore
+    @EnvironmentObject var appState: AppState
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "calendar.badge.clock")
+                    .font(.title3)
+                    .foregroundStyle(Theme.accent)
+                Text(intelligence.activeDigestTitle.isEmpty
+                     ? l.t("digest.viewerTitle")
+                     : intelligence.activeDigestTitle)
+                    .font(Theme.TypeScale.sectionTitle)
+                Spacer()
+                if !intelligence.digestFiles.isEmpty {
+                    Menu {
+                        ForEach(intelligence.digestFiles, id: \.path) { fileURL in
+                            Button(fileURL.deletingPathExtension().lastPathComponent) {
+                                intelligence.openDigest(fileURL)
+                            }
+                        }
+                    } label: {
+                        Label(l.t("digest.history"), systemImage: "clock.arrow.circlepath")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+                Button {
+                    appState.copyText(intelligence.activeDigestMarkdown)
+                } label: {
+                    Label(l.t("minutes.copy"), systemImage: "doc.on.doc")
+                }
+                .buttonStyle(SoftButtonStyle())
+                .controlSize(.small)
+
+                if intelligence.digestSavedURL != nil {
+                    Button {
+                        intelligence.revealSavedDigestInFinder()
+                    } label: {
+                        Label(l.t("digest.revealFinder"), systemImage: "folder")
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                    .controlSize(.small)
+                }
+
+                Button(l.t("action.close")) {
+                    dismiss()
+                }
+                .buttonStyle(SoftButtonStyle())
+                .controlSize(.small)
+            }
+
+            Divider()
+
+            if intelligence.activeDigestMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                VStack(spacing: 8) {
+                    Text(l.t("digest.emptyHistory"))
+                        .font(Theme.TypeScale.uiControl)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    RichMarkdownView(markdown: intelligence.activeDigestMarkdown)
+                        .padding(6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 680, height: 540)
     }
 }

@@ -96,6 +96,10 @@ extension OctopusPetController {
             contentSize = appState.voice.isCommandListening
                 ? PetAuxContentSize.voiceListening
                 : PetAuxContentSize.bubble
+        } else if perception.notice != nil {
+            // Transient action notices (e.g. fill failures) show briefly over reply sprouts.
+            kind = .chipNotice
+            contentSize = PetAuxContentSize.chip
         } else if let suggestion
                     = appState.intelligence.replySuggestion,
                   Date().timeIntervalSince(suggestion.createdAt)
@@ -109,9 +113,6 @@ extension OctopusPetController {
             contentSize = replyBubbleExpanded
                 ? PetAuxContentSize.replyBubbleExpanded
                 : PetAuxContentSize.replyBubble
-        } else if perception.notice != nil {
-            kind = .chipNotice
-            contentSize = PetAuxContentSize.chip
         } else if let latest = appState.intelligence.liveSprouts.first,
                   dismissedSproutID != latest.id,
                   !latest.isReplySprout,
