@@ -5368,6 +5368,135 @@ do {
     checkEqual(acc.flush()?.count, 80, "audioPipeline: flush returns remaining tail bytes")
     check(acc.flush() == nil, "audioPipeline: second flush returns nil")
 
+    func pcm16(_ samples: [Int16]) -> Data {
+        var data = Data(capacity: samples.count * 2)
+        for sample in samples {
+            let bits = UInt16(bitPattern: sample)
+            data.append(UInt8(bits & 0xff))
+            data.append(UInt8(bits >> 8))
+        }
+        return data
+    }
+
+    func pcm16Samples(_ data: Data) -> [Int16] {
+        var result: [Int16] = []
+        result.reserveCapacity(data.count / 2)
+        data.withUnsafeBytes { rawBuffer in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            for offset in stride(from: 0, to: data.count - data.count % 2, by: 2) {
+                let bits = UInt16(bytes[offset]) | UInt16(bytes[offset + 1]) << 8
+                result.append(Int16(bitPattern: bits))
+            }
+        }
+        return result
+    }
+
+    func rms(_ samples: [Int16]) -> Double {
+        sqrt(samples.reduce(0.0) { $0 + pow(Double($1) / 32768.0, 2) } / Double(max(1, samples.count)))
+    }
+
+    let offlineSampleCount = 32_768 + 777
+    let silence = pcm16(Array(repeating: Int16(0), count: offlineSampleCount))
+    var silenceGain = OfflineSystemGain()
+    let silenceOutput = silenceGain.process(silence) + silenceGain.flush()
+    checkEqual(silenceOutput, silence, "offlineGain: silence bypasses byte-for-byte")
+
+    let dc = pcm16(Array(repeating: Int16(1200), count: offlineSampleCount))
+    var dcGain = OfflineSystemGain()
+    checkEqual(dcGain.process(dc) + dcGain.flush(), dc, "offlineGain: DC bypasses byte-for-byte")
+
+    var noiseState: UInt32 = 0x13579bdf
+    let noise = pcm16((0..<offlineSampleCount).map { _ in
+        noiseState = noiseState &* 1664525 &+ 1013904223
+        return Int16(truncatingIfNeeded: (noiseState >> 17) & 0x07ff) - 1024
+    })
+    var noiseGain = OfflineSystemGain()
+    checkEqual(noiseGain.process(noise) + noiseGain.flush(), noise, "offlineGain: stationary noise bypasses byte-for-byte")
+
+    let normal = pcm16((0..<offlineSampleCount).map { index in
+        Int16((0.12 * sin(Double(index) * 2.0 * .pi * 440.0 / 16_000.0) * 32767.0).rounded())
+    })
+    var normalGain = OfflineSystemGain()
+    checkEqual(normalGain.process(normal) + normalGain.flush(), normal, "offlineGain: normal loudness bypasses byte-for-byte")
+
+    let quiet = pcm16((0..<offlineSampleCount).map { index in
+        let envelope = 0.5 + 0.5 * sin(Double(index) * 2.0 * .pi * 2.0 / 16_000.0)
+        return Int16((0.0021 * envelope * sin(Double(index) * 2.0 * .pi * 440.0 / 16_000.0) * 32767.0).rounded())
+    })
+    var oneChunkGain = OfflineSystemGain()
+    let oneChunkOutput = oneChunkGain.process(quiet) + oneChunkGain.flush()
+    var splitGain = OfflineSystemGain()
+    var splitOutput = Data()
+    var cursor = 0
+    for size in [31, 997, 4095, 777, 16384, 513, 2048, 8191] {
+        guard cursor < quiet.count else { break }
+        let end = min(quiet.count, cursor + size)
+        splitOutput.append(splitGain.process(Data(quiet[cursor..<end])))
+        cursor = end
+    }
+    if cursor < quiet.count {
+        splitOutput.append(splitGain.process(Data(quiet[cursor..<quiet.count])))
+    }
+    splitOutput.append(splitGain.flush())
+    checkEqual(splitOutput, oneChunkOutput, "offlineGain: arbitrary input chunks are invariant")
+    let quietSamples = pcm16Samples(quiet)
+    let boostedSamples = pcm16Samples(oneChunkOutput)
+    checkEqual(oneChunkOutput.count, quiet.count, "offlineGain: preserves input byte length")
+    check(rms(boostedSamples) > rms(quietSamples) * 8.0, "offlineGain: boosts -53.7dBFS-like speech")
+    check(boostedSamples.allSatisfy { abs(Double($0) / 32768.0) <= 0.9701 },
+          "offlineGain: output peak stays below 0.97")
+
+    var normalPeakSamples = Array(pcm16Samples(normal).prefix(32_768))
+    normalPeakSamples[0] = Int16.min
+    let normalPeak = pcm16(normalPeakSamples)
+    var quietGroup = Data()
+    for _ in 0..<4 {
+        quietGroup.append(quiet.prefix(65_536))
+    }
+    var transitionGain = OfflineSystemGain()
+    _ = transitionGain.process(quietGroup)
+    let transitionOutput = transitionGain.process(normalPeak) + transitionGain.flush()
+    checkEqual(transitionOutput, normalPeak, "offlineGain: normal peak window bypasses prior gain")
+
+    let shortFragment = Data(quiet.prefix(777))
+    var shortAfterSpeechGain = OfflineSystemGain()
+    _ = shortAfterSpeechGain.process(quietGroup)
+    let shortOutput = shortAfterSpeechGain.process(shortFragment) + shortAfterSpeechGain.flush()
+    checkEqual(shortOutput, shortFragment, "offlineGain: short tail bypasses prior gain")
+
+    let steadyQuiet = pcm16((0..<(32_768 * 4)).map { index in
+        Int16((0.0021 * sin(Double(index) * 2.0 * .pi * 440.0 / 16_000.0) * 32767.0).rounded())
+    })
+    var steadyQuietGain = OfflineSystemGain()
+    checkEqual(steadyQuietGain.process(steadyQuiet) + steadyQuietGain.flush(), steadyQuiet,
+               "offlineGain: isolated steady quiet tone bypasses")
+
+    let quietWindow = Data(quiet.prefix(65_536))
+    let normalWindow = Data(normal.prefix(65_536))
+    var gatedInput = quietWindow
+    gatedInput.append(normalWindow)
+    gatedInput.append(normalWindow)
+    gatedInput.append(normalWindow)
+    var gatedGain = OfflineSystemGain()
+    checkEqual(gatedGain.process(gatedInput) + gatedGain.flush(), gatedInput,
+               "offlineGain: four-window gate bypasses isolated quiet window")
+
+    var tailGain = OfflineSystemGain()
+    let tailInput = Data(quiet.prefix(777))
+    let tailOutput = tailGain.process(tailInput) + tailGain.flush()
+    checkEqual(tailOutput.count, tailInput.count, "offlineGain: sub-window flush preserves length")
+
+    var feeder = OfflineSystemASRFeeder()
+    let feederInput = Data(quiet.prefix(65_536 + 778))
+    let feederOutput = (feeder.process(feederInput) + feeder.flush()).reduce(into: Data()) { result, chunk in
+        result.append(chunk)
+    }
+    checkEqual(feederOutput.count, feederInput.count, "offlineGain: feeder flush preserves tail length")
+    var directGain = OfflineSystemGain()
+    let directOutput = directGain.process(feederInput) + directGain.flush()
+    checkEqual(feederOutput, directOutput, "offlineGain: feeder matches direct gain output")
+    check(feeder.flush().isEmpty, "offlineGain: feeder flush is idempotent")
+
     // 5. Smart hardware AEC route policy avoids macOS VoiceProcessingIO ducking in .auto mode
     // so video/media playback volume stays untouched during meeting recording.
     check(!AudioOutputRoutePolicy.shouldEnableHardwareAEC(

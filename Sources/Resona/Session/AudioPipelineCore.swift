@@ -283,3 +283,214 @@ struct AudioCaptureDiagnosticReport: Equatable {
         return "mic='\(micDeviceName)' (\(micDeviceUID)), out=\(outputTransport), fmt=\(rateStr)/\(channels)ch, aec=\(hardwareAECEnabled), saveAudio=\(saveAudioFiles)"
     }
 }
+
+struct OfflineSystemASRFeeder {
+    private static let chunkSamples = 1024
+    private static let bytesPerSample = MemoryLayout<Int16>.size
+
+    private var gain = OfflineSystemGain()
+
+    mutating func process(_ pcm16: Data) -> [Data] {
+        guard !pcm16.isEmpty else { return [] }
+        return chunks(from: gain.process(pcm16))
+    }
+
+    mutating func flush() -> [Data] {
+        chunks(from: gain.flush())
+    }
+
+    private func chunks(from pcm16: Data) -> [Data] {
+        guard !pcm16.isEmpty else { return [] }
+        let chunkBytes = Self.chunkSamples * Self.bytesPerSample
+        var chunks: [Data] = []
+        var offset = 0
+        while offset < pcm16.count {
+            let end = min(offset + chunkBytes, pcm16.count)
+            chunks.append(Data(pcm16[offset..<end]))
+            offset = end
+        }
+        return chunks
+    }
+}
+
+struct OfflineSystemGain {
+    private static let windowSamples = 32_768
+    private static let windowBytes = windowSamples * MemoryLayout<Int16>.size
+    private static let analysisBlockSamples = 512
+    private static let rampSamples = 1_024
+    private static let targetRMS: Float = 0.0501187
+    private static let maxBoost: Float = 15.848932
+    private static let peakLimit: Float = 0.97
+    private static let silenceRMS: Float = 0.0005
+    private static let gateRMS: Double = 0.0251189
+    private static let gateWindowCount = 4
+
+    private var buffer = Data()
+    private var pendingWindows: [Data] = []
+    private var previousGain: Float = 1.0
+
+    init() {}
+
+    mutating func process(_ pcm16: Data) -> Data {
+        guard !pcm16.isEmpty else { return Data() }
+        buffer.append(pcm16)
+        var output = Data()
+        while buffer.count >= Self.windowBytes {
+            let window = Data(buffer.prefix(Self.windowBytes))
+            buffer.removeFirst(Self.windowBytes)
+            pendingWindows.append(window)
+            if pendingWindows.count == Self.gateWindowCount {
+                output.append(processPendingWindows())
+            }
+        }
+        return output
+    }
+
+    mutating func flush() -> Data {
+        guard !buffer.isEmpty || !pendingWindows.isEmpty else {
+            previousGain = 1.0
+            return Data()
+        }
+        let pending = buffer
+        buffer.removeAll(keepingCapacity: true)
+        let evenCount = pending.count - pending.count % MemoryLayout<Int16>.size
+        if evenCount > 0 {
+            pendingWindows.append(Data(pending.prefix(evenCount)))
+        }
+        var output = pendingWindows.isEmpty ? Data() : processPendingWindows()
+        if evenCount < pending.count {
+            output.append(pending.dropFirst(evenCount))
+        }
+        previousGain = 1.0
+        return output
+    }
+
+    private mutating func processPendingWindows() -> Data {
+        let windows = pendingWindows
+        pendingWindows.removeAll(keepingCapacity: true)
+        let totalSamples = windows.reduce(0) { $0 + $1.count / MemoryLayout<Int16>.size }
+        let totalRMS = sqrt(windows.reduce(0.0) { partial, window in
+            let windowRMS = Self.rms(of: window)
+            return partial + Double(windowRMS * windowRMS) * Double(window.count / MemoryLayout<Int16>.size)
+        } / Double(max(1, totalSamples)))
+        if totalRMS >= Double(Self.gateRMS) {
+            previousGain = 1.0
+            var output = Data()
+            for window in windows {
+                output.append(window)
+            }
+            return output
+        }
+        var output = Data()
+        for window in windows {
+            output.append(processWindow(window))
+        }
+        return output
+    }
+
+    private static func rms(of pcm16: Data) -> Float {
+        let sampleCount = pcm16.count / MemoryLayout<Int16>.size
+        guard sampleCount > 0 else { return 0 }
+        var sumSquares: Float = 0
+        pcm16.withUnsafeBytes { rawBuffer in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            for index in 0..<sampleCount {
+                let offset = index * MemoryLayout<Int16>.size
+                let bits = UInt16(bytes[offset]) | UInt16(bytes[offset + 1]) << 8
+                let sample = Float(Int16(bitPattern: bits)) / 32768.0
+                sumSquares += sample * sample
+            }
+        }
+        return sqrt(sumSquares / Float(sampleCount))
+    }
+
+    private mutating func processWindow(_ pcm16: Data) -> Data {
+        let sampleCount = pcm16.count / MemoryLayout<Int16>.size
+        guard sampleCount > 0 else { return pcm16 }
+
+        var samples = [Float](repeating: 0, count: sampleCount)
+        pcm16.withUnsafeBytes { rawBuffer in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            for index in 0..<sampleCount {
+                let offset = index * MemoryLayout<Int16>.size
+                let bits = UInt16(bytes[offset]) | UInt16(bytes[offset + 1]) << 8
+                samples[index] = Float(Int16(bitPattern: bits)) / 32768.0
+            }
+        }
+
+        var sum: Float = 0
+        var sumSquares: Float = 0
+        var peak: Float = 0
+        for sample in samples {
+            sum += sample
+            sumSquares += sample * sample
+            peak = max(peak, abs(sample))
+        }
+        let rms = sqrt(sumSquares / Float(sampleCount))
+        let mean = sum / Float(sampleCount)
+        guard sampleCount >= Self.analysisBlockSamples * 4,
+              rms > Self.silenceRMS,
+              abs(mean) <= max(0.0005, rms * 0.25),
+              rms < Self.targetRMS else {
+            previousGain = 1.0
+            return pcm16
+        }
+
+        var blockRMS: [Float] = []
+        blockRMS.reserveCapacity((sampleCount + Self.analysisBlockSamples - 1) / Self.analysisBlockSamples)
+        var offset = 0
+        while offset < sampleCount {
+            let end = min(sampleCount, offset + Self.analysisBlockSamples)
+            var blockSumSquares: Float = 0
+            for index in offset..<end {
+                blockSumSquares += samples[index] * samples[index]
+            }
+            blockRMS.append(sqrt(blockSumSquares / Float(end - offset)))
+            offset = end
+        }
+        let envelopeMean = blockRMS.reduce(0, +) / Float(blockRMS.count)
+        let envelopeVariance = blockRMS.reduce(0) { partial, value in
+            let difference = value - envelopeMean
+            return partial + difference * difference
+        } / Float(blockRMS.count)
+        let envelopeVariation = envelopeMean > 1e-7
+            ? sqrt(envelopeVariance) / envelopeMean
+            : 0
+        let activeThreshold = max(Self.silenceRMS * 2.0, envelopeMean * 0.25)
+        let activeBlocks = blockRMS.reduce(0) { $0 + ($1 >= activeThreshold ? 1 : 0) }
+        guard activeBlocks >= 4, envelopeVariation >= 0.08 else {
+            previousGain = 1.0
+            return pcm16
+        }
+
+        let requestedGain = min(Self.maxBoost, Self.targetRMS / rms)
+        let peakGain = peak > 1e-7 ? Self.peakLimit / peak : Self.maxBoost
+        let targetGain = max(1.0, min(requestedGain, peakGain))
+        let startGain = min(previousGain, max(1.0, peakGain))
+        return render(samples, startGain: startGain, targetGain: targetGain)
+    }
+
+    private mutating func render(_ samples: [Float], startGain: Float, targetGain: Float) -> Data {
+        let sampleCount = samples.count
+        let rampCount = min(sampleCount, Self.rampSamples)
+        var output = Data(count: sampleCount * MemoryLayout<Int16>.size)
+        output.withUnsafeMutableBytes { (rawBuffer: UnsafeMutableRawBufferPointer) in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            for index in 0..<sampleCount {
+                let ramp = index < rampCount
+                    ? Float(index + 1) / Float(rampCount)
+                    : 1.0
+                let gain = startGain + (targetGain - startGain) * ramp
+                let safeGain = min(gain, Self.peakLimit / max(abs(samples[index]), 1e-7))
+                let scaled = Int((samples[index] * safeGain * 32768.0).rounded())
+                let clamped = max(Int(Int16.min), min(Int(Int16.max), scaled))
+                let bits = UInt16(bitPattern: Int16(clamped))
+                let sampleOffset = index * MemoryLayout<Int16>.size
+                bytes[sampleOffset] = UInt8(bits & 0xff)
+                bytes[sampleOffset + 1] = UInt8(bits >> 8)
+            }
+        }
+        previousGain = targetGain
+        return output
+    }
+}

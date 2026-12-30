@@ -177,3 +177,151 @@ python3 -B scripts/calibrate_speakers.py \
 - `dev` 用于选择候选；`test` 只做候选与 v0.17.0 的 `s54_t50_f70.json` 基线的确认，不用于继续调参。
 - 当前公开记录只有英语 AMI 约 40 分钟、无注册声纹；不能据此推断实际用户、实名识别或中文场景表现。
 - 评测音频、人工 RTTM、声纹模型、预测输出和任何私人录音都不入仓；共享结果时只提交去标识化的数值和必要的配置文件。
+
+## v0.17.2 中文复现步骤
+
+以下流程冻结 v0.17.2 的离线 speaker replay 复现口径，不重新搜索阈值网格。固定评测配置为 `s46_t46_f70.json`；它只代表离线系统轨的匿名说话人时间轴，不改变实时、麦克风、实名声纹或历史手动重聚类逻辑。
+
+### 数据范围
+
+沿用 v0.17.1 的八场 AMI 音频，并保留上一轮追加的四场 `ES2002a`、`IS1000a`、`TS3005a`、`EN2001a`；再追加四场未调参会议：`ES2003a`、`IS1001a`、`TS3006a`、`EN2003a`。最终共 16 场，均使用同一种 `Mix-Headset` 音频，格式为 16 kHz、mono、16-bit PCM；每场只评测音频前 300 秒。
+
+上一轮追加的四场和本轮新增四场均使用 AMI 固定提交中的 `train` RTTM。不能直接把整场 RTTM 传给评测器；必须先将每条 RTTM 记录裁剪到 `[0, 300)` 秒、匿名化 speaker 标签，并将音频重写成标准 16 kHz mono 16-bit WAV。下面的清单保证音频、RTTM 和输出路径覆盖全部 16 场：
+
+```sh
+EVAL_ROOT=/path/outside/resona-speaker-eval-v0.17.2
+AMI_AUDIO="$EVAL_ROOT/ami-audio"
+AMI_SETUP="$EVAL_ROOT/AMI-diarization-setup"
+RTTM_ROOT="$AMI_SETUP/only_words/rttms"
+PREPARED="$EVAL_ROOT/prepared"
+mkdir -p "$AMI_AUDIO"
+
+for id in ES2011a IS1008a TS3004a IB4001 ES2004a IS1009a TS3003a EN2002a \
+          ES2002a IS1000a TS3005a EN2001a ES2003a IS1001a TS3006a EN2003a; do
+  curl --fail --location --retry 3 \
+    --range 0-9600043 \
+    "https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/$id/audio/$id.Mix-Headset.wav" \
+    -o "$AMI_AUDIO/$id.download"
+done
+
+PYTHONPATH=scripts python3 - "$AMI_AUDIO" "$RTTM_ROOT" "$PREPARED" <<'PY'
+from pathlib import Path
+import sys
+import wave
+
+from prepare_ami_evaluation import parse_rttm, read_audio, source_path
+
+audio_dir, rttm_root, output = map(Path, sys.argv[1:])
+output.joinpath("wav").mkdir(parents=True, exist_ok=True)
+output.joinpath("truth").mkdir(parents=True, exist_ok=True)
+ids = [
+    "ES2011a", "IS1008a", "TS3004a", "IB4001", "ES2004a", "IS1009a",
+    "TS3003a", "EN2002a", "ES2002a", "IS1000a", "TS3005a", "EN2001a",
+    "ES2003a", "IS1001a", "TS3006a", "EN2003a",
+]
+split = {
+    "ES2011a": "dev", "IS1008a": "dev", "TS3004a": "dev", "IB4001": "dev",
+    "ES2004a": "test", "IS1009a": "test", "TS3003a": "test", "EN2002a": "test",
+}
+split.update({meeting: "train" for meeting in ids[8:]})
+parsed = {}
+speakers = {name: set() for name in ("dev", "test", "train")}
+for meeting in ids:
+    raw = read_audio(source_path(audio_dir, meeting), 300)
+    segments = parse_rttm(rttm_root / split[meeting] / f"{meeting}.rttm", meeting, 300)
+    parsed[meeting] = (raw, segments)
+    speakers[split[meeting]].update(speaker for _, _, speaker in segments)
+anonymous = {
+    group: {speaker: f"anon-{index:03d}" for index, speaker in enumerate(sorted(values), 1)}
+    for group, values in speakers.items()
+}
+for meeting in ids:
+    raw, segments = parsed[meeting]
+    with wave.open(str(output / "wav" / f"{meeting}.wav"), "wb") as destination:
+        destination.setnchannels(1)
+        destination.setsampwidth(2)
+        destination.setframerate(16000)
+        destination.writeframes(raw)
+    group = split[meeting]
+    lines = [
+        f"SPEAKER {meeting} 1 {start:.6f} {end - start:.6f} <NA> <NA> {anonymous[group][speaker]} <NA> <NA>"
+        for start, end, speaker in segments
+    ]
+    (output / "truth" / f"{meeting}.rttm").write_text("\n".join(lines) + "\n", encoding="utf-8")
+PY
+```
+
+`read_audio` 会按 WAV 内容校验格式并只读取前 300 秒；`wave` 会把 `.download` 重写为可被 replay 正确识别的 `$PREPARED/wav/$id.wav`。`parse_rttm` 负责前 300 秒裁剪，输出为匿名 `$PREPARED/truth/$id.rttm`。不要直接把 `.download` 或整场 RTTM 传给 replay/评测器。
+
+### 回放与增益开关
+
+首轮 12 场用于发现正常响度回退；本轮仍不调参，固定读取 `s46_t46_f70.json`。回退门控为：连续 `8.192s` 块的整体 RMS 达到或高于 `-32 dBFS` 时旁路增益；否则按连续 `2.048s` 窗处理。`RESONA_OFFLINE_GAIN=1` 只切换这条离线评测预处理链，不能代表产品默认行为。
+
+产品系统轨在导入与重转写中默认自动启用同一套增益门控，不读取 `RESONA_OFFLINE_GAIN`；该环境变量只供 replay 工具切换评测输入链路。评测以外不得用它推断产品默认行为，也不适用于实时、麦克风、实名声纹或其他轨道。
+
+```sh
+BINARY="$EVAL_ROOT/bin/speaker-replay"
+PRED="$EVAL_ROOT/predictions"
+mkdir -p "$PRED"
+
+export RESONA_SPEAKER_MODEL=/path/to/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
+export RESONA_ALLOW_EMPTY_REPLAY=1
+export RESONA_OFFLINE_GAIN=1
+
+for id in ES2011a IS1008a TS3004a IB4001 ES2004a IS1009a TS3003a EN2002a \
+          ES2002a IS1000a TS3005a EN2001a ES2003a IS1001a TS3006a EN2003a; do
+  "$BINARY" "$PREPARED/wav/$id.wav" "$PRED/$id"
+done
+```
+
+每个输出目录中固定使用：
+
+```text
+$PRED/$id/s46_t46_f70.json
+```
+
+`RESONA_ALLOW_EMPTY_REPLAY=1` 只允许无句或无 speaker window 时写出空数组或保留整段 fallback；它不表示模型或音频初始化成功，也不能把空预测当作识别成功。缺模型、无效音频或 native engine 初始化失败仍应视为失败。应保留 replay stderr，其中的 final 数、窗口数、fallback 数用于确认输入确实进入了离线路径。
+
+### `evaluate_speakers.py` 比较
+
+评测器只读取固定预测 JSON 和裁剪后的 RTTM，不读取音频、会议目录中的其他文件，也不读取转写文本。对十六场分别运行：
+
+```sh
+REPORT="$EVAL_ROOT/reports"
+mkdir -p "$REPORT"
+
+python3 scripts/evaluate_speakers.py \
+  --segments "$PRED/ES2002a/s46_t46_f70.json" \
+  --truth "$PREPARED/truth/ES2002a.rttm" \
+  --pretty > "$REPORT/ES2002a.s46_t46_f70.json"
+```
+
+对其余会议按相同规则替换会议 ID 和 RTTM 路径，统一使用 `$PREPARED/truth/$id.rttm`。八场追加会议的这些文件来自对应 `train` RTTM 的前 300 秒裁剪和匿名化；不要把完整 train RTTM 直接作为 truth，也不要用评测器的全场时间轴去抵消 replay 只处理前 300 秒的范围。
+
+评测输出沿用本页前述口径：匿名标签先做全窗口最佳一对一映射，再计算轨道口径 DER、miss、false alarm、confusion、coverage、重叠和 fragment 等字段。固定 `s46_t46_f70` 只作为被比较的预测配置；本步骤不做候选选择、不修改阈值、不把增益后的数字写回产品策略。若需要与无增益输入作诊断比较，应在另一个全新的输出目录中取消 `RESONA_OFFLINE_GAIN` 后重复回放，再分别调用 `evaluate_speakers.py`；两组不得混写同一预测目录。
+
+### v0.17.2 实测结果
+
+DER 按 `reference_track_seconds` 加权，单位为百分比；每场输入均为 `4,800,000` 个样本，未发生长度变化。原 dev/test 为上一轮固定评测组；第 1 批新增为 `ES2002a`、`IS1000a`、`TS3005a`、`EN2001a`；末批为 `ES2003a`、`IS1001a`、`TS3006a`、`EN2003a`。
+
+| 组别 | 原 DER | v0.17.2 DER | 变化 | 降低场数 |
+| --- | ---: | ---: | ---: | ---: |
+| 原 dev | 45.2299% | 30.0084% | -15.2215 个百分点 | — |
+| 原 test | 45.9878% | 34.8884% | -11.0994 个百分点 | — |
+| 第 1 批新增 4 场 | 45.7109% | 32.6546% | -13.0563 个百分点 | — |
+| 末批未调参 4 场 | 53.9038% | 38.6606% | -15.2432 个百分点 | 4/4 |
+| 整体 16 场 | 47.6001% | 34.0086% | -13.5915 个百分点 | 14/16 |
+
+整体时间代价为：漏检 `1112.657s → 530.278s`，误检 `281.254s → 337.477s`，混淆 `244.737s → 303.000s`；碎片数 `40 → 82`。
+
+诊断样例：`TS3004a` DER `96.621% → 34.782%`，有效窗口 `3 → 188`；`IS1000a` 回退 DER `47.752% → 52.217%`，无 `8.192s` 门控时为 `55.062%`；`EN2001a` DER `20.350% → 21.253%`。
+
+这些结果不能称为身份识别改善。它们只表示固定 `s46_t46_f70` 下、指定音频范围和 RTTM 裁剪口径的匿名时间轴评测变化；漏检下降同时伴随误检、混淆和碎片增加，需结合逐场诊断解读。
+
+### 范围与局限
+
+- 本复现只覆盖匿名系统轨、固定阈值组合和前 300 秒窗口；不能外推到全场会议、实时延迟、在线身份映射、实名声纹、中文文本质量或麦克风轨道。
+- replay 环境变量只改变评测工具送入离线 ASR/CAM++ 的输入；产品导入与重转写默认自动门控、不读取该变量。它不能证明声纹算法本身改善，也不能外推到实时或其他轨道；输入 RMS、峰值和样本计数只用于检查处理链路。
+- `Mix-Headset` 是单一数据源口径；八场追加会议使用 train RTTM 的前 300 秒裁剪，不能与整场 train 标注混合比较，也不能据此代表 AMI 全部 train 分布。
+- `evaluate_speakers.py` 的最佳映射使用整个 300 秒窗口的信息，不能代表系统在实时运行中已经知道该映射。时间偏移、VAD 断句、重叠标注完整性、未知标签和裁剪边界都会影响结果。
+- 结果仅适用于本节固定的 16 场、前 300 秒、`Mix-Headset` 和评测专用增益门控，不能外推到产品其他轨道或全场会议。

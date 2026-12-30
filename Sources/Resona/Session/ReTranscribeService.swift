@@ -158,6 +158,7 @@ extension SessionStore {
                     }
 
                     let converter = PCM16Converter(alignToVADFrames: true)
+                    var systemASRFeeder = OfflineSystemASRFeeder()
                     var lastReportAt = Date.distantPast
                     var processedFramesSinceYield: AVAudioFrameCount = 0
 
@@ -165,7 +166,13 @@ extension SessionStore {
                         try Task.checkCancellation()
                         if let pcmBuffer = Self.pcmBuffer(from: sampleBuffer) {
                             if let pcm16 = converter.convert(pcmBuffer) {
-                                asr.feed(track: track, pcm16: pcm16)
+                                if track == .system {
+                                    for chunk in systemASRFeeder.process(pcm16) {
+                                        asr.feed(track: track, pcm16: chunk)
+                                    }
+                                } else {
+                                    asr.feed(track: track, pcm16: pcm16)
+                                }
                             }
                             processedFramesSinceYield += pcmBuffer.frameLength
                             if processedFramesSinceYield >= 48000 * 3 {
@@ -188,7 +195,20 @@ extension SessionStore {
                     }
 
                     if let remainder = converter.flushRemainder() {
-                        asr.feed(track: track, pcm16: remainder)
+                        if track == .system {
+                            for chunk in systemASRFeeder.process(remainder) {
+                                asr.feed(track: track, pcm16: chunk)
+                            }
+                        } else {
+                            asr.feed(track: track, pcm16: remainder)
+                        }
+                    }
+                    if track == .system {
+                        for chunk in systemASRFeeder.flush() {
+                            asr.feed(track: track, pcm16: chunk)
+                        }
+                        try Task.checkCancellation()
+                        asr.waitUntilIdle()
                     }
 
                     if reader.status == .failed {

@@ -53,6 +53,31 @@ enum ReplayError: LocalizedError {
     }
 }
 
+struct ReplayRMSMeter {
+    private(set) var sumSquares = 0.0
+    private(set) var peak = 0.0
+    private(set) var sampleCount = 0
+
+    mutating func add(_ pcm16: Data) throws {
+        guard pcm16.count.isMultiple(of: MemoryLayout<Int16>.size) else {
+            throw ReplayError.invalidAudio("PCM16 data has an odd byte count")
+        }
+        pcm16.withUnsafeBytes { raw in
+            let samples = raw.bindMemory(to: Int16.self)
+            for sample in samples {
+                let value = Double(sample) / 32768.0
+                sumSquares += value * value
+                peak = max(peak, abs(value))
+            }
+            sampleCount += samples.count
+        }
+    }
+
+    var rms: Double {
+        sampleCount > 0 ? sqrt(sumSquares / Double(sampleCount)) : 0
+    }
+}
+
 @main
 struct SpeakerReplay {
     static func main() {
@@ -141,14 +166,53 @@ struct SpeakerReplay {
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024) else {
             throw ReplayError.invalidAudio("cannot allocate PCM buffer")
         }
+        let useOfflineGain = ProcessInfo.processInfo.environment["RESONA_OFFLINE_GAIN"] == "1"
+        var offlineFeeder = useOfflineGain ? OfflineSystemASRFeeder() : nil
+        var inputMeter = ReplayRMSMeter()
+        var outputMeter = ReplayRMSMeter()
+        func feed(_ pcm16: Data) throws {
+            guard pcm16.count.isMultiple(of: MemoryLayout<Int16>.size) else {
+                throw ReplayError.invalidAudio("PCM16 data has an odd byte count")
+            }
+            pcm16.withUnsafeBytes { raw in
+                let samples = raw.bindMemory(to: Int16.self)
+                resona_asr_feed(handle, 0, samples.baseAddress, Int32(samples.count))
+            }
+        }
         while audio.framePosition < audio.length {
             let count = min(1024, AVAudioFrameCount(audio.length - audio.framePosition))
             try audio.read(into: buffer, frameCount: count)
             guard buffer.frameLength > 0, let channel = buffer.int16ChannelData?.pointee else {
                 throw ReplayError.invalidAudio("expected signed 16-bit PCM")
             }
-            let samples = UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))
-            resona_asr_feed(handle, 0, samples.baseAddress!, Int32(samples.count))
+            let input = Data(bytes: channel, count: Int(buffer.frameLength) * MemoryLayout<Int16>.size)
+            if useOfflineGain {
+                try inputMeter.add(input)
+                guard let processed = offlineFeeder?.process(input) else {
+                    throw ReplayError.engine("offline ASR feeder is unavailable")
+                }
+                for block in processed {
+                    try outputMeter.add(block)
+                    try feed(block)
+                }
+            } else {
+                try feed(input)
+            }
+        }
+        if useOfflineGain {
+            guard let tail = offlineFeeder?.flush() else {
+                throw ReplayError.engine("offline ASR feeder is unavailable")
+            }
+            for block in tail {
+                try outputMeter.add(block)
+                try feed(block)
+            }
+            guard inputMeter.sampleCount == outputMeter.sampleCount else {
+                throw ReplayError.invalidAudio(
+                    "offline ASR feeder sample count mismatch: input=\(inputMeter.sampleCount) output=\(outputMeter.sampleCount)"
+                )
+            }
+            fputs(String(format: "replay: offline-gain input_rms=%.6f input_peak=%.6f input_samples=%d output_rms=%.6f output_peak=%.6f output_samples=%d\n", inputMeter.rms, inputMeter.peak, inputMeter.sampleCount, outputMeter.rms, outputMeter.peak, outputMeter.sampleCount), stderr)
         }
         resona_asr_flush(handle, 0)
 

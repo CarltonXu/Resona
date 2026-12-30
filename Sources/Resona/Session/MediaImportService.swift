@@ -354,6 +354,7 @@ extension SessionStore {
                 }
 
                 let converter = PCM16Converter(alignToVADFrames: true)
+                var systemASRFeeder = OfflineSystemASRFeeder()
                 var writer: M4AAudioWriter?
                 var lastReportAt = Date.distantPast
                 var processedFramesSinceYield: AVAudioFrameCount = 0
@@ -373,7 +374,9 @@ extension SessionStore {
                             try writer?.write(pcmBuffer)
                         }
                         if let pcm16 = converter.convert(pcmBuffer) {
-                            asr.feed(track: .system, pcm16: pcm16)
+                            for chunk in systemASRFeeder.process(pcm16) {
+                                asr.feed(track: .system, pcm16: chunk)
+                            }
                         }
                         processedFramesSinceYield += pcmBuffer.frameLength
                         if processedFramesSinceYield >= 48000 * 3 {
@@ -398,8 +401,15 @@ extension SessionStore {
                 }
 
                 if let remainder = converter.flushRemainder() {
-                    asr.feed(track: .system, pcm16: remainder)
+                    for chunk in systemASRFeeder.process(remainder) {
+                        asr.feed(track: .system, pcm16: chunk)
+                    }
                 }
+                for chunk in systemASRFeeder.flush() {
+                    asr.feed(track: .system, pcm16: chunk)
+                }
+                try Task.checkCancellation()
+                asr.waitUntilIdle()
 
                 if reader.status == .failed {
                     throw reader.error ?? CaptureError.message("Media decoding failed")
