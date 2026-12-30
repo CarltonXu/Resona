@@ -665,6 +665,14 @@ struct L10n {
         "voiceprint.installed": "声纹模型已安装",
         "voiceprint.profiles": "已建档人物（%d）",
         "voiceprint.tagTitle": "标注说话人身份",
+        "voiceprint.whoIsThis": "这是谁？",
+        "voiceprint.nameSearch": "搜索已有档案",
+        "voiceprint.recentProfiles": "近期档案",
+        "voiceprint.similarCandidates": "有声纹证据的相似候选",
+        "voiceprint.changeProfile": "更换",
+        "voiceprint.advancedOptions": "高级选项",
+        "voiceprint.saveScopeRecording": "仅应用到本次录音",
+        "voiceprint.saveScopeProfile": "将更新全局声纹档案",
         "voiceprint.selectExisting": "关联已有声纹人物",
         "voiceprint.orCreate": "或新建人物档案",
         "voiceprint.name": "姓名 / 称呼",
@@ -1161,6 +1169,9 @@ struct L10n {
         "voiceprint.enrollSingleLine": "同时基于该句创建独立声纹档案",
         "voiceprint.rebuildExisting": "用当前声音样本重建该档案声纹（清除旧样本）",
         "voiceprint.rebuiltNotice": "已重建「%@」的声纹档案",
+        "voiceprint.rebuildConfirmTitle": "确认重建声纹？",
+        "voiceprint.rebuildConfirmAction": "重建声纹",
+        "voiceprint.rebuildConfirmBody": "这会清除该档案的旧声纹样本，并改用当前片段重建。",
     ]
 
     static let en: [String: String] = [
@@ -1789,6 +1800,14 @@ struct L10n {
         "voiceprint.installed": "Voiceprint Model Installed",
         "voiceprint.profiles": "Enrolled Speakers (%d)",
         "voiceprint.tagTitle": "Tag Speaker Identity",
+        "voiceprint.whoIsThis": "Who is this?",
+        "voiceprint.nameSearch": "Search existing profiles",
+        "voiceprint.recentProfiles": "Recent profiles",
+        "voiceprint.similarCandidates": "Similar candidates with voice evidence",
+        "voiceprint.changeProfile": "Change",
+        "voiceprint.advancedOptions": "Advanced options",
+        "voiceprint.saveScopeRecording": "Applies to this recording only",
+        "voiceprint.saveScopeProfile": "Updates the global voiceprint profile",
         "voiceprint.selectExisting": "Link Existing Profile",
         "voiceprint.orCreate": "Or Create New Profile",
         "voiceprint.name": "Name / Alias",
@@ -2285,5 +2304,8 @@ struct L10n {
         "voiceprint.enrollSingleLine": "Also create a standalone voiceprint from this line",
         "voiceprint.rebuildExisting": "Rebuild this profile's voiceprint from current audio (replace old samples)",
         "voiceprint.rebuiltNotice": "Rebuilt voiceprint profile for \"%@\"",
+        "voiceprint.rebuildConfirmTitle": "Rebuild this voiceprint?",
+        "voiceprint.rebuildConfirmAction": "Rebuild voiceprint",
+        "voiceprint.rebuildConfirmBody": "This replaces the profile's existing voiceprint samples with the current excerpt.",
     ]
 }

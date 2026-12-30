@@ -5,6 +5,7 @@ struct SpeakerTagSheet: View {
     @EnvironmentObject var session: SessionStore
     @EnvironmentObject var voiceprints: VoiceprintStore
     @EnvironmentObject var settings: AppSettings
+    @EnvironmentObject var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
     let segment: Segment
 
@@ -13,13 +14,34 @@ struct SpeakerTagSheet: View {
     @State private var role: String = ""
     @State private var relationship: String = ""
     @State private var notes: String = ""
-    @State private var applyToWholeCluster: Bool = true
+    @State private var applyToWholeCluster: Bool = false
     @State private var propagateSimilar: Bool = false
     @State private var rebuildVoiceprint: Bool = false
     @State private var enrollSingleLine: Bool = false
+    @State private var showAdvanced = false
+    @State private var showRebuildConfirmation = false
+    @State private var profileQuery = ""
     @State private var previewPlan: VoiceprintTagPlan?
+    @State private var targetSegments: [Segment] = []
+    @State private var embeddingsBySegmentID: [UUID: [Float]] = [:]
+    @State private var similarProfileIDs: [String] = []
 
     private var l: L10n { settings.l10n }
+
+    private var recentProfiles: [SpeakerProfile] {
+        let matchingProfiles = voiceprints.profiles
+            .sorted { $0.updatedAt > $1.updatedAt }
+            .filter { profileQuery.isEmpty || $0.name.localizedCaseInsensitiveContains(profileQuery) }
+        let visibleProfiles = profileQuery.isEmpty ? Array(matchingProfiles.prefix(5)) : matchingProfiles
+        return visibleProfiles.filter { !similarProfileIDs.contains($0.id) }
+    }
+
+    private var similarProfiles: [SpeakerProfile] {
+        similarProfileIDs.compactMap { id in
+            voiceprints.profiles.first { $0.id == id }
+        }
+        .filter { profileQuery.isEmpty || $0.name.localizedCaseInsensitiveContains(profileQuery) }
+    }
 
     private var matchedCount: Int {
         previewPlan?.matchedSegmentIDs.count ?? 1
@@ -30,186 +52,263 @@ struct SpeakerTagSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(l.t("voiceprint.tagTitle"))
-                .font(Theme.TypeScale.pageTitle)
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(l.t("voiceprint.whoIsThis"))
+                        .font(Theme.TypeScale.pageTitle)
 
-            Text("“\(segment.text)”")
-                .font(Theme.TypeScale.uiControl)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
+                    HStack(alignment: .top, spacing: 10) {
+                        Text("“\(segment.text)”")
+                            .font(Theme.TypeScale.uiControl)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(3)
+                        SpeakerPreviewButton(segment: segment)
+                    }
 
-            if !voiceprints.profiles.isEmpty {
-                HStack(spacing: 8) {
-                    Picker(l.t("voiceprint.selectExisting"), selection: $selectedProfileID) {
-                        Text(l.t("voiceprint.orCreate")).tag("")
-                        ForEach(voiceprints.profiles) { p in
-                            let suffix = p.role.isEmpty ? "" : " (\(p.role))"
-                            Text("\(p.name)\(suffix)").tag(p.id)
+                    TextField(l.t("voiceprint.nameSearch"), text: $profileQuery)
+                        .textFieldStyle(.roundedBorder)
+
+                    if !similarProfiles.isEmpty {
+                        profileSection(title: l.t("voiceprint.similarCandidates"), profiles: similarProfiles)
+                    }
+
+                    if !recentProfiles.isEmpty {
+                        profileSection(title: l.t("voiceprint.recentProfiles"), profiles: recentProfiles)
+                    }
+
+                    if selectedProfileID.isEmpty {
+                        TextField(l.t("voiceprint.name"), text: $name)
+                            .textFieldStyle(.roundedBorder)
+                    } else {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(Theme.accent)
+                            Text(name)
+                                .font(Theme.TypeScale.uiControl)
+                            Spacer()
+                            Button(l.t("voiceprint.changeProfile")) { clearSelectedProfile() }
+                                .buttonStyle(.link)
                         }
                     }
-                    .onChange(of: selectedProfileID) { _, newID in
-                        if let p = voiceprints.profiles.first(where: { $0.id == newID }) {
-                            name = p.name
-                            role = p.role
-                            relationship = p.relationship
-                            notes = p.notes
-                        } else {
-                            name = ""
-                            role = segment.speakerRole ?? ""
-                            relationship = ""
-                            notes = ""
-                            if let sid = segment.speakerID,
-                               voiceprints.profiles.contains(where: { $0.id == sid }) {
-                                // Separating/re-creating from an already-enrolled speaker defaults to
-                                // this utterance only so other utterances of that speaker stay intact.
-                                applyToWholeCluster = false
-                            }
-                        }
+
+                    Picker("", selection: $applyToWholeCluster) {
+                        Text(l.t("voiceprint.scopeSingle")).tag(false)
+                        Text(l.t("voiceprint.scopeCluster")).tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .onChange(of: applyToWholeCluster) { _, _ in
                         enrollSingleLine = false
                         rebuildVoiceprint = false
                         refreshPreview()
                     }
-                }
-                Text(selectedProfileID.isEmpty
-                     ? (enrollSingleLine ? l.t("voiceprint.modeCreate") : l.t("voiceprint.modeLocal"))
-                     : rebuildVoiceprint
-                        ? l.tf("voiceprint.modeUpdate",
-                               voiceprints.profiles.first { $0.id == selectedProfileID }?.name ?? "")
-                        : l.t("voiceprint.selectExisting"))
-                    .font(Theme.TypeScale.metaCaption)
-                    .foregroundStyle(selectedProfileID.isEmpty ? Color.secondary : Theme.accent)
-            } else {
-                Text(enrollSingleLine ? l.t("voiceprint.modeCreate") : l.t("voiceprint.modeLocal"))
-                    .font(Theme.TypeScale.metaCaption)
-                    .foregroundStyle(.secondary)
-            }
 
-            TextField(l.t("voiceprint.name"), text: $name)
-                .textFieldStyle(.roundedBorder)
-            TextField(l.t("voiceprint.role"), text: $role)
-                .textFieldStyle(.roundedBorder)
-            if rebuildVoiceprint || (selectedProfileID.isEmpty && enrollSingleLine) {
-                TextField(l.t("voiceprint.relationship"), text: $relationship)
-                    .textFieldStyle(.roundedBorder)
-                TextField(l.t("voiceprint.notes"), text: $notes)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            Picker("", selection: $applyToWholeCluster) {
-                Text(l.t("voiceprint.scopeCluster")).tag(true)
-                Text(l.t("voiceprint.scopeSingle")).tag(false)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .onChange(of: applyToWholeCluster) { _, _ in
-                enrollSingleLine = false
-                rebuildVoiceprint = false
-                refreshPreview()
-            }
-
-            if applyToWholeCluster {
-                Toggle(l.t("voiceprint.propagateSimilar"), isOn: $propagateSimilar)
-                    .font(Theme.TypeScale.uiControl)
-                    .onChange(of: propagateSimilar) { _, _ in
-                        refreshPreview()
-                    }
-            }
-
-            if selectedProfileID.isEmpty && hasEmbeddings {
-                Toggle(
-                    l.t(applyToWholeCluster ? "voiceprint.enrollForCluster" : "voiceprint.enrollSingleLine"),
-                    isOn: $enrollSingleLine
-                )
-                .font(Theme.TypeScale.uiControl)
-            }
-
-            if !selectedProfileID.isEmpty && hasEmbeddings {
-                Toggle(l.t("voiceprint.rebuildExisting"), isOn: $rebuildVoiceprint)
-                    .font(Theme.TypeScale.uiControl)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                if !applyToWholeCluster {
-                    Label(
-                        selectedProfileID.isEmpty && enrollSingleLine && hasEmbeddings
-                            ? l.t("voiceprint.modeCreate")
-                            : l.t("voiceprint.modeLocal"),
-                        systemImage: "text.line.first.and.arrowtriangle.forward"
-                    )
-                    .font(Theme.TypeScale.toolbarActionRegular)
-                    .foregroundStyle(.secondary)
-                } else if let plan = previewPlan {
-                    if plan.similarPropagatedCount > 0 {
+                    if let plan = previewPlan {
                         Label(
-                            l.tf("voiceprint.previewMatchSimilar", matchedCount, plan.similarPropagatedCount),
-                            systemImage: "waveform.and.person.filled"
-                        )
-                        .font(Theme.TypeScale.toolbarActionRegular)
-                        .foregroundStyle(Theme.accent)
-                    } else {
-                        Label(
-                            l.tf("voiceprint.previewMatchCount", matchedCount),
-                            systemImage: "person.wave.2"
+                            plan.similarPropagatedCount > 0
+                                ? l.tf("voiceprint.previewMatchSimilar", matchedCount, plan.similarPropagatedCount)
+                                : l.tf("voiceprint.previewMatchCount", matchedCount),
+                            systemImage: "person.2"
                         )
                         .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                     }
-                    if !hasEmbeddings && selectedProfileID.isEmpty {
-                        Label(l.t("voiceprint.noEmbeddingHint"), systemImage: "info.circle")
-                            .font(Theme.TypeScale.toolbarActionRegular)
-                            .foregroundStyle(.orange)
+
+                    DisclosureGroup(l.t("voiceprint.advancedOptions"), isExpanded: $showAdvanced) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            TextField(l.t("voiceprint.role"), text: $role)
+                                .textFieldStyle(.roundedBorder)
+
+                            if (selectedProfileID.isEmpty && enrollSingleLine) || !selectedProfileID.isEmpty && rebuildVoiceprint {
+                                TextField(l.t("voiceprint.relationship"), text: $relationship)
+                                    .textFieldStyle(.roundedBorder)
+                                TextField(l.t("voiceprint.notes"), text: $notes)
+                                    .textFieldStyle(.roundedBorder)
+                            }
+
+                            if applyToWholeCluster {
+                                Toggle(l.t("voiceprint.propagateSimilar"), isOn: $propagateSimilar)
+                                    .onChange(of: propagateSimilar) { _, _ in refreshPreview() }
+                            }
+
+                            if selectedProfileID.isEmpty && hasEmbeddings {
+                                Toggle(
+                                    l.t(applyToWholeCluster ? "voiceprint.enrollForCluster" : "voiceprint.enrollSingleLine"),
+                                    isOn: $enrollSingleLine
+                                )
+                            }
+
+                            if !selectedProfileID.isEmpty && hasEmbeddings {
+                                Toggle(l.t("voiceprint.rebuildExisting"), isOn: $rebuildVoiceprint)
+                            }
+
+                            if !hasEmbeddings {
+                                Label(l.t("voiceprint.noEmbeddingHint"), systemImage: "info.circle")
+                                    .font(Theme.TypeScale.toolbarActionRegular)
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                        .padding(.top, 8)
                     }
                 }
+                .padding(20)
             }
 
             HStack {
                 Spacer()
+                Text(l.t(rebuildVoiceprint || enrollSingleLine ? "voiceprint.saveScopeProfile" : "voiceprint.saveScopeRecording"))
+                    .font(Theme.TypeScale.metaCaption)
+                    .foregroundStyle(.secondary)
                 Button(l.t("action.cancel")) { dismiss() }
                     .buttonStyle(SoftButtonStyle())
-                Button(l.t("voiceprint.saveTag")) {
-                    appState.tagSpeaker(
-                        for: segment,
-                        existingProfileID: selectedProfileID.isEmpty ? nil : selectedProfileID,
-                        name: name,
-                        role: role,
-                        relationship: relationship,
-                        notes: notes,
-                        applyToCluster: applyToWholeCluster,
-                        propagateSimilar: propagateSimilar,
-                        replaceExistingVoiceprint: rebuildVoiceprint && hasEmbeddings,
-                        enrollSingleSegment: enrollSingleLine && hasEmbeddings
-                    )
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.accent)
-                .disabled(selectedProfileID.isEmpty && name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button(l.t(applyToWholeCluster ? "voiceprint.saveTag" : "action.save")) { saveTag() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.accent)
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && selectedProfileID.isEmpty)
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            .background(.bar)
+            .frame(maxWidth: .infinity)
         }
-        .padding(20)
-        .frame(width: 450)
+        .frame(width: 450, height: 540)
+        .confirmationDialog(
+            l.t("voiceprint.rebuildConfirmTitle"),
+            isPresented: $showRebuildConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button(l.t("voiceprint.rebuildConfirmAction"), role: .destructive) { applyTag() }
+            Button(l.t("action.cancel"), role: .cancel) {}
+        } message: {
+            Text(l.t("voiceprint.rebuildConfirmBody"))
+        }
         .onAppear {
+            let inLive = session.isActive && session.viewingLiveSession
+            targetSegments = inLive ? session.segments : library.selectedSegments
+            embeddingsBySegmentID = inLive ? session.currentSessionEmbeddings : library.selectedEmbeddings
             if let sid = segment.speakerID,
                let existing = voiceprints.profiles.first(where: { $0.id == sid }) {
-                selectedProfileID = existing.id
-                name = existing.name
-                role = existing.role
-                relationship = existing.relationship
-                notes = existing.notes
+                selectProfile(existing)
             } else {
+                name = segment.speakerName ?? ""
                 if let segRole = segment.speakerRole, !segRole.isEmpty {
                     role = segRole
                 }
             }
             refreshPreview()
+            refreshSimilarProfiles()
         }
     }
 
-    private func refreshPreview() {
-        previewPlan = appState.speakerTagPreview(
+    private func profileSection(title: String, profiles: [SpeakerProfile]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(Theme.TypeScale.metaCaption)
+                .foregroundStyle(.secondary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(profiles) { profile in
+                        Button {
+                            selectProfile(profile)
+                        } label: {
+                            Text(profile.name)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
+        }
+    }
+
+    private func selectProfile(_ profile: SpeakerProfile) {
+        selectedProfileID = profile.id
+        name = profile.name
+        profileQuery = ""
+        role = profile.role
+        relationship = profile.relationship
+        notes = profile.notes
+        enrollSingleLine = false
+        rebuildVoiceprint = false
+    }
+
+    private func clearSelectedProfile() {
+        selectedProfileID = ""
+        profileQuery = ""
+        name = ""
+        role = segment.speakerRole ?? ""
+        relationship = ""
+        notes = ""
+        enrollSingleLine = false
+        rebuildVoiceprint = false
+    }
+
+    private func refreshSimilarProfiles() {
+        guard let embedding = embeddingsBySegmentID[segment.id] else {
+            similarProfileIDs = []
+            return
+        }
+        let normalized = VoiceprintVector.l2Normalize(embedding)
+        guard !normalized.isEmpty else {
+            similarProfileIDs = []
+            return
+        }
+        similarProfileIDs = voiceprints.profiles
+            .compactMap { profile -> (String, Float)? in
+                guard profile.id != selectedProfileID,
+                      !profile.centroid.isEmpty,
+                      profile.centroid.count == normalized.count
+                else { return nil }
+                let score = VoiceprintVector.cosineSimilarity(normalized, profile.centroid)
+                return score >= VoiceprintPolicy.profileMatchThreshold ? (profile.id, score) : nil
+            }
+            .sorted { $0.1 > $1.1 }
+            .prefix(3)
+            .map(\.0)
+    }
+
+    private func saveTag() {
+        if rebuildVoiceprint {
+            showRebuildConfirmation = true
+        } else {
+            applyTag()
+        }
+    }
+
+    private func applyTag() {
+        appState.tagSpeaker(
             for: segment,
+            existingProfileID: selectedProfileID.isEmpty ? nil : selectedProfileID,
+            name: name,
+            role: role,
+            relationship: relationship,
+            notes: notes,
             applyToCluster: applyToWholeCluster,
-            propagateSimilar: propagateSimilar
+            propagateSimilar: propagateSimilar,
+            replaceExistingVoiceprint: rebuildVoiceprint && hasEmbeddings,
+            enrollSingleSegment: enrollSingleLine && hasEmbeddings
+        )
+    }
+
+    private func refreshPreview() {
+        if !applyToWholeCluster {
+            let collected = embeddingsBySegmentID[segment.id].map { VoiceprintVector.l2Normalize($0) }
+                .map { $0.isEmpty ? [] : [$0] }
+                ?? []
+            previewPlan = VoiceprintTagPlan(
+                matchedSegmentIDs: [segment.id],
+                collectedEmbeddings: collected,
+                similarPropagatedCount: 0
+            )
+            return
+        }
+        previewPlan = VoiceprintTagPlanner.plan(
+            for: segment,
+            in: targetSegments,
+            embeddingsBySegmentID: embeddingsBySegmentID,
+            enrolledProfileIDs: Set(voiceprints.profiles.map(\.id)),
+            includeSimilarClusters: propagateSimilar
         )
     }
 }

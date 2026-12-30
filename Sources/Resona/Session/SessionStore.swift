@@ -1268,6 +1268,21 @@ final class SessionStore: ObservableObject {
         return matched
     }
 
+    @discardableResult
+    func applySpeakerIdentityEdits(
+        _ edits: [SpeakerIdentityEdit],
+        recordingID: String,
+        directory: URL
+    ) -> Bool {
+        guard currentRecording?.id == recordingID,
+              currentDirectory?.standardizedFileURL == directory.standardizedFileURL,
+              !edits.isEmpty else { return false }
+        guard let updated = VoiceprintEditPolicy.applying(edits, to: segments) else { return false }
+        segments = updated
+        schedulePersist()
+        return true
+    }
+
     /// Sync updated profile metadata onto matching live segments.
     func syncSpeakerProfile(id: String, name: String, role: String?) {
         var matched = false

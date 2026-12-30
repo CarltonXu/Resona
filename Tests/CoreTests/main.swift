@@ -6963,7 +6963,80 @@ do {
 
 // MARK: - Result
 
+func runSpeakerEditTests() {
+    let first = UUID()
+    let second = UUID()
+    let foreign = UUID()
+    var groupA = Segment(id: first, track: .system, start: 0, end: 1,
+                         language: "zh", rawText: "A", text: "A",
+                         speakerID: "sys-1", speakerName: "甲", speakerLocked: true)
+    groupA.id = first
+    let groupB = Segment(id: second, track: .system, start: 1, end: 2,
+                         language: "zh", rawText: "B", text: "B",
+                         speakerID: "sys-1", speakerName: "甲", speakerLocked: false)
+    let summary = SpeakerSummary(
+        id: "sys-1", speakerID: "sys-1", track: .system, displayName: "甲",
+        role: nil, segmentCount: 2, firstSegmentID: first,
+        hasVoiceprint: false, isEnrolledProfile: false)
+    let groupIDs = VoiceprintEditPolicy.explicitGroupIDs(
+        for: summary, in: [groupA, groupB])
+    checkEqual(groupIDs, Set([first, second]),
+               "speaker edit: explicit group includes locked members")
+
+    let unknownSegment = Segment(id: foreign, track: .system, start: 2, end: 3,
+                                 language: "zh", rawText: "未知", text: "未知")
+    let unknown = SpeakerSummary(
+        id: "__track_system", speakerID: nil, track: .system, displayName: "系统",
+        role: nil, segmentCount: 1, firstSegmentID: foreign,
+        hasVoiceprint: false, isEnrolledProfile: false)
+    checkEqual(
+        VoiceprintEditPolicy.explicitGroupIDs(for: unknown, in: [groupA, groupB, unknownSegment]),
+        Set([foreign]),
+        "speaker edit: unknown group remains conservative")
+    check(
+        VoiceprintEditPolicy.explicitGroupIDs(
+            for: summary,
+            in: [Segment(id: foreign, track: .system, start: 0, end: 1,
+                         language: "zh", rawText: "foreign", text: "foreign")]
+        ).isEmpty,
+        "speaker edit: first segment validates recording ownership")
+
+    let edits = VoiceprintEditPolicy.edits(
+        for: Set([first, second]), in: [groupA, groupB],
+        id: "person-1", name: "乙", role: "主持", locked: true)
+    checkEqual(edits.count, 2, "speaker edit: captures complete identity transition")
+    var changed = groupA
+    changed.speakerID = "person-1"
+    changed.speakerName = "乙"
+    changed.speakerRole = "主持"
+    changed.speakerLocked = true
+    let undo = VoiceprintEditPolicy.undoEdits(for: [changed, groupB], history: edits)
+    checkEqual(undo.count, 1, "speaker edit: conflicting segment is not undone")
+    checkEqual(undo.first?.segmentID, first, "speaker edit: matching segment is undone")
+
+    var translated = Segment(id: foreign, track: .mic, start: 3, end: 4,
+                             language: "zh", rawText: "原文", text: "修改后",
+                             translation: "译文", translationError: nil,
+                             speakerID: "mic-1", speakerName: "甲", speakerLocked: false)
+    let textEdit = VoiceprintEditPolicy.edits(
+        for: [foreign], in: [translated], id: "person-2", name: "丙", role: nil, locked: true)
+    if let applied = VoiceprintEditPolicy.applying(textEdit, to: [translated])?.first {
+        checkEqual(applied.text, "修改后", "speaker edit: applying preserves edited text")
+        checkEqual(applied.translation, "译文", "speaker edit: applying preserves translation")
+        checkEqual(applied.speakerID, "person-2", "speaker edit: applying changes identity")
+        translated = applied
+    } else {
+        check(false, "speaker edit: applying returns a complete transition")
+    }
+    var conflicted = translated
+    conflicted.speakerName = "后续修改"
+    check(VoiceprintEditPolicy.applying(textEdit, to: [conflicted]) == nil,
+          "speaker edit: applying rejects identity conflict")
+}
+
 runTranscriptEvidenceTests()
+runSpeakerEditTests()
+runSpeakerMergeSuggestionTests()
 
 if failures.isEmpty {
     print("All \(checks) core checks passed.")

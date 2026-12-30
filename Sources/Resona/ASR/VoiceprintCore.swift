@@ -156,6 +156,117 @@ struct SpeakerSummary: Identifiable, Equatable {
     let isEnrolledProfile: Bool
 }
 
+struct SpeakerIdentityFields: Equatable {
+    let id: String?
+    let name: String?
+    let role: String?
+    let locked: Bool
+
+    init(id: String?, name: String?, role: String?, locked: Bool) {
+        self.id = id
+        self.name = name
+        self.role = role
+        self.locked = locked
+    }
+
+    init(_ segment: Segment) {
+        self.init(
+            id: segment.speakerID,
+            name: segment.speakerName,
+            role: segment.speakerRole,
+            locked: segment.speakerLocked
+        )
+    }
+}
+
+struct SpeakerIdentityEdit: Equatable {
+    let segmentID: UUID
+    let before: SpeakerIdentityFields
+    let after: SpeakerIdentityFields
+
+    func reversed() -> SpeakerIdentityEdit {
+        SpeakerIdentityEdit(segmentID: segmentID, before: after, after: before)
+    }
+}
+
+enum VoiceprintEditPolicy {
+    static func canReplace(_ current: SpeakerIdentityFields, expected: SpeakerIdentityFields) -> Bool {
+        current == expected
+    }
+
+    static func shouldPropagate(to segment: Segment, groupID: String?, targetID: UUID) -> Bool {
+        if segment.id == targetID { return true }
+        guard let groupID, segment.speakerID == groupID else { return false }
+        return true
+    }
+
+    static func explicitGroupIDs(
+        for summary: SpeakerSummary,
+        in segments: [Segment]
+    ) -> Set<UUID> {
+        guard let first = segments.first(where: { $0.id == summary.firstSegmentID }),
+              (first.speakerID ?? "__track_\(first.track.rawValue)") == summary.id else {
+            return []
+        }
+        guard let speakerID = summary.speakerID else { return [summary.firstSegmentID] }
+        return Set(segments.filter { $0.speakerID == speakerID }.map(\.id))
+    }
+
+    static func edits(
+        for ids: Set<UUID>,
+        in segments: [Segment],
+        id: String?,
+        name: String?,
+        role: String?,
+        locked: Bool? = nil
+    ) -> [SpeakerIdentityEdit] {
+        segments.compactMap { segment -> SpeakerIdentityEdit? in
+            guard ids.contains(segment.id) else { return nil }
+            let after = SpeakerIdentityFields(
+                id: id,
+                name: name,
+                role: role,
+                locked: locked ?? segment.speakerLocked
+            )
+            let before = SpeakerIdentityFields(segment)
+            guard before != after else { return nil }
+            return SpeakerIdentityEdit(segmentID: segment.id, before: before, after: after)
+        }
+    }
+
+    static func undoEdits(
+        for segments: [Segment],
+        history: [SpeakerIdentityEdit]
+    ) -> [SpeakerIdentityEdit] {
+        history.compactMap { edit in
+            guard let segment = segments.first(where: { $0.id == edit.segmentID }),
+                  SpeakerIdentityFields(segment) == edit.after
+            else { return nil }
+            return edit.reversed()
+        }
+    }
+
+    static func applying(
+        _ edits: [SpeakerIdentityEdit],
+        to segments: [Segment]
+    ) -> [Segment]? {
+        guard !edits.isEmpty else { return nil }
+        var indices: [UUID: Int] = [:]
+        for (index, segment) in segments.enumerated() { indices[segment.id] = index }
+        var updated = segments
+        for edit in edits {
+            guard let index = indices[edit.segmentID],
+                  canReplace(SpeakerIdentityFields(updated[index]), expected: edit.before)
+            else { return nil }
+            updated[index].speakerID = edit.after.id
+            updated[index].speakerName = edit.after.name
+            updated[index].speakerRole = edit.after.role
+            updated[index].speakerLocked = edit.after.locked
+        }
+        return updated
+    }
+}
+
 /// Plan computed when a user tags a speaker in a recording or live session.
 struct VoiceprintTagPlan: Equatable {
     /// All segment IDs that should adopt the new speaker identity.
@@ -186,7 +297,7 @@ enum VoiceprintTagPlanner {
         var matchedIDs = Set<UUID>()
 
         for seg in segments {
-            if seg.id == target.id || (!seg.speakerLocked && targetSpeakerID != nil && seg.speakerID == targetSpeakerID) {
+            if seg.id == target.id || (targetSpeakerID != nil && seg.speakerID == targetSpeakerID) {
                 matchedIDs.insert(seg.id)
             }
         }

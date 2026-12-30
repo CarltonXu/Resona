@@ -39,7 +39,16 @@ struct TranscriptTurnView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            SpeakerTurnAvatar(segment: leadSegment, trackColor: trackColor, isChinese: l.isChinese)
+            SpeakerTurnAvatar(
+                segment: leadSegment,
+                trackColor: trackColor,
+                isChinese: l.isChinese,
+                onTag: {
+                    if !leadSegment.isPartial {
+                        appState.taggingSegment = leadSegment
+                    }
+                }
+            )
                 .padding(.top, 2)
 
             VStack(alignment: .leading, spacing: 6) {
@@ -325,6 +334,7 @@ private struct SpeakerTurnAvatar: View {
     let segment: Segment
     let trackColor: Color
     let isChinese: Bool
+    let onTag: () -> Void
 
     var body: some View {
         let badgeText = SpeakerAvatarFormatter.badgeText(
@@ -333,18 +343,22 @@ private struct SpeakerTurnAvatar: View {
             track: segment.track,
             isChinese: isChinese
         )
-        ZStack {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(trackColor.opacity(0.14))
-                .frame(width: 28, height: 28)
-            Text(badgeText)
-                .font(badgeText.count > 1
-                      ? Theme.TypeScale.microBadgeBold
-                      : Theme.TypeScale.toolbarActionBold)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .foregroundStyle(trackColor)
+        Button(action: onTag) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(trackColor.opacity(0.14))
+                    .frame(width: 28, height: 28)
+                Text(badgeText)
+                    .font(badgeText.count > 1
+                          ? Theme.TypeScale.microBadgeBold
+                          : Theme.TypeScale.toolbarActionBold)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .foregroundStyle(trackColor)
+            }
         }
+        .buttonStyle(.plain)
+        .disabled(segment.isPartial)
     }
 }
 

@@ -95,6 +95,7 @@ final class AppState: ObservableObject {
     @Published var liveCopilotOpen: Bool = false
     @Published var copilotDismissedSproutCount: Int = 0
     @Published var speakerActionNotice: String?
+    @Published private var speakerEditHistory: [SpeakerEditHistory] = []
     @Published var staleMinutesRecordingIDs: Set<String> = []
     @Published var recoveredSessionsNotice: (count: Int, latestTitle: String, latestID: String?)?
     @Published var retranscribeTargetRecording: Recording?
@@ -105,6 +106,20 @@ final class AppState: ObservableObject {
             || intelligence.state(for: .copilot).isRunning
             || intelligence.liveSprouts.count > copilotDismissedSproutCount
             || intelligence.scoutFailureNotice != nil
+    }
+
+    private struct SpeakerEditHistory {
+        let recordingID: String
+        let directoryPath: String
+        let edits: [SpeakerIdentityEdit]
+    }
+
+    var canUndoSpeakerEdit: Bool {
+        guard let context = speakerEditContext else { return false }
+        return speakerEditHistory.lastIndex(where: {
+            $0.recordingID == context.recordingID
+                && $0.directoryPath == context.directory.standardizedFileURL.path
+        }) != nil
     }
 
     func toggleLiveCopilotPanel() {
@@ -1117,6 +1132,97 @@ final class AppState: ObservableObject {
         return outcome
     }
 
+    private var speakerEditContext: (recordingID: String, directory: URL, live: Bool, segments: [Segment])? {
+        if session.isFinalizing && session.viewingLiveSession { return nil }
+        let live = session.isActive && session.viewingLiveSession
+        if live {
+            guard !session.isFinalizing else { return nil }
+            guard let recording = session.currentRecording,
+                  let directory = session.currentDirectory else { return nil }
+            return (recording.id, directory, true, session.segments)
+        }
+        let blocksCurrentRecording = session.isActive || session.isFinalizing
+        guard !library.isLoadingSelection,
+              let recording = library.selectedRecording,
+              !blocksCurrentRecording || recording.id != session.currentRecording?.id,
+              !blocksCurrentRecording || recording.id != session.finalizingRecordingID else { return nil }
+        return (recording.id, store.directory(for: recording), false, library.selectedSegments)
+    }
+
+    private func rememberSpeakerEdit(
+        recordingID: String,
+        directory: URL,
+        edits: [SpeakerIdentityEdit]
+    ) {
+        guard !edits.isEmpty else { return }
+        speakerEditHistory.append(SpeakerEditHistory(
+            recordingID: recordingID,
+            directoryPath: directory.standardizedFileURL.path,
+            edits: edits
+        ))
+        if speakerEditHistory.count > 32 {
+            speakerEditHistory.removeFirst(speakerEditHistory.count - 32)
+        }
+    }
+
+    private func applySpeakerEdits(
+        _ edits: [SpeakerIdentityEdit],
+        context: (recordingID: String, directory: URL, live: Bool, segments: [Segment]),
+        rememberHistory: Bool = true
+    ) -> Bool {
+        guard !edits.isEmpty else { return false }
+        if context.live {
+            guard session.applySpeakerIdentityEdits(
+                edits, recordingID: context.recordingID, directory: context.directory)
+            else { return false }
+        } else {
+            guard library.selectedRecording?.id == context.recordingID,
+                  !library.isLoadingSelection else { return false }
+            guard let updated = VoiceprintEditPolicy.applying(edits, to: context.segments) else {
+                return false
+            }
+            do {
+                try store.saveSegmentsOnly(updated, in: context.directory)
+            } catch {
+                lastError = settings.l10n.isChinese
+                    ? "历史标注保存失败：\(error.localizedDescription)"
+                    : "Failed to save historical speaker labels: \(error.localizedDescription)"
+                return false
+            }
+            let updatedSelection = library.updateSelectedSegments(for: context.recordingID) { $0 = updated }
+            guard updatedSelection else {
+                return false
+            }
+            if let recording = library.selectedRecording {
+                library.upsertRecord(recording, segments: updated)
+            }
+        }
+        markTranscriptMutated(recordingID: context.recordingID, directory: context.directory)
+        if rememberHistory {
+            rememberSpeakerEdit(
+                recordingID: context.recordingID, directory: context.directory, edits: edits)
+        }
+        return true
+    }
+
+    @discardableResult
+    func undoSpeakerEdit() -> Bool {
+        guard let context = speakerEditContext,
+              let index = speakerEditHistory.lastIndex(where: {
+                  $0.recordingID == context.recordingID
+                      && $0.directoryPath == context.directory.standardizedFileURL.path
+              }) else { return false }
+        let last = speakerEditHistory[index]
+        let edits = VoiceprintEditPolicy.undoEdits(for: context.segments, history: last.edits)
+        guard !edits.isEmpty else {
+            speakerEditHistory.remove(at: index)
+            return false
+        }
+        guard applySpeakerEdits(edits, context: context, rememberHistory: false) else { return false }
+        speakerEditHistory.remove(at: index)
+        return true
+    }
+
 
     func speakerTagPreview(
         for segment: Segment,
@@ -1171,8 +1277,8 @@ final class AppState: ObservableObject {
         guard !trimmedName.isEmpty || existingProfileID != nil else { return }
 
         let inLive = session.isActive && session.viewingLiveSession
-        guard inLive || (!library.isLoadingSelection && library.selectedRecording != nil) else { return }
-        let currentSegments = inLive ? session.segments : library.selectedSegments
+        guard let context = speakerEditContext, context.live == inLive else { return }
+        let currentSegments = context.segments
         guard currentSegments.contains(where: { $0.id == segment.id }) else {
             lastError = settings.l10n.isChinese
                 ? "标注目标不属于当前录音"
@@ -1247,35 +1353,19 @@ final class AppState: ObservableObject {
         let roleVal = rawRole.isEmpty ? nil : rawRole
 
         let targetIDs: Set<UUID> = applyToCluster ? plan.matchedSegmentIDs : [segment.id]
-        if inLive {
-            session.applySpeakerTag(
-                segmentIDs: targetIDs,
-                profileID: resolvedID,
-                name: resolvedName,
-                role: roleVal
-            )
-        } else {
-            guard let rec = library.selectedRecording else {
-                lastError = settings.l10n.isChinese
-                    ? "标注目标不属于当前录音"
-                    : "Speaker tag target is not in the current recording"
-                return
-            }
-            let previousSegments = library.selectedSegments
-            library.updateSelectedSegments(for: rec.id) { selected in
-                for i in selected.indices where targetIDs.contains(selected[i].id) {
-                    selected[i].speakerID = resolvedID
-                    selected[i].speakerName = resolvedName
-                    selected[i].speakerRole = roleVal
-                    selected[i].speakerLocked = true
-                }
-            }
-            guard saveManuallyTaggedSegments(library.selectedSegments, in: store.directory(for: rec)) else {
-                library.updateSelectedSegments(for: rec.id) { $0 = previousSegments }
-                return
-            }
-            library.upsertRecord(rec, segments: library.selectedSegments)
+        let edits = VoiceprintEditPolicy.edits(
+            for: targetIDs,
+            in: context.segments,
+            id: resolvedID,
+            name: resolvedName,
+            role: roleVal,
+            locked: true
+        )
+        if edits.isEmpty {
+            taggingSegment = nil
+            return
         }
+        guard applySpeakerEdits(edits, context: context) else { return }
 
         eventBus.publish(.speakerTagged(speakerID: resolvedID, name: resolvedName))
         if replaceExistingVoiceprint, profile != nil {
@@ -1283,18 +1373,6 @@ final class AppState: ObservableObject {
         }
         taggingSegment = nil
 
-    }
-
-    private func saveManuallyTaggedSegments(_ segments: [Segment], in directory: URL) -> Bool {
-        do {
-            try store.saveSegmentsOnly(segments, in: directory)
-            return true
-        } catch {
-            lastError = settings.l10n.isChinese
-                ? "历史标注保存失败：\(error.localizedDescription)"
-                : "Failed to save historical speaker labels: \(error.localizedDescription)"
-            return false
-        }
     }
 
     private func propagateSpeakerAttributionAcrossLibrary(
@@ -1326,55 +1404,82 @@ final class AppState: ObservableObject {
 
     /// Merge one or more speakers into `target` from the transcript participants UI.
     func mergeRecordingSpeaker(from source: SpeakerSummary, to target: SpeakerSummary) {
-        mergeRecordingSpeakers(from: [source], to: target)
+        _ = mergeRecordingSpeakers(from: [source], to: target)
     }
 
-    func mergeRecordingSpeakers(from sources: [SpeakerSummary], to target: SpeakerSummary) {
+    @discardableResult
+    func mergeRecordingSpeakers(from sources: [SpeakerSummary], to target: SpeakerSummary) -> Bool {
         let inLive = session.isActive && session.viewingLiveSession
-        guard inLive || (!library.isLoadingSelection && library.selectedRecording != nil) else { return }
+        guard let context = speakerEditContext, context.live == inLive else { return false }
         let validSources = sources.filter { $0.id != target.id }
-        guard !validSources.isEmpty else { return }
-
-        let targetSegments = inLive ? session.segments : library.selectedSegments
-        let sourceIDs = Set(validSources.map(\.id))
-        var matchedIDs = Set(
-            targetSegments
-                .filter { sourceIDs.contains($0.speakerID ?? "__track_\($0.track.rawValue)") }
-                .map(\.id)
-        )
-        matchedIDs.formUnion(
-            targetSegments
-                .filter { target.id == ($0.speakerID ?? "__track_\($0.track.rawValue)") }
-                .map(\.id)
-        )
-        guard !matchedIDs.isEmpty else { return }
+        guard !validSources.isEmpty else { return false }
+        guard !VoiceprintEditPolicy.explicitGroupIDs(for: target, in: context.segments).isEmpty else {
+            return false
+        }
+        var matchedIDs = VoiceprintEditPolicy.explicitGroupIDs(for: target, in: context.segments)
+        for source in validSources {
+            let ids = VoiceprintEditPolicy.explicitGroupIDs(for: source, in: context.segments)
+            guard !ids.isEmpty else { return false }
+            matchedIDs.formUnion(ids)
+        }
 
         let resolvedID = target.speakerID ?? "local-\(target.track.rawValue)-\(UUID().uuidString.prefix(6))"
         let roleVal = target.role?.isEmpty == false ? target.role : nil
-        if inLive {
-            session.applySpeakerTag(
-                segmentIDs: matchedIDs,
-                profileID: resolvedID,
-                name: target.displayName,
-                role: roleVal
-            )
-        } else {
-            guard let rec = library.selectedRecording else { return }
-            let previousSegments = library.selectedSegments
-            library.updateSelectedSegments(for: rec.id) { selected in
-                for i in selected.indices where matchedIDs.contains(selected[i].id) {
-                    selected[i].speakerID = resolvedID
-                    selected[i].speakerName = target.displayName
-                    selected[i].speakerRole = roleVal
-                    selected[i].speakerLocked = true
-                }
-            }
-            guard saveManuallyTaggedSegments(library.selectedSegments, in: store.directory(for: rec)) else {
-                library.updateSelectedSegments(for: rec.id) { $0 = previousSegments }
-                return
-            }
-            library.upsertRecord(rec, segments: library.selectedSegments)
+        let edits = VoiceprintEditPolicy.edits(
+            for: matchedIDs,
+            in: context.segments,
+            id: resolvedID,
+            name: target.displayName,
+            role: roleVal,
+            locked: true
+        )
+        return applySpeakerEdits(edits, context: context)
+    }
+
+    @discardableResult
+    func moveSpeakerSegments(
+        _ ids: Set<UUID>,
+        to target: SpeakerSummary?,
+        newName: String?
+    ) -> Bool {
+        guard let context = speakerEditContext, !ids.isEmpty else { return false }
+        let selectedIDs = Set(context.segments.filter { ids.contains($0.id) }.map(\.id))
+        guard selectedIDs.count == ids.count else { return false }
+        if let target,
+           VoiceprintEditPolicy.explicitGroupIDs(for: target, in: context.segments).isEmpty {
+            return false
         }
+        let trimmedName = newName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedID: String?
+        let resolvedName: String?
+        let resolvedRole: String?
+        let lock: Bool?
+        if let target {
+            resolvedID = target.speakerID
+                ?? "local-\(target.track.rawValue)-\(UUID().uuidString.prefix(6))"
+            resolvedName = target.displayName
+            resolvedRole = target.role?.isEmpty == false ? target.role : nil
+            lock = true
+        } else if let trimmedName, !trimmedName.isEmpty {
+            resolvedID = "local-\(UUID().uuidString.prefix(8))"
+            resolvedName = trimmedName
+            resolvedRole = nil
+            lock = true
+        } else {
+            resolvedID = "local-unknown-\(UUID().uuidString)"
+            resolvedName = settings.l10n.isChinese ? "待识别" : "Unidentified"
+            resolvedRole = nil
+            lock = true
+        }
+        let edits = VoiceprintEditPolicy.edits(
+            for: selectedIDs,
+            in: context.segments,
+            id: resolvedID,
+            name: resolvedName,
+            role: resolvedRole,
+            locked: lock
+        )
+        return applySpeakerEdits(edits, context: context)
     }
 
     func updateVoiceprintProfile(
