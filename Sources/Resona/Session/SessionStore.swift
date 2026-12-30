@@ -426,7 +426,17 @@ final class SessionStore: ObservableObject {
             guard tracks.system || tracks.mic else {
                 throw CaptureError.message(settings.l10n.t("error.noTrack"))
             }
-            var (recording, directory) = try store.create(kind: kind, title: activeCustomTitle)
+            let capturePlan = RecordingCapturePlan(
+                capturesSystemAudio: tracks.system,
+                capturesMicrophone: tracks.mic,
+                savesAudioFiles: settings.saveAudioFiles,
+                voiceprintEnabled: settings.voiceprintEnabled
+            )
+            var (recording, directory) = try store.create(
+                kind: kind,
+                title: activeCustomTitle,
+                capturePlan: capturePlan
+            )
             activeTrackOverride = nil
             activeCustomTitle = nil
             // Stamp the attached source (if any) onto the record:

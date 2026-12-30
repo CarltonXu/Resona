@@ -75,6 +75,10 @@ extension IntelligenceStore {
         // must pass the generation captured at their entry, or a
         // late enqueue would adopt the new session's generation.
         let generation = generation ?? sessionGeneration
+        let inputRevision = TranscriptRevision.fingerprint(segments)
+        let identity = beginTaskRun(
+            .minutes, recordingID: recording.id,
+            inputRevision: inputRevision, generation: generation)
         let trackGenerating = !live || isFinal
         if trackGenerating {
             beginGenerating(recordingID: recording.id)
@@ -86,7 +90,8 @@ extension IntelligenceStore {
                 if trackGenerating {
                     self?.endGenerating(recordingID: recording.id)
                 }
-                if self?.taskTargetRecordingID[AITaskDescriptor.minutes.id] == recording.id {
+                if self?.isActiveTaskRun(identity) == true,
+                   self?.taskTargetRecordingID[AITaskDescriptor.minutes.id] == recording.id {
                     self?.taskTargetRecordingID.removeValue(forKey: AITaskDescriptor.minutes.id)
                 }
             }
@@ -98,7 +103,8 @@ extension IntelligenceStore {
             await self.executeMinutes(
                 recording: recording, segments: segments, directory: directory,
                 isFinal: isFinal, live: live, manual: manual,
-                generation: generation)
+                generation: generation, inputRevision: inputRevision,
+                identity: identity)
         }
         minutesChain = task
         activeTaskHandles[AITaskDescriptor.minutes.id] = task
@@ -106,7 +112,13 @@ extension IntelligenceStore {
 
     private func executeMinutes(recording: Recording, segments: [Segment],
                                 directory: URL, isFinal: Bool, live: Bool,
-                                manual: Bool, generation: Int) async {
+                                manual: Bool, generation: Int,
+                                inputRevision: String,
+                                identity: AITaskRunIdentity) async {
+        guard acceptsTaskRun(
+            identity, recordingID: recording.id,
+            expectedRevision: inputRevision, generation: generation
+        ) else { return }
         let existing = live ? liveMinutesMarkdown
             : store.loadMinutesMarkdown(in: directory)
         let sameSession = generation == sessionGeneration
@@ -302,6 +314,13 @@ extension IntelligenceStore {
                 if generation == sessionGeneration {
                     transition(.minutes, .reset)
                 }
+                activeTaskHandles.removeValue(forKey: AITaskDescriptor.minutes.id)
+                return
+            }
+            guard acceptsTaskRun(
+                identity, recordingID: recording.id,
+                expectedRevision: inputRevision, generation: generation
+            ) else {
                 activeTaskHandles.removeValue(forKey: AITaskDescriptor.minutes.id)
                 return
             }

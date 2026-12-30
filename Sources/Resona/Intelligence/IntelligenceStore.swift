@@ -50,6 +50,7 @@ final class IntelligenceStore: ObservableObject {
     @Published private(set) var petChatRunStartedAt: Date?
     @Published var streamingCopilotAnswer: String?
     private(set) var activePetChatRunID: UUID?
+    private var activePetChatRunIdentity: AITaskRunIdentity?
     private(set) var petChatContextKey: String?
     private var petChatHistories: [String: [PetChatMessage]] = [:]
     private var loadedPetChatHistoryURL: URL?
@@ -91,14 +92,17 @@ final class IntelligenceStore: ObservableObject {
     let library: LibraryStore
     let store: RecordingStore
     let eventBus: ResonaEventBus
-    private let llm: LLMClient
+    private let llm: LLMChatClient
     private let translationService: TranslationService
     let insightService: InsightService
     let fastInsightService: InsightService
     let agentHub = AgentHubStore()
     var activeTaskHandles: [String: Task<Void, Never>] = [:]
+    private var writebackGate = AIWritebackGate()
     private let connectors = ConnectorRegistry()
     private var scout: ProactiveScoutTentacle?
+    let agentService: IntelligenceAgentService?
+    let dataRootURL: URL?
     var scoutForAgent: ProactiveScoutTentacle? { scout }
 
     /// Composition-root hooks.
@@ -211,15 +215,23 @@ final class IntelligenceStore: ObservableObject {
     }
 
     init(settings: AppSettings, library: LibraryStore,
-         store: RecordingStore, eventBus: ResonaEventBus) {
+         store: RecordingStore, eventBus: ResonaEventBus,
+         llmClient: LLMChatClient? = nil,
+         fastLLMClient: LLMChatClient? = nil,
+         agentService: IntelligenceAgentService? = nil,
+         dataRootURL: URL? = nil) {
         self.settings = settings
         self.library = library
         self.store = store
         self.eventBus = eventBus
-        self.llm = LLMClient(settings: settings)
-        self.translationService = TranslationService(client: LLMClient.fastTask(settings: settings))
+        let primaryClient = llmClient ?? LLMClient(settings: settings)
+        let fastClient = fastLLMClient ?? LLMClient.fastTask(settings: settings)
+        self.llm = primaryClient
+        self.translationService = TranslationService(client: fastClient)
         self.insightService = InsightService(client: llm)
-        self.fastInsightService = InsightService(client: LLMClient.fastTask(settings: settings))
+        self.fastInsightService = InsightService(client: fastClient)
+        self.agentService = agentService
+        self.dataRootURL = dataRootURL
         let scout = ProactiveScoutTentacle(context: ScoutContext(
             isEnabled: { [weak self] in self?.settings.proactiveScoutEnabled ?? false },
             isConfigured: { [weak self] in self?.isConfigured ?? false },
@@ -254,6 +266,90 @@ final class IntelligenceStore: ObservableObject {
 
     // MARK: - Task state helpers
 
+    func beginTaskRun(
+        _ task: AITaskDescriptor,
+        recordingID: String? = nil,
+        inputRevision: String? = nil,
+        generation: Int? = nil,
+        runID: UUID? = nil
+    ) -> AITaskRunIdentity {
+        writebackGate.begin(
+            taskID: task.id,
+            recordingID: recordingID,
+            inputRevision: inputRevision,
+            generation: generation ?? sessionGeneration,
+            runID: runID ?? UUID()
+        )
+    }
+
+    func isActiveTaskRun(_ identity: AITaskRunIdentity) -> Bool {
+        writebackGate.accepts(
+            identity,
+            currentInputRevision: identity.inputRevision,
+            currentGeneration: identity.generation,
+            currentRecordingID: identity.recordingID
+        )
+    }
+
+    func currentTranscriptRevision(for recordingID: String) -> String? {
+        if liveRecordingIDProvider() == recordingID {
+            return TranscriptRevision.fingerprint(liveSegmentsProvider())
+        }
+        guard let recording = library.recordings.first(where: { $0.id == recordingID }) else {
+            return nil
+        }
+        return TranscriptRevision.fingerprint(library.snapshot(for: recording).segments)
+    }
+
+    func acceptsTaskRun(
+        _ identity: AITaskRunIdentity,
+        recordingID: String,
+        expectedRevision: String? = nil,
+        generation: Int? = nil
+    ) -> Bool {
+        let currentRevision = currentTranscriptRevision(for: recordingID)
+        if let expectedRevision, currentRevision != expectedRevision {
+            return false
+        }
+        return writebackGate.accepts(
+            identity,
+            currentInputRevision: currentRevision,
+            currentGeneration: generation ?? sessionGeneration,
+            currentRecordingID: recordingID
+        )
+    }
+
+    func acceptsWriteback(
+        _ identity: AITaskRunIdentity,
+        currentInputRevision: String? = nil,
+        currentRecordingID: String? = nil,
+        currentGeneration: Int? = nil
+    ) -> Bool {
+        writebackGate.accepts(
+            identity,
+            currentInputRevision: currentInputRevision,
+            currentGeneration: currentGeneration ?? sessionGeneration,
+            currentRecordingID: currentRecordingID
+        )
+    }
+
+    func acceptsAgentWriteback(_ identity: AITaskRunIdentity) -> Bool {
+        if let recordingID = identity.recordingID {
+            return acceptsTaskRun(
+                identity,
+                recordingID: recordingID,
+                expectedRevision: identity.inputRevision,
+                generation: identity.generation
+            )
+        }
+        return acceptsWriteback(
+            identity,
+            currentInputRevision: identity.inputRevision,
+            currentRecordingID: nil,
+            currentGeneration: identity.generation
+        )
+    }
+
     func state(for task: AITaskDescriptor) -> AITaskState {
         taskStates[task.id] ?? .idle
     }
@@ -270,6 +366,7 @@ final class IntelligenceStore: ObservableObject {
         operation: @escaping @MainActor () async -> Void
     ) {
         activeTaskHandles[task.id]?.cancel()
+        let identity = beginTaskRun(task, recordingID: recordingID)
         if let recordingID {
             taskTargetRecordingID[task.id] = recordingID
         } else {
@@ -277,8 +374,35 @@ final class IntelligenceStore: ObservableObject {
         }
         let handle = Task { @MainActor [weak self] in
             await operation()
-            self?.activeTaskHandles.removeValue(forKey: task.id)
-            self?.taskTargetRecordingID.removeValue(forKey: task.id)
+            guard let self, self.isActiveTaskRun(identity) else { return }
+            self.activeTaskHandles.removeValue(forKey: task.id)
+            self.taskTargetRecordingID.removeValue(forKey: task.id)
+        }
+        activeTaskHandles[task.id] = handle
+    }
+
+    func launchTrackedTaskWithIdentity(
+        _ task: AITaskDescriptor,
+        recordingID: String? = nil,
+        inputRevision: String? = nil,
+        generation: Int? = nil,
+        runID: UUID? = nil,
+        operation: @escaping @MainActor (AITaskRunIdentity) async -> Void
+    ) {
+        activeTaskHandles[task.id]?.cancel()
+        let identity = beginTaskRun(
+            task, recordingID: recordingID, inputRevision: inputRevision,
+            generation: generation, runID: runID)
+        if let recordingID {
+            taskTargetRecordingID[task.id] = recordingID
+        } else {
+            taskTargetRecordingID.removeValue(forKey: task.id)
+        }
+        let handle = Task { @MainActor [weak self] in
+            await operation(identity)
+            guard let self, self.isActiveTaskRun(identity) else { return }
+            self.activeTaskHandles.removeValue(forKey: task.id)
+            self.taskTargetRecordingID.removeValue(forKey: task.id)
         }
         activeTaskHandles[task.id] = handle
     }
@@ -300,6 +424,7 @@ final class IntelligenceStore: ObservableObject {
 
     /// Cancel an active AI task and restore its UI state back to idle.
     func cancelTask(_ task: AITaskDescriptor) {
+        writebackGate.invalidate(taskID: task.id)
         activeTaskHandles.removeValue(forKey: task.id)?.cancel()
         if task == .minutes {
             minutesChain?.cancel()
@@ -320,6 +445,7 @@ final class IntelligenceStore: ObservableObject {
     /// Clear per-selection task errors when the library selection
     /// moves (composition root forwards the library callback).
     func selectionChanged() {
+        cancelTask(.questionAnswer)
         streamingQAQuestion = nil
         streamingQAAnswer = nil
         for task in [AITaskDescriptor.insight, .questionAnswer, .minutes] {
@@ -339,6 +465,7 @@ final class IntelligenceStore: ObservableObject {
         scout?.cancelAnalysis()
         cancelTask(.minutes)
         cancelTask(.copilot)
+        cancelTask(.petChat)
         streamingCopilotAnswer = nil
         liveSprouts.removeAll()
         replySuggestion = nil
@@ -371,15 +498,24 @@ final class IntelligenceStore: ObservableObject {
         }
         transition(.insight, .start)
         let snapshot = library.snapshot(for: recording)
-        launchTrackedTask(.insight, recordingID: recording.id) { [weak self] in
+        let inputRevision = TranscriptRevision.fingerprint(snapshot.segments)
+        launchTrackedTaskWithIdentity(
+            .insight, recordingID: recording.id, inputRevision: inputRevision
+        ) { [weak self] identity in
             guard let self else { return }
             do {
                 let insight = try await self.insightService.generate(
                     recording: snapshot.recording, segments: snapshot.segments,
                     screenTexts: self.llmScreenTexts(
                         directory: snapshot.directory))
-                guard self.library.recordings.contains(where: { $0.id == recording.id }) else {
-                    self.transition(.insight, .reset)
+                guard self.library.recordings.contains(where: { $0.id == recording.id }),
+                      self.acceptsTaskRun(
+                        identity, recordingID: recording.id,
+                        expectedRevision: inputRevision
+                      ) else {
+                    if self.isActiveTaskRun(identity) {
+                        self.transition(.insight, .reset)
+                    }
                     return
                 }
                 let updatedList = try self.store.appendInsight(
@@ -411,9 +547,13 @@ final class IntelligenceStore: ObservableObject {
                 }
                 self.transition(.insight, .succeed)
             } catch is CancellationError {
-                self.transition(.insight, .reset)
+                if self.isActiveTaskRun(identity) {
+                    self.transition(.insight, .reset)
+                }
             } catch {
-                self.transition(.insight, .fail("\(error)"))
+                if self.isActiveTaskRun(identity) {
+                    self.transition(.insight, .fail("\(error)"))
+                }
             }
         }
     }
@@ -443,16 +583,24 @@ final class IntelligenceStore: ObservableObject {
         let snapshot = library.snapshot(for: recording)
         let screenTexts = llmScreenTexts(directory: snapshot.directory)
         let history = Array(store.loadQAs(in: snapshot.directory).prefix(3).map { ($0.question, $0.answer) })
-        let throttle = PartialStreamThrottle(interval: 0.08)
-        let onPartialHandler: @Sendable (String) -> Void = { [weak self] partial in
-            guard throttle.shouldEmit(partial) else { return }
-            Task { @MainActor [weak self] in
-                guard let self, self.library.selectedRecordingID == recording.id else { return }
-                self.streamingQAAnswer = partial
-            }
-        }
-        launchTrackedTask(.questionAnswer, recordingID: recording.id) { [weak self] in
+        let inputRevision = TranscriptRevision.fingerprint(snapshot.segments)
+        launchTrackedTaskWithIdentity(
+            .questionAnswer, recordingID: recording.id, inputRevision: inputRevision
+        ) { [weak self] identity in
             guard let self else { return }
+            let throttle = PartialStreamThrottle(interval: 0.08)
+            let onPartialHandler: @Sendable (String) -> Void = { [weak self] partial in
+                guard throttle.shouldEmit(partial) else { return }
+                Task { @MainActor [weak self] in
+                    guard let self,
+                          self.library.selectedRecordingID == recording.id,
+                          self.acceptsTaskRun(
+                            identity, recordingID: recording.id,
+                            expectedRevision: inputRevision
+                          ) else { return }
+                    self.streamingQAAnswer = partial
+                }
+            }
             do {
                 let result = try await self.executeAgentRecordingQA(
                     question: question,
@@ -462,10 +610,16 @@ final class IntelligenceStore: ObservableObject {
                     history: history,
                     onPartial: onPartialHandler
                 )
-                guard self.library.recordings.contains(where: { $0.id == recording.id }) else {
-                    self.streamingQAQuestion = nil
-                    self.streamingQAAnswer = nil
-                    self.transition(.questionAnswer, .reset)
+                guard self.library.recordings.contains(where: { $0.id == recording.id }),
+                      self.acceptsTaskRun(
+                        identity, recordingID: recording.id,
+                        expectedRevision: inputRevision
+                      ) else {
+                    if self.isActiveTaskRun(identity) {
+                        self.streamingQAQuestion = nil
+                        self.streamingQAAnswer = nil
+                        self.transition(.questionAnswer, .reset)
+                    }
                     return
                 }
                 let entry = QAEntry(
@@ -484,11 +638,15 @@ final class IntelligenceStore: ObservableObject {
             } catch is CancellationError {
                 self.streamingQAQuestion = nil
                 self.streamingQAAnswer = nil
-                self.transition(.questionAnswer, .reset)
+                if self.isActiveTaskRun(identity) {
+                    self.transition(.questionAnswer, .reset)
+                }
             } catch {
                 self.streamingQAQuestion = nil
                 self.streamingQAAnswer = nil
-                self.transition(.questionAnswer, .fail("\(error)"))
+                if self.isActiveTaskRun(identity) {
+                    self.transition(.questionAnswer, .fail("\(error)"))
+                }
             }
         }
     }
@@ -832,6 +990,7 @@ final class IntelligenceStore: ObservableObject {
     func syncPetChatContext(_ contextKey: String) {
         loadPetChatHistoriesIfNeeded()
         if petChatContextKey != contextKey {
+            cancelTask(.petChat)
             petChatContextKey = contextKey
             petChatMessages = petChatHistories[contextKey] ?? []
             activePetChatRunID = nil
@@ -849,6 +1008,12 @@ final class IntelligenceStore: ObservableObject {
     func beginPetChatStream(contextKey: String, preserveSteps: Bool = false) -> UUID {
         syncPetChatContext(contextKey)
         let runID = UUID()
+        activePetChatRunIdentity = beginTaskRun(
+            .petChat,
+            inputRevision: contextKey,
+            generation: sessionGeneration,
+            runID: runID
+        )
         activePetChatRunID = runID
         streamingPetChatAnswer = ""
         if !preserveSteps {
@@ -861,7 +1026,7 @@ final class IntelligenceStore: ObservableObject {
     }
 
     func updatePetChatStreaming(_ partial: String, runID: UUID, contextKey: String) {
-        guard activePetChatRunID == runID,
+        guard acceptsPetChatRun(runID, contextKey: contextKey),
               petChatContextKey == contextKey,
               streamingPetChatAnswer != nil else { return }
         streamingPetChatAnswer = partial.isEmpty ? "" : partial
@@ -923,6 +1088,7 @@ final class IntelligenceStore: ObservableObject {
 
     func clearActivePetChatRun(preserveSteps: Bool = false) {
         activePetChatRunID = nil
+        activePetChatRunIdentity = nil
         streamingPetChatAnswer = nil
         if !preserveSteps {
             livePetChatSteps = []
@@ -971,6 +1137,7 @@ final class IntelligenceStore: ObservableObject {
                    attachedScreenEntry: attachedScreenEntry,
                    explicitScreenContext: true,
                    history: history,
+                   runID: runID,
                    onPartial: onPartialHandler,
                    onStepStart: onStepStart,
                    onStepFinish: onStepFinish,
@@ -1023,8 +1190,8 @@ final class IntelligenceStore: ObservableObject {
             clearActivePetChatRun()
             return
         }
-        if let runID, let active = activePetChatRunID, active != runID {
-            return
+        if let runID {
+            guard acceptsPetChatRun(runID, contextKey: contextKey) else { return }
         }
         loadPetChatHistoriesIfNeeded()
         activePetChatRunID = nil
@@ -1066,8 +1233,8 @@ final class IntelligenceStore: ObservableObject {
             clearActivePetChatRun()
             return
         }
-        if let runID, let active = activePetChatRunID, active != runID {
-            return
+        if let runID {
+            guard acceptsPetChatRun(runID, contextKey: contextKey) else { return }
         }
         loadPetChatHistoriesIfNeeded()
         activePetChatRunID = nil
@@ -1123,7 +1290,8 @@ final class IntelligenceStore: ObservableObject {
     }
 
     private func petChatHistoryURL() -> URL {
-        DataStoragePaths.currentRootURL.appendingPathComponent("pet-chat-history.json")
+        (dataRootURL ?? DataStoragePaths.currentRootURL)
+            .appendingPathComponent("pet-chat-history.json")
     }
 
     private func loadPetChatHistoriesIfNeeded() {
@@ -1181,6 +1349,7 @@ final class IntelligenceStore: ObservableObject {
         attachedScreenEntry: ScreenTextEntry?,
         explicitScreenContext: Bool,
         history: [(question: String, answer: String)],
+        runID: UUID? = nil,
         onPartial: (@Sendable (String) -> Void)? = nil,
         onStepStart: (@MainActor @Sendable (UUID, PetChatStep.Kind, String, String?) -> Void)? = nil,
         onStepFinish: (@MainActor @Sendable (UUID, PetChatStep.Status, String?) -> Void)? = nil,
@@ -1196,7 +1365,22 @@ final class IntelligenceStore: ObservableObject {
             return
         }
         transition(task, .start)
-        launchTrackedTask(task) { [weak self] in
+        let transcriptRevision = TranscriptRevision.fingerprint(contextSegments)
+        let inputRevision: String
+        if recordingID != nil {
+            inputRevision = transcriptRevision
+        } else {
+            inputRevision = AITaskInputRevision.fingerprint(
+                [trimmed, transcriptRevision, attachedScreenEntry?.text ?? ""]
+            )
+        }
+        launchTrackedTaskWithIdentity(
+            task,
+            recordingID: recordingID,
+            inputRevision: inputRevision,
+            generation: sessionGeneration,
+            runID: runID
+        ) { [weak self] identity in
             guard let self else { return }
             do {
                 let override: String? = explicitScreenContext
@@ -1209,6 +1393,15 @@ final class IntelligenceStore: ObservableObject {
                             : ""
                     } ?? "")
                     : nil
+                let guardedPartial: (@Sendable (String) -> Void)? = onPartial.map { partial in
+                    { [weak self] value in
+                        Task { @MainActor [weak self] in
+                            guard let self,
+                                  self.acceptsAgentWriteback(identity) else { return }
+                            partial(value)
+                        }
+                    }
+                }
                 let item = try await self.executeAgentCopilot(
                     question: trimmed,
                     recentSegments: contextSegments,
@@ -1216,26 +1409,40 @@ final class IntelligenceStore: ObservableObject {
                     screenContextOverride: override,
                     history: history,
                     includeDesktopTools: task == .petChat,
-                    onPartial: onPartial,
+                    onPartial: guardedPartial,
                     onStepStart: onStepStart,
                     onStepFinish: onStepFinish
                 )
+                guard self.acceptsAgentWriteback(identity) else { return }
+                if task == .petChat {
+                    self.activePetChatRunIdentity = identity
+                }
                 self.receiveSprout(item, recordingID: recordingID)
                 onAnswer?(item)
                 self.transition(task, .succeed)
             } catch is CancellationError {
                 if task == .petChat {
+                    guard self.isActiveTaskRun(identity) else { return }
                     self.clearActivePetChatRun()
                 } else if task == .copilot {
+                    guard self.isActiveTaskRun(identity) else { return }
                     self.streamingCopilotAnswer = nil
                 }
-                self.transition(task, .reset)
+                if self.isActiveTaskRun(identity) { self.transition(task, .reset) }
             } catch {
+                guard self.isActiveTaskRun(identity) else { return }
                 if let onFailure { onFailure("\(error)") }
                 else { self.onError?("\(error)") }
                 self.transition(task, .fail("\(error)"))
             }
         }
+    }
+
+    private func acceptsPetChatRun(_ runID: UUID, contextKey: String) -> Bool {
+        guard activePetChatRunID == runID,
+              petChatContextKey == contextKey,
+              let identity = activePetChatRunIdentity else { return false }
+        return acceptsAgentWriteback(identity)
     }
 
     /// Sprout sink for Scout/Copilot: publish to the panel, persist
@@ -1509,8 +1716,13 @@ final class IntelligenceStore: ObservableObject {
             Array(pending[$0..<min($0 + batchSize, pending.count)])
         }
 
+        let inputRevision = TranscriptRevision.fingerprint(snapshot.segments)
         beginGenerating(recordingID: recording.id)
-        launchTrackedTask(.batchTranslation, recordingID: recording.id) { [weak self] in
+        launchTrackedTaskWithIdentity(
+            .batchTranslation,
+            recordingID: recording.id,
+            inputRevision: inputRevision
+        ) { [weak self] identity in
             guard let self else { return }
             defer { self.endGenerating(recordingID: recording.id) }
             var completed = 0
@@ -1535,34 +1747,54 @@ final class IntelligenceStore: ObservableObject {
                 }
                 for _ in 0..<min(2, batches.count) { addNext() }
                 for await batchResults in group {
-                    var nonEmpty: [UUID: String] = [:]
                     for (segmentID, translated) in batchResults {
                         completed += 1
                         let clean = translated?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                         if clean.isEmpty {
                             failures += 1
                         } else {
-                            nonEmpty[segmentID] = clean
                             if let idx = indexByID[segmentID] {
                                 updatedSegments[idx].translation = clean
                             }
                         }
                     }
-                    self.batchTranslateProgress = Double(completed) / total
-                    if !nonEmpty.isEmpty {
-                        self.library.updateSelectedSegments(for: recording.id) { selected in
-                            for idx in selected.indices {
-                                if let text = nonEmpty[selected[idx].id] {
-                                    selected[idx].translation = text
-                                }
-                            }
-                        }
+                    if self.isActiveTaskRun(identity),
+                       self.library.selectedRecordingID == recording.id {
+                        self.batchTranslateProgress = Double(completed) / total
                     }
                     addNext()
                 }
             }
 
-            // Persist translated segments back to disk even if user navigated away.
+            // Every batch only touched `updatedSegments`. The writeback gate is
+            // checked once after all batches so a stale request can never paint
+            // partial translations into the selected transcript or disk.
+            let runIsActive = self.isActiveTaskRun(identity)
+            guard !Task.isCancelled,
+                  failures == 0,
+                  self.acceptsTaskRun(
+                    identity,
+                    recordingID: recording.id,
+                    expectedRevision: inputRevision
+                  ),
+                  self.library.recordings.contains(where: { $0.id == recording.id })
+            else {
+                if !runIsActive {
+                    return
+                } else if Task.isCancelled {
+                    self.transition(.batchTranslation, .reset)
+                } else if failures > 0 {
+                    let msg = self.settings.l10n.tf("translation.batchFailed", failures)
+                    self.onError?(msg)
+                    self.transition(.batchTranslation, .fail(msg))
+                } else {
+                    self.transition(.batchTranslation, .reset)
+                }
+                return
+            }
+
+            // Persist translated segments back to disk only after the identity,
+            // recording selection, transcript revision and generation all pass.
             guard self.library.recordings.contains(where: { $0.id == recording.id }) else {
                 self.transition(.batchTranslation, .reset)
                 return
@@ -1572,33 +1804,19 @@ final class IntelligenceStore: ObservableObject {
                 : nil)
                 ?? self.store.loadRecording(in: directory)
                 ?? recording
-            let finalSegments: [Segment]
-            if self.library.selectedRecordingID == recording.id,
-               self.library.selectedSegments.count == updatedSegments.count {
-                finalSegments = self.library.selectedSegments
-            } else {
-                finalSegments = updatedSegments
-            }
             do {
-                try self.store.save(recording: fresh, segments: finalSegments, in: directory)
-                self.library.upsertRecord(fresh, segments: finalSegments)
+                try self.store.save(recording: fresh, segments: updatedSegments, in: directory)
+                self.library.upsertRecord(fresh, segments: updatedSegments)
+                if self.library.selectedRecordingID == recording.id {
+                    _ = self.library.updateSelectedSegments(for: recording.id) { selected in
+                        selected = updatedSegments
+                    }
+                }
             } catch {
-                self.onError?("\(error)")
-            }
-
-            if Task.isCancelled {
-                self.transition(.batchTranslation, .reset)
+                let message = "\(error)"
+                self.onError?(message)
+                self.transition(.batchTranslation, .fail(message))
                 return
-            }
-            if failures >= pending.count {
-                let msg = self.settings.l10n.tf("translation.batchFailed", failures)
-                self.onError?(msg)
-                self.transition(.batchTranslation, .fail(msg))
-                return
-            }
-            if failures > 0 {
-                self.onError?(self.settings.l10n.tf(
-                    "translation.batchFailed", failures))
             }
             self.transition(.batchTranslation, .succeed)
         }
@@ -1629,8 +1847,11 @@ final class IntelligenceStore: ObservableObject {
             )
         )
 
+        let inputRevision = TranscriptRevision.fingerprint(snapshot.segments)
         beginGenerating(recordingID: recording.id)
-        launchTrackedTask(.batchProofread, recordingID: recording.id) { [weak self] in
+        launchTrackedTaskWithIdentity(
+            .batchProofread, recordingID: recording.id, inputRevision: inputRevision
+        ) { [weak self] identity in
             guard let self else { return }
             defer { self.endGenerating(recordingID: recording.id) }
             let (_, changedCount, failedCount) = await self.executeProofreadBatches(
@@ -1640,7 +1861,9 @@ final class IntelligenceStore: ObservableObject {
                 batches: batches,
                 directory: snapshot.directory,
                 hints: hints,
-                updateProgress: true
+                updateProgress: true,
+                expectedRevision: inputRevision,
+                runIdentity: identity
             )
             if Task.isCancelled {
                 self.transition(.batchProofread, .reset)
@@ -1679,7 +1902,8 @@ final class IntelligenceStore: ObservableObject {
             batches: batches,
             directory: directory,
             hints: hints,
-            updateProgress: false
+            updateProgress: false,
+            expectedRevision: TranscriptRevision.fingerprint(segments)
         )
         return finalSegments
     }
@@ -1691,7 +1915,9 @@ final class IntelligenceStore: ObservableObject {
         batches: [[Int]],
         directory: URL,
         hints: [String],
-        updateProgress: Bool
+        updateProgress: Bool,
+        expectedRevision: String,
+        runIdentity: AITaskRunIdentity? = nil
     ) async -> ([Segment], Int, Int) {
         var updatedSegments = allSegments
         var completed = 0
@@ -1717,11 +1943,23 @@ final class IntelligenceStore: ObservableObject {
             }
             for _ in 0..<min(2, batches.count) { addNext() }
             for await batchResults in group {
-                var editsByID: [UUID: String] = [:]
+                let writebackIsCurrent: Bool
+                if let runIdentity {
+                    writebackIsCurrent = acceptsTaskRun(
+                        runIdentity, recordingID: recording.id,
+                        expectedRevision: expectedRevision
+                    )
+                } else {
+                    writebackIsCurrent = currentTranscriptRevision(
+                        for: recording.id) == expectedRevision
+                }
+                guard writebackIsCurrent else {
+                    group.cancelAll()
+                    return
+                }
                 for (segmentID, edited) in batchResults {
                     completed += 1
                     if let edited, !edited.isEmpty {
-                        editsByID[segmentID] = edited
                         if let idx = updatedSegments.firstIndex(where: { $0.id == segmentID }) {
                             if updatedSegments[idx].rawText.isEmpty {
                                 updatedSegments[idx].rawText = updatedSegments[idx].text
@@ -1738,22 +1976,21 @@ final class IntelligenceStore: ObservableObject {
                 if updateProgress, total > 0 {
                     self.batchProofreadProgress = Double(completed) / total
                 }
-                if !editsByID.isEmpty {
-                    self.library.updateSelectedSegments(for: recording.id) { selected in
-                        for idx in selected.indices {
-                            guard let edited = editsByID[selected[idx].id] else { continue }
-                            if selected[idx].rawText.isEmpty {
-                                selected[idx].rawText = selected[idx].text
-                            }
-                            selected[idx].text = edited
-                        }
-                    }
-                }
                 addNext()
             }
         }
 
-        guard !Task.isCancelled,
+        let finalWritebackIsCurrent: Bool
+        if let runIdentity {
+            finalWritebackIsCurrent = acceptsTaskRun(
+                runIdentity, recordingID: recording.id,
+                expectedRevision: expectedRevision
+            )
+        } else {
+            finalWritebackIsCurrent = currentTranscriptRevision(
+                for: recording.id) == expectedRevision
+        }
+        guard !Task.isCancelled, finalWritebackIsCurrent,
               self.library.recordings.contains(where: { $0.id == recording.id })
         else { return (updatedSegments, changedCount, failedCount) }
         let fresh = (self.library.selectedRecordingID == recording.id
@@ -1763,7 +2000,14 @@ final class IntelligenceStore: ObservableObject {
         let finalSegments: [Segment]
         if self.library.selectedRecordingID == recording.id,
            self.library.selectedSegments.count == updatedSegments.count {
-            finalSegments = self.library.selectedSegments
+            var merged = self.library.selectedSegments
+            let updates = Dictionary(uniqueKeysWithValues: updatedSegments.map { ($0.id, $0) })
+            for index in merged.indices {
+                guard let update = updates[merged[index].id] else { continue }
+                merged[index].rawText = update.rawText
+                merged[index].text = update.text
+            }
+            finalSegments = merged
         } else {
             finalSegments = updatedSegments
         }

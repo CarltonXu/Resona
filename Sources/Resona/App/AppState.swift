@@ -42,6 +42,8 @@ final class AppState: ObservableObject {
     /// wired in PetVoiceWiring.swift, state owned by the store.
     let voice: PetVoiceStore
     let desktopAutomation: DesktopAutomationEngine
+    let recordingWorkflowCoordinator: RecordingWorkflowCoordinator
+    let maintenanceCoordinator: MaintenanceCoordinator
     var voiceCancellables: Set<AnyCancellable> = []
     /// SwiftUI openWindow(id:"main") captured by the scene, so
     /// the pet/Dock can recreate the main window after it was
@@ -130,8 +132,6 @@ final class AppState: ObservableObject {
     private var petSummonLocalMonitor: Any?
     private let hotKey = HotKeyManager()
     let meetingMonitor = MeetingAlertMonitor()
-    private var updateCheckTask: Task<Void, Never>?
-    private var lastUpdateCheckAt: Date = .distantPast
     private var cancellables: Set<AnyCancellable> = []
 
     /// Minutes for the live session or the selected recording.
@@ -173,6 +173,44 @@ final class AppState: ObservableObject {
             intelligence: intelligence,
             videoWatch: videoWatch
         )
+        recordingWorkflowCoordinator = RecordingWorkflowCoordinator(
+            settings: settings,
+            library: library,
+            intelligence: intelligence,
+            session: session,
+            eventBus: eventBus,
+            notifications: notifications
+        )
+        maintenanceCoordinator = MaintenanceCoordinator(
+            settings: settings,
+            setup: setup,
+            store: store,
+            voiceprints: voiceprints,
+            library: library,
+            intelligence: intelligence,
+            session: session,
+            updater: updater,
+            meetingMonitor: meetingMonitor,
+            notifications: notifications
+        )
+        maintenanceCoordinator.installStateBindings(
+            setLastError: { [weak self] value in self?.lastError = value },
+            setShowUpdateSheet: { [weak self] value in self?.showUpdateSheet = value },
+            setRetranscribeTarget: { [weak self] value in self?.retranscribeTargetRecording = value },
+            setSpeakerActionNotice: { [weak self] value in self?.speakerActionNotice = value },
+            currentSpeakerActionNotice: { [weak self] in self?.speakerActionNotice },
+            setRecoveredSessionsNotice: { [weak self] value in self?.recoveredSessionsNotice = value },
+            isMigratingStorage: { [weak self] in self?.isMigratingStorage ?? false },
+            setIsMigratingStorage: { [weak self] value in self?.isMigratingStorage = value },
+            isBackupBusy: { [weak self] in self?.isBackupBusy ?? false },
+            setIsBackupBusy: { [weak self] value in self?.isBackupBusy = value },
+            setBackupStatusMessage: { [weak self] value in self?.backupStatusMessage = value },
+            setDiagnosticsExportNotice: { [weak self] value in self?.diagnosticsExportNotice = value },
+            currentPetChatContextKey: { [weak self] in self?.currentPetChatContextKey ?? "" },
+            onTranscriptMutated: { [weak self] recordingID, directory in
+                self?.markTranscriptMutated(recordingID: recordingID, directory: directory)
+            }
+        )
         wireCrossDomainHooks()
         bindDesktopAgentBridge()
         bindVoice()
@@ -195,30 +233,7 @@ final class AppState: ObservableObject {
                 self.session.start(kind: .meeting)
             }
         }
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let store = self.store
-            await Task.detached(priority: .utility) {
-                store.pruneEmptyInterruptedRecordings()
-            }.value
-            let recoveredTitles = await self.session.recoverInterruptedRecordingsIfNeeded()
-            if !recoveredTitles.isEmpty {
-                let latestTitle = recoveredTitles[0]
-                let latestID = await Task.detached(priority: .utility) {
-                    store.list().first(where: { $0.title == latestTitle })?.id
-                }.value
-                self.library.refresh()
-                self.recoveredSessionsNotice = (recoveredTitles.count, latestTitle, latestID)
-                if self.settings.osNotificationsEnabled {
-                    self.notifications.notifyRecovery(
-                        count: recoveredTitles.count,
-                        latestTitle: latestTitle,
-                        latestID: latestID,
-                        isChinese: self.settings.l10n.isChinese
-                    )
-                }
-            }
-        }
+        maintenanceCoordinator.startRecoveryCheck()
         setup.onMicPermissionGranted = { [weak self] in
             guard let self else { return }
             if self.lastError == self.settings.l10n.t("error.micDenied") {
@@ -290,17 +305,8 @@ final class AppState: ObservableObject {
             }
             .store(in: &cancellables)
 
-        if settings.hasCompletedOnboarding && settings.autoCheckUpdates {
-            updateCheckTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(2.5))
-                while !Task.isCancelled {
-                    guard let self else { break }
-                    self.maybeAutoCheckUpdates(forceIntervalBypass: self.lastUpdateCheckAt == .distantPast)
-                    try? await Task.sleep(for: .seconds(1800))
-                }
-            }
-        }
-        scheduleStartupRetentionCleanup()
+        maintenanceCoordinator.startAutomaticUpdateChecks()
+        maintenanceCoordinator.scheduleStartupRetentionCleanup()
         meetingMonitor.onDetected = { [weak self] appName in
             guard let self else { return }
             self.detectedMeetingApp = appName
@@ -487,117 +493,21 @@ final class AppState: ObservableObject {
         session.selectedRecordingIDProvider = { [weak self] in
             self?.library.selectedRecordingID
         }
-        session.onSegmentsCommitted = { [weak self] resolved, recording, directory, allSegments in
-            guard let self else { return }
-            if self.session.isActive {
-                self.intelligence.maybeUpdateLiveMinutes(
-                    recording: recording, segments: allSegments, directory: directory)
-            }
-            // Live translation is a meeting feature; memos go through
-            // the insight layer after capture instead. Bounded queue
-            // in the intelligence store (P1-8); backfill is
-            // segment-id addressed into the session store.
-            guard self.session.currentKind == .meeting,
-                  self.session.sessionTranslateEnabled,
-                  self.intelligence.translationConfigured else { return }
-            let context = Array(allSegments.suffix(4))
-            let targetLang = self.settings.translationTargetLanguage
-            for seg in resolved {
-                self.intelligence.enqueueLiveTranslation(
-                    segment: seg, context: context, targetLanguage: targetLang
-                ) { [weak self] translated, failure in
-                    self?.session.applyTranslation(
-                        segmentID: seg.id, translation: translated, error: failure)
-                }
-            }
-        }
-        session.onSessionStopping = { [weak self] recording, segments, _ in
-            guard let self else { return }
-            if self.library.filter != .all && !self.library.filter.matches(recording.kind) {
-                self.library.filter = .all
-            }
-            self.library.upsertRecord(recording, segments: segments)
-            if self.library.selectedRecordingID == recording.id {
-                self.library.updateSelectedSegments(for: recording.id) { $0 = segments }
-            }
-        }
-        session.onSessionFinished = { [weak self] recording, segments, directory, whisperQuestion, selectedIDAtStop in
-            guard let self else { return }
-            self.overlayExpanded = false
-            if self.library.filter != .all && !self.library.filter.matches(recording.kind) {
-                self.library.filter = .all
-            }
-            self.library.upsertRecord(recording, segments: segments)
-            // Land on the just-finished recording so insight
-            // generation is one click away — unless the user
-            // deliberately selected another one while finalization
-            // was draining. Also refresh playback if user clicked
-            // the newly appeared sidebar row mid-finalization.
-            if self.library.selectedRecordingID == selectedIDAtStop
-                || self.library.selectedRecordingID == recording.id {
-                self.library.select(id: recording.id)
-                self.library.updateSelectedSegments(for: recording.id) { $0 = segments }
-                self.library.reloadSelectedPlayback()
-            }
-            self.eventBus.publish(.sessionFinished(
-                recording: recording, segments: segments, directory: directory))
-            if !self.session.suppressAutoPostProcessingOnStop {
-                self.intelligence.autoTitleAndSummarizeIfNeeded(
-                    recording: recording, segments: segments, directory: directory)
-            }
-            self.handleMemoAutoPasteIfNeeded(
-                recording: recording, segments: segments, directory: directory)
-            if let whisperQuestion {
-                self.askCopilot(whisperQuestion, contextSegments: segments,
-                                recordingID: recording.id)
-            }
-        }
-        session.onWhisperQuestion = { [weak self] question, segments, recordingID in
-            self?.askCopilot(question, contextSegments: segments, recordingID: recordingID)
-        }
-        session.onImportRecordingCreated = { [weak self] recording in
-            guard let self else { return }
-            self.library.upsertRecord(recording, segments: [])
-            self.library.select(id: recording.id)
-        }
-        session.onImportSegments = { [weak self] recordingID, segments in
-            self?.library.updateSelectedSegments(for: recordingID) { $0 = segments }
-        }
-        session.onImportFinished = { [weak self] recording, segments, directory in
-            guard let self else { return }
-            self.library.upsertRecord(recording, segments: segments)
-            self.library.select(id: recording.id)
-            if self.library.selectedRecordingID == recording.id {
-                self.library.updateSelectedSegments(for: recording.id) { $0 = segments }
-                self.library.reloadSelectedPlayback()
-            }
-            self.intelligence.autoTitleAndSummarizeIfNeeded(
-                recording: recording, segments: segments, directory: directory,
-                live: false)
-            if self.settings.osNotificationsEnabled {
-                let isZh = self.settings.l10n.isChinese
-                self.notifications.notifyTaskCompleted(
-                    title: isZh ? "媒体导入完成" : "Media Import Finished",
-                    body: recording.title,
-                    recordingID: recording.id
+        recordingWorkflowCoordinator.installSessionHooks(
+            onTranscriptMutated: { [weak self] recordingID, directory in
+                self?.markTranscriptMutated(recordingID: recordingID, directory: directory)
+            },
+            onCopilotQuestion: { [weak self] question, segments, recordingID in
+                self?.askCopilot(
+                    question,
+                    contextSegments: segments,
+                    recordingID: recordingID
                 )
+            },
+            setOverlayExpanded: { [weak self] expanded in
+                self?.overlayExpanded = expanded
             }
-        }
-        session.onImportAborted = { [weak self] recordingID in
-            guard let self else { return }
-            if let recordingID {
-                self.library.removeRecord(id: recordingID)
-            }
-        }
-        session.onReTranscribeFinished = { [weak self] recording, segments, dir in
-            guard let self else { return }
-            self.markTranscriptMutated(recordingID: recording.id, directory: dir)
-            self.library.upsertRecord(recording, segments: segments)
-            self.library.updateSelectedSegments(for: recording.id) { $0 = segments }
-            if self.library.selectedRecordingID == recording.id {
-                self.library.reloadSelectedPlayback()
-            }
-        }
+        )
     }
 
     // MARK: - Daily screen-watch record (所见记录)
@@ -752,46 +662,15 @@ final class AppState: ObservableObject {
     }
 
     private func maybeAutoCheckUpdates(forceIntervalBypass: Bool = false) {
-        guard settings.hasCompletedOnboarding,
-              settings.autoCheckUpdates,
-              !setup.showOnboarding
-        else { return }
-        if !forceIntervalBypass && Date().timeIntervalSince(lastUpdateCheckAt) < 900 {
-            return
-        }
-        lastUpdateCheckAt = Date()
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            _ = await self.updater.checkForUpdates(
-                manual: false,
-                skippedVersion: self.settings.skippedUpdateVersion
-            )
-        }
+        maintenanceCoordinator.maybeAutoCheckUpdates(forceIntervalBypass: forceIntervalBypass)
     }
 
     func checkForUpdates(manual: Bool = true) {
-        lastUpdateCheckAt = Date()
-        Task { @MainActor in
-            if let release = await updater.checkForUpdates(
-                manual: manual,
-                skippedVersion: manual ? "" : settings.skippedUpdateVersion
-            ) {
-                if manual {
-                    showUpdateSheet = true
-                } else if !session.isActive {
-                    showUpdateSheet = true
-                }
-                _ = release
-            }
-        }
+        maintenanceCoordinator.checkForUpdates(manual: manual)
     }
 
     func skipAvailableUpdate() {
-        if let release = updater.availableRelease {
-            settings.skippedUpdateVersion = release.version
-            updater.dismissAvailable()
-        }
-        showUpdateSheet = false
+        maintenanceCoordinator.skipAvailableUpdate()
     }
 
 
@@ -1881,11 +1760,11 @@ final class AppState: ObservableObject {
     }
 
     var currentDataDirectoryURL: URL {
-        DataStoragePaths.resolveRootURL(customPath: settings.dataDirectoryPath)
+        maintenanceCoordinator.currentDataDirectoryURL
     }
 
     func inspectCurrentDataDirectory() -> (recordingCount: Int, totalBytes: Int64) {
-        DataStoragePaths.inspectUserContent(at: currentDataDirectoryURL)
+        maintenanceCoordinator.inspectCurrentDataDirectory()
     }
 
     @Published var isMigratingStorage: Bool = false
@@ -1894,48 +1773,11 @@ final class AppState: ObservableObject {
     @Published var diagnosticsExportNotice: String?
 
     func applyDataDirectoryChange(to rawPath: String, mode: DataDirectoryChangeMode) {
-        guard !session.isActive, !session.isFinalizing, !session.isImportingMedia, !isMigratingStorage else {
-            lastError = settings.l10n.t("storage.busyError")
-            return
-        }
-        let sourceRoot = currentDataDirectoryURL
-        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        let targetRoot = DataStoragePaths.resolveRootURL(customPath: trimmed)
-        guard sourceRoot.standardizedFileURL != targetRoot.standardizedFileURL else {
-            settings.dataDirectoryPath = trimmed
-            return
-        }
-
-        isMigratingStorage = true
-        lastError = nil
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                try await Task.detached(priority: .userInitiated) {
-                    if mode == .migrateAndSwitch {
-                        _ = try DataStoragePaths.migrateUserData(from: sourceRoot, to: targetRoot)
-                    } else {
-                        try FileManager.default.createDirectory(at: targetRoot, withIntermediateDirectories: true)
-                    }
-                }.value
-                let defaultStd = DataStoragePaths.defaultRootURL.standardizedFileURL
-                self.settings.dataDirectoryPath = targetRoot.standardizedFileURL == defaultStd
-                    ? ""
-                    : targetRoot.path
-                self.store.updateBaseDirectory(targetRoot)
-                self.voiceprints.reload(fromBaseDirectory: targetRoot)
-                self.library.resetForDirectorySwitch()
-                self.intelligence.reloadForStorageSwitch(
-                    currentPetChatContextKey: OctopusPetController.chatContextKey(appState: self))
-            } catch {
-                self.lastError = "\(error)"
-            }
-            self.isMigratingStorage = false
-        }
+        maintenanceCoordinator.applyDataDirectoryChange(to: rawPath, mode: mode)
     }
 
     func openDataFolder() {
-        NSWorkspace.shared.open(currentDataDirectoryURL)
+        maintenanceCoordinator.openDataFolder()
     }
 
     func copyText(_ text: String) {

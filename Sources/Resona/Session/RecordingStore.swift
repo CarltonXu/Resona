@@ -11,7 +11,7 @@ import Foundation
 /// legacy folder keeps the legacy file names. New recordings always go
 /// to Resona/recordings. SQLite can replace the JSON scan later without
 /// changing callers.
-final class RecordingStore {
+final class RecordingStore: RecordingRepository {
     static let manifestFilename = "manifest.json"
 
     private(set) var rootURL: URL
@@ -38,7 +38,11 @@ final class RecordingStore {
 
     // MARK: - Create / save
 
-    func create(kind: RecordingKind, title customTitle: String? = nil) throws -> (recording: Recording, directory: URL) {
+    func create(
+        kind: RecordingKind,
+        title customTitle: String? = nil,
+        capturePlan: RecordingCapturePlan? = nil
+    ) throws -> (recording: Recording, directory: URL) {
         let now = Date()
         let stampFormatter = DateFormatter()
         stampFormatter.dateFormat = "yyyyMMdd-HHmmss"
@@ -64,14 +68,16 @@ final class RecordingStore {
             directoryName: name
         )
         try save(recording: recording, segments: [], in: directory)
-        try createManifest(for: recording, lifecycle: .creating)
+        try createManifest(
+            for: recording, lifecycle: .creating, capturePlan: capturePlan)
         return (recording, directory)
     }
 
     func createManifest(
         for recording: Recording,
         lifecycle: RecordingLifecycle,
-        completedArtifacts: Set<RecordingArtifact> = [.metadata, .segments, .markdown],
+        completedArtifacts: Set<RecordingArtifact> = [],
+        capturePlan: RecordingCapturePlan? = nil,
         failureMessage: String? = nil
     ) throws {
         let directory = directory(for: recording)
@@ -80,6 +86,7 @@ final class RecordingStore {
                 recordingID: recording.id,
                 lifecycle: lifecycle,
                 completedArtifacts: completedArtifacts,
+                capturePlan: capturePlan,
                 failureMessage: failureMessage
             ),
             in: directory
@@ -102,6 +109,7 @@ final class RecordingStore {
         in directory: URL,
         lifecycle: RecordingLifecycle? = nil,
         completedArtifacts: Set<RecordingArtifact>? = nil,
+        capturePlan: RecordingCapturePlan? = nil,
         failureMessage: String? = nil
     ) throws {
         let url = directory.appendingPathComponent(Self.manifestFilename)
@@ -114,6 +122,12 @@ final class RecordingStore {
         if let lifecycle { try manifest.transition(to: lifecycle) }
         if let completedArtifacts {
             manifest.completedArtifacts.formUnion(completedArtifacts)
+        }
+        if let capturePlan {
+            manifest.capturePlan = capturePlan
+        }
+        if lifecycle == .completed && !manifest.isComplete() {
+            throw RecordingManifestError.incompleteArtifacts(recordingID: manifest.recordingID)
         }
         if let failureMessage {
             manifest.failureMessage = failureMessage
@@ -128,6 +142,49 @@ final class RecordingStore {
                 to: directory.appendingPathComponent(Self.manifestFilename),
                 options: .atomic
             )
+    }
+
+    static func artifactSet(in directory: URL) -> Set<RecordingArtifact> {
+        let fm = FileManager.default
+        var artifacts = Set<RecordingArtifact>()
+        if fm.fileExists(atPath: directory.appendingPathComponent("recording.json").path)
+            || fm.fileExists(atPath: directory.appendingPathComponent("meeting.json").path) {
+            artifacts.insert(.metadata)
+        }
+        if fm.fileExists(atPath: directory.appendingPathComponent("segments.json").path) {
+            artifacts.insert(.segments)
+        }
+        if fm.fileExists(atPath: directory.appendingPathComponent("recording.md").path)
+            || fm.fileExists(atPath: directory.appendingPathComponent("meeting.md").path) {
+            artifacts.insert(.markdown)
+        }
+        if fm.fileExists(atPath: directory.appendingPathComponent("system.m4a").path) {
+            artifacts.insert(.systemAudio)
+        }
+        if fm.fileExists(atPath: directory.appendingPathComponent("mic.m4a").path) {
+            artifacts.insert(.micAudio)
+        }
+        if fm.fileExists(atPath: directory.appendingPathComponent("voiceprint-embeddings.json").path) {
+            artifacts.insert(.embeddings)
+        }
+        return artifacts
+    }
+
+    func artifacts(in directory: URL) -> Set<RecordingArtifact> {
+        Self.artifactSet(in: directory)
+    }
+
+    func audioFileURL(for track: Track, in directory: URL) -> URL? {
+        Self.audioFileURL(for: track, in: directory)
+    }
+
+    func interruptedRecordingCandidates() -> [RecordingRecoveryCandidate] {
+        interruptedRecordingsNeedingRecovery().map {
+            RecordingRecoveryCandidate(
+                recording: $0.recording,
+                directory: $0.directory,
+                micParts: $0.micParts)
+        }
     }
 
     func save(recording: Recording, segments: [Segment], in directory: URL,

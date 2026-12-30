@@ -40,6 +40,15 @@ extension IntelligenceStore {
         onStepStart: (@MainActor @Sendable (UUID, PetChatStep.Kind, String, String?) -> Void)? = nil,
         onStepFinish: (@MainActor @Sendable (UUID, PetChatStep.Status, String?) -> Void)? = nil
     ) async throws -> LiveSproutItem {
+        if let agentService {
+            return try await agentService.executeCopilot(
+                question: question,
+                contextSegments: recentSegments,
+                recordingID: recordingID,
+                history: history,
+                onPartial: onPartial
+            )
+        }
         let isChinese = settings.l10n.isChinese
         let mode = AgentExecutionMode(rawValue: settings.agentExecutionMode) ?? .builtIn
 
@@ -165,6 +174,16 @@ extension IntelligenceStore {
         history: [(question: String, answer: String)] = [],
         onPartial: (@Sendable (String) -> Void)?
     ) async throws -> (answer: String, modelLabel: String) {
+        if let agentService {
+            return try await agentService.executeRecordingQA(
+                question: question,
+                recording: recording,
+                segments: segments,
+                screenTexts: screenTexts,
+                history: history,
+                onPartial: onPartial
+            )
+        }
         let mode = AgentExecutionMode(rawValue: settings.agentExecutionMode) ?? .builtIn
         if mode == .builtIn && !hasAgentCapabilities {
             let answer = try await insightService.ask(
@@ -257,6 +276,14 @@ extension IntelligenceStore {
         history: [(question: String, answer: String)] = [],
         onPartial: (@Sendable (String) -> Void)?
     ) async throws -> (answer: String, modelLabel: String) {
+        if let agentService {
+            return try await agentService.executeLibraryQA(
+                question: question,
+                candidates: candidates,
+                history: history,
+                onPartial: onPartial
+            )
+        }
         let chunks = LibrarySearchScorer.selectEvidence(question: question, candidates: candidates)
         let mode = AgentExecutionMode(rawValue: settings.agentExecutionMode) ?? .builtIn
 

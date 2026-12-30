@@ -183,12 +183,16 @@ extension SessionStore {
     /// recovered recording titles for user notification.
     func recoverInterruptedRecordingsIfNeeded() async -> [String] {
         let store = self.store
-        return await Task.detached(priority: .utility) {
-            let candidates = store.interruptedRecordingsNeedingRecovery()
+        let recoveryService = FileRecordingRecoveryService(repository: store)
+        let report = await recoveryService.recoverAll { candidates in
+            await Task.detached(priority: .utility) {
             guard !candidates.isEmpty else { return [] }
             let fm = FileManager.default
             var recoveredTitles: [String] = []
-            for (var recording, dir, micParts) in candidates {
+            for candidate in candidates {
+                var recording = candidate.recording
+                let dir = candidate.directory
+                let micParts = candidate.micParts
                 let manifestFileExists = store.manifestExists(in: dir)
                 let hasManifest = store.loadManifest(in: dir) != nil
                 var recoveryFailed = false
@@ -318,27 +322,10 @@ extension SessionStore {
                         }
                     }
                 }
-                let artifacts = Set(RecordingArtifact.allCases.filter { artifact in
-                    switch artifact {
-                    case .metadata:
-                        return fm.fileExists(atPath: dir.appendingPathComponent("recording.json").path)
-                            || fm.fileExists(atPath: dir.appendingPathComponent("meeting.json").path)
-                    case .segments:
-                        return fm.fileExists(atPath: dir.appendingPathComponent("segments.json").path)
-                    case .markdown:
-                        return fm.fileExists(atPath: dir.appendingPathComponent("recording.md").path)
-                            || fm.fileExists(atPath: dir.appendingPathComponent("meeting.md").path)
-                    case .systemAudio:
-                        return fm.fileExists(atPath: dir.appendingPathComponent("system.m4a").path)
-                    case .micAudio:
-                        return fm.fileExists(atPath: dir.appendingPathComponent("mic.m4a").path)
-                    case .embeddings:
-                        return fm.fileExists(atPath: dir.appendingPathComponent("voiceprint-embeddings.json").path)
-                    }
-                })
-                let hasRequiredArtifacts = artifacts.contains(.metadata)
-                    && artifacts.contains(.segments)
-                    && artifacts.contains(.markdown)
+                let artifacts = RecordingStore.artifactSet(in: dir)
+                let hasRequiredArtifacts = store.loadManifest(in: dir)?.isComplete(
+                    with: artifacts
+                ) ?? Set([RecordingArtifact.metadata, .segments, .markdown]).isSubset(of: artifacts)
                 let canComplete = !recoveryFailed && hasRequiredArtifacts
                 if hasManifest {
                     if !canComplete {
@@ -351,6 +338,18 @@ extension SessionStore {
                         )
                     } else {
                         do {
+                            if let manifest = store.loadManifest(in: dir),
+                               manifest.lifecycle != .recoverable,
+                               manifest.lifecycle != .finalizing {
+                                try store.updateManifest(
+                                    in: dir,
+                                    lifecycle: .recoverable,
+                                    failureMessage: "Recovery resumed"
+                                )
+                            }
+                            if store.loadManifest(in: dir)?.lifecycle != .finalizing {
+                                try store.updateManifest(in: dir, lifecycle: .finalizing)
+                            }
                             try store.updateManifest(
                                 in: dir,
                                 lifecycle: .completed,
@@ -369,15 +368,24 @@ extension SessionStore {
                     do {
                         try store.createManifest(
                             for: recording,
-                            lifecycle: canComplete ? .completed : .recoverable,
+                            lifecycle: .recoverable,
                             completedArtifacts: artifacts,
                             failureMessage: canComplete
-                                ? nil
+                                ? "Recovery resumed"
                                 : (recoveryFailed
                                     ? "Recovery could not persist the recording"
                                     : "Recovery is missing required recording artifacts")
                         )
-                        if canComplete { recoveredTitles.append(recording.title) }
+                        if canComplete {
+                            try store.updateManifest(in: dir, lifecycle: .finalizing)
+                            try store.updateManifest(
+                                in: dir,
+                                lifecycle: .completed,
+                                completedArtifacts: artifacts,
+                                failureMessage: nil
+                            )
+                            recoveredTitles.append(recording.title)
+                        }
                     } catch {
                         continue
                     }
@@ -386,7 +394,9 @@ extension SessionStore {
                 }
             }
             return recoveredTitles
-        }.value
+            }.value
+        }
+        return report.recoveredTitles
     }
 
     nonisolated static let micPartOffsetsFilename = "mic-part-offsets.json"

@@ -3,7 +3,8 @@ import Foundation
 /// Cross-library global Q&A & lightweight memo text polish extension on `IntelligenceStore`.
 extension IntelligenceStore {
     var libraryQAFileURL: URL {
-        DataStoragePaths.currentRootURL.appendingPathComponent("library-qa.json")
+        (dataRootURL ?? DataStoragePaths.currentRootURL)
+            .appendingPathComponent("library-qa.json")
     }
 
     func loadLibraryQAs() {
@@ -55,16 +56,33 @@ extension IntelligenceStore {
             (recording: $0, directory: store.directory(for: $0))
         }
         let history = Array(libraryQAs.prefix(3).map { ($0.question, $0.answer) })
-        let throttle = PartialStreamThrottle(interval: 0.08)
-        let onPartialHandler: @Sendable (String) -> Void = { [weak self] partial in
-            guard throttle.shouldEmit(partial) else { return }
-            Task { @MainActor [weak self] in
-                self?.streamingQAAnswer = partial
+        let inputRevision = AITaskInputRevision.fingerprint(
+            [question] + scoredRecs.map { recording in
+                let segments = store.loadSegments(in: store.directory(for: recording))
+                return recording.id + "|" + TranscriptRevision.fingerprint(segments)
             }
-        }
+        )
 
-        launchTrackedTask(.questionAnswer) { [weak self] in
+        launchTrackedTaskWithIdentity(
+            .questionAnswer,
+            inputRevision: inputRevision,
+            generation: sessionGeneration
+        ) { [weak self] identity in
             guard let self else { return }
+            let throttle = PartialStreamThrottle(interval: 0.08)
+            let onPartialHandler: @Sendable (String) -> Void = { [weak self] partial in
+                guard throttle.shouldEmit(partial) else { return }
+                Task { @MainActor [weak self] in
+                    guard let self,
+                          self.acceptsWriteback(
+                            identity,
+                            currentInputRevision: inputRevision,
+                            currentRecordingID: nil,
+                            currentGeneration: identity.generation
+                          ) else { return }
+                    self.streamingQAAnswer = partial
+                }
+            }
             do {
                 let candidates: [(recording: Recording, segments: [Segment], insight: Insight?, minutes: String)] =
                     await Task.detached(priority: .userInitiated) {
@@ -82,6 +100,12 @@ extension IntelligenceStore {
                     history: history,
                     onPartial: onPartialHandler
                 )
+                guard self.acceptsWriteback(
+                    identity,
+                    currentInputRevision: inputRevision,
+                    currentRecordingID: nil,
+                    currentGeneration: identity.generation
+                ) else { return }
                 let entry = QAEntry(
                     question: question,
                     answer: result.answer,
@@ -97,12 +121,16 @@ extension IntelligenceStore {
             } catch is CancellationError {
                 self.streamingQAQuestion = nil
                 self.streamingQAAnswer = nil
-                self.transition(.questionAnswer, .reset)
+                if self.isActiveTaskRun(identity) {
+                    self.transition(.questionAnswer, .reset)
+                }
             } catch LibraryQAEmptyError.noLocalEvidence {
+                guard self.isActiveTaskRun(identity) else { return }
                 self.streamingQAQuestion = nil
                 self.streamingQAAnswer = nil
                 self.transition(.questionAnswer, .fail(self.settings.l10n.t("qa.libraryEmpty")))
             } catch {
+                guard self.isActiveTaskRun(identity) else { return }
                 self.streamingQAQuestion = nil
                 self.streamingQAAnswer = nil
                 self.transition(.questionAnswer, .fail("\(error)"))

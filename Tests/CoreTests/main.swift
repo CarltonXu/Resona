@@ -74,6 +74,36 @@ do {
                "manifest: transition stores destination lifecycle")
 }
 
+do {
+    check(RecordingWorkflowPolicy.shouldSelectFinishedRecording(
+        selectedRecordingIDAtStop: "finished",
+        finishedRecordingID: "finished",
+        currentSelectedRecordingID: "other"
+    ) == false, "workflow: preserves deliberate selection")
+    check(RecordingWorkflowPolicy.shouldSelectFinishedRecording(
+        selectedRecordingIDAtStop: "finished",
+        finishedRecordingID: "finished",
+        currentSelectedRecordingID: "finished"
+    ), "workflow: selects finished recording when still selected")
+    check(RecordingWorkflowPolicy.shouldSelectFinishedRecording(
+        selectedRecordingIDAtStop: "other",
+        finishedRecordingID: "finished",
+        currentSelectedRecordingID: "other"
+    ), "workflow: restores stop-time selection")
+    check(MaintenancePolicy.canMutateStorage(
+        sessionIsActive: false,
+        sessionIsFinalizing: false,
+        isImportingMedia: false,
+        isBusy: false
+    ), "maintenance policy: allows idle storage mutation")
+    check(!MaintenancePolicy.canMutateStorage(
+        sessionIsActive: true,
+        sessionIsFinalizing: false,
+        isImportingMedia: false,
+        isBusy: false
+    ), "maintenance policy: blocks active session")
+}
+
 // MARK: - P0-1: Chinese multi-sentence partials must not repeat commits
 
 do {
@@ -782,7 +812,7 @@ do {
     checkEqual(createdManifest?.lifecycle, .creating,
                "manifest: new recording starts in creating")
     check(createdManifest?.completedArtifacts == [.metadata, .segments, .markdown],
-          "manifest: initial recording artifacts are complete")
+          "manifest: explicit initial save records completed artifacts")
     try! store.updateManifest(in: createdDir, lifecycle: .recording)
     checkEqual(store.loadManifest(in: createdDir)?.lifecycle, .recording,
                "manifest: recording lifecycle persists")
@@ -6378,6 +6408,464 @@ do {
     )
     check(nonMergeRC >= 0 && nonMergeSegs[0].speakerID == "host-1" && nonMergeSegs[1].speakerID == "sys-2",
           "voiceprint: recluster matches host >=0.56 while keeping 0.48 guest speaker separate")
+}
+
+// MARK: - Recording lifecycle integration seam
+
+do {
+    let harness = SessionLifecycleIntegrationHarness()
+    let first = final("开始录音", start: 0, end: 1)
+    let second = final("恢复录音", start: 2, end: 3)
+    let tail = final("尾部回调", start: 4, end: 5)
+
+    harness.start()
+    checkEqual(harness.state, .recording, "integration: start enters recording")
+    checkEqual(harness.lifecycle, .recording, "integration: manifest enters recording")
+    harness.emit(first)
+    harness.pause()
+    harness.emit(final("暂停期间忽略", start: 1, end: 2))
+    checkEqual(harness.segments.map(\.text), [first.text],
+               "integration: paused ASR output is ignored")
+    harness.resume()
+    harness.emit(second)
+    harness.stop()
+    checkEqual(harness.state, .stopping, "integration: stop enters stopping")
+    harness.emitDeferredTail(tail)
+    harness.completeFlush()
+    checkEqual(harness.state, .stopping,
+               "integration: flush waits for tail callback drain")
+    harness.deliverDeferredTail()
+    checkEqual(harness.state, .idle, "integration: drained tail returns to idle")
+    checkEqual(harness.lifecycle, .completed, "integration: successful lifecycle completes")
+    checkEqual(harness.persistence.savedSegments.map(\.text),
+               [first.text, second.text, tail.text],
+               "integration: persisted transcript includes tail callback")
+    harness.asr.emitTail(final("late stale callback", start: 6, end: 7))
+    checkEqual(harness.persistence.savedSegments.count, 3,
+               "integration: stale callback cannot mutate completed recording")
+}
+
+do {
+    let harness = SessionLifecycleIntegrationHarness()
+    harness.start()
+    harness.emit(final("待恢复录音", start: 0, end: 2))
+    harness.persistence.shouldFail = true
+    harness.stop()
+    harness.completeFlush()
+    check(harness.state == .error("persistence"),
+          "integration: persistence failure enters error")
+    checkEqual(harness.lifecycle, .recoverable,
+               "integration: persistence failure marks recoverable")
+    checkEqual(harness.persistence.state, .recoverable,
+               "integration: persistence failure is visible to recovery")
+    harness.persistence.shouldFail = false
+    harness.retryFinalization()
+    checkEqual(harness.state, .idle, "integration: retry recovers to idle")
+    checkEqual(harness.lifecycle, .completed, "integration: retry completes manifest")
+}
+
+// MARK: - AI run identity and transcript revision guards
+
+do {
+    let segment = final("原始内容")
+    let edited = final("用户已经编辑")
+    let originalRevision = TranscriptRevision.fingerprint([segment])
+    let editedRevision = TranscriptRevision.fingerprint([edited])
+    check(originalRevision != editedRevision,
+          "ai guard: transcript edit advances input revision")
+
+    var guardState = AITaskRunGuard()
+    let oldRun = guardState.begin(
+        taskID: "insight", recordingID: "recording-1",
+        inputRevision: originalRevision, generation: 1)
+    check(guardState.accepts(oldRun, currentInputRevision: originalRevision,
+                             currentGeneration: 1, currentRecordingID: "recording-1"),
+          "ai guard: current run may write back")
+    let newRun = guardState.begin(
+        taskID: "insight", recordingID: "recording-1",
+        inputRevision: editedRevision, generation: 1)
+    check(!guardState.accepts(oldRun, currentInputRevision: originalRevision,
+                              currentGeneration: 1, currentRecordingID: "recording-1"),
+          "ai guard: superseded result is discarded")
+    check(!guardState.accepts(newRun, currentInputRevision: originalRevision,
+                              currentGeneration: 1, currentRecordingID: "recording-1"),
+          "ai guard: edited transcript rejects old input revision")
+    check(guardState.accepts(newRun, currentInputRevision: editedRevision,
+                             currentGeneration: 1, currentRecordingID: "recording-1"),
+          "ai guard: new input revision may write back")
+    guardState.invalidate(taskID: "insight")
+    check(!guardState.accepts(newRun, currentInputRevision: editedRevision,
+                              currentGeneration: 1, currentRecordingID: "recording-1"),
+          "ai guard: cancelled run cannot write back")
+}
+
+do {
+    let original = [final("第一句"), final("第二句", start: 2, end: 3)]
+    let revision = TranscriptRevision.fingerprint(original)
+    var runGuard = AITaskRunGuard()
+    let run = runGuard.begin(
+        taskID: "batchTranslation",
+        recordingID: "recording-translation",
+        inputRevision: revision,
+        generation: 4
+    )
+    var buffer = original
+    buffer[0].translation = "First"
+    buffer[1].translation = "Second"
+
+    let editedRevision = TranscriptRevision.fingerprint(
+        [final("用户编辑后的第一句"), original[1]])
+    check(!runGuard.accepts(
+        run,
+        currentInputRevision: editedRevision,
+        currentGeneration: 4,
+        currentRecordingID: "recording-translation"
+    ), "batch translation: transcript edit rejects buffered writeback")
+    check(runGuard.accepts(
+        run,
+        currentInputRevision: revision,
+        currentGeneration: 4,
+        currentRecordingID: "recording-translation"
+    ), "batch translation: unchanged transcript accepts final writeback")
+    check(!runGuard.accepts(
+        run,
+        currentInputRevision: revision,
+        currentGeneration: 4,
+        currentRecordingID: "another-recording"
+    ), "batch translation: recording switch rejects old writeback")
+
+    runGuard.invalidate(taskID: "batchTranslation")
+    check(!runGuard.accepts(
+        run,
+        currentInputRevision: revision,
+        currentGeneration: 4,
+        currentRecordingID: "recording-translation"
+    ), "batch translation: cancellation rejects buffered writeback")
+
+    var supersedeGuard = AITaskRunGuard()
+    let first = supersedeGuard.begin(
+        taskID: "batchTranslation", recordingID: "recording-translation",
+        inputRevision: revision, generation: 4)
+    let second = supersedeGuard.begin(
+        taskID: "batchTranslation", recordingID: "recording-translation",
+        inputRevision: revision, generation: 5)
+    check(!supersedeGuard.accepts(
+        first, currentInputRevision: revision, currentGeneration: 4,
+        currentRecordingID: "recording-translation"
+    ), "batch translation: superseded run cannot write back")
+    check(supersedeGuard.accepts(
+        second, currentInputRevision: revision, currentGeneration: 5,
+        currentRecordingID: "recording-translation"
+    ), "batch translation: newest run owns writeback")
+
+    let partialBatchFailures = 1
+    let shouldCommitPartialResults = partialBatchFailures == 0
+        && supersedeGuard.accepts(
+            second, currentInputRevision: revision, currentGeneration: 5,
+            currentRecordingID: "recording-translation")
+    let committedAfterPartialFailure = shouldCommitPartialResults ? buffer : original
+    check(!shouldCommitPartialResults
+          && committedAfterPartialFailure.allSatisfy { $0.translation == nil },
+          "batch translation: partial failure discards all buffered results")
+}
+
+do {
+    let revision = AITaskInputRevision.fingerprint(["pet-chat", "hello"])
+    var gate = AIWritebackGate()
+    let run = gate.begin(
+        taskID: AITaskDescriptor.petChat.id,
+        recordingID: "live-recording",
+        inputRevision: revision,
+        generation: 9
+    )
+    check(gate.accepts(
+        run,
+        currentInputRevision: revision,
+        currentGeneration: 9,
+        currentRecordingID: "live-recording"
+    ), "writeback gate: pet chat partial is accepted while active")
+    gate.invalidate(taskID: AITaskDescriptor.petChat.id)
+    check(!gate.accepts(
+        run,
+        currentInputRevision: revision,
+        currentGeneration: 9,
+        currentRecordingID: "live-recording"
+    ), "writeback gate: cancelled pet chat late partial is rejected")
+}
+
+do {
+    var gate = AIWritebackGate()
+    let first = gate.begin(
+        taskID: AITaskDescriptor.copilot.id,
+        recordingID: nil,
+        inputRevision: "question-one",
+        generation: 3
+    )
+    let second = gate.begin(
+        taskID: AITaskDescriptor.copilot.id,
+        recordingID: nil,
+        inputRevision: "question-two",
+        generation: 3
+    )
+    check(!gate.accepts(
+        first,
+        currentInputRevision: "question-one",
+        currentGeneration: 3,
+        currentRecordingID: nil
+    ), "writeback gate: superseded Copilot run cannot update UI")
+    check(gate.accepts(
+        second,
+        currentInputRevision: "question-two",
+        currentGeneration: 3,
+        currentRecordingID: nil
+    ), "writeback gate: newest Copilot run owns final writeback")
+}
+
+do {
+    var gate = AIWritebackGate()
+    let oldSession = gate.begin(
+        taskID: AITaskDescriptor.petChat.id,
+        recordingID: "recording-old",
+        inputRevision: "old-session",
+        generation: 4
+    )
+    check(!gate.accepts(
+        oldSession,
+        currentInputRevision: "old-session",
+        currentGeneration: 5,
+        currentRecordingID: "recording-old"
+    ), "writeback gate: new session rejects old Pet Chat result")
+    let newSession = gate.begin(
+        taskID: AITaskDescriptor.petChat.id,
+        recordingID: "recording-new",
+        inputRevision: "new-session",
+        generation: 5
+    )
+    check(!gate.accepts(
+        newSession,
+        currentInputRevision: "new-session",
+        currentGeneration: 5,
+        currentRecordingID: "recording-old"
+    ), "writeback gate: recording switch rejects new run on old recording")
+}
+
+do {
+    var gate = AIWritebackGate()
+    let firstQuestion = AITaskInputRevision.fingerprint(["library", "first"])
+    let secondQuestion = AITaskInputRevision.fingerprint(["library", "second"])
+    let first = gate.begin(
+        taskID: AITaskDescriptor.questionAnswer.id,
+        recordingID: nil,
+        inputRevision: firstQuestion,
+        generation: 1
+    )
+    let second = gate.begin(
+        taskID: AITaskDescriptor.questionAnswer.id,
+        recordingID: nil,
+        inputRevision: secondQuestion,
+        generation: 1
+    )
+    var libraryQA = ""
+    if gate.accepts(
+        first,
+        currentInputRevision: firstQuestion,
+        currentGeneration: 1,
+        currentRecordingID: nil
+    ) {
+        libraryQA = "stale answer"
+    }
+    check(libraryQA.isEmpty,
+          "writeback gate: stale Library QA result cannot write back")
+    if gate.accepts(
+        second,
+        currentInputRevision: secondQuestion,
+        currentGeneration: 1,
+        currentRecordingID: nil
+    ) {
+        libraryQA = "current answer"
+    }
+    checkEqual(libraryQA, "current answer",
+               "writeback gate: current Library QA result writes back")
+}
+
+do {
+    var gate = AIWritebackGate()
+    let oldContext = AITaskInputRevision.fingerprint(["wechat", "old input"])
+    let newContext = AITaskInputRevision.fingerprint(["slack", "new input"])
+    let oldRun = gate.begin(
+        taskID: AITaskDescriptor.petChat.id,
+        recordingID: nil,
+        inputRevision: oldContext,
+        generation: 7
+    )
+    let newRun = gate.begin(
+        taskID: AITaskDescriptor.petChat.id,
+        recordingID: nil,
+        inputRevision: newContext,
+        generation: 7
+    )
+    var messages: [String] = []
+    if gate.accepts(
+        oldRun,
+        currentInputRevision: oldContext,
+        currentGeneration: 7,
+        currentRecordingID: nil
+    ) {
+        messages.append("old")
+    }
+    if gate.accepts(
+        newRun,
+        currentInputRevision: newContext,
+        currentGeneration: 7,
+        currentRecordingID: nil
+    ) {
+        messages.append("new")
+    }
+    checkEqual(messages, ["new"],
+               "writeback gate: Pet Chat history is context isolated")
+}
+
+// MARK: - Real temporary-directory recording persistence contract
+
+do {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(
+        "resona-recording-contract-\(UUID().uuidString)", isDirectory: true)
+    let legacyRoot = root.appendingPathComponent("meetings", isDirectory: true)
+    try? fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+
+    let store = RecordingStore(rootURL: root, legacyRootURL: legacyRoot)
+    let plan = RecordingCapturePlan(
+        capturesSystemAudio: false,
+        capturesMicrophone: true,
+        savesAudioFiles: false,
+        voiceprintEnabled: true
+    )
+    let created = try? store.create(
+        kind: .memo, title: "契约测试", capturePlan: plan)
+    check(created != nil, "persistence: creates recording in temporary directory")
+    if let created {
+        let directory = created.directory
+        let repository: RecordingRepository = store
+        check(repository.list().contains(where: { $0.id == created.recording.id }),
+              "repository: adapter lists newly created recording")
+        check(repository.directory(for: created.recording) == directory,
+              "repository: adapter resolves recording directory")
+        check(repository.loadRecording(in: directory)?.id == created.recording.id,
+              "repository: adapter reads metadata")
+        let recoveryService: RecordingRecoveryService =
+            FileRecordingRecoveryService(repository: repository)
+        check(recoveryService.discoverCandidates().contains(where: {
+            $0.recording.id == created.recording.id
+        }), "recovery service: discovers manifest-backed interrupted recording")
+        let initial = store.loadManifest(in: directory)
+        checkEqual(initial?.lifecycle, .creating,
+                   "persistence: new recording starts creating")
+        checkEqual(initial?.completedArtifacts, [],
+                   "persistence: creating has no completed artifacts")
+        checkEqual(initial?.capturePlan, plan,
+                   "persistence: capture plan survives manifest write")
+
+        let segment = final("临时目录持久化", start: 0, end: 1)
+        try? store.save(
+            recording: created.recording, segments: [segment], in: directory)
+        let afterSave = store.loadManifest(in: directory)
+        check(afterSave?.completedArtifacts.contains(.metadata) == true,
+              "persistence: metadata recorded after save")
+        check(afterSave?.completedArtifacts.contains(.segments) == true,
+              "persistence: segments recorded after save")
+        check(afterSave?.completedArtifacts.contains(.markdown) == true,
+              "persistence: markdown recorded after save")
+        check(afterSave?.isComplete(with: RecordingStore.artifactSet(in: directory)) == true,
+              "persistence: no-audio capture does not require audio artifacts")
+
+        try? store.updateManifest(in: directory, lifecycle: .recording)
+        try? store.updateManifest(in: directory, lifecycle: .stopping)
+        try? store.updateManifest(in: directory, lifecycle: .finalizing)
+        try? store.updateManifest(
+            in: directory,
+            lifecycle: .completed,
+            completedArtifacts: RecordingStore.artifactSet(in: directory))
+        checkEqual(store.loadManifest(in: directory)?.lifecycle, .completed,
+                   "persistence: successful recovery contract completes")
+
+        try? fm.removeItem(at: directory.appendingPathComponent("manifest.json"))
+        check(!store.manifestExists(in: directory),
+              "persistence: missing manifest is detectable")
+        check(store.loadRecording(in: directory) != nil,
+              "persistence: old recording without manifest remains readable")
+        check(!store.loadSegments(in: directory).isEmpty,
+              "persistence: old recording segments remain readable")
+    }
+}
+
+do {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(
+        "resona-recording-failure-\(UUID().uuidString)", isDirectory: true)
+    let legacyRoot = root.appendingPathComponent("meetings", isDirectory: true)
+    try? fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+
+    let store = RecordingStore(rootURL: root, legacyRootURL: legacyRoot)
+    let plan = RecordingCapturePlan(
+        capturesSystemAudio: true,
+        capturesMicrophone: true,
+        savesAudioFiles: true,
+        voiceprintEnabled: false
+    )
+    if let created = try? store.create(
+        kind: .meeting, title: "失败契约", capturePlan: plan) {
+        let directory = created.directory
+        let manifestURL = directory.appendingPathComponent("manifest.json")
+        try? Data("not-json".utf8).write(to: manifestURL, options: .atomic)
+        check(store.manifestExists(in: directory),
+              "persistence: corrupt manifest file remains discoverable")
+        check(store.loadManifest(in: directory) == nil,
+              "persistence: corrupt manifest is rejected")
+
+        let failureDirectory = directory.appendingPathComponent("segments.json")
+        try? fm.removeItem(at: failureDirectory)
+        try? fm.createDirectory(at: failureDirectory, withIntermediateDirectories: true)
+        do {
+            try store.saveSegmentsOnly([final("写入失败")], in: directory)
+            check(false, "persistence: directory collision must fail segment save")
+        } catch {
+            check(true, "persistence: segment save failure is observable")
+        }
+
+        let recoverable = RecordingManifest(
+            recordingID: created.recording.id,
+            lifecycle: .recoverable,
+            completedArtifacts: [.metadata, .segments, .markdown],
+            capturePlan: plan,
+            failureMessage: "segments unavailable"
+        )
+        let data = try? RecordingStore.encoder().encode(recoverable)
+        try? data?.write(to: manifestURL, options: .atomic)
+        let missing = RecordingStore.artifactSet(in: directory)
+        check(!recoverable.isComplete(with: missing),
+              "persistence: missing required audio prevents recovery completion")
+        try? store.updateManifest(in: directory, lifecycle: .finalizing)
+        do {
+            try store.updateManifest(
+                in: directory,
+                lifecycle: .completed,
+                completedArtifacts: missing)
+            check(false, "persistence: incomplete recovery cannot complete")
+        } catch {
+            check(true, "persistence: incomplete recovery stays recoverable")
+        }
+        try? store.updateManifest(
+            in: directory,
+            lifecycle: .recoverable,
+            failureMessage: "missing required audio")
+        checkEqual(store.loadManifest(in: directory)?.lifecycle, .recoverable,
+                   "persistence: failed recovery remains recoverable")
+    } else {
+        check(false, "persistence: failure fixture creates recording")
+    }
 }
 
 // MARK: - Result

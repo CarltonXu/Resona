@@ -3,6 +3,7 @@ import Foundation
 enum RecordingManifestError: LocalizedError {
     case invalidTransition(from: RecordingLifecycle, to: RecordingLifecycle)
     case invalidData(URL)
+    case incompleteArtifacts(recordingID: String)
 
     var errorDescription: String? {
         switch self {
@@ -10,6 +11,8 @@ enum RecordingManifestError: LocalizedError {
             return "Invalid recording manifest transition: \(from.rawValue) -> \(to.rawValue)"
         case let .invalidData(url):
             return "Invalid recording manifest: \(url.path)"
+        case let .incompleteArtifacts(recordingID):
+            return "Recording manifest is incomplete: \(recordingID)"
         }
     }
 }
@@ -22,6 +25,34 @@ enum RecordingLifecycle: String, Codable, Equatable {
     case completed
     case recoverable
     case failed
+}
+
+struct RecordingCapturePlan: Codable, Equatable {
+    let capturesSystemAudio: Bool
+    let capturesMicrophone: Bool
+    let savesAudioFiles: Bool
+    let voiceprintEnabled: Bool
+
+    init(
+        capturesSystemAudio: Bool,
+        capturesMicrophone: Bool,
+        savesAudioFiles: Bool,
+        voiceprintEnabled: Bool
+    ) {
+        self.capturesSystemAudio = capturesSystemAudio
+        self.capturesMicrophone = capturesMicrophone
+        self.savesAudioFiles = savesAudioFiles
+        self.voiceprintEnabled = voiceprintEnabled
+    }
+
+    var requiredArtifacts: Set<RecordingArtifact> {
+        var artifacts: Set<RecordingArtifact> = [.metadata, .segments, .markdown]
+        if savesAudioFiles {
+            if capturesSystemAudio { artifacts.insert(.systemAudio) }
+            if capturesMicrophone { artifacts.insert(.micAudio) }
+        }
+        return artifacts
+    }
 }
 
 enum RecordingArtifact: String, Codable, CaseIterable, Hashable {
@@ -40,6 +71,7 @@ struct RecordingManifest: Codable, Equatable {
     let recordingID: String
     var lifecycle: RecordingLifecycle
     var completedArtifacts: Set<RecordingArtifact>
+    var capturePlan: RecordingCapturePlan?
     var updatedAt: Date
     var failureMessage: String?
 
@@ -47,6 +79,7 @@ struct RecordingManifest: Codable, Equatable {
         recordingID: String,
         lifecycle: RecordingLifecycle,
         completedArtifacts: Set<RecordingArtifact> = [],
+        capturePlan: RecordingCapturePlan? = nil,
         updatedAt: Date = Date(),
         failureMessage: String? = nil
     ) {
@@ -54,8 +87,30 @@ struct RecordingManifest: Codable, Equatable {
         self.recordingID = recordingID
         self.lifecycle = lifecycle
         self.completedArtifacts = completedArtifacts
+        self.capturePlan = capturePlan
         self.updatedAt = updatedAt
         self.failureMessage = failureMessage
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        recordingID = try container.decode(String.self, forKey: .recordingID)
+        lifecycle = try container.decode(RecordingLifecycle.self, forKey: .lifecycle)
+        completedArtifacts = try container.decodeIfPresent(
+            Set<RecordingArtifact>.self, forKey: .completedArtifacts) ?? []
+        capturePlan = try container.decodeIfPresent(
+            RecordingCapturePlan.self, forKey: .capturePlan)
+        updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        failureMessage = try container.decodeIfPresent(String.self, forKey: .failureMessage)
+    }
+
+    var requiredArtifacts: Set<RecordingArtifact> {
+        capturePlan?.requiredArtifacts ?? [.metadata, .segments, .markdown]
+    }
+
+    func isComplete(with artifacts: Set<RecordingArtifact>? = nil) -> Bool {
+        (artifacts ?? completedArtifacts).isSuperset(of: requiredArtifacts)
     }
 
     func canTransition(to next: RecordingLifecycle) -> Bool {

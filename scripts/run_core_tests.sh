@@ -18,11 +18,13 @@ trap 'rm -rf "$(dirname "$OUT")"' EXIT
 
 swiftc -Onone \
   "$ROOT/Sources/Resona/Foundation/Models.swift" \
+  "$ROOT/Sources/Resona/App/AppWorkflowCore.swift" \
   "$ROOT/Sources/Resona/Presentation/L10n.swift" \
   "$ROOT/Sources/Resona/ASR/TranscriptHelper.swift" \
   "$ROOT/Sources/Resona/ASR/FuzzyGlossaryCore.swift" \
   "$ROOT/Sources/Resona/ASR/VoiceprintCore.swift" \
   "$ROOT/Sources/Resona/Session/SessionLifecycle.swift" \
+  "$ROOT/Sources/Resona/Session/SessionIntegrationCore.swift" \
   "$ROOT/Sources/Resona/Session/RecordingManifest.swift" \
   "$ROOT/Sources/Resona/Session/SessionCore.swift" \
   "$ROOT/Sources/Resona/Session/AudioPipelineCore.swift" \
@@ -48,6 +50,8 @@ swiftc -Onone \
   "$ROOT/Sources/Resona/Perception/DesktopAgentCore.swift" \
   "$ROOT/Sources/Resona/Pet/VoiceCore.swift" \
   "$ROOT/Sources/Resona/Pet/VoiceCore+TTSPolicy.swift" \
+  "$ROOT/Sources/Resona/Session/RecordingRepository.swift" \
+  "$ROOT/Sources/Resona/Session/RecordingRecoveryService.swift" \
   "$ROOT/Sources/Resona/Session/RecordingStore.swift" \
   "$ROOT/Tests/CoreTests/main.swift" \
   -o "$OUT"

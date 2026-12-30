@@ -48,6 +48,97 @@ struct AITaskDescriptor: Identifiable, Equatable {
     let scope: AITaskScope
 }
 
+struct AITaskRunIdentity: Equatable {
+    let runID: UUID
+    let taskID: String
+    let recordingID: String?
+    let inputRevision: String?
+    let generation: Int
+}
+
+/// Single writeback authority for every asynchronous AI result.
+///
+/// A run is accepted only while it is the newest run for its task and its
+/// captured recording/input/session identity still matches the caller's
+/// current context. Streaming partials and final artifact writes use the
+/// same gate; they must not grow separate token systems.
+struct AIWritebackGate {
+    private var activeRunIDs: [String: UUID] = [:]
+
+    mutating func begin(
+        taskID: String,
+        recordingID: String?,
+        inputRevision: String?,
+        generation: Int,
+        runID: UUID = UUID()
+    ) -> AITaskRunIdentity {
+        let identity = AITaskRunIdentity(
+            runID: runID, taskID: taskID, recordingID: recordingID,
+            inputRevision: inputRevision, generation: generation)
+        activeRunIDs[taskID] = identity.runID
+        return identity
+    }
+
+    mutating func invalidate(taskID: String) {
+        activeRunIDs.removeValue(forKey: taskID)
+    }
+
+    func accepts(
+        _ identity: AITaskRunIdentity,
+        currentInputRevision: String?,
+        currentGeneration: Int,
+        currentRecordingID: String? = nil
+    ) -> Bool {
+        activeRunIDs[identity.taskID] == identity.runID
+            && identity.recordingID == currentRecordingID
+            && identity.inputRevision == currentInputRevision
+            && identity.generation == currentGeneration
+    }
+}
+
+/// Compatibility name for existing core callers and older tests. New code
+/// should use `AIWritebackGate` directly.
+typealias AITaskRunGuard = AIWritebackGate
+
+enum TranscriptRevision {
+    static func fingerprint(_ segments: [Segment]) -> String {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for segment in segments {
+            let value = [
+                segment.id.uuidString,
+                segment.track.rawValue,
+                String(segment.start),
+                String(segment.end),
+                segment.language,
+                segment.rawText,
+                segment.text,
+            ].joined(separator: "\u{1f}")
+            for byte in value.utf8 {
+                hash ^= UInt64(byte)
+                hash &*= 1_099_511_628_211
+            }
+            hash ^= 0xff
+            hash &*= 1_099_511_628_211
+        }
+        return String(hash, radix: 16)
+    }
+}
+
+enum AITaskInputRevision {
+    static func fingerprint(_ parts: [String]) -> String {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for part in parts {
+            for byte in part.utf8 {
+                hash ^= UInt64(byte)
+                hash &*= 1_099_511_628_211
+            }
+            hash ^= 0xff
+            hash &*= 1_099_511_628_211
+        }
+        return String(hash, radix: 16)
+    }
+}
+
 extension AITaskDescriptor {
     static let insight = AITaskDescriptor(id: "insight", scope: .recording)
     static let questionAnswer = AITaskDescriptor(id: "qa", scope: .recording)
