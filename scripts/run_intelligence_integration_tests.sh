@@ -13,6 +13,10 @@ swiftc -Onone -parse-as-library \
   "$ROOT/Sources/Resona/Foundation/LibraryStore.swift" \
   "$ROOT/Sources/Resona/App/AppSettings.swift" \
   "$ROOT/Sources/Resona/Presentation/L10n.swift" \
+  "$ROOT/Sources/Resona/ASR/FuzzyGlossaryCore.swift" \
+  "$ROOT/Sources/Resona/ASR/VoiceprintCore.swift" \
+  "$ROOT/Sources/Resona/ASR/SpeakerTimelineCore.swift" \
+  "$ROOT/Sources/Resona/ASR/TranscriptHelper.swift" \
   "$ROOT/Sources/Resona/Session/PlaybackController.swift" \
   "$ROOT/Sources/Resona/Session/SessionCore.swift" \
   "$ROOT/Sources/Resona/Session/AudioPipelineCore.swift" \

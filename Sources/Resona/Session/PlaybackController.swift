@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import Foundation
 
 /// Which track(s) to play back. Meetings keep system + mic as separate
@@ -25,12 +26,15 @@ final class PlaybackController: ObservableObject {
     /// Currently playing segment ID; changes only when crossing sentence boundaries.
     @Published var activeSegmentID: UUID?
     @Published var isFilteredPlaybackActive = false
+    let didSeek = PassthroughSubject<UUID, Never>()
 
     private var preloadedPlayers: [Track: AVAudioPlayer] = [:]
     private var players: [Track: AVAudioPlayer] = [:]
     private var urls: [Track: URL] = [:]
-    private var segments: [Segment] = []
+    private var directory: URL?
     private var sortedSegments: [Segment] = []
+    private var filteredSegments: [Segment] = []
+    private var speakerFilterKey: String?
     private var filterRanges: [PlaybackTimeRange] = []
     private var hasInteracted = false
     private var timer: Timer?
@@ -44,15 +48,15 @@ final class PlaybackController: ObservableObject {
         players = [:]
         preloadedPlayers = [:]
         urls = [:]
-        self.segments = segments
-        self.sortedSegments = segments.sorted { $0.start < $1.start }
+        if self.directory != directory { speakerFilterKey = nil }
+        self.directory = directory
         isPlaying = false
         currentTime = 0
         duration = 0
         activeSegmentID = nil
+        playbackLevel = 0
         hasInteracted = false
-        filterRanges = []
-        isFilteredPlaybackActive = false
+        updateSegments(segments)
         guard let directory else { hasAudio = false; return }
         for track in Track.allCases {
             if let url = RecordingStore.audioFileURL(for: track, in: directory),
@@ -77,8 +81,8 @@ final class PlaybackController: ObservableObject {
 
     /// Update transcript segments (after edit, speaker tag, or re-transcription) without reloading audio.
     func updateSegments(_ segments: [Segment]) {
-        self.segments = segments
-        self.sortedSegments = segments.sorted { $0.start < $1.start }
+        sortedSegments = segments.filter { !$0.isPartial && $0.start.isFinite }.sorted { $0.start < $1.start }
+        rebuildSpeakerFilter()
         syncActiveSegment()
     }
 
@@ -112,8 +116,9 @@ final class PlaybackController: ObservableObject {
             duration = max(duration, player.duration)
         }
         hasAudio = !players.isEmpty
-        if currentTime > duration { currentTime = 0 }
+        if currentTime > duration { currentTime = duration }
         applyTime()
+        syncActiveSegment()
     }
 
     func setTrack(_ newTrack: PlaybackTrack) {
@@ -122,7 +127,7 @@ final class PlaybackController: ObservableObject {
         pause()
         track = newTrack
         preparePlayers()
-        if wasPlaying { play() }
+        if wasPlaying, currentTime < duration { play() }
     }
 
     func setRate(_ newRate: Double) {
@@ -131,20 +136,24 @@ final class PlaybackController: ObservableObject {
     }
 
     func toggle() {
-        if isPlaying && players.values.allSatisfy({ !$0.isPlaying }) {
-            isPlaying = false
-            stopTimer()
-        }
         isPlaying ? pause() : play()
     }
 
-    func setFilterSegments(_ filtered: [Segment]?) {
-        if let filtered {
-            filterRanges = PlaybackFilterWindow.mergedRanges(from: filtered)
-            isFilteredPlaybackActive = !filterRanges.isEmpty
-        } else {
-            filterRanges = []
-            isFilteredPlaybackActive = false
+    func setSpeakerFilter(_ key: String?) {
+        guard speakerFilterKey != key else { return }
+        speakerFilterKey = key
+        rebuildSpeakerFilter()
+        syncActiveSegment()
+    }
+
+    private func rebuildSpeakerFilter() {
+        filteredSegments = speakerFilterKey.map { key in
+            sortedSegments.filter { TranscriptDisplayPolicy.speakerKey(for: $0) == key && $0.end >= $0.start }
+        } ?? []
+        filterRanges = PlaybackFilterWindow.mergedRanges(from: filteredSegments)
+        let isFiltered = !filterRanges.isEmpty
+        if isFilteredPlaybackActive != isFiltered {
+            isFilteredPlaybackActive = isFiltered
         }
     }
 
@@ -156,7 +165,7 @@ final class PlaybackController: ObservableObject {
             if currentTime >= lastEnd - 0.05 {
                 currentTime = min(filterRanges[0].start, duration)
                 applyTime()
-            } else if case .jumpTo(let nextStart) = PlaybackFilterWindow.nextStep(at: currentTime, in: filterRanges) {
+            } else if case .jumpTo(let nextStart) = TranscriptPlaybackLookup.filterStep(at: currentTime, in: filterRanges) {
                 currentTime = min(nextStart, duration)
                 applyTime()
             }
@@ -164,25 +173,29 @@ final class PlaybackController: ObservableObject {
             currentTime = 0
             applyTime()
         }
-        players.values.forEach { $0.play() }
-        isPlaying = true
+        resumeTracks(at: currentTime)
+        isPlaying = primaryPlayer?.isPlaying == true
         syncActiveSegment()
-        startTimer()
+        if isPlaying { startTimer() }
     }
 
     func pause() {
-        players.values.forEach { $0.pause() }
-        isPlaying = false
-        playbackLevel = 0
-        stopTimer()
-        syncTime()
+        guard isPlaying, let primary = primaryPlayer else { return }
+        finish(at: primary.isPlaying ? primary.currentTime : duration)
     }
 
     func seek(to time: Double) {
+        guard time.isFinite else { return }
         hasInteracted = true
         currentTime = min(max(time, 0), duration)
-        applyTime()
-        syncActiveSegment()
+        if isPlaying && currentTime >= duration {
+            finish(at: duration)
+        } else {
+            applyTime()
+            if isPlaying { resumeTracks(at: currentTime) }
+            syncActiveSegment()
+        }
+        if !isPlaying, let activeSegmentID { didSeek.send(activeSegmentID) }
     }
 
     func skip(by delta: Double) {
@@ -190,12 +203,36 @@ final class PlaybackController: ObservableObject {
     }
 
     private func applyTime() {
-        players.values.forEach { $0.currentTime = currentTime }
+        for player in players.values {
+            if currentTime >= player.duration && player.isPlaying { player.pause() }
+            player.currentTime = min(currentTime, player.duration)
+        }
+    }
+
+    private var primaryPlayer: AVAudioPlayer? {
+        players.values.max(by: { $0.duration < $1.duration })
+    }
+
+    private func resumeTracks(at time: Double) {
+        for player in players.values where !player.isPlaying && time < player.duration {
+            player.play()
+        }
+    }
+
+    private func finish(at time: Double) {
+        players.values.forEach { $0.pause() }
+        isPlaying = false
+        playbackLevel = 0
+        stopTimer()
+        currentTime = time
+        applyTime()
+        syncActiveSegment()
     }
 
     private func syncTime() {
-        guard let primary = players.values.max(by: { $0.duration < $1.duration }) else {
-            playbackLevel = 0
+        guard isPlaying, let primary = primaryPlayer else { return }
+        guard primary.isPlaying else {
+            finish(at: duration)
             return
         }
         currentTime = primary.currentTime
@@ -217,21 +254,19 @@ final class PlaybackController: ObservableObject {
                 other.currentTime = currentTime
             }
         }
-        if isPlaying && !filterRanges.isEmpty {
-            switch PlaybackFilterWindow.nextStep(at: currentTime, in: filterRanges) {
+        if !filterRanges.isEmpty {
+            switch TranscriptPlaybackLookup.filterStep(at: currentTime, in: filterRanges) {
             case .stay:
                 break
             case .jumpTo(let nextStart):
-                currentTime = min(nextStart, duration)
+                guard nextStart < duration else {
+                    finish(at: duration)
+                    return
+                }
+                currentTime = nextStart
                 applyTime()
             case .finishAt(let endTime):
-                currentTime = min(endTime, duration)
-                applyTime()
-                syncActiveSegment()
-                players.values.forEach { $0.pause() }
-                isPlaying = false
-                playbackLevel = 0
-                stopTimer()
+                finish(at: min(endTime, duration))
                 return
             }
         }
@@ -239,25 +274,10 @@ final class PlaybackController: ObservableObject {
     }
 
     private func syncActiveSegment() {
-        let nextID: UUID?
-        if (isPlaying || currentTime > 0 || hasInteracted), !sortedSegments.isEmpty {
-            // Binary search for the last segment with start <= currentTime.
-            var lo = 0
-            var hi = sortedSegments.count - 1
-            var found: Int? = nil
-            while lo <= hi {
-                let mid = (lo + hi) / 2
-                if sortedSegments[mid].start <= currentTime {
-                    found = mid
-                    lo = mid + 1
-                } else {
-                    hi = mid - 1
-                }
-            }
-            nextID = found.map { sortedSegments[$0].id }
-        } else {
-            nextID = nil
-        }
+        let nextID = isPlaying || currentTime > 0 || hasInteracted
+            ? TranscriptPlaybackLookup.activeSegmentID(
+                at: currentTime, in: isFilteredPlaybackActive ? filteredSegments : sortedSegments)
+            : nil
         if activeSegmentID != nextID {
             activeSegmentID = nextID
         }
@@ -265,16 +285,14 @@ final class PlaybackController: ObservableObject {
 
     private func startTimer() {
         stopTimer()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.08, repeats: true) { [weak self] tick in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.timer === tick else { return }
                 self.syncTime()
-                if self.duration > 0 && self.currentTime >= self.duration - 0.05 {
-                    self.pause()
-                    self.currentTime = self.duration
-                }
             }
         }
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func stopTimer() {

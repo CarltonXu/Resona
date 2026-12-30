@@ -88,3 +88,56 @@ final class CallbackDrainGate: @unchecked Sendable {
         return (flushCompletedFlag, inFlightCount)
     }
 }
+
+struct LivePersistenceSchedule {
+    struct Ticket: Equatable {
+        let sessionID: UUID
+        let id = UUID()
+    }
+
+    enum Action: Equatable {
+        case discard
+        case sleep(until: ContinuousClock.Instant)
+        case save
+    }
+
+    private struct Pending {
+        let ticket: Ticket
+        let hardDeadline: ContinuousClock.Instant
+        var deadline: ContinuousClock.Instant
+    }
+
+    private let debounce: Duration = .seconds(2)
+    private let maximumDelay: Duration = .seconds(5)
+    private var pending: Pending?
+
+    mutating func schedule(
+        sessionID: UUID?, state: SessionState, now: ContinuousClock.Instant
+    ) -> Ticket? {
+        guard let sessionID, SessionPolicy.isActive(state) else { return nil }
+        if var current = pending, current.ticket.sessionID == sessionID {
+            if now < current.deadline {
+                current.deadline = min(now + debounce, current.hardDeadline)
+                pending = current
+            }
+            return nil
+        }
+        let ticket = Ticket(sessionID: sessionID)
+        pending = Pending(ticket: ticket, hardDeadline: now + maximumDelay, deadline: now + debounce)
+        return ticket
+    }
+
+    mutating func action(
+        for ticket: Ticket, activeSessionID: UUID?, state: SessionState, now: ContinuousClock.Instant
+    ) -> Action {
+        guard let pending, pending.ticket == ticket,
+              ticket.sessionID == activeSessionID, SessionPolicy.isActive(state) else { return .discard }
+        guard now >= pending.deadline else { return .sleep(until: pending.deadline) }
+        self.pending = nil
+        return .save
+    }
+
+    mutating func cancel() {
+        pending = nil
+    }
+}

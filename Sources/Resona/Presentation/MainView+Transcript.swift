@@ -1,5 +1,22 @@
 import SwiftUI
 
+private struct TranscriptJumpScroll: Equatable {
+    let token: Int
+    let segmentID: UUID
+    let turnID: UUID?
+    let clearsFilter: Bool
+}
+
+struct TranscriptDetailSearchRequest: Equatable {
+    let revision: UUID
+    let query: String
+}
+
+struct TranscriptDetailSearchResult {
+    let request: TranscriptDetailSearchRequest
+    let matches: TranscriptSearchMatches
+}
+
 extension MainView {
     // MARK: - Transcript
 
@@ -174,6 +191,10 @@ extension MainView {
     }
 
     var transcriptCard: some View {
+        let isLive = (session.isActive || session.isFinalizing) && session.viewingLiveSession
+        let document = isLive ? transcriptDetailCache.liveSnapshot(committed: session.segments)
+            : transcriptDetailCache.historySnapshot(segments: library.selectedSegments)
+        let previews = isLive ? session.partialSegments : [:]
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 HStack(spacing: 3) {
@@ -204,7 +225,7 @@ extension MainView {
 
                 Spacer()
 
-                detailSearchControl
+                detailSearchControl(document: document)
 
                 if appState.detailTab == "minutes" || appState.detailTab == "split" {
                     Button {
@@ -367,9 +388,7 @@ extension MainView {
                     if !session.isActive
                         && intelligence.isConfigured
                         && !library.selectedSegments.isEmpty {
-                        let hasUntranslated = library.selectedSegments.contains {
-                            !$0.isPartial && ($0.translation ?? "").isEmpty
-                        }
+                        let hasUntranslated = document.hasUntranslated
                         if intelligence.state(for: .batchTranslation).isRunning {
                             HStack(spacing: 5) {
                                 ProgressView().controlSize(.mini)
@@ -415,9 +434,7 @@ extension MainView {
                         }
                     }
 
-                    if session.isActive || appState.displayedSegments.contains(where: {
-                        !($0.translation ?? "").isEmpty || $0.translationError != nil
-                    }) {
+                    if session.isActive || document.hasTranslation {
                         Button {
                             withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
                                 settings.showTranslation.toggle()
@@ -446,7 +463,7 @@ extension MainView {
                         .focusEffectDisabled()
                     }
 
-                    Text(l.tf("transcript.count", appState.displayedSegments.count))
+                    Text(l.tf("transcript.count", document.segments.count + previews.count))
                         .font(Theme.TypeScale.toolbarActionMono)
                         .foregroundStyle(Theme.accent)
                         .padding(.horizontal, 10)
@@ -468,8 +485,7 @@ extension MainView {
                         .foregroundStyle(.secondary)
                     ForEach([l.t("detail.suggestAction"), l.t("detail.suggestDecision"), l.t("detail.suggestRisk")], id: \.self) { chip in
                         Button(chip) {
-                            detailSearchQuery = chip
-                            jumpToDetailSearchMatch(delta: 0)
+                            updateDetailSearchQuery(chip)
                         }
                         .buttonStyle(.plain)
                         .font(Theme.TypeScale.toolbarAction)
@@ -550,12 +566,12 @@ extension MainView {
                         markdown: appState.displayedMinutesMarkdown,
                         searchQuery: detailSearchQuery)
                         .frame(minWidth: 320)
-                    transcriptPane
+                    transcriptPane(document: document, previews: previews, isLive: isLive)
                         .frame(minWidth: 280, idealWidth: 380)
                 }
                 .frame(maxHeight: .infinity)
             } else {
-                transcriptPane
+                transcriptPane(document: document, previews: previews, isLive: isLive)
             }
         }
         .frame(maxHeight: .infinity)
@@ -613,29 +629,33 @@ extension MainView {
     }
 
     @ViewBuilder
-    private var transcriptPane: some View {
-        let speakers = VoiceprintTagPlanner.summarizeSpeakers(
-            in: appState.displayedSegments,
-            embeddingsBySegmentID: session.isActive && session.viewingLiveSession
-                ? session.currentSessionEmbeddings
-                : library.selectedEmbeddings,
-            profiles: appState.voiceprints.profiles,
-            isChinese: settings.l10n.isChinese
-        )
-        let visibleSegments: [Segment] = {
-            guard let filterKey = speakerFilterKey,
-                  speakers.contains(where: { $0.id == filterKey })
-            else { return appState.displayedSegments }
-            return appState.displayedSegments.filter {
-                ($0.speakerID ?? "__track_\($0.track.rawValue)") == filterKey
-            }
-        }()
-        let turnGroups = TranscriptTurnGrouper.group(visibleSegments)
+    private func transcriptPane(document: TranscriptDocument, previews: [Track: Segment], isLive: Bool) -> some View {
+        let speakers = document.speakers(
+            embeddings: isLive ? session.currentSessionEmbeddings : library.selectedEmbeddings,
+            profiles: transcriptSpeakerProfiles,
+            isChinese: l.isChinese)
+        let filter = speakerFilterKey.flatMap { key in speakers.contains { $0.id == key } ? key : nil }
+        let layout = document.layout(filter: filter)
+        let turnGroups = layout.groups
+        let previewGroups = TranscriptDisplayPolicy.previewGroups(previews, filter: filter)
+        let jumpToken = appState.jumpScrollToken
+        let jump = (pendingTranscriptJumpToken == jumpToken ? appState.jumpedSegmentID : nil).map { id in
+            let previewID = previewGroups.first { $0.id == id }?.id
+            let turnID = layout.turnBySegmentID[id] ?? previewID
+            return TranscriptJumpScroll(
+                token: jumpToken,
+                segmentID: id,
+                turnID: turnID,
+                clearsFilter: filter != nil && turnID == nil
+                    && (document.segment(id: id) != nil || previews.values.contains { $0.id == id }))
+        }
+        let playbackTurnID = library.activePlaybackSegmentID.flatMap { layout.turnBySegmentID[$0] }
+        let playbackFilter = session.isActive ? nil : filter
         VStack(alignment: .leading, spacing: 0) {
             if !speakers.isEmpty {
                 SpeakerSummaryBar(
                     speakers: speakers,
-                    displayedSegments: appState.displayedSegments,
+                    document: document,
                     speakerFilterKey: $speakerFilterKey,
                     l: l,
                     onTag: { seg in appState.taggingSegment = seg },
@@ -675,7 +695,10 @@ extension MainView {
                                     searchQuery: detailSearchQuery
                                 ).id(group.id)
                             }
-                            if visibleSegments.isEmpty {
+                            ForEach(previewGroups) { group in
+                                TranscriptTurnView(group: group).id(group.id)
+                            }
+                            if turnGroups.isEmpty && previewGroups.isEmpty {
                                 emptyState
                             }
                         }
@@ -683,62 +706,52 @@ extension MainView {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
                     }
-                    .onChange(of: appState.displayedSegments.count) {
-                        if session.isActive && !appState.liveAutoScrollPausedByJump {
-                            scrollToBottom(turnGroups, proxy: proxy)
+                    .onChange(of: document.segments.count) {
+                        if isLive && !appState.liveAutoScrollPausedByJump {
+                            scrollToBottom(id: previewGroups.last?.id ?? turnGroups.last?.id, proxy: proxy)
                         }
                     }
-                    .onChange(of: session.partialSegments.values.first?.text) {
-                        if session.isActive && !appState.liveAutoScrollPausedByJump {
-                            scrollToBottom(turnGroups, proxy: proxy)
+                    .onChange(of: previews) {
+                        if isLive && !appState.liveAutoScrollPausedByJump {
+                            scrollToBottom(id: previewGroups.last?.id ?? turnGroups.last?.id, proxy: proxy)
                         }
                     }
-                    .onChange(of: appState.jumpScrollToken) {
-                        guard let targetID = appState.jumpedSegmentID else { return }
-                        if speakerFilterKey != nil,
-                           !visibleSegments.contains(where: { $0.id == targetID }) {
+                    .onChange(of: jumpToken, initial: true) {
+                        pendingTranscriptJumpToken = appState.jumpedSegmentID == nil ? nil : jumpToken
+                    }
+                    .task(id: jump) { @MainActor in
+                        guard let jump else { return }
+                        await Task.yield()
+                        guard !Task.isCancelled, appState.jumpedSegmentID == jump.segmentID,
+                              appState.jumpScrollToken == jump.token else { return }
+                        if jump.clearsFilter {
                             speakerFilterKey = nil
+                        } else {
+                            if let turnID = jump.turnID { scrollToTurn(id: turnID, proxy: proxy) }
+                            pendingTranscriptJumpToken = nil
                         }
-                        scrollToSegment(id: targetID, in: turnGroups, proxy: proxy)
                     }
                     .onChange(of: appState.liveAutoScrollPausedByJump) {
-                        if !appState.liveAutoScrollPausedByJump && session.isActive {
-                            DispatchQueue.main.async {
-                                scrollToBottom(turnGroups, proxy: proxy)
-                            }
+                        if !appState.liveAutoScrollPausedByJump && isLive {
+                            scrollToBottom(id: previewGroups.last?.id ?? turnGroups.last?.id, proxy: proxy)
                         }
                     }
-                    .onChange(of: library.activePlaybackSegmentID) {
+                    .onChange(of: playbackTurnID) {
                         guard !session.isActive,
                               library.playback.isPlaying,
-                              let id = library.activePlaybackSegmentID
+                              pendingTranscriptJumpToken == nil,
+                              let turnID = playbackTurnID
                         else { return }
-                        scrollToSegment(id: id, in: turnGroups, proxy: proxy)
+                        scrollToTurn(id: turnID, proxy: proxy)
                     }
-                    .onAppear {
-                        syncPlaybackFilter(
-                            speakers: speakers,
-                            visibleSegments: visibleSegments
-                        )
-                        if let targetID = appState.jumpedSegmentID {
-                            if speakerFilterKey != nil,
-                               !visibleSegments.contains(where: { $0.id == targetID }) {
-                                speakerFilterKey = nil
-                            }
-                            scrollToSegment(id: targetID, in: turnGroups, proxy: proxy)
-                        }
+                    .onReceive(library.playback.didSeek) { id in
+                        guard !session.isActive, appState.jumpScrollToken == jumpToken,
+                              pendingTranscriptJumpToken == nil,
+                              let turnID = layout.turnBySegmentID[id] else { return }
+                        scrollToTurn(id: turnID, proxy: proxy)
                     }
-                    .onChange(of: speakerFilterKey) {
-                        syncPlaybackFilter(
-                            speakers: speakers,
-                            visibleSegments: visibleSegments
-                        )
-                    }
-                    .onChange(of: visibleSegments.map(\.id)) {
-                        syncPlaybackFilter(
-                            speakers: speakers,
-                            visibleSegments: visibleSegments
-                        )
+                    .onChange(of: playbackFilter, initial: true) {
+                        library.playback.setSpeakerFilter(playbackFilter)
                     }
 
                     if session.isActive && session.viewingLiveSession && appState.liveAutoScrollPausedByJump {
@@ -764,20 +777,6 @@ extension MainView {
         .frame(maxHeight: .infinity)
     }
 
-    private func syncPlaybackFilter(
-        speakers: [SpeakerSummary],
-        visibleSegments: [Segment]
-    ) {
-        guard !session.isActive,
-              let filterKey = speakerFilterKey,
-              speakers.contains(where: { $0.id == filterKey })
-        else {
-            library.playback.setFilterSegments(nil)
-            return
-        }
-        library.playback.setFilterSegments(visibleSegments)
-    }
-
     private func detailTabButton(id: String, icon: String, title: String) -> some View {
         let selected = appState.detailTab == id
         return Button {
@@ -801,25 +800,14 @@ extension MainView {
         .focusEffectDisabled()
     }
 
-    private func scrollToBottom(_ groups: [TranscriptTurnGroup], proxy: ScrollViewProxy) {
-        guard settings.autoScroll,
-              let lastGroup = groups.last
-        else { return }
-        withAnimation { proxy.scrollTo(lastGroup.id, anchor: .bottom) }
+    private func scrollToBottom(id: UUID?, proxy: ScrollViewProxy) {
+        guard settings.autoScroll, let id else { return }
+        withAnimation { proxy.scrollTo(id, anchor: .bottom) }
     }
 
-    private func scrollToSegment(
-        id targetID: UUID,
-        in groups: [TranscriptTurnGroup],
-        proxy: ScrollViewProxy
-    ) {
-        let scrollTarget = groups.first {
-            $0.segments.contains(where: { $0.id == targetID })
-        }?.id ?? targetID
-        DispatchQueue.main.async {
-            withAnimation(.easeInOut(duration: 0.25)) {
-                proxy.scrollTo(scrollTarget, anchor: .center)
-            }
+    private func scrollToTurn(id: UUID, proxy: ScrollViewProxy) {
+        withAnimation(.easeInOut(duration: 0.25)) {
+            proxy.scrollTo(id, anchor: .center)
         }
     }
 
@@ -849,7 +837,7 @@ private struct SpeakerSummaryBar: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var library: LibraryStore
     let speakers: [SpeakerSummary]
-    let displayedSegments: [Segment]
+    let document: TranscriptDocument
     @Binding var speakerFilterKey: String?
     let l: L10n
     let onTag: (Segment) -> Void
@@ -972,13 +960,6 @@ private struct SpeakerSummaryBar: View {
         .padding(.vertical, 8)
     }
 
-    private func colorFor(_ speaker: SpeakerSummary) -> Color {
-        if let seg = displayedSegments.first(where: { $0.id == speaker.firstSegmentID }) {
-            return Theme.speakerColor(for: seg)
-        }
-        return speaker.track == .mic ? Theme.memoAccent : Theme.accent
-    }
-
     private func badgeFor(_ speaker: SpeakerSummary) -> String {
         SpeakerAvatarFormatter.badgeText(
             speakerName: speaker.displayName,
@@ -989,8 +970,9 @@ private struct SpeakerSummaryBar: View {
     }
 
     private func speakerPill(_ speaker: SpeakerSummary) -> some View {
-        let repSegment = displayedSegments.first { $0.id == speaker.firstSegmentID }
-        let color = colorFor(speaker)
+        let repSegment = document.segment(id: speaker.firstSegmentID)
+        let color = repSegment.map { Theme.speakerColor(for: $0) }
+            ?? (speaker.track == .mic ? Theme.memoAccent : Theme.accent)
         let badge = badgeFor(speaker)
         let isFiltered = speakerFilterKey == speaker.id
         return HStack(spacing: 5) {
@@ -1084,47 +1066,55 @@ private struct SpeakerSummaryBar: View {
 
 extension MainView {
     @ViewBuilder
-    var detailSearchControl: some View {
+    func detailSearchControl(document: TranscriptDocument) -> some View {
         let q = detailSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matchedIDs = detailSearchMatchedSegmentIDs(query: q)
-        let minutesMatches = detailSearchMatchedMinutesCount(query: q)
-        let totalCount = appState.detailTab == "minutes"
-            ? minutesMatches
-            : (appState.detailTab == "split" ? (minutesMatches + matchedIDs.count) : matchedIDs.count)
+        let request = detailSearchExpanded && !q.isEmpty && appState.detailTab != "minutes" && !library.isLoadingSelection
+            ? TranscriptDetailSearchRequest(revision: document.revision, query: q) : nil
+        let matches = request == detailSearchResult?.request
+            ? detailSearchResult?.matches ?? TranscriptSearchMatches() : TranscriptSearchMatches()
+        let matchNumber = detailSearchTargetID.flatMap { matches.positions[$0] }.map { $0 + 1 } ?? 0
+        let matchCount = matches.ids.count
+        let minutesMatches = detailSearchExpanded && appState.detailTab != "transcript"
+            ? transcriptDetailCache.matchedMinutes(markdown: appState.displayedMinutesMarkdown, query: q) : 0
+        let totalCount = minutesMatches + matchCount
         HStack(spacing: 4) {
             if detailSearchExpanded {
                 HStack(spacing: 5) {
                     Image(systemName: "magnifyingglass")
                         .font(Theme.TypeScale.metaCaption)
                         .foregroundStyle(.secondary)
-                    TextField(l.t("detail.searchPlaceholder"), text: $detailSearchQuery)
+                    TextField(l.t("detail.searchPlaceholder"), text: Binding(
+                        get: { detailSearchQuery }, set: updateDetailSearchQuery))
                         .textFieldStyle(.plain)
                         .font(Theme.TypeScale.toolbarActionRegular)
                         .frame(width: 120)
+                        .focused($detailSearchFocused)
+                        .onAppear { detailSearchFocused = true }
                         .onSubmit {
-                            jumpToDetailSearchMatch(delta: 1)
+                            if let request, request == detailSearchResult?.request {
+                                jumpToDetailSearchMatch(in: matches, delta: 1)
+                            }
                         }
-                        .onChange(of: detailSearchQuery) {
-                            detailSearchMatchIndex = 0
-                            jumpToDetailSearchMatch(delta: 0)
+                        .onExitCommand {
+                            closeDetailSearch()
                         }
-                    if !q.isEmpty {
-                        if !matchedIDs.isEmpty {
+                    if !q.isEmpty && (request == nil || request == detailSearchResult?.request || minutesMatches > 0) {
+                        if matchCount > 0 {
                             let labelCount = appState.detailTab == "split" && minutesMatches > 0
-                                ? "\(min(detailSearchMatchIndex + 1, matchedIDs.count))/\(matchedIDs.count)+\(minutesMatches)"
-                                : "\(min(detailSearchMatchIndex + 1, matchedIDs.count))/\(matchedIDs.count)"
+                                ? "\(matchNumber)/\(matchCount)+\(minutesMatches)"
+                                : "\(matchNumber)/\(matchCount)"
                             Text(labelCount)
                                 .font(Theme.TypeScale.metaMono)
                                 .foregroundStyle(.secondary)
                             Button {
-                                jumpToDetailSearchMatch(delta: -1)
+                                jumpToDetailSearchMatch(in: matches, delta: -1)
                             } label: {
                                 Image(systemName: "chevron.up")
                                     .font(Theme.TypeScale.microBadgeBold)
                             }
                             .buttonStyle(.plain)
                             Button {
-                                jumpToDetailSearchMatch(delta: 1)
+                                jumpToDetailSearchMatch(in: matches, delta: 1)
                             } label: {
                                 Image(systemName: "chevron.down")
                                     .font(Theme.TypeScale.microBadgeBold)
@@ -1137,11 +1127,7 @@ extension MainView {
                         }
                     }
                     Button {
-                        withAnimation(.easeInOut(duration: 0.16)) {
-                            detailSearchQuery = ""
-                            detailSearchExpanded = false
-                            appState.jumpedSegmentID = nil
-                        }
+                        closeDetailSearch()
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(Theme.TypeScale.metaCaption)
@@ -1169,40 +1155,88 @@ extension MainView {
                 .help(l.t("detail.searchPlaceholder"))
             }
         }
+        .task(id: request) { @MainActor in
+            guard let request else { return }
+            await searchTranscript(document: document, request: request)
+        }
     }
 
-    func detailSearchMatchedMinutesCount(query: String) -> Int {
-        guard !query.isEmpty else { return 0 }
-        let lower = query.lowercased()
-        let body = MinutesSourceComposer.strippingManaged(from: appState.displayedMinutesMarkdown)
-        return body
-            .split(separator: "\n")
-            .filter { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().contains(lower) }
-            .count
+    private func updateDetailSearchQuery(_ text: String) {
+        let previousQuery = detailSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        detailSearchQuery = text
+        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard query != previousQuery else { return }
+        clearDetailSearchTarget()
+        detailSearchJump = !query.isEmpty && appState.detailTab != "minutes"
+            ? (query, appState.jumpScrollToken) : nil
     }
 
-    func detailSearchMatchedSegmentIDs(query: String) -> [UUID] {
-        guard !query.isEmpty else { return [] }
-        let lower = query.lowercased()
-        return appState.displayedSegments
-            .filter {
-                $0.text.lowercased().contains(lower)
-                    || ($0.translation?.lowercased().contains(lower) ?? false)
+    private func searchTranscript(document: TranscriptDocument, request: TranscriptDetailSearchRequest) async {
+        let recordingID = library.selectedRecordingID
+        let matches: TranscriptSearchMatches
+        if let cached = document.cachedMatches(query: request.query) {
+            matches = cached
+        } else {
+            if detailSearchJump?.query == request.query {
+                guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { return }
             }
-            .map(\.id)
+            guard !Task.isCancelled else { return }
+            let segments = document.segments
+            let worker = Task.detached(priority: .userInitiated) {
+                TranscriptSearchMatches.collect(in: segments, query: request.query)
+            }
+            matches = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+        }
+        guard !Task.isCancelled, detailSearchExpanded, !library.isLoadingSelection,
+              appState.detailTab != "minutes", library.selectedRecordingID == recordingID,
+              detailSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines) == request.query else { return }
+        document.cacheMatches(matches, query: request.query)
+        detailSearchResult = TranscriptDetailSearchResult(request: request, matches: matches)
+        if let jump = detailSearchJump, jump.query == request.query {
+            detailSearchJump = nil
+            if jump.observedJumpToken == appState.jumpScrollToken {
+                jumpToDetailSearchMatch(in: matches, delta: 0)
+            }
+        } else if let id = detailSearchTargetID, matches.positions[id] == nil {
+            clearDetailSearchTarget()
+        }
     }
 
-    func jumpToDetailSearchMatch(delta: Int) {
-        let q = detailSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let ids = detailSearchMatchedSegmentIDs(query: q)
-        guard !ids.isEmpty else {
+    private func closeDetailSearch() {
+        withAnimation(.easeInOut(duration: 0.16)) {
+            detailSearchFocused = false
+            detailSearchQuery = ""
+            detailSearchExpanded = false
+            detailSearchResult = nil
+            detailSearchJump = nil
+            clearDetailSearchTarget()
+        }
+    }
+
+    private func clearDetailSearchTarget() {
+        if let id = detailSearchTargetID, appState.jumpedSegmentID == id {
             appState.jumpedSegmentID = nil
+        }
+        detailSearchTargetID = nil
+    }
+
+    private func jumpToDetailSearchMatch(in matches: TranscriptSearchMatches, delta: Int) {
+        guard !library.isLoadingSelection else { return }
+        let current = detailSearchTargetID.flatMap { matches.positions[$0] }
+        guard let next = TranscriptDisplayPolicy.matchIndex(current: current, delta: delta, count: matches.ids.count) else {
+            clearDetailSearchTarget()
             return
         }
-        let next = (detailSearchMatchIndex + delta + ids.count) % ids.count
-        detailSearchMatchIndex = next
-        appState.jumpedSegmentID = ids[next]
+        detailSearchTargetID = matches.ids[next]
+        appState.jumpedSegmentID = detailSearchTargetID
         appState.jumpScrollToken += 1
+        if session.isActive && session.viewingLiveSession {
+            appState.liveAutoScrollPausedByJump = true
+        }
     }
 
     @ViewBuilder

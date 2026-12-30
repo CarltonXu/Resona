@@ -26,6 +26,9 @@ jobs:
       - name: Verify Settings IA
         run: python3 scripts/check_settings_ia.py
 
+      - name: Run Python speaker evaluation tests
+        run: python3 -m unittest discover -s Tests/SpeakerEvaluation -p 'test_*.py'
+
   build-and-check:
     # macOS hosted runners are capacity-constrained and queue for a long
     # time, so only spend one on pushes to main; pull requests get the
@@ -38,6 +41,24 @@ jobs:
 
       - name: Run core characterization tests
         run: bash scripts/run_core_tests.sh
+
+      - name: Run voiceprint integration tests
+        run: bash scripts/run_voiceprint_integration_tests.sh
+
+      - name: Run intelligence integration tests
+        run: bash scripts/run_intelligence_integration_tests.sh
+
+      - name: Run speaker enrollment tests
+        run: bash scripts/run_speaker_enrollment_tests.sh
+
+      - name: Run native speaker tests
+        run: bash scripts/run_native_speaker_tests.sh
+
+      - name: Run recording stability tests
+        run: bash scripts/run_recording_stability_tests.sh
+
+      - name: Run update replacement safety tests
+        run: bash Tests/UpdateTests/run.sh
 
       - name: Build Swift package
         run: swift build

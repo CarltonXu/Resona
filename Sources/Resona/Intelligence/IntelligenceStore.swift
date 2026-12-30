@@ -1393,7 +1393,7 @@ final class IntelligenceStore: ObservableObject {
                             : ""
                     } ?? "")
                     : nil
-                let guardedPartial: (@Sendable (String) -> Void)? = onPartial.map { partial in
+                let guardedPartial = onPartial.map { partial -> (@Sendable (String) -> Void) in
                     { [weak self] value in
                         Task { @MainActor [weak self] in
                             guard let self,

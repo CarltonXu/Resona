@@ -21,11 +21,10 @@ else
 fi
 
 for lib in libsherpa-onnx-c-api.dylib libonnxruntime.dylib; do
-  archs="$(lipo -archs "$DEST/lib/$lib")"
-  echo "$lib: $archs"
-  case "$archs" in
-    *arm64*x86_64*|*x86_64*arm64*) ;;
-    *) echo "ERROR: $lib is not universal2" >&2; exit 1 ;;
-  esac
+  if ! lipo "$DEST/lib/$lib" -verify_arch arm64 x86_64; then
+    echo "ERROR: $lib is not universal2" >&2
+    exit 1
+  fi
+  echo "$lib: $(lipo -archs "$DEST/lib/$lib")"
 done
 echo "Native ASR ready. Build with ./scripts/build_app.sh"

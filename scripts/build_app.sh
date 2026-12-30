@@ -5,8 +5,6 @@
 # Usage:
 #   ./scripts/build_app.sh              # native arch only
 #   ./scripts/build_app.sh --universal  # arm64 + x86_64 (Intel Macs too)
-# Universal builds need full Xcode; with Command Line Tools only the
-# cross-compile may fail, in which case this script says so plainly.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -19,15 +17,25 @@ for arg in "$@"; do
 done
 
 if [ "$UNIVERSAL" -eq 1 ]; then
-  if ! swift build -c release --arch arm64 --arch x86_64; then
-    echo >&2
-    echo "Universal build failed. This usually means only Command Line" >&2
-    echo "Tools are installed; install full Xcode, select it with" >&2
-    echo "  sudo xcode-select -s /Applications/Xcode.app" >&2
-    echo "then re-run: ./scripts/build_app.sh --universal" >&2
-    exit 1
+  DEVELOPER_DIR_ACTIVE="$(xcode-select -p)"
+  if xcrun --find xcbuild >/dev/null 2>&1 ||
+     [ -x "$DEVELOPER_DIR_ACTIVE/../SharedFrameworks/XCBuild.framework/Versions/A/Support/xcbuild" ] ||
+     [ -x "$DEVELOPER_DIR_ACTIVE/../SharedFrameworks/SwiftBuild.framework/Versions/A/Support/swbuild" ]; then
+    swift build -c release --arch arm64 --arch x86_64
+    BIN=".build/apple/Products/Release/Resona"
+  else
+    echo "xcbuild not found; building universal slices with SwiftPM"
+    UNIVERSAL_TMP="$(mktemp -d)"
+    trap 'rm -rf "$UNIVERSAL_TMP"' EXIT
+    ARM_TRIPLE="arm64-apple-macosx14.4"
+    INTEL_TRIPLE="x86_64-apple-macosx14.4"
+    swift build -c release --triple "$ARM_TRIPLE"
+    swift build -c release --triple "$INTEL_TRIPLE"
+    ARM_BIN_DIR="$(swift build -c release --triple "$ARM_TRIPLE" --show-bin-path)"
+    INTEL_BIN_DIR="$(swift build -c release --triple "$INTEL_TRIPLE" --show-bin-path)"
+    BIN="$UNIVERSAL_TMP/Resona"
+    lipo -create "$ARM_BIN_DIR/Resona" "$INTEL_BIN_DIR/Resona" -output "$BIN"
   fi
-  BIN=".build/apple/Products/Release/Resona"
 else
   swift build -c release
   BIN=".build/release/Resona"
@@ -43,11 +51,10 @@ if [ "$UNIVERSAL" -eq 1 ]; then
       echo "  ./scripts/fetch_native_asr.sh" >&2
       exit 1
     fi
-    archs="$(lipo -archs "$NATIVE_LIB/$lib")"
-    case "$archs" in
-      *arm64*x86_64*|*x86_64*arm64*) ;;
-      *) echo "ERROR: $lib lacks arm64+x86_64 ($archs)" >&2; exit 1 ;;
-    esac
+    if ! lipo "$NATIVE_LIB/$lib" -verify_arch arm64 x86_64; then
+      echo "ERROR: $lib lacks arm64+x86_64" >&2
+      exit 1
+    fi
   done
 fi
 
@@ -93,9 +100,11 @@ if [ -n "${MACOS_SIGNING_KEYCHAIN:-}" ]; then
   SIGN_ARGS+=(--keychain "$MACOS_SIGNING_KEYCHAIN")
 fi
 codesign "${SIGN_ARGS[@]}" "$APP"
+codesign --verify --deep --strict --all-architectures "$APP"
+if [ "$UNIVERSAL" -eq 1 ]; then
+  lipo "$APP/Contents/MacOS/Resona" -verify_arch arm64 x86_64
+  echo "Architectures: $(lipo -archs "$APP/Contents/MacOS/Resona")"
+fi
 echo "Signed $APP with identity: $SIGN_IDENTITY"
 echo "Built $APP"
-if [ "$UNIVERSAL" -eq 1 ]; then
-  echo "Architectures: $(lipo -archs "$APP/Contents/MacOS/Resona" 2>/dev/null || echo unknown)"
-fi
 echo "Open it with: open $APP"

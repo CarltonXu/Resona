@@ -40,6 +40,17 @@ protocol RecordingRecoveryService: AnyObject {
 }
 
 final class FileRecordingRecoveryService: RecordingRecoveryService {
+    static let micCommitFilename = ".mic.m4a.micParts.json"
+
+    static func checkpointCommitTarget(for filename: String) -> String? {
+        let suffix = ".m4a.checkpoints.json"
+        guard filename.hasPrefix("."), filename.hasSuffix(suffix), filename.count > suffix.count + 1 else {
+            return nil
+        }
+        let prefix = filename.dropFirst().dropLast(suffix.count)
+        return RecordingStore.legacyMergeTarget(for: "\(prefix)-ckpt-merged.m4a")
+    }
+
     private let repository: RecordingRepository
 
     init(repository: RecordingRepository) {
@@ -57,15 +68,19 @@ final class FileRecordingRecoveryService: RecordingRecoveryService {
         guard !candidates.isEmpty, !Task.isCancelled else {
             return RecordingRecoveryReport(results: [])
         }
-        let recoveredTitles = await executor(candidates)
-        let recovered = Set(recoveredTitles)
+        let recoveredIDs = Set(await executor(candidates))
         let results = candidates.map { candidate in
-            RecordingRecoveryResult(
+            let outcome: RecordingRecoveryOutcome
+            if recoveredIDs.contains(candidate.recording.id) {
+                outcome = .recovered
+            } else {
+                let reason = repository.loadManifest(in: candidate.directory)?.failureMessage
+                outcome = .recoverable(reason ?? "Recovery did not complete")
+            }
+            return RecordingRecoveryResult(
                 recordingID: candidate.recording.id,
                 title: candidate.recording.title,
-                outcome: recovered.contains(candidate.recording.title)
-                    ? .recovered
-                    : .recoverable("Recovery did not complete"))
+                outcome: outcome)
         }
         return RecordingRecoveryReport(results: results)
     }

@@ -147,6 +147,7 @@ final class SessionStore: ObservableObject {
     private var finalizeTask: Task<Void, Never>?
     private var timer: Timer?
     private var persistTask: Task<Void, Never>?
+    private var persistSchedule = LivePersistenceSchedule()
     private var startedAt: Date?
     private var accumulatedElapsed: TimeInterval = 0
     private let levelThrottler = LevelThrottler()
@@ -338,6 +339,8 @@ final class SessionStore: ObservableObject {
         activeTrackOverride = trackOverride
         activeCustomTitle = customTitle
         suppressAutoPostProcessingOnStop = suppressAutoPostProcessing
+        cancelScheduledPersist()
+        persistenceNotice = nil
         state = .starting
         currentKind = kind
         onError?(nil)
@@ -634,15 +637,13 @@ final class SessionStore: ObservableObject {
         // against ever wedging in a recording state that cannot stop.
         let sessionID = activeSessionID ?? UUID()
         activeSessionID = sessionID
+        cancelScheduledPersist()
         state = .stopping
-        persistenceNotice = nil
         finalizingRecordingID = currentRecording?.id
         deviceEventTask?.cancel()
         deviceEventTask = nil
         timer?.invalidate()
         timer = nil
-        persistTask?.cancel()
-        persistTask = nil
         micRecorder?.stop()
         systemRecorder?.stop()
         micRecorder = nil
@@ -690,7 +691,7 @@ final class SessionStore: ObservableObject {
         // The drain timeout runs from stop initiation and races engine
         // stop itself: a hung engine must not wedge the app in
         // `.stopping` before the wait loop is even reached.
-        let waitStart = Date()
+        let waitStart = ProcessInfo.processInfo.systemUptime
         if let engine {
             // Native stop flushes synchronously on its queue; Python stop
             // closes stdin and the worker flushes before emitting `done`.
@@ -700,14 +701,15 @@ final class SessionStore: ObservableObject {
         } else {
             gate.markFlushComplete()
         }
-        while !SessionLifecycle.shouldFinishFinalizing(
-            flushCompleted: gate.snapshot.flushCompleted,
-            inFlight: gate.snapshot.inFlight,
-            elapsed: Date().timeIntervalSince(waitStart),
-            timeout: 15.0
-        ) {
+        while activeSessionID == sessionID {
+            let snapshot = gate.snapshot
+            if SessionLifecycle.shouldFinishFinalizing(
+                flushCompleted: snapshot.flushCompleted,
+                inFlight: snapshot.inFlight,
+                elapsed: ProcessInfo.processInfo.systemUptime - waitStart,
+                timeout: 15.0
+            ) { break }
             try? await Task.sleep(for: .milliseconds(20))
-            guard activeSessionID == sessionID else { return }
         }
         guard activeSessionID == sessionID else { return }
         let finalizingIDSnapshot = currentRecording?.id
@@ -725,16 +727,14 @@ final class SessionStore: ObservableObject {
             guard state == .stopping, currentRecording?.id == finalizingIDSnapshot else { return }
             applyRefinedSpeakerIdentities(from: refined)
         }
-        var finishedRecording = currentRecording
         let finishedDirectory = currentDirectory
-        let finishedSegments = segments
         var persistenceFailed = false
         if let recording = currentRecording, let directory = currentDirectory {
             // Save drained segments immediately before checkpoint/mic merge, leaving
             // `endedAt` unsealed until audio files finish finalizing so an interrupted
             // exit still qualifies for crash recovery.
             do {
-                try store.save(recording: recording, segments: finishedSegments, in: directory)
+                try store.save(recording: recording, segments: segments, in: directory)
             } catch {
                 persistenceFailed = true
                 reportPersistenceFailure(error, in: directory)
@@ -759,7 +759,7 @@ final class SessionStore: ObservableObject {
                     reportPersistenceFailure(error, in: directory)
                 }
             }
-            onSessionStopping?(recording, finishedSegments, directory)
+            onSessionStopping?(recording, segments, directory)
         }
         // Compose any whisper question now that the drain has collected
         // its tail; it is asked below against this recording explicitly.
@@ -808,16 +808,7 @@ final class SessionStore: ObservableObject {
                             let offset = idx < partOffsetsSnapshot.count ? partOffsetsSnapshot[idx] : -1
                             timedParts.append(MicPartMerger.TimedPart(url: partURL, startOffset: offset))
                         }
-                        if timedParts.count > 1 {
-                            let mergedURL = directory.appendingPathComponent("mic-merged.m4a")
-                            try MicPartMerger.merge(timedParts: timedParts, into: mergedURL)
-                            try? fm.removeItem(at: micTargetURL)
-                            try fm.moveItem(at: mergedURL, to: micTargetURL)
-                            for part in partURLsSnapshot { try? fm.removeItem(at: part) }
-                        } else if let sole = timedParts.first, sole.url != micTargetURL {
-                            try? fm.removeItem(at: micTargetURL)
-                            try fm.moveItem(at: sole.url, to: micTargetURL)
-                        }
+                        try MicPartMerger.finalize(timedParts: timedParts, into: micTargetURL)
                         Self.removeMicPartOffsets(in: directory)
                     }
                 }.value
@@ -832,6 +823,8 @@ final class SessionStore: ObservableObject {
             micPartURLs = []
             micPartOffsets = []
         }
+        var finishedRecording = currentRecording
+        let finishedSegments = segments
         if var recording = finishedRecording, let directory = finishedDirectory {
             recording.endedAt = Date()
             currentRecording = recording
@@ -886,6 +879,7 @@ final class SessionStore: ObservableObject {
     }
 
     private func cleanupAfterFailure() {
+        cancelScheduledPersist()
         let hadMic = micDesired
         resetDeviceRecoveryState()
         micRecorder?.stop()
@@ -1241,7 +1235,8 @@ final class SessionStore: ObservableObject {
     /// by segment id so a late result can never land on the wrong
     /// utterance; unknown ids (session already replaced) drop.
     func applyTranslation(segmentID: UUID, translation: String?, error: String?) {
-        guard let index = segments.firstIndex(where: { $0.id == segmentID })
+        guard isActive || isFinalizing,
+              let index = segments.firstIndex(where: { $0.id == segmentID })
         else { return }
         if let translation {
             segments[index].translation = translation
@@ -1297,8 +1292,7 @@ final class SessionStore: ObservableObject {
     }
 
     func publishPersistedSpeakerSegments(_ updated: [Segment]) {
-        persistTask?.cancel()
-        persistTask = nil
+        cancelScheduledPersist()
         segments = updated
     }
 
@@ -1362,16 +1356,38 @@ final class SessionStore: ObservableObject {
         schedulePersist()
     }
 
-    /// Debounce disk writes during live capture so long meetings do not
-    /// rewrite segments.json + recording.md on every single utterance.
-    /// `stop()` flushes immediately.
     private func schedulePersist() {
+        let clock = ContinuousClock()
+        guard let ticket = persistSchedule.schedule(
+            sessionID: activeSessionID, state: state, now: clock.now
+        ) else { return }
         persistTask?.cancel()
         persistTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled else { return }
-            self?.persist()
+            while !Task.isCancelled, let action = self?.scheduledPersistAction(for: ticket, now: clock.now) {
+                switch action {
+                case .discard:
+                    return
+                case .sleep(let deadline):
+                    do { try await clock.sleep(until: deadline, tolerance: .zero) } catch { return }
+                case .save:
+                    self?.persistTask = nil
+                    self?.persist()
+                    return
+                }
+            }
         }
+    }
+
+    private func scheduledPersistAction(
+        for ticket: LivePersistenceSchedule.Ticket, now: ContinuousClock.Instant
+    ) -> LivePersistenceSchedule.Action {
+        persistSchedule.action(for: ticket, activeSessionID: activeSessionID, state: state, now: now)
+    }
+
+    private func cancelScheduledPersist() {
+        persistSchedule.cancel()
+        persistTask?.cancel()
+        persistTask = nil
     }
 
     private func persist() {
@@ -1397,12 +1413,11 @@ final class SessionStore: ObservableObject {
 
 
     private static func manifestAudioArtifacts(in directory: URL) -> Set<RecordingArtifact> {
-        let fm = FileManager.default
         var artifacts = Set<RecordingArtifact>()
-        if fm.fileExists(atPath: directory.appendingPathComponent("system.m4a").path) {
+        if AudioFileCommit.isReadable(directory.appendingPathComponent("system.m4a")) {
             artifacts.insert(.systemAudio)
         }
-        if fm.fileExists(atPath: directory.appendingPathComponent("mic.m4a").path) {
+        if AudioFileCommit.isReadable(directory.appendingPathComponent("mic.m4a")) {
             artifacts.insert(.micAudio)
         }
         return artifacts

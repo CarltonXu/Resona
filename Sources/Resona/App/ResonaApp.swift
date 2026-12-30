@@ -93,6 +93,7 @@ private struct OpenMainWindowCapturer: View {
 final class ResonaAppDelegate: NSObject, NSApplicationDelegate {
     weak var appState: AppState?
     private var statusBarController: MenuBarStatusController?
+    private var isWaitingToTerminate = false
 
     @MainActor
     func attach(appState: AppState) {
@@ -128,22 +129,33 @@ final class ResonaAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let session = appState?.session else { return .terminateNow }
-        let busyStopping = session.isFinalizing || session.state == .stopping
-        let busyImporting = session.isImportingMedia
-        guard busyStopping || busyImporting else { return .terminateNow }
-        // Cancel any in-flight media import cleanly and allow up to 12s
-        // for ASR drain + audio checkpoint/mic merge before terminating.
-        if busyImporting {
-            session.cancelMediaImport()
-        }
+        if isWaitingToTerminate { return .terminateLater }
+        guard let appState, appState.hasWorkBlockingTermination else { return .terminateNow }
+        guard !appState.updater.isRestartPending else { return .terminateCancel }
+
+        isWaitingToTerminate = true
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(30)
+        let wasActive = appState.session.isActive
+        let wasFinalizing = appState.session.isFinalizing
+        if wasActive { appState.session.stop() }
         Task { @MainActor in
-            let deadline = Date().addingTimeInterval(busyStopping ? 12.0 : 2.5)
-            while (session.isFinalizing || session.state == .stopping || session.isImportingMedia)
-                    && Date() < deadline {
+            var requestedStop = wasActive || wasFinalizing
+            while appState.hasWorkBlockingTermination && clock.now < deadline {
+                if !requestedStop && appState.session.isActive {
+                    requestedStop = true
+                    appState.session.stop()
+                }
                 try? await Task.sleep(for: .milliseconds(80))
             }
-            NSApp.reply(toApplicationShouldTerminate: true)
+            let canQuit = !appState.hasWorkBlockingTermination
+            if !canQuit {
+                appState.lastError = appState.settings.l10n.isChinese
+                    ? "仍有任务未完成，已取消退出。请等待处理完成后重试。"
+                    : "Quit canceled because work is still in progress. Wait for it to finish and try again."
+            }
+            isWaitingToTerminate = false
+            sender.reply(toApplicationShouldTerminate: canQuit)
         }
         return .terminateLater
     }
@@ -151,5 +163,6 @@ final class ResonaAppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         guard Thread.isMainThread else { return }
         appState?.pet.makeRoom.moveBack()
+        appState?.updater.authorizeReplacementOnTermination()
     }
 }

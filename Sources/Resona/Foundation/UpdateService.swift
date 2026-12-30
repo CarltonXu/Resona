@@ -21,6 +21,7 @@ final class UpdateService: ObservableObject {
     }
 
     @Published var state: UpdateState = .idle
+    @Published private(set) var restartDidNotFinish = false
 
     /// Identifies the current verify/mount round. Starting a check, a
     /// download, or a new verification supersedes earlier rounds; their
@@ -32,6 +33,10 @@ final class UpdateService: ObservableObject {
     private var downloadDelegate: DownloadDelegate?
     private var activeMountPoint: URL?
     private var activeDownloadRoundDir: URL?
+    private var pendingRestartMarker: URL?
+    private var restartProcess: Process?
+
+    var isRestartPending: Bool { pendingRestartMarker != nil }
 
     deinit {
         if let mount = activeMountPoint {
@@ -98,6 +103,7 @@ final class UpdateService: ObservableObject {
     }
 
     func downloadUpdate(_ info: AppReleaseInfo, useMirrorFallback: Bool = false) {
+        guard !isRestartPending else { return }
         guard let rawURL = info.downloadURL else {
             NSWorkspace.shared.open(info.htmlURL)
             return
@@ -168,6 +174,7 @@ final class UpdateService: ObservableObject {
     }
 
     func cancelDownload(resetState: Bool = true) {
+        guard !isRestartPending else { return }
         let info = availableRelease
         downloadTask?.cancel()
         cleanupDownloadSession()
@@ -225,60 +232,80 @@ final class UpdateService: ObservableObject {
         }
     }
 
-    func confirmRestartAndApply() {
-        guard case .readyToRestart(let info, let appInDMG, let mountPoint, let dmgURL) = state else {
-            installDownloadedUpdate()
-            return
-        }
-        state = .installing(info)
-        let currentBundleURL = Bundle.main.bundleURL
-        let pid = ProcessInfo.processInfo.processIdentifier
-        let backupPath = currentBundleURL.path + ".bak.\(pid)"
-        let script = """
-        i=0
-        while kill -0 \(pid) 2>/dev/null && [ $i -lt 15 ]; do
-          sleep 0.2
-          i=$((i + 1))
-        done
-        if kill -0 \(pid) 2>/dev/null; then
-          kill -9 \(pid) 2>/dev/null || true
-          sleep 0.2
-        fi
-        rm -rf "$5"
-        if mv "$1" "$5"; then
-          if ditto "$2" "$1"; then
-            rm -rf "$5"
-            hdiutil detach "$3" -quiet || true
-            open -n "$1"
-            exit 0
-          else
-            rm -rf "$1"
-            mv "$5" "$1" || true
-          fi
-        fi
-        hdiutil detach "$3" -quiet || true
-        open "$4"
-        """
+    func confirmRestartAndApply(canRestart: Bool) {
+        guard canRestart,
+              case .readyToRestart(let info, let appInDMG, let mountPoint, let dmgURL) = state else { return }
+        let readyState = state
+        let marker = dmgURL.deletingLastPathComponent().appendingPathComponent(".quit-\(UUID().uuidString)")
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = [
-            "-c", script, "sh",
-            currentBundleURL.path, appInDMG.path, mountPoint.path, dmgURL.path, backupPath
+            "-c", Self.replacementScript, "sh", Bundle.main.bundlePath, appInDMG.path,
+            mountPoint.path, dmgURL.path, String(ProcessInfo.processInfo.processIdentifier), marker.path
         ]
+        var environment = ProcessInfo.processInfo.environment
+        environment["PATH"] = "/usr/bin:/bin"
+        process.environment = environment
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.pendingRestartMarker == marker else { return }
+                self.restartProcess = nil
+                self.pendingRestartMarker = nil
+                self.restartDidNotFinish = true
+                self.state = readyState
+            }
+        }
         do {
             try process.run()
+            restartProcess = process
+            pendingRestartMarker = marker
+            restartDidNotFinish = false
+            state = .installing(info)
             NSApplication.shared.terminate(nil)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                exit(0)
-            }
         } catch {
-            NSWorkspace.shared.open(dmgURL)
-            state = .downloaded(info: info, fileURL: dmgURL)
+            restartDidNotFinish = true
         }
     }
+
+    func authorizeReplacementOnTermination() {
+        guard restartProcess?.isRunning == true, let marker = pendingRestartMarker else { return }
+        do {
+            try Data().write(to: marker, options: .atomic)
+            activeMountPoint = nil
+        } catch {
+            return
+        }
+    }
+
+    nonisolated static let replacementScript = """
+    trap 'rm -f "$6"' EXIT
+    attempts=0
+    while kill -0 "$5" 2>/dev/null; do
+      [ "$attempts" -lt 75 ] || exit 75
+      sleep 0.2
+      attempts=$((attempts + 1))
+    done
+    [ -f "$6" ] || exit 76
+
+    if work=$(mktemp -d "$1.update.XXXXXX"); then
+      if ditto "$2" "$work/next.app" && mv -h "$1" "$work/previous.app"; then
+        if mv -h "$work/next.app" "$1"; then
+          rm -rf "$work"
+          hdiutil detach "$3" -quiet || true
+          open -n "$1"
+          exit $?
+        fi
+        mv -h "$work/previous.app" "$1" || exit 77
+      fi
+      rm -rf "$work"
+    fi
+    hdiutil detach "$3" -quiet || true
+    open "$4"
+    exit 1
+    """
 
     func installDownloadedUpdate() {
         guard case .downloaded(let info, let fileURL) = state else { return }
@@ -289,8 +316,8 @@ final class UpdateService: ObservableObject {
     /// skipped-version preference itself is written by the composition
     /// root, which owns settings; update state stays owned here.
     func dismissAvailable() {
-        cleanupMountedDMGAndStaleCache(keeping: nil)
         guard case .available = state else { return }
+        cleanupMountedDMGAndStaleCache(keeping: nil)
         operationGeneration = UUID()
         state = .idle
     }
@@ -320,6 +347,7 @@ final class UpdateService: ObservableObject {
     private func verifyThenPrepare(info: AppReleaseInfo, fileURL: URL) {
         let generation = UUID()
         operationGeneration = generation
+        restartDidNotFinish = false
         state = .preparing(info)
         Task { @MainActor [weak self] in
             guard let self else { return }

@@ -316,6 +316,7 @@ final class MaintenanceCoordinator {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(4))
             guard let self, self.settings.audioRetentionDays > 0,
+                  !self.isRecovering, !(self.isMigratingStorage?() ?? false), !(self.isBackupBusy?() ?? false),
                   !self.session.isActive, !self.session.isImportingMedia else { return }
             _ = self.cleanExpiredAudioNow()
         }
@@ -326,7 +327,7 @@ final class MaintenanceCoordinator {
     }
 
     func exportBackupArchive() {
-        guard !session.isActive, !session.isFinalizing, !session.isImportingMedia,
+        guard !isRecovering, !SessionPolicy.isSessionBusy(state: session.state, isImportingMedia: session.isImportingMedia),
               !(isMigratingStorage?() ?? false), !(isBackupBusy?() ?? false) else {
             setLastError?(settings.l10n.t("storage.busyError"))
             return
@@ -351,33 +352,7 @@ final class MaintenanceCoordinator {
             guard let self else { return }
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    let fileManager = FileManager.default
-                    let temporaryZip = fileManager.temporaryDirectory
-                        .appendingPathComponent("resona-backup-\(UUID().uuidString).zip")
-                    defer { try? fileManager.removeItem(at: temporaryZip) }
-                    let process = Process()
-                    process.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
-                    process.currentDirectoryURL = rootURL
-                    process.arguments = ["-r", "-y", "-q", temporaryZip.path] + entries
-                    let errorPipe = Pipe()
-                    process.standardOutput = FileHandle.nullDevice
-                    process.standardError = errorPipe
-                    try process.run()
-                    process.waitUntilExit()
-                    guard process.terminationStatus == 0 else {
-                        let message = String(
-                            data: errorPipe.fileHandleForReading.readDataToEndOfFile(),
-                            encoding: .utf8
-                        ) ?? ""
-                        throw NSError(domain: "ResonaBackup", code: Int(process.terminationStatus), userInfo: [
-                            NSLocalizedDescriptionKey: message.isEmpty
-                                ? "zip exit \(process.terminationStatus)" : message
-                        ])
-                    }
-                    if fileManager.fileExists(atPath: destinationURL.path) {
-                        try fileManager.removeItem(at: destinationURL)
-                    }
-                    try fileManager.copyItem(at: temporaryZip, to: destinationURL)
+                    try DataStoragePaths.exportBackupArchive(from: rootURL, to: destinationURL)
                 }.value
                 self.setBackupStatusMessage?(
                     self.settings.l10n.tf("storage.backupExportDone", destinationURL.lastPathComponent))
@@ -411,35 +386,7 @@ final class MaintenanceCoordinator {
             guard let self else { return }
             do {
                 let importedCount = try await Task.detached(priority: .userInitiated) {
-                    let fileManager = FileManager.default
-                    let stagingDirectory = fileManager.temporaryDirectory
-                        .appendingPathComponent("resona-restore-\(UUID().uuidString)", isDirectory: true)
-                    try fileManager.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
-                    defer { try? fileManager.removeItem(at: stagingDirectory) }
-                    let process = Process()
-                    process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
-                    process.arguments = ["-q", "-o", archiveURL.path, "-d", stagingDirectory.path]
-                    let errorPipe = Pipe()
-                    process.standardOutput = FileHandle.nullDevice
-                    process.standardError = errorPipe
-                    try process.run()
-                    process.waitUntilExit()
-                    guard process.terminationStatus == 0 else {
-                        let message = String(
-                            data: errorPipe.fileHandleForReading.readDataToEndOfFile(),
-                            encoding: .utf8
-                        ) ?? ""
-                        throw NSError(domain: "ResonaBackup", code: Int(process.terminationStatus), userInfo: [
-                            NSLocalizedDescriptionKey: message.isEmpty
-                                ? "unzip exit \(process.terminationStatus)" : message
-                        ])
-                    }
-                    guard let backupRoot = DataStoragePaths.resolveUnpackedBackupRoot(in: stagingDirectory) else {
-                        throw NSError(domain: "ResonaBackup", code: -1, userInfo: [
-                            NSLocalizedDescriptionKey: "Invalid backup archive structure"
-                        ])
-                    }
-                    return try DataStoragePaths.mergeBackupData(from: backupRoot, to: targetRoot)
+                    try DataStoragePaths.importBackupArchive(from: archiveURL, to: targetRoot)
                 }.value
 
                 self.onStorageWillChange?()

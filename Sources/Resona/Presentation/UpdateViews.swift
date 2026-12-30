@@ -51,6 +51,7 @@ struct UpdateSheetView: View {
     @EnvironmentObject var settings: AppSettings
     @ObservedObject var updater: UpdateService
     @Environment(\.dismiss) private var dismiss
+    @State private var restartBlocked = false
 
     private var l: L10n { settings.l10n }
 
@@ -160,6 +161,19 @@ struct UpdateSheetView: View {
                       systemImage: "checkmark.circle.fill")
                     .font(Theme.TypeScale.uiControlMedium)
                     .foregroundStyle(.green)
+                if restartBlocked && appState.hasWorkBlockingTermination {
+                    Text(l.isChinese
+                         ? "请等待录音、导入或数据处理完成后再重启。"
+                         : "Wait for recording, importing, or data operations to finish before restarting.")
+                        .foregroundStyle(.secondary)
+                } else if updater.restartDidNotFinish {
+                    Text(l.isChinese
+                         ? "未能正常重启，更新未应用。请重试或打开安装包。"
+                         : "Resona could not restart normally. The update was not applied. Try again or open the installer.")
+                        .foregroundStyle(.secondary)
+                    Button(l.t("update.openInstaller")) { updater.openDownloadedInstaller() }
+                        .buttonStyle(SoftButtonStyle())
+                }
                 HStack {
                     Button(l.t("update.later")) {
                         dismiss()
@@ -167,7 +181,7 @@ struct UpdateSheetView: View {
                     .buttonStyle(SoftButtonStyle())
                     Spacer()
                     Button(l.t("update.restartNow")) {
-                        updater.confirmRestartAndApply()
+                        restartBlocked = !appState.confirmUpdateRestart()
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Theme.accent)

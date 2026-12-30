@@ -209,217 +209,148 @@ extension SessionStore {
         let recoveryService = FileRecordingRecoveryService(repository: store)
         let report = await recoveryService.recoverAll { candidates in
             await Task.detached(priority: .utility) {
-            guard !candidates.isEmpty else { return [] }
-            let fm = FileManager.default
-            var recoveredTitles: [String] = []
-            for candidate in candidates {
-                var recording = candidate.recording
-                let dir = candidate.directory
-                let micParts = candidate.micParts
-                let manifestFileExists = store.manifestExists(in: dir)
-                let hasManifest = store.loadManifest(in: dir) != nil
-                var recoveryFailed = false
-                // Clean any stranded intermediate merge files from an interrupted finalization.
-                let orphanedMerged = dir.appendingPathComponent("mic-merged.m4a")
-                if fm.fileExists(atPath: orphanedMerged.path) {
-                    try? fm.removeItem(at: orphanedMerged)
-                }
-                if let dirNames = try? fm.contentsOfDirectory(atPath: dir.path) {
-                    for name in dirNames where name.contains("-ckpt-merged.m4a") {
-                        try? fm.removeItem(at: dir.appendingPathComponent(name))
-                    }
-                }
-
-                // Step 1: Rescue closed 30s checkpoints for system and mic tracks.
-                let sysURL = dir.appendingPathComponent("system.m4a")
-                _ = try? CheckpointM4AAudioWriter.finalizeCheckpoints(
-                    in: dir, prefix: "system", into: sysURL, quarantineCorrupted: true)
-                let ckptDir = RollingCheckpointPolicy.checkpointDirectory(in: dir)
-                if let ckptNames = try? fm.contentsOfDirectory(atPath: ckptDir.path) {
-                    let prefixes = Set(ckptNames.compactMap { name -> String? in
-                        guard let range = name.range(of: "-ckpt-") else { return nil }
-                        return String(name[..<range.lowerBound])
-                    })
-                    for prefix in prefixes where prefix != "system" {
-                        let dst = dir.appendingPathComponent("\(prefix).m4a")
-                        _ = try? CheckpointM4AAudioWriter.finalizeCheckpoints(
-                            in: dir, prefix: prefix, into: dst, quarantineCorrupted: true)
-                    }
-                }
-
-                // Refresh mic parts after checkpoint rescue.
-                let refreshedContents = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
-                let refreshedMicNames = refreshedContents.filter {
-                    ($0.hasPrefix("mic-part") && $0.hasSuffix(".m4a")) || $0 == "mic.m4a"
-                }
-                let effectiveMicParts = refreshedMicNames.isEmpty
-                    ? micParts
-                    : InterruptedRecordingRecoveryPolicy
-                        .sortMicPartFilenames(refreshedMicNames)
-                        .map { dir.appendingPathComponent($0) }
-
-                let partFiles = effectiveMicParts.filter { $0.lastPathComponent.hasPrefix("mic-part") }
-                if !partFiles.isEmpty {
-                    let micURL = dir.appendingPathComponent("mic.m4a")
-                    var healthyParts: [URL] = []
-                    for part in effectiveMicParts {
-                        let size = (try? part.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-                        if size > 512, (try? AVAudioFile(forReading: part)) != nil {
-                            healthyParts.append(part)
-                        } else {
-                            let qDir = dir.appendingPathComponent("quarantined-broken-parts", isDirectory: true)
-                            try? fm.createDirectory(at: qDir, withIntermediateDirectories: true)
-                            let dst = qDir.appendingPathComponent(part.lastPathComponent)
-                            try? fm.removeItem(at: dst)
-                            try? fm.moveItem(at: part, to: dst)
-                        }
-                    }
-                    if healthyParts.count == 1, let sole = healthyParts.first {
-                        if sole != micURL {
-                            try? fm.removeItem(at: micURL)
-                            try? fm.moveItem(at: sole, to: micURL)
-                        }
-                    } else if healthyParts.count > 1 {
-                        let mergedURL = dir.appendingPathComponent("mic-merged.m4a")
-                        let savedOffsets = Self.loadMicPartOffsets(in: dir)
-                        do {
-                            if !savedOffsets.isEmpty {
-                                var timedParts: [MicPartMerger.TimedPart] = []
-                                for part in healthyParts {
-                                    let offset: TimeInterval
-                                    if part.lastPathComponent == "mic.m4a" {
-                                        offset = 0
-                                    } else {
-                                        offset = savedOffsets[part.lastPathComponent] ?? -1
-                                    }
-                                    timedParts.append(.init(url: part, startOffset: offset))
-                                }
-                                try MicPartMerger.merge(timedParts: timedParts, into: mergedURL)
-                            } else {
-                                try MicPartMerger.merge(parts: healthyParts, into: mergedURL)
-                            }
-                            try? fm.removeItem(at: micURL)
-                            try fm.moveItem(at: mergedURL, to: micURL)
-                            for part in partFiles { try? fm.removeItem(at: part) }
-                            Self.removeMicPartOffsets(in: dir)
-                        } catch {
-                            try? fm.removeItem(at: mergedURL)
-                            // Quarantine broken crash parts so startup recovery never loops indefinitely.
-                            let qDir = dir.appendingPathComponent("quarantined-broken-parts", isDirectory: true)
-                            try? fm.createDirectory(at: qDir, withIntermediateDirectories: true)
-                            for part in partFiles where fm.fileExists(atPath: part.path) {
-                                let dst = qDir.appendingPathComponent(part.lastPathComponent)
-                                try? fm.removeItem(at: dst)
-                                try? fm.moveItem(at: part, to: dst)
-                            }
-                        }
-                    }
-                }
-
-                if recording.endedAt == nil {
-                    let segments = store.loadSegments(in: dir)
-                    let audioDurations: [TimeInterval] = Track.allCases.compactMap { track in
-                        guard let url = RecordingStore.audioFileURL(for: track, in: dir),
-                              let file = try? AVAudioFile(forReading: url),
-                              file.processingFormat.sampleRate > 0 else { return nil }
-                        return Double(file.length) / file.processingFormat.sampleRate
-                    }
-                    let maxAudio = audioDurations.max()
-                    let modDate = (try? fm.attributesOfItem(atPath: dir.appendingPathComponent("segments.json").path))?[.modificationDate] as? Date
-                    recording.endedAt = InterruptedRecordingRecoveryPolicy.recoveredEndDate(
-                        startedAt: recording.startedAt,
-                        segments: segments,
-                        audioDuration: maxAudio,
-                        fallbackModDate: modDate
-                    )
+                var recoveredIDs: [String] = []
+                for candidate in candidates {
                     do {
-                        try store.save(recording: recording, segments: segments, in: dir)
+                        try Self.recoverRecording(candidate, store: store)
+                        recoveredIDs.append(candidate.recording.id)
                     } catch {
-                        recoveryFailed = true
-                        if hasManifest {
+                        let directory = candidate.directory
+                        if store.loadManifest(in: directory) != nil {
                             try? store.updateManifest(
-                                in: dir,
-                                lifecycle: .recoverable,
-                                failureMessage: error.localizedDescription
-                            )
+                                in: directory, lifecycle: .recoverable,
+                                failureMessage: error.localizedDescription)
+                        } else if !store.manifestExists(in: directory) {
+                            try? store.createManifest(
+                                for: candidate.recording, lifecycle: .recoverable,
+                                completedArtifacts: RecordingStore.artifactSet(in: directory),
+                                failureMessage: error.localizedDescription)
                         }
                     }
                 }
-                let artifacts = RecordingStore.artifactSet(in: dir)
-                let hasRequiredArtifacts = store.loadManifest(in: dir)?.isComplete(
-                    with: artifacts
-                ) ?? Set([RecordingArtifact.metadata, .segments, .markdown]).isSubset(of: artifacts)
-                let canComplete = !recoveryFailed && hasRequiredArtifacts
-                if hasManifest {
-                    if !canComplete {
-                        try? store.updateManifest(
-                            in: dir,
-                            lifecycle: .recoverable,
-                            failureMessage: recoveryFailed
-                                ? "Recovery could not persist the recording"
-                                : "Recovery is missing required recording artifacts"
-                        )
-                    } else {
-                        do {
-                            if let manifest = store.loadManifest(in: dir),
-                               manifest.lifecycle != .recoverable,
-                               manifest.lifecycle != .finalizing {
-                                try store.updateManifest(
-                                    in: dir,
-                                    lifecycle: .recoverable,
-                                    failureMessage: "Recovery resumed"
-                                )
-                            }
-                            if store.loadManifest(in: dir)?.lifecycle != .finalizing {
-                                try store.updateManifest(in: dir, lifecycle: .finalizing)
-                            }
-                            try store.updateManifest(
-                                in: dir,
-                                lifecycle: .completed,
-                                completedArtifacts: artifacts
-                            )
-                            recoveredTitles.append(recording.title)
-                        } catch {
-                            try? store.updateManifest(
-                                in: dir,
-                                lifecycle: .recoverable,
-                                failureMessage: error.localizedDescription
-                            )
-                        }
-                    }
-                } else if manifestFileExists {
-                    do {
-                        try store.createManifest(
-                            for: recording,
-                            lifecycle: .recoverable,
-                            completedArtifacts: artifacts,
-                            failureMessage: canComplete
-                                ? "Recovery resumed"
-                                : (recoveryFailed
-                                    ? "Recovery could not persist the recording"
-                                    : "Recovery is missing required recording artifacts")
-                        )
-                        if canComplete {
-                            try store.updateManifest(in: dir, lifecycle: .finalizing)
-                            try store.updateManifest(
-                                in: dir,
-                                lifecycle: .completed,
-                                completedArtifacts: artifacts,
-                                failureMessage: nil
-                            )
-                            recoveredTitles.append(recording.title)
-                        }
-                    } catch {
-                        continue
-                    }
-                } else {
-                    recoveredTitles.append(recording.title)
-                }
-            }
-            return recoveredTitles
+                return recoveredIDs
             }.value
         }
+        for result in report.results {
+            if case let .recoverable(reason) = result.outcome {
+                let message = settings.l10n.tf("session.persistenceFailed", "\(result.title): \(reason)")
+                persistenceNotice = message
+                onError?(message)
+                break
+            }
+        }
         return report.recoveredTitles
+    }
+
+    private nonisolated static func recoverRecording(_ candidate: RecordingRecoveryCandidate, store: RecordingStore) throws {
+        let fm = FileManager.default
+        let directory = candidate.directory
+        var recording = candidate.recording
+        guard let segments = store.readableSegments(in: directory) else {
+            throw CaptureError.message("Missing or unreadable segments.json")
+        }
+
+        try recoverAudio(in: directory, micParts: candidate.micParts)
+        let manifest = store.loadManifest(in: directory)
+        if manifest == nil, store.manifestExists(in: directory) {
+            try store.createManifest(for: recording, lifecycle: .recoverable,
+                                     completedArtifacts: RecordingStore.artifactSet(in: directory))
+        }
+        var recoveredEndDate: Date?
+        if recording.endedAt == nil {
+            let audioDurations = Track.allCases.compactMap { track -> TimeInterval? in
+                guard let url = RecordingStore.audioFileURL(for: track, in: directory),
+                      let file = try? AVAudioFile(forReading: url),
+                      file.processingFormat.sampleRate > 0 else { return nil }
+                return Double(file.length) / file.processingFormat.sampleRate
+            }
+            let segmentsURL = directory.appendingPathComponent("segments.json")
+            let modDate = (try? fm.attributesOfItem(atPath: segmentsURL.path))?[.modificationDate] as? Date
+            recoveredEndDate = InterruptedRecordingRecoveryPolicy.recoveredEndDate(
+                startedAt: recording.startedAt, segments: segments,
+                audioDuration: audioDurations.max(), fallbackModDate: modDate)
+            try store.save(recording: recording, segments: segments, in: directory)
+        }
+        var artifacts = RecordingStore.artifactSet(in: directory)
+        for (track, artifact) in [(Track.system, RecordingArtifact.systemAudio), (.mic, .micAudio)] {
+            if let url = RecordingStore.audioFileURL(for: track, in: directory), !AudioFileCommit.isReadable(url) {
+                artifacts.remove(artifact)
+            }
+        }
+        let required = manifest?.requiredArtifacts ?? [.metadata, .segments, .markdown]
+        guard artifacts.isSuperset(of: required) else {
+            throw RecordingManifestError.incompleteArtifacts(recordingID: recording.id)
+        }
+        if let recoveredEndDate {
+            recording.endedAt = recoveredEndDate
+            try store.saveMetadataOnly(recording: recording, in: directory)
+        }
+        if let lifecycle = store.loadManifest(in: directory)?.lifecycle {
+            if lifecycle != .finalizing {
+                if lifecycle != .recoverable {
+                    try store.updateManifest(in: directory, lifecycle: .recoverable)
+                }
+                try store.updateManifest(in: directory, lifecycle: .finalizing)
+            }
+            try store.updateManifest(in: directory, lifecycle: .completed, completedArtifacts: artifacts)
+        }
+    }
+
+    private nonisolated static func recoverAudio(in directory: URL, micParts: [URL]) throws {
+        let fm = FileManager.default
+        let checkpointDirectory = RollingCheckpointPolicy.checkpointDirectory(in: directory)
+        let initialNames = try fm.contentsOfDirectory(atPath: directory.path)
+        let checkpointNames = try AudioFileCommit.directoryExists(checkpointDirectory)
+            ? fm.contentsOfDirectory(atPath: checkpointDirectory.path) : []
+        var prefixes: Set<String> = ["system", "mic"]
+        prefixes.formUnion(micParts.compactMap { part in
+            let prefix = part.deletingPathExtension().lastPathComponent
+            return RecordingStore.legacyMergeTarget(for: "\(prefix)-ckpt-merged.m4a") == nil ? nil : prefix
+        })
+        prefixes.formUnion(initialNames.compactMap { name in
+            let target = FileRecordingRecoveryService.checkpointCommitTarget(for: name)
+                ?? RecordingStore.legacyMergeTarget(for: name)
+            return target.map { String($0.dropLast(".m4a".count)) }
+        })
+        for name in checkpointNames {
+            guard let marker = name.range(of: "-ckpt-") else { continue }
+            let prefix = String(name[..<marker.lowerBound])
+            if RecordingStore.legacyMergeTarget(for: "\(prefix)-ckpt-merged.m4a") != nil,
+               RollingCheckpointPolicy.chunkIndex(from: name, prefix: prefix) != nil {
+                prefixes.insert(prefix)
+            }
+        }
+        for prefix in prefixes.sorted() {
+            let output = directory.appendingPathComponent("\(prefix).m4a")
+            let finalized = try CheckpointM4AAudioWriter.finalizeCheckpoints(
+                in: directory, prefix: prefix, into: output, quarantineCorrupted: true)
+            if !finalized, !AudioFileCommit.isReadable(output),
+               initialNames.contains("\(prefix)-ckpt-merged.m4a")
+                || !RollingCheckpointPolicy.sortedChunkFilenames(checkpointNames, prefix: prefix).isEmpty {
+                throw CaptureError.message("No readable checkpoints for \(output.lastPathComponent)")
+            }
+        }
+
+        let names = try fm.contentsOfDirectory(atPath: directory.path)
+        let micNames = InterruptedRecordingRecoveryPolicy.sortMicPartFilenames(names.filter {
+            $0 == "mic.m4a" || RecordingStore.isMicPartFilename($0)
+        })
+        let offsets = loadMicPartOffsets(in: directory)
+        let timedParts = micNames.map { name in
+            MicPartMerger.TimedPart(url: directory.appendingPathComponent(name),
+                                   startOffset: name == "mic.m4a" ? 0 : offsets[name] ?? -1)
+        }
+        let micURL = directory.appendingPathComponent("mic.m4a")
+        try MicPartMerger.finalize(timedParts: timedParts, into: micURL)
+        let needsMic = micNames.contains { $0 != "mic.m4a" }
+            || names.contains(FileRecordingRecoveryService.micCommitFilename)
+            || names.contains("mic-merged.m4a")
+        if needsMic {
+            guard AudioFileCommit.isReadable(micURL) else {
+                throw CaptureError.message("No readable microphone audio")
+            }
+            removeMicPartOffsets(in: directory)
+        }
     }
 
     nonisolated static let micPartOffsetsFilename = "mic-part-offsets.json"

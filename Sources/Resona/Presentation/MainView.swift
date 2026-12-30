@@ -29,7 +29,13 @@ struct MainView: View {
     @State var focusPromptLoadedPath = ""
     @State var detailSearchExpanded = false
     @State var detailSearchQuery = ""
-    @State var detailSearchMatchIndex = 0
+    @State var detailSearchTargetID: UUID?
+    @State var detailSearchResult: TranscriptDetailSearchResult?
+    @State var detailSearchJump: (query: String, observedJumpToken: Int)?
+    @State var pendingTranscriptJumpToken: Int?
+    @FocusState var detailSearchFocused: Bool
+    @State var transcriptDetailCache = TranscriptDetailCache()
+    @State var transcriptSpeakerProfiles: [SpeakerProfile] = []
     @State var showRegeneratePopover = false
     @State var showTranslatePopover = false
     @State var showProofreadPopover = false
@@ -55,6 +61,10 @@ struct MainView: View {
         .frame(minWidth: MainWindowLayoutPolicy.minWindowWidth,
                minHeight: MainWindowLayoutPolicy.minWindowHeight)
         .background(MainWindowConfigurator().allowsHitTesting(false))
+        .onReceive(session.$segments) { _ in transcriptDetailCache.invalidateLive() }
+        .onReceive(library.$selectedEmbeddings) { _ in transcriptDetailCache.invalidateHistorySpeakers() }
+        .onReceive(appState.voiceprints.$profiles) { transcriptSpeakerProfiles = $0 }
+        .onChange(of: detailSearchFocused, initial: true) { spaceKeyMonitor.searchIsFocused = detailSearchFocused }
         .onAppear {
             spaceKeyMonitor.install(
                 canToggle: { [weak session, weak library, weak appState, weak setup] in
@@ -62,6 +72,7 @@ struct MainView: View {
                     return !setup.showOnboarding
                         && !session.isActive
                         && !session.isImportingMedia
+                        && !library.isLoadingSelection
                         && library.selectedRecording != nil
                         && library.playback.hasAudio
                         && appState.taggingSegment == nil
@@ -106,9 +117,12 @@ struct MainView: View {
         }
         .onChange(of: library.selectedRecordingID) {
             speakerFilterKey = nil
+            detailSearchTargetID = nil
+            detailSearchJump = nil
         }
         .onChange(of: session.isActive) {
             speakerFilterKey = nil
+            library.playback.setSpeakerFilter(nil)
         }
         .sheet(isPresented: $appState.showUpdateSheet) {
             UpdateSheetView(updater: appState.updater)
@@ -570,7 +584,12 @@ private struct MainWindowConfigurator: NSViewRepresentable {
                 frame.size.height = max(frame.height, minSize.height)
                 window.setFrame(frame, display: true)
             }
-            DispatchQueue.main.async {
+            let initialResponder = window.firstResponder
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let window, self?.window === window,
+                      window.firstResponder === initialResponder,
+                      !(initialResponder is NSTextView), !(initialResponder is NSTextField)
+                else { return }
                 window.makeFirstResponder(nil)
             }
         }
@@ -594,6 +613,7 @@ extension AppState {
 private final class PlaybackSpaceKeyMonitor: ObservableObject {
     var canToggle: () -> Bool = { false }
     var onToggle: () -> Void = {}
+    var searchIsFocused = false
     private var monitor: Any?
 
     func install(
@@ -606,23 +626,23 @@ private final class PlaybackSpaceKeyMonitor: ObservableObject {
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             guard event.keyCode == 49 else { return event }
-            let blockedMods: NSEvent.ModifierFlags = [.command, .option, .control]
+            let blockedMods: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
             guard event.modifierFlags.intersection(blockedMods).isEmpty else { return event }
             guard let window = event.window ?? NSApp.keyWindow,
-                  window.identifier == NSUserInterfaceItemIdentifier("resona-main")
-                    || window === NSApp.mainWindow,
+                  window.identifier == NSUserInterfaceItemIdentifier("resona-main"),
+                  window === NSApp.keyWindow,
                   window.attachedSheet == nil
             else { return event }
             if let responder = window.firstResponder {
-                if let textView = responder as? NSTextView, textView.isEditable {
+                if let textView = responder as? NSTextView, textView.isEditable || textView.isFieldEditor {
                     return event
                 }
                 if let textField = responder as? NSTextField, textField.isEditable {
                     return event
                 }
             }
-            guard self.canToggle() else { return event }
-            self.onToggle()
+            guard !self.searchIsFocused, self.canToggle() else { return event }
+            if !event.isARepeat { self.onToggle() }
             return nil
         }
     }

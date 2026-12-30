@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Local-first storage for recordings (meetings and voice memos alike):
@@ -496,26 +497,57 @@ final class RecordingStore: RecordingRepository {
     /// transcript segments, and no real audio frames written).
     func pruneEmptyInterruptedRecordings() {
         let fm = FileManager.default
-        for recording in list()
-        where recording.endedAt == nil
-            && recording.kind != .screenWatch {
-            let dir = directory(for: recording)
-            guard loadSegments(in: dir).isEmpty else { continue }
-            let hasAudioData = Track.allCases.contains { track in
-                guard let url = Self.audioFileURL(for: track, in: dir) else { return false }
-                let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-                let minBytes = url.pathExtension.lowercased() == "m4a" ? 512 : 4096
-                return size > minBytes
-            }
-            let ckptDir = RollingCheckpointPolicy.checkpointDirectory(in: dir)
-            let hasCheckpoints = ((try? fm.contentsOfDirectory(at: ckptDir, includingPropertiesForKeys: [.fileSizeKey])) ?? [])
-                .contains { url in
-                    url.pathExtension.lowercased() == "m4a"
-                        && ((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) > 512
-                }
-            if !hasAudioData && !hasCheckpoints {
-                try? fm.removeItem(at: dir)
-            }
+        for directory in recoveryDirectories() {
+            guard let recording = loadRecording(in: directory), recording.endedAt == nil,
+                  recording.kind.isLiveCaptureKind, recording.kind != .screenWatch,
+                  recording.directoryName == directory.lastPathComponent,
+                  let segments = readableSegments(in: directory), segments.isEmpty,
+                  let entries = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil),
+                  entries.allSatisfy({ isEmptyRecordingArtifact($0, recording: recording) }) else { continue }
+            try? fm.removeItem(at: directory)
+        }
+    }
+
+    func readableSegments(in directory: URL) -> [Segment]? {
+        let url = directory.appendingPathComponent("segments.json")
+        guard (try? DataStoragePaths.itemType(at: url)) == .typeRegular,
+              let data = try? Data(contentsOf: url) else { return nil }
+        return try? Self.decoder().decode([Segment].self, from: data).sorted { $0.start < $1.start }
+    }
+
+    private func recoveryDirectories() -> [URL] {
+        let fm = FileManager.default
+        return [rootURL, legacyRootURL].flatMap { root -> [URL] in
+            guard (try? DataStoragePaths.itemType(at: root)) == .typeDirectory,
+                  let entries = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return [] }
+            return entries.filter { (try? DataStoragePaths.itemType(at: $0)) == .typeDirectory }
+        }
+    }
+
+    private func isEmptyRecordingArtifact(_ url: URL, recording: Recording) -> Bool {
+        let fm = FileManager.default
+        guard let attributes = try? fm.attributesOfItem(atPath: url.path),
+              let type = attributes[.type] as? FileAttributeType else { return false }
+        let name = url.lastPathComponent
+        if name == RollingCheckpointPolicy.checkpointFolderName {
+            return type == .typeDirectory && (try? fm.contentsOfDirectory(atPath: url.path).isEmpty) == true
+        }
+        guard type == .typeRegular else { return false }
+        switch name {
+        case "segments.json":
+            return true
+        case "recording.json", "meeting.json":
+            return name == "\(metaBaseName(in: url.deletingLastPathComponent())).json"
+                && (try? Data(contentsOf: url)) != nil
+        case "recording.md", "meeting.md":
+            return name == "\(metaBaseName(in: url.deletingLastPathComponent())).md"
+                && (try? String(contentsOf: url, encoding: .utf8)) == markdown(recording: recording, segments: [])
+        case Self.manifestFilename:
+            return loadManifest(in: url.deletingLastPathComponent())?.lifecycle == .creating
+        case "mic.m4a", "mic.wav", "system.m4a", "system.wav":
+            return (attributes[.size] as? NSNumber)?.int64Value == 0
+        default:
+            return false
         }
     }
 
@@ -524,17 +556,25 @@ final class RecordingStore: RecordingRepository {
     func interruptedRecordingsNeedingRecovery() -> [(recording: Recording, directory: URL, micParts: [URL])] {
         let fm = FileManager.default
         var results: [(Recording, URL, [URL])] = []
-        for recording in list() where recording.kind.isLiveCaptureKind {
-            let dir = directory(for: recording)
+        for dir in recoveryDirectories() {
+            guard let recording = loadRecording(in: dir), recording.kind.isLiveCaptureKind,
+                  recording.directoryName == dir.lastPathComponent,
+                  let contents = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
             let manifest = loadManifest(in: dir)
             let manifestFileExists = manifestExists(in: dir)
-            let contents = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
-            let partNames = contents.filter {
-                $0.hasPrefix("mic-part") && $0.hasSuffix(".m4a")
-            }
+            let partNames = contents.filter(Self.isMicPartFilename)
             let ckptDir = RollingCheckpointPolicy.checkpointDirectory(in: dir)
             let ckptNames = (try? fm.contentsOfDirectory(atPath: ckptDir.path)) ?? []
             let hasCheckpoints = ckptNames.contains { $0.hasSuffix(".m4a") }
+            let hasOrphanedMerge = contents.contains { name in
+                guard let target = Self.legacyMergeTarget(for: name), !contents.contains(target) else { return false }
+                return (try? DataStoragePaths.itemType(at: dir.appendingPathComponent(name))) == .typeRegular
+            }
+            let hasPendingAudioCommit = contents.contains { name in
+                (name == FileRecordingRecoveryService.micCommitFilename
+                    || FileRecordingRecoveryService.checkpointCommitTarget(for: name) != nil)
+                    && (try? DataStoragePaths.itemType(at: dir.appendingPathComponent(name))) == .typeRegular
+            }
             let manifestNeedsRecovery: Bool = {
                 if manifestFileExists && manifest == nil { return true }
                 guard let lifecycle = manifest?.lifecycle else { return false }
@@ -544,7 +584,8 @@ final class RecordingStore: RecordingRepository {
                     || lifecycle == .finalizing
                     || lifecycle == .recoverable
             }()
-            guard manifestNeedsRecovery || InterruptedRecordingRecoveryPolicy.needsRecovery(
+            guard manifestNeedsRecovery || hasOrphanedMerge || hasPendingAudioCommit
+                    || InterruptedRecordingRecoveryPolicy.needsRecovery(
                 recording: recording,
                 micPartFilenames: partNames,
                 hasCheckpoints: hasCheckpoints
@@ -558,7 +599,29 @@ final class RecordingStore: RecordingRepository {
                 .map { dir.appendingPathComponent($0) }
             results.append((recording, dir, sortedURLs))
         }
-        return results
+        return results.sorted { $0.0.startedAt > $1.0.startedAt }
+    }
+
+    static func legacyMergeTarget(for filename: String) -> String? {
+        if filename == "mic-merged.m4a" { return "mic.m4a" }
+        let suffix = "-ckpt-merged.m4a"
+        guard filename.hasSuffix(suffix) else { return nil }
+        let prefix = String(filename.dropLast(suffix.count))
+        return isCheckpointTrack(prefix) ? "\(prefix).m4a" : nil
+    }
+
+    private static func isCheckpointTrack(_ prefix: String) -> Bool {
+        Track.allCases.contains { $0.rawValue == prefix }
+            || isMicPartFilename("\(prefix).m4a")
+    }
+
+    static func isMicPartFilename(_ name: String) -> Bool {
+        let prefix = "mic-part"
+        let suffix = ".m4a"
+        guard name.hasPrefix(prefix), name.hasSuffix(suffix), name.count > prefix.count + suffix.count else {
+            return false
+        }
+        return name.dropFirst(prefix.count).dropLast(suffix.count).utf8.allSatisfy { (48...57).contains($0) }
     }
 
     /// Total bytes of the library (both roots), for the storage readout.
@@ -765,43 +828,7 @@ enum DataStoragePaths {
     /// without overwriting existing items in `targetRoot`.
     @discardableResult
     static func migrateUserData(from sourceRoot: URL, to targetRoot: URL) throws -> Int {
-        let src = sourceRoot.standardizedFileURL
-        let dst = targetRoot.standardizedFileURL
-        guard src != dst else { return 0 }
-        let fm = FileManager.default
-        try fm.createDirectory(at: dst, withIntermediateDirectories: true)
-        var copiedItems = 0
-
-        for subdir in ["recordings", "meetings", "digests", "skills", "agent", "templates"] {
-            let srcSub = src.appendingPathComponent(subdir, isDirectory: true)
-            guard fm.fileExists(atPath: srcSub.path) else { continue }
-            let dstSub = dst.appendingPathComponent(subdir, isDirectory: true)
-            try fm.createDirectory(at: dstSub, withIntermediateDirectories: true)
-            let children = try fm.contentsOfDirectory(at: srcSub, includingPropertiesForKeys: nil)
-            for child in children {
-                let targetChild = dstSub.appendingPathComponent(child.lastPathComponent)
-                if !fm.fileExists(atPath: targetChild.path) {
-                    try fm.copyItem(at: child, to: targetChild)
-                    copiedItems += 1
-                }
-            }
-        }
-
-        for filename in [
-            "voiceprints.json",
-            "glossary-asr.tsv",
-            "library-qa.json",
-            "pet-chat-history.json",
-        ] {
-            let srcFile = src.appendingPathComponent(filename)
-            guard fm.fileExists(atPath: srcFile.path) else { continue }
-            let dstFile = dst.appendingPathComponent(filename)
-            if !fm.fileExists(atPath: dstFile.path) {
-                try fm.copyItem(at: srcFile, to: dstFile)
-                copiedItems += 1
-            }
-        }
-        return copiedItems
+        try transferUserData(from: sourceRoot, to: targetRoot, merging: false)
     }
 
     static let backupTopLevelDirectories = [
@@ -813,14 +840,14 @@ enum DataStoragePaths {
 
     /// Lists existing top-level folders & data files in `root` eligible for `.resona` archive export.
     static func presentBackupEntries(in root: URL) -> [String] {
-        let fm = FileManager.default
         return (backupTopLevelDirectories + backupTopLevelFiles).filter { name in
-            fm.fileExists(atPath: root.appendingPathComponent(name).path)
+            (try? itemType(at: root.appendingPathComponent(name))) != nil
         }
     }
 
     /// Resolves the root folder inside an unpacked archive (handles direct root or single wrapping folder).
     static func resolveUnpackedBackupRoot(in stagingRoot: URL) -> URL? {
+        guard (try? itemType(at: stagingRoot)) == .typeDirectory else { return nil }
         if !presentBackupEntries(in: stagingRoot).isEmpty {
             return stagingRoot
         }
@@ -830,15 +857,10 @@ enum DataStoragePaths {
             includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) else { return nil }
-        for child in children {
-            var isDir: ObjCBool = false
-            if fm.fileExists(atPath: child.path, isDirectory: &isDir),
-               isDir.boolValue,
-               !presentBackupEntries(in: child).isEmpty {
-                return child
-            }
+        let candidates = children.filter {
+            (try? itemType(at: $0)) == .typeDirectory && !presentBackupEntries(in: $0).isEmpty
         }
-        return nil
+        return candidates.count == 1 ? candidates.first : nil
     }
 
     /// Non-destructively restores content from an unpacked backup folder into `targetRoot`:
@@ -846,53 +868,403 @@ enum DataStoragePaths {
     /// and glossary rules union without duplicates.
     @discardableResult
     static func mergeBackupData(from backupRoot: URL, to targetRoot: URL) throws -> Int {
-        let imported = try migrateUserData(from: backupRoot, to: targetRoot)
-        let fm = FileManager.default
-        var merged = imported
+        try transferUserData(from: backupRoot, to: targetRoot, merging: true)
+    }
 
-        // Merge missing voiceprint profiles when target voiceprints.json already exists.
-        let srcVP = backupRoot.appendingPathComponent("voiceprints.json")
-        let dstVP = targetRoot.appendingPathComponent("voiceprints.json")
-        if fm.fileExists(atPath: srcVP.path),
-           fm.fileExists(atPath: dstVP.path),
-           let srcData = try? Data(contentsOf: srcVP),
-           let dstData = try? Data(contentsOf: dstVP),
-           let srcProfiles = try? RecordingStore.decoder().decode([SpeakerProfile].self, from: srcData),
-           var dstProfiles = try? RecordingStore.decoder().decode([SpeakerProfile].self, from: dstData) {
-            let existingIDs = Set(dstProfiles.map(\.id))
-            let added = srcProfiles.filter { !existingIDs.contains($0.id) }
-            if !added.isEmpty {
-                dstProfiles.append(contentsOf: added)
-                if let encoded = try? RecordingStore.encoder().encode(dstProfiles) {
-                    try encoded.write(to: dstVP, options: .atomic)
-                    merged += added.count
+    static func exportBackupArchive(from sourceRoot: URL, to destination: URL) throws {
+        let fm = FileManager.default
+        let root = try canonicalLocation(sourceRoot)
+        let entries = try validatedEntries(in: root)
+        guard !entries.isEmpty else { throw backupError("No content to back up") }
+        let parent = try canonicalLocation(destination.standardizedFileURL.deletingLastPathComponent())
+        let output = parent.appendingPathComponent(destination.lastPathComponent)
+        for name in backupTopLevelDirectories + backupTopLevelFiles {
+            guard !isWithin(output, root.appendingPathComponent(name)) else {
+                throw backupError("Cannot export a backup over stored data: \(output.path)")
+            }
+        }
+        if let type = try itemType(at: output), type != .typeRegular {
+            throw backupError("Invalid backup destination: \(output.path)")
+        }
+        let workspace = try temporaryDirectory(in: parent, prefix: "resona-backup")
+        defer { removeWorkspace(workspace) }
+        let archive = workspace.appendingPathComponent("backup.zip")
+        try runArchiveTool("zip", ["-r", "-y", "-q", "-MM", archive.path] + entries, in: root)
+        try validateArchiveEntries(in: archive)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: archive.path)
+        guard rename(archive.path, output.path) == 0 else { throw posixError(at: output) }
+    }
+
+    static func importBackupArchive(from archive: URL, to targetRoot: URL) throws -> Int {
+        let fm = FileManager.default
+        let workspace = try temporaryDirectory(in: fm.temporaryDirectory, prefix: "resona-restore")
+        defer { removeWorkspace(workspace) }
+        let snapshot = workspace.appendingPathComponent("backup.zip")
+        guard try itemType(at: archive) == .typeRegular else {
+            throw backupError("Invalid backup file: \(archive.path)")
+        }
+        try fm.copyItem(at: archive, to: snapshot)
+        guard try itemType(at: snapshot) == .typeRegular else {
+            throw backupError("Backup changed while being copied: \(archive.path)")
+        }
+        let staging = workspace.appendingPathComponent("unpacked", isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        try validateArchiveEntries(in: snapshot)
+        try runArchiveTool("tar", ["-xkf", snapshot.path, "-C", staging.path,
+            "--no-same-owner", "--no-same-permissions", "--no-mac-metadata", "--no-acls",
+            "--no-xattrs", "--no-fflags"])
+        try validateTree(at: staging)
+        guard let root = resolveUnpackedBackupRoot(in: staging) else {
+            throw backupError("Invalid backup archive structure")
+        }
+        return try mergeBackupData(from: root, to: targetRoot)
+    }
+
+    private static func validateArchiveEntries(in archive: URL) throws {
+        try runArchiveTool("unzip", ["-Z", "-t", archive.path])
+        let names = try runArchiveTool("tar", ["-tf", archive.path])
+        guard !names.isEmpty else { throw backupError("Empty backup archive") }
+        for line in names.split(separator: "\n") {
+            guard !line.hasPrefix("/"), !line.contains("\\"),
+                  !line.split(separator: "/").contains("..") else {
+                throw backupError("Unsafe path in backup: \(line)")
+            }
+        }
+        let details = try runArchiveTool("tar", ["-tvf", archive.path])
+        guard details.split(separator: "\n").allSatisfy({ $0.first == "-" || $0.first == "d" }) else {
+            throw backupError("Backup contains links or unsupported file types")
+        }
+    }
+
+    private struct PendingWrite {
+        let staged: URL
+        let destination: URL
+        let original: Data?
+
+        func publish() throws {
+            if let original {
+                guard try DataStoragePaths.itemType(at: destination) == .typeRegular,
+                      try Data(contentsOf: destination) == original else {
+                    throw DataStoragePaths.backupError("Storage changed during restore: \(destination.path)")
+                }
+            }
+            let flags = original == nil ? RENAME_EXCL : RENAME_SWAP
+            guard renamex_np(staged.path, destination.path, UInt32(flags)) == 0 else {
+                throw DataStoragePaths.posixError(at: destination)
+            }
+        }
+
+        func rollback() throws {
+            let flags = original == nil ? RENAME_EXCL : RENAME_SWAP
+            guard renamex_np(destination.path, staged.path, UInt32(flags)) == 0 else {
+                throw DataStoragePaths.posixError(at: destination)
+            }
+        }
+    }
+
+    private static func transferUserData(from sourceRoot: URL, to targetRoot: URL, merging: Bool) throws -> Int {
+        let fm = FileManager.default
+        let source = try canonicalLocation(sourceRoot)
+        let target = try canonicalLocation(targetRoot)
+        if source.path == target.path { return 0 }
+        guard !isWithin(source, target), !isWithin(target, source) else {
+            throw backupError("Source and destination data folders overlap")
+        }
+        let entries = try validatedEntries(in: source)
+        var created: [URL] = []
+        var workspace: URL?
+        var published: [PendingWrite] = []
+        var preserveWorkspace = false
+        var succeeded = false
+        defer {
+            if let workspace, !preserveWorkspace { removeWorkspace(workspace) }
+            if !succeeded {
+                for folder in created.reversed() { _ = rmdir(folder.path) }
+            }
+        }
+        try createTargetDirectory(target, created: &created)
+        guard !entries.isEmpty else {
+            succeeded = true
+            return 0
+        }
+        let staging = try temporaryDirectory(in: target, prefix: "resona-transfer")
+        workspace = staging
+        var pending: [PendingWrite] = []
+        var count = 0
+
+        func stageCopy(_ from: URL, to destination: URL) throws {
+            let staged = staging.appendingPathComponent(String(pending.count))
+            try fm.copyItem(at: from, to: staged)
+            pending.append(PendingWrite(staged: staged, destination: destination, original: nil))
+        }
+
+        for name in entries {
+            let from = source.appendingPathComponent(name)
+            let to = target.appendingPathComponent(name)
+            let destinationType = try itemType(at: to)
+            if backupTopLevelDirectories.contains(name) {
+                guard destinationType == nil || destinationType == .typeDirectory else {
+                    throw backupError("Not a storage directory: \(to.path)")
+                }
+                let children = try fm.contentsOfDirectory(at: from, includingPropertiesForKeys: nil)
+                let opposite = name == "recordings" ? "meetings" : name == "meetings" ? "recordings" : nil
+                let oppositeRoot = opposite.map { target.appendingPathComponent($0) }
+                if let oppositeRoot, let type = try itemType(at: oppositeRoot), type != .typeDirectory {
+                    throw backupError("Not a storage directory: \(oppositeRoot.path)")
+                }
+                let added = try children.filter { child in
+                    let childName = child.lastPathComponent
+                    if let oppositeRoot, try itemType(at: oppositeRoot.appendingPathComponent(childName)) != nil {
+                        return false
+                    }
+                    return try itemType(at: to.appendingPathComponent(childName)) == nil
+                }
+                if destinationType == nil {
+                    let staged = staging.appendingPathComponent(String(pending.count), isDirectory: true)
+                    try fm.createDirectory(at: staged, withIntermediateDirectories: false)
+                    for child in added {
+                        try fm.copyItem(at: child, to: staged.appendingPathComponent(child.lastPathComponent))
+                    }
+                    pending.append(PendingWrite(staged: staged, destination: to, original: nil))
+                } else {
+                    for child in added {
+                        try stageCopy(child, to: to.appendingPathComponent(child.lastPathComponent))
+                    }
+                }
+                count += added.count
+            } else if merging && name == "voiceprints.json" {
+                guard destinationType == nil || destinationType == .typeRegular else {
+                    throw backupError("Not a storage file: \(to.path)")
+                }
+                let incoming = try readVoiceprints(at: from)
+                let existing = try destinationType.map { _ in try readVoiceprints(at: to) }
+                let ids = Set(existing?.profiles.map(\.id) ?? [])
+                let added = incoming.profiles.filter { !ids.contains($0.id) }
+                if let existing, added.isEmpty, !existing.legacy { continue }
+                let staged = staging.appendingPathComponent(String(pending.count))
+                try JSONEncoder().encode((existing?.profiles ?? []) + added).write(to: staged)
+                try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: staged.path)
+                pending.append(PendingWrite(staged: staged, destination: to, original: existing?.data))
+                count += existing == nil ? 1 : added.count
+            } else if destinationType == nil {
+                try stageCopy(from, to: to)
+                count += 1
+            } else if merging && name == "glossary-asr.tsv" {
+                guard destinationType == .typeRegular else {
+                    throw backupError("Not a storage file: \(to.path)")
+                }
+                let original = try Data(contentsOf: to)
+                if let (merged, added) = try mergedGlossary(from: from, original: original) {
+                    let staged = staging.appendingPathComponent(String(pending.count))
+                    try merged.write(to: staged)
+                    pending.append(PendingWrite(staged: staged, destination: to, original: original))
+                    count += added
                 }
             }
         }
 
-        // Union glossary-asr.tsv rules without duplicates.
-        let srcGlossary = backupRoot.appendingPathComponent("glossary-asr.tsv")
-        let dstGlossary = targetRoot.appendingPathComponent("glossary-asr.tsv")
-        if fm.fileExists(atPath: srcGlossary.path),
-           fm.fileExists(atPath: dstGlossary.path),
-           let srcText = try? String(contentsOf: srcGlossary, encoding: .utf8),
-           let dstText = try? String(contentsOf: dstGlossary, encoding: .utf8) {
-            let existingLines = Set(
-                dstText.components(separatedBy: .newlines)
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty }
-            )
-            let newLines = srcText.components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty && !existingLines.contains($0) }
-            if !newLines.isEmpty {
-                let prefix = dstText.hasSuffix("\n") || dstText.isEmpty ? "" : "\n"
-                let combined = dstText + prefix + newLines.joined(separator: "\n") + "\n"
-                try combined.write(to: dstGlossary, atomically: true, encoding: .utf8)
-                merged += newLines.count
+        do {
+            for write in pending {
+                try write.publish()
+                published.append(write)
+            }
+        } catch {
+            var failures: [String] = []
+            for write in published.reversed() {
+                do { try write.rollback() } catch { failures.append(error.localizedDescription) }
+            }
+            if !failures.isEmpty {
+                preserveWorkspace = true
+                throw backupError("\(error.localizedDescription); rollback failed: \(failures.joined(separator: "; ")). Staged data kept at \(staging.path)")
+            }
+            throw error
+        }
+        succeeded = true
+        return count
+    }
+
+    private static func readVoiceprints(at url: URL) throws -> (profiles: [SpeakerProfile], data: Data, legacy: Bool) {
+        let data = try Data(contentsOf: url)
+        let current = try? JSONDecoder().decode([SpeakerProfile].self, from: data)
+        guard let profiles = current ?? (try? RecordingStore.decoder().decode([SpeakerProfile].self, from: data)) else {
+            throw backupError("Invalid voiceprint archive: \(url.path)")
+        }
+        var ids = Set<String>()
+        for profile in profiles {
+            guard !profile.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  ids.insert(profile.id).inserted, profile.sampleCount > 0,
+                  profile.createdAt.timeIntervalSinceReferenceDate.isFinite,
+                  profile.updatedAt.timeIntervalSinceReferenceDate.isFinite,
+                  !VoiceprintVector.l2Normalize(profile.centroid).isEmpty,
+                  profile.samples.map({ samples in
+                      !samples.isEmpty && samples.count <= 8 && samples.count <= profile.sampleCount
+                          && samples.allSatisfy {
+                              $0.count == profile.centroid.count && !VoiceprintVector.l2Normalize($0).isEmpty
+                          }
+                  }) ?? true else {
+                throw backupError("Invalid voiceprint profile in \(url.path)")
             }
         }
-        return merged
+        return (profiles, data, current == nil)
+    }
+
+    private static func mergedGlossary(from source: URL, original: Data) throws -> (Data, Int)? {
+        let incoming = try Data(contentsOf: source)
+        guard let existing = String(data: original, encoding: .utf8),
+              let candidates = String(data: incoming, encoding: .utf8) else { return nil }
+        func lines(_ text: String) -> [String] {
+            text.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        var seen = Set(lines(existing))
+        let added = lines(candidates).filter { seen.insert($0).inserted }
+        guard !added.isEmpty else { return nil }
+        let separator = existing.isEmpty || existing.hasSuffix("\n") ? "" : "\n"
+        return (Data((existing + separator + added.joined(separator: "\n") + "\n").utf8), added.count)
+    }
+
+    private static func validatedEntries(in root: URL) throws -> [String] {
+        if let type = try itemType(at: root), type != .typeDirectory {
+            throw backupError("Not a storage directory: \(root.path)")
+        }
+        var entries: [String] = []
+        for name in backupTopLevelDirectories + backupTopLevelFiles {
+            let url = root.appendingPathComponent(name)
+            guard let type = try itemType(at: url) else { continue }
+            let expected: FileAttributeType = backupTopLevelDirectories.contains(name) ? .typeDirectory : .typeRegular
+            guard type == expected else { throw backupError("Invalid storage entry: \(url.path)") }
+            try validateTree(at: url)
+            if name == "recordings" || name == "meetings" {
+                for folder in try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil) {
+                    try validateRecordingPath(in: folder)
+                }
+            }
+            entries.append(name)
+        }
+        return entries
+    }
+
+    private static func validateRecordingPath(in folder: URL) throws {
+        guard try itemType(at: folder) == .typeDirectory else { return }
+        for name in ["recording.json", "meeting.json"] {
+            let url = folder.appendingPathComponent(name)
+            guard try itemType(at: url) == .typeRegular else { continue }
+            let data = try Data(contentsOf: url)
+            if let recording = try? RecordingStore.decoder().decode(Recording.self, from: data),
+               recording.directoryName != folder.lastPathComponent {
+                throw backupError("Recording metadata points outside its own folder: \(url.path)")
+            }
+        }
+    }
+
+    private static func validateTree(at url: URL) throws {
+        guard !url.lastPathComponent.contains("\\"),
+              !url.lastPathComponent.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+            throw backupError("Unsafe backup filename: \(url.path)")
+        }
+        switch try itemType(at: url) {
+        case .typeRegular:
+            return
+        case .typeDirectory:
+            for child in try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil) {
+                try validateTree(at: child)
+            }
+        default:
+            throw backupError("Unsupported storage entry: \(url.path)")
+        }
+    }
+
+    fileprivate static func itemType(at url: URL) throws -> FileAttributeType? {
+        do {
+            return try FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return nil
+        }
+    }
+
+    private static func canonicalLocation(_ url: URL) throws -> URL {
+        let location = url.standardizedFileURL
+        if try itemType(at: location) != nil { return location.resolvingSymlinksInPath() }
+        let parent = location.deletingLastPathComponent()
+        guard parent.path != location.path else { return location }
+        return try canonicalLocation(parent).appendingPathComponent(location.lastPathComponent)
+    }
+
+    private static func isWithin(_ path: URL, _ root: URL) -> Bool {
+        let components = path.pathComponents
+        let prefix = root.pathComponents
+        return components.count >= prefix.count && zip(components, prefix).allSatisfy {
+            $0.0.caseInsensitiveCompare($0.1) == .orderedSame
+        }
+    }
+
+    private static func createTargetDirectory(_ url: URL, created: inout [URL]) throws {
+        if let type = try itemType(at: url) {
+            guard type == .typeDirectory else { throw backupError("Not a storage directory: \(url.path)") }
+            return
+        }
+        try createTargetDirectory(url.deletingLastPathComponent(), created: &created)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        created.append(url)
+    }
+
+    private static func temporaryDirectory(in parent: URL, prefix: String) throws -> URL {
+        let url = parent.appendingPathComponent(".\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        return url
+    }
+
+    private static func removeWorkspace(_ workspace: URL) {
+        let fm = FileManager.default
+        do {
+            try fm.removeItem(at: workspace)
+        } catch {
+            func unlockDirectories(in directory: URL) {
+                guard (try? itemType(at: directory)) == .typeDirectory else { return }
+                _ = chmod(directory.path, 0o700)
+                for child in (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] {
+                    unlockDirectories(in: child)
+                }
+            }
+            unlockDirectories(in: workspace)
+            try? fm.removeItem(at: workspace)
+        }
+    }
+
+    @discardableResult
+    private static func runArchiveTool(_ tool: String, _ arguments: [String], in directory: URL? = nil) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/\(tool)")
+        process.arguments = arguments
+        process.currentDirectoryURL = directory
+        var environment = ProcessInfo.processInfo.environment
+        for key in ["ZIPOPT", "UNZIP", "UNZIPOPT", "ZIPINFO", "ZIPINFOOPT"] {
+            environment.removeValue(forKey: key)
+        }
+        environment["LC_ALL"] = "en_US.UTF-8"
+        process.environment = environment
+        process.standardInput = FileHandle.nullDevice
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let message = String(decoding: data, as: UTF8.self)
+        guard process.terminationStatus == 0 else {
+            throw backupError(message.isEmpty ? "\(tool) exit \(process.terminationStatus)" : message)
+        }
+        return message
+    }
+
+    private static func backupError(_ message: String) -> NSError {
+        NSError(domain: "ResonaBackup", code: -1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    private static func posixError(at url: URL) -> NSError {
+        NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: url.path])
     }
 }
 

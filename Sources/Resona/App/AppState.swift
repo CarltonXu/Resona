@@ -715,6 +715,17 @@ final class AppState: ObservableObject {
         maintenanceCoordinator.skipAvailableUpdate()
     }
 
+    var hasWorkBlockingTermination: Bool {
+        SessionPolicy.isSessionBusy(state: session.state, isImportingMedia: session.isImportingMedia)
+            || session.isFinalizing || maintenanceCoordinator.isRecovering || isBackupBusy || isMigratingStorage
+    }
+
+    func confirmUpdateRestart() -> Bool {
+        let canRestart = !hasWorkBlockingTermination
+        updater.confirmRestartAndApply(canRestart: canRestart)
+        return canRestart
+    }
+
 
     func generateMinutes() {
         // Detail still shows the previous recording while a

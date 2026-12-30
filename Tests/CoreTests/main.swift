@@ -292,6 +292,53 @@ do {
     check(!gate.snapshot.flushCompleted && gate.snapshot.inFlight == 0, "gate reset")
 }
 
+do {
+    var schedule = LivePersistenceSchedule()
+    let session = UUID()
+    let nextSession = UUID()
+    let start = ContinuousClock().now
+    func at(_ milliseconds: Int) -> ContinuousClock.Instant { start + .milliseconds(milliseconds) }
+
+    let burst = schedule.schedule(sessionID: session, state: .recording, now: at(0))!
+    checkEqual(schedule.action(for: burst, activeSessionID: session, state: .recording, now: at(0)),
+               .sleep(until: at(2_000)), "live persistence: quiet delay is two seconds")
+    let extraTasks = stride(from: 10, through: 5_000, by: 10).compactMap { time in
+        schedule.schedule(sessionID: session, state: .recording, now: at(time))
+    }
+    check(extraTasks.isEmpty, "live persistence: frequent input reuses one task")
+    checkEqual(schedule.action(for: burst, activeSessionID: session, state: .recording, now: at(4_999)),
+               .sleep(until: at(5_000)), "live persistence: frequent input cannot move the hard deadline")
+    checkEqual(schedule.action(for: burst, activeSessionID: session, state: .recording, now: at(5_000)),
+               .save, "live persistence: saves under continuous input")
+    checkEqual(schedule.action(for: burst, activeSessionID: session, state: .recording, now: at(5_000)),
+               .discard, "live persistence: consumed task cannot write twice")
+
+    let retry = schedule.schedule(sessionID: session, state: .recording, now: at(5_010))!
+    checkEqual(schedule.schedule(sessionID: session, state: .paused, now: at(5_500)), nil,
+               "live persistence: paused changes share the retry task")
+    checkEqual(schedule.action(for: retry, activeSessionID: session, state: .paused, now: at(7_010)),
+               .sleep(until: at(7_500)), "live persistence: continues to debounce an ordinary burst")
+    checkEqual(schedule.action(for: retry, activeSessionID: session, state: .paused, now: at(7_500)),
+               .save, "live persistence: an unsuccessful save can be retried on the next change")
+
+    let beforeUndo = schedule.schedule(sessionID: session, state: .recording, now: at(8_000))!
+    schedule.cancel()
+    let beforeStop = schedule.schedule(sessionID: session, state: .recording, now: at(9_000))!
+    checkEqual(schedule.action(for: beforeUndo, activeSessionID: session, state: .recording, now: at(10_000)),
+               .discard, "live persistence: task canceled by undo cannot write")
+    checkEqual(schedule.action(for: beforeStop, activeSessionID: session, state: .stopping, now: at(11_000)),
+               .discard, "live persistence: stopping delegates writes to finalization")
+    checkEqual(schedule.schedule(sessionID: session, state: .stopping, now: at(11_000)), nil,
+               "live persistence: drain callbacks do not arm a periodic write")
+    checkEqual(schedule.action(for: beforeStop, activeSessionID: nextSession, state: .recording, now: at(11_000)),
+               .discard, "live persistence: stale session cannot write even if cancellation was missed")
+    let next = schedule.schedule(sessionID: nextSession, state: .recording, now: at(11_000))!
+    checkEqual(schedule.action(for: beforeStop, activeSessionID: nextSession, state: .recording, now: at(13_000)),
+               .discard, "live persistence: stopped session cannot consume the next session's write")
+    checkEqual(schedule.action(for: next, activeSessionID: nextSession, state: .recording, now: at(13_000)),
+               .save, "live persistence: new session gets an independent deadline")
+}
+
 
 // MARK: - Update domain (sample slice characterization + P1-9)
 
@@ -6542,7 +6589,7 @@ do {
         check(false, "backup: should resolve staging folder")
     }
     if let mergedVPData = try? Data(contentsOf: targetRoot.appendingPathComponent("voiceprints.json")),
-       let mergedProfiles = try? RecordingStore.decoder().decode([SpeakerProfile].self, from: mergedVPData) {
+       let mergedProfiles = try? JSONDecoder().decode([SpeakerProfile].self, from: mergedVPData) {
         checkEqual(Set(mergedProfiles.map(\.id)), Set(["sp1", "sp2"]),
                    "backup: merges voiceprint profiles without clobbering existing profiles")
     } else {
@@ -7291,6 +7338,29 @@ func runSpeakerDecisionTests() {
                "speaker decision: reset clears clusters and continuity")
 }
 
+do {
+    let names = ["mic-part2.m4a", "mic-part10.m4a", "mic-part.m4a", "mic-part+2.m4a", "mic-part2-ckpt-merged.m4a"]
+    checkEqual(names.filter(RecordingStore.isMicPartFilename), ["mic-part2.m4a", "mic-part10.m4a"],
+               "recovery: only numbered mic files are merge inputs")
+    checkEqual(FileRecordingRecoveryService.checkpointCommitTarget(for: ".mic-part2.m4a.checkpoints.json"),
+               "mic-part2.m4a", "recovery: mic part checkpoint journal identifies its exact target")
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let store = RecordingStore(rootURL: root, legacyRootURL: root.appendingPathComponent("legacy"))
+    defer { try? FileManager.default.removeItem(at: root) }
+    let recovered = try store.create(kind: .memo, title: "Same title").recording
+    let failed = try store.create(kind: .memo, title: "Same title")
+    try store.updateManifest(in: failed.directory, lifecycle: .recoverable, failureMessage: "Checkpoint failed")
+    let service = FileRecordingRecoveryService(repository: store)
+    let report = await service.recoverAll { _ in [recovered.id] }
+    checkEqual(report.results.first { $0.recordingID == recovered.id }?.outcome,
+               .recovered, "recovery: successful ID is reported as recovered")
+    checkEqual(report.results.first { $0.recordingID == failed.recording.id }?.outcome,
+               .recoverable("Checkpoint failed"), "recovery: same-title failure keeps its own outcome and cause")
+    checkEqual(report.recoveredTitles, [recovered.title], "recovery: public report preserves the display title")
+} catch {
+    check(false, "recovery: could not create same-title test fixtures: \(error)")
+}
+
 runTranscriptEvidenceTests()
 runSpeakerEditTests()
 runSpeakerMergeSuggestionTests()
@@ -7298,6 +7368,8 @@ runSpeakerTimelineTests()
 runSpeakerDecisionTests()
 runVoiceprintSamplesTests()
 runReclusterTests()
+runTranscriptPerformanceTests()
+runBackupSafetyTests()
 
 if failures.isEmpty {
     print("All \(checks) core checks passed.")

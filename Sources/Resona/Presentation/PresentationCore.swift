@@ -256,3 +256,221 @@ enum MainWindowLayoutPolicy {
         min(panelWidth, max(280, detailWidth - 32))
     }
 }
+
+enum TranscriptDisplayPolicy {
+    static func speakerKey(for segment: Segment) -> String {
+        segment.speakerID ?? "__track_\(segment.track.rawValue)"
+    }
+
+    static func matches(_ text: String, query: String) -> Bool {
+        text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+    }
+
+    static func previewGroups(_ previews: [Track: Segment], filter: String?) -> [TranscriptTurnGroup] {
+        TranscriptTurnGrouper.group(previews.values.filter {
+            filter == nil || speakerKey(for: $0) == filter
+        }.sorted { $0.start < $1.start })
+    }
+
+    static func matchIndex(current: Int?, delta: Int, count: Int) -> Int? {
+        guard count > 0 else { return nil }
+        guard delta != 0, let current else { return delta < 0 ? count - 1 : 0 }
+        return (current + delta + count) % count
+    }
+}
+
+struct TranscriptSearchMatches {
+    var ids: [UUID] = []
+    var positions: [UUID: Int] = [:]
+
+    static func collect(in segments: [Segment], query: String) -> Self {
+        guard !query.isEmpty else { return Self() }
+        var result = Self()
+        for (index, segment) in segments.enumerated() {
+            if index.isMultiple(of: 64), Task.isCancelled { return Self() }
+            let matches = TranscriptDisplayPolicy.matches(segment.text, query: query)
+                || segment.translation.map { TranscriptDisplayPolicy.matches($0, query: query) } == true
+            if matches && result.positions[segment.id] == nil {
+                result.positions[segment.id] = result.ids.count
+                result.ids.append(segment.id)
+            }
+        }
+        return result
+    }
+}
+
+final class TranscriptDetailCache {
+    private var historyDocument = TranscriptDocument(segments: [])
+    private var liveDocument: TranscriptDocument?
+    private var minutesMarkdown = ""
+    private var minutesLines: [Substring]?
+    private var minutesQuery = ""
+    private var minutesCount = 0
+
+    func historySnapshot(segments: [Segment]) -> TranscriptDocument {
+        let cachedSegments = historyDocument.segments
+        let sameStorage = segments.count == cachedSegments.count &&
+            segments.withUnsafeBufferPointer { incoming in
+                cachedSegments.withUnsafeBufferPointer { cached in
+                    segments.isEmpty || (incoming.baseAddress != nil && incoming.baseAddress == cached.baseAddress)
+                }
+            }
+        if !sameStorage {
+            historyDocument = TranscriptDocument(segments: segments)
+        }
+        return historyDocument
+    }
+
+    func invalidateLive() {
+        liveDocument = nil
+    }
+
+    func invalidateHistorySpeakers() {
+        historyDocument.invalidateSpeakers()
+    }
+
+    func liveSnapshot(committed: [Segment]) -> TranscriptDocument {
+        if let liveDocument { return liveDocument }
+        var segments = committed.map { $0 }
+        segments.sort { $0.start < $1.start }
+        let snapshot = TranscriptDocument(segments: segments)
+        liveDocument = snapshot
+        return snapshot
+    }
+
+    func matchedMinutes(markdown: String, query: String) -> Int {
+        guard !query.isEmpty else { return 0 }
+        if markdown != minutesMarkdown {
+            minutesMarkdown = markdown
+            minutesLines = nil
+            minutesQuery = ""
+        }
+        if minutesQuery != query {
+            if minutesLines == nil {
+                minutesLines = MinutesSourceComposer.strippingManaged(from: markdown).split(separator: "\n")
+            }
+            minutesCount = minutesLines?.reduce(into: 0) { count, line in
+                if line.range(of: query, options: .caseInsensitive) != nil { count += 1 }
+            } ?? 0
+            minutesQuery = query
+        }
+        return minutesCount
+    }
+}
+
+final class TranscriptDocument {
+    let revision = UUID()
+    let segments: [Segment]
+    private lazy var segmentIndex = {
+        var index: [UUID: Int] = [:]
+        index.reserveCapacity(segments.count)
+        for (offset, segment) in segments.enumerated() where index[segment.id] == nil {
+            index[segment.id] = offset
+        }
+        return index
+    }()
+    lazy var hasUntranslated = segments.contains { !$0.isPartial && ($0.translation ?? "").isEmpty }
+    lazy var hasTranslation = segments.contains { !($0.translation ?? "").isEmpty || $0.translationError != nil }
+    private var speakerLanguage: Bool?
+    private var speakerProfileIDs: [String] = []
+    private var speakerSummaries: [SpeakerSummary] = []
+    private var unfilteredLayout: TranscriptLayout?
+    private var filteredLayout: TranscriptLayout?
+    private var searchQuery = ""
+    private var searchResults = TranscriptSearchMatches()
+
+    init(segments: [Segment]) {
+        self.segments = segments
+    }
+
+    func invalidateSpeakers() {
+        speakerLanguage = nil
+    }
+
+    func speakers(embeddings: [UUID: [Float]], profiles: [SpeakerProfile], isChinese: Bool) -> [SpeakerSummary] {
+        let profileIDs = profiles.map(\.id)
+        if speakerLanguage != isChinese || speakerProfileIDs != profileIDs {
+            speakerSummaries = VoiceprintTagPlanner.summarizeSpeakers(
+                in: segments, embeddingsBySegmentID: embeddings, profiles: profiles, isChinese: isChinese)
+            speakerLanguage = isChinese
+            speakerProfileIDs = profileIDs
+        }
+        return speakerSummaries
+    }
+
+    func segment(id: UUID) -> Segment? {
+        segmentIndex[id].map { segments[$0] }
+    }
+
+    func layout(filter: String?) -> TranscriptLayout {
+        if let filter {
+            if let filteredLayout, filteredLayout.filter == filter { return filteredLayout }
+            let layout = TranscriptLayout(filter: filter, segments: segments.filter {
+                TranscriptDisplayPolicy.speakerKey(for: $0) == filter
+            })
+            filteredLayout = layout
+            return layout
+        }
+        if let unfilteredLayout { return unfilteredLayout }
+        let layout = TranscriptLayout(filter: nil, segments: segments)
+        unfilteredLayout = layout
+        return layout
+    }
+
+    func cachedMatches(query: String) -> TranscriptSearchMatches? {
+        query == searchQuery ? searchResults : nil
+    }
+
+    func cacheMatches(_ matches: TranscriptSearchMatches, query: String) {
+        searchQuery = query
+        searchResults = matches
+    }
+}
+
+final class TranscriptLayout {
+    let filter: String?
+    let groups: [TranscriptTurnGroup]
+    let turnBySegmentID: [UUID: UUID]
+
+    init(filter: String?, segments: [Segment]) {
+        self.filter = filter
+        groups = TranscriptTurnGrouper.group(segments)
+        var index: [UUID: UUID] = [:]
+        index.reserveCapacity(segments.count)
+        for group in groups {
+            for segment in group.segments where index[segment.id] == nil {
+                index[segment.id] = group.id
+            }
+        }
+        turnBySegmentID = index
+    }
+}
+
+enum TranscriptPlaybackLookup {
+    static func partitionIndex<Element>(in values: [Element], where predicate: (Element) -> Bool) -> Int {
+        var lower = 0
+        var upper = values.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if predicate(values[middle]) {
+                lower = middle + 1
+            } else {
+                upper = middle
+            }
+        }
+        return lower
+    }
+
+    static func activeSegmentID(at time: Double, in sortedSegments: [Segment]) -> UUID? {
+        let index = partitionIndex(in: sortedSegments) { $0.start <= time }
+        return index > 0 ? sortedSegments[index - 1].id : nil
+    }
+
+    static func filterStep(at time: Double, in ranges: [PlaybackTimeRange]) -> PlaybackFilterWindow.StepAction {
+        guard let last = ranges.last else { return .stay }
+        let index = partitionIndex(in: ranges) { $0.end < time }
+        guard index < ranges.count else { return .finishAt(last.end) }
+        let next = ranges[index]
+        return time < next.start - 0.15 ? .jumpTo(next.start) : .stay
+    }
+}
