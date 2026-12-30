@@ -23,6 +23,7 @@ swiftc -Onone \
   "$ROOT/Sources/Resona/ASR/FuzzyGlossaryCore.swift" \
   "$ROOT/Sources/Resona/ASR/VoiceprintCore.swift" \
   "$ROOT/Sources/Resona/Session/SessionLifecycle.swift" \
+  "$ROOT/Sources/Resona/Session/RecordingManifest.swift" \
   "$ROOT/Sources/Resona/Session/SessionCore.swift" \
   "$ROOT/Sources/Resona/Session/AudioPipelineCore.swift" \
   "$ROOT/Sources/Resona/Foundation/UpdateCore.swift" \

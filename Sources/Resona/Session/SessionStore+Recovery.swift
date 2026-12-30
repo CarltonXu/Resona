@@ -189,6 +189,9 @@ extension SessionStore {
             let fm = FileManager.default
             var recoveredTitles: [String] = []
             for (var recording, dir, micParts) in candidates {
+                let manifestFileExists = store.manifestExists(in: dir)
+                let hasManifest = store.loadManifest(in: dir) != nil
+                var recoveryFailed = false
                 // Clean any stranded intermediate merge files from an interrupted finalization.
                 let orphanedMerged = dir.appendingPathComponent("mic-merged.m4a")
                 if fm.fileExists(atPath: orphanedMerged.path) {
@@ -302,9 +305,85 @@ extension SessionStore {
                         audioDuration: maxAudio,
                         fallbackModDate: modDate
                     )
-                    try? store.save(recording: recording, segments: segments, in: dir)
+                    do {
+                        try store.save(recording: recording, segments: segments, in: dir)
+                    } catch {
+                        recoveryFailed = true
+                        if hasManifest {
+                            try? store.updateManifest(
+                                in: dir,
+                                lifecycle: .recoverable,
+                                failureMessage: error.localizedDescription
+                            )
+                        }
+                    }
                 }
-                recoveredTitles.append(recording.title)
+                let artifacts = Set(RecordingArtifact.allCases.filter { artifact in
+                    switch artifact {
+                    case .metadata:
+                        return fm.fileExists(atPath: dir.appendingPathComponent("recording.json").path)
+                            || fm.fileExists(atPath: dir.appendingPathComponent("meeting.json").path)
+                    case .segments:
+                        return fm.fileExists(atPath: dir.appendingPathComponent("segments.json").path)
+                    case .markdown:
+                        return fm.fileExists(atPath: dir.appendingPathComponent("recording.md").path)
+                            || fm.fileExists(atPath: dir.appendingPathComponent("meeting.md").path)
+                    case .systemAudio:
+                        return fm.fileExists(atPath: dir.appendingPathComponent("system.m4a").path)
+                    case .micAudio:
+                        return fm.fileExists(atPath: dir.appendingPathComponent("mic.m4a").path)
+                    case .embeddings:
+                        return fm.fileExists(atPath: dir.appendingPathComponent("voiceprint-embeddings.json").path)
+                    }
+                })
+                let hasRequiredArtifacts = artifacts.contains(.metadata)
+                    && artifacts.contains(.segments)
+                    && artifacts.contains(.markdown)
+                let canComplete = !recoveryFailed && hasRequiredArtifacts
+                if hasManifest {
+                    if !canComplete {
+                        try? store.updateManifest(
+                            in: dir,
+                            lifecycle: .recoverable,
+                            failureMessage: recoveryFailed
+                                ? "Recovery could not persist the recording"
+                                : "Recovery is missing required recording artifacts"
+                        )
+                    } else {
+                        do {
+                            try store.updateManifest(
+                                in: dir,
+                                lifecycle: .completed,
+                                completedArtifacts: artifacts
+                            )
+                            recoveredTitles.append(recording.title)
+                        } catch {
+                            try? store.updateManifest(
+                                in: dir,
+                                lifecycle: .recoverable,
+                                failureMessage: error.localizedDescription
+                            )
+                        }
+                    }
+                } else if manifestFileExists {
+                    do {
+                        try store.createManifest(
+                            for: recording,
+                            lifecycle: canComplete ? .completed : .recoverable,
+                            completedArtifacts: artifacts,
+                            failureMessage: canComplete
+                                ? nil
+                                : (recoveryFailed
+                                    ? "Recovery could not persist the recording"
+                                    : "Recovery is missing required recording artifacts")
+                        )
+                        if canComplete { recoveredTitles.append(recording.title) }
+                    } catch {
+                        continue
+                    }
+                } else {
+                    recoveredTitles.append(recording.title)
+                }
             }
             return recoveredTitles
         }.value

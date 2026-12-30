@@ -12,6 +12,8 @@ import Foundation
 /// to Resona/recordings. SQLite can replace the JSON scan later without
 /// changing callers.
 final class RecordingStore {
+    static let manifestFilename = "manifest.json"
+
     private(set) var rootURL: URL
     private var legacyRootURL: URL
 
@@ -62,7 +64,70 @@ final class RecordingStore {
             directoryName: name
         )
         try save(recording: recording, segments: [], in: directory)
+        try createManifest(for: recording, lifecycle: .creating)
         return (recording, directory)
+    }
+
+    func createManifest(
+        for recording: Recording,
+        lifecycle: RecordingLifecycle,
+        completedArtifacts: Set<RecordingArtifact> = [.metadata, .segments, .markdown],
+        failureMessage: String? = nil
+    ) throws {
+        let directory = directory(for: recording)
+        try writeManifest(
+            RecordingManifest(
+                recordingID: recording.id,
+                lifecycle: lifecycle,
+                completedArtifacts: completedArtifacts,
+                failureMessage: failureMessage
+            ),
+            in: directory
+        )
+    }
+
+    func manifestExists(in directory: URL) -> Bool {
+        FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent(Self.manifestFilename).path
+        )
+    }
+
+    func loadManifest(in directory: URL) -> RecordingManifest? {
+        let url = directory.appendingPathComponent(Self.manifestFilename)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? Self.decoder().decode(RecordingManifest.self, from: data)
+    }
+
+    func updateManifest(
+        in directory: URL,
+        lifecycle: RecordingLifecycle? = nil,
+        completedArtifacts: Set<RecordingArtifact>? = nil,
+        failureMessage: String? = nil
+    ) throws {
+        let url = directory.appendingPathComponent(Self.manifestFilename)
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        guard let data = try? Data(contentsOf: url),
+              var manifest = try? Self.decoder().decode(RecordingManifest.self, from: data)
+        else {
+            throw RecordingManifestError.invalidData(url)
+        }
+        if let lifecycle { try manifest.transition(to: lifecycle) }
+        if let completedArtifacts {
+            manifest.completedArtifacts.formUnion(completedArtifacts)
+        }
+        if let failureMessage {
+            manifest.failureMessage = failureMessage
+        }
+        manifest.updatedAt = Date()
+        try writeManifest(manifest, in: directory)
+    }
+
+    private func writeManifest(_ manifest: RecordingManifest, in directory: URL) throws {
+        try Self.encoder().encode(manifest)
+            .write(
+                to: directory.appendingPathComponent(Self.manifestFilename),
+                options: .atomic
+            )
     }
 
     func save(recording: Recording, segments: [Segment], in directory: URL,
@@ -78,17 +143,31 @@ final class RecordingStore {
                 .write(to: directory.appendingPathComponent("\(base).md"),
                        atomically: true, encoding: .utf8)
         }
+        if loadManifest(in: directory) != nil {
+            try updateManifest(
+                in: directory,
+                completedArtifacts: includeMarkdown
+                    ? [.metadata, .segments, .markdown]
+                    : [.metadata, .segments]
+            )
+        }
     }
 
     func saveMetadataOnly(recording: Recording, in directory: URL) throws {
         let base = metaBaseName(in: directory)
         try Self.encoder().encode(recording)
             .write(to: directory.appendingPathComponent("\(base).json"), options: .atomic)
+        if loadManifest(in: directory) != nil {
+            try updateManifest(in: directory, completedArtifacts: [.metadata])
+        }
     }
 
     func saveSegmentsOnly(_ segments: [Segment], in directory: URL) throws {
         try Self.encoder().encode(segments)
             .write(to: directory.appendingPathComponent("segments.json"), options: .atomic)
+        if loadManifest(in: directory) != nil {
+            try updateManifest(in: directory, completedArtifacts: [.segments])
+        }
     }
 
     func saveInsight(_ insight: Insight, in directory: URL) throws {
@@ -390,6 +469,8 @@ final class RecordingStore {
         var results: [(Recording, URL, [URL])] = []
         for recording in list() where recording.kind.isLiveCaptureKind {
             let dir = directory(for: recording)
+            let manifest = loadManifest(in: dir)
+            let manifestFileExists = manifestExists(in: dir)
             let contents = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
             let partNames = contents.filter {
                 $0.hasPrefix("mic-part") && $0.hasSuffix(".m4a")
@@ -397,7 +478,16 @@ final class RecordingStore {
             let ckptDir = RollingCheckpointPolicy.checkpointDirectory(in: dir)
             let ckptNames = (try? fm.contentsOfDirectory(atPath: ckptDir.path)) ?? []
             let hasCheckpoints = ckptNames.contains { $0.hasSuffix(".m4a") }
-            guard InterruptedRecordingRecoveryPolicy.needsRecovery(
+            let manifestNeedsRecovery: Bool = {
+                if manifestFileExists && manifest == nil { return true }
+                guard let lifecycle = manifest?.lifecycle else { return false }
+                return lifecycle == .creating
+                    || lifecycle == .recording
+                    || lifecycle == .stopping
+                    || lifecycle == .finalizing
+                    || lifecycle == .recoverable
+            }()
+            guard manifestNeedsRecovery || InterruptedRecordingRecoveryPolicy.needsRecovery(
                 recording: recording,
                 micPartFilenames: partNames,
                 hasCheckpoints: hasCheckpoints

@@ -34,6 +34,46 @@ func final(_ text: String, track: Track = .mic, start: Double = 0, end: Double =
             rawText: text, text: text, isPartial: false)
 }
 
+// MARK: - Recording manifest persistence contract
+
+do {
+    let manifest = RecordingManifest(
+        recordingID: "20261230-120000",
+        lifecycle: .finalizing,
+        completedArtifacts: [.metadata, .segments],
+        updatedAt: Date(timeIntervalSince1970: 1_798_640_000),
+        failureMessage: nil
+    )
+    let data = try? RecordingStore.encoder().encode(manifest)
+    let decoded = data.flatMap {
+        try? RecordingStore.decoder().decode(RecordingManifest.self, from: $0)
+    }
+    checkEqual(decoded, manifest, "manifest: codable round trip")
+    checkEqual(manifest.schemaVersion, 1, "manifest: current schema version")
+    check(manifest.completedArtifacts.contains(.segments), "manifest: completed artifacts preserved")
+
+    let recoverable = RecordingManifest(
+        recordingID: "recoverable",
+        lifecycle: .recoverable,
+        failureMessage: "disk full"
+    )
+    checkEqual(recoverable.lifecycle, .recoverable, "manifest: recoverable lifecycle")
+    checkEqual(recoverable.failureMessage, "disk full", "manifest: failure reason preserved")
+
+    let creating = RecordingManifest(recordingID: "lifecycle", lifecycle: .creating)
+    check(creating.canTransition(to: .recording),
+          "manifest: creating transitions to recording")
+    check(!creating.canTransition(to: .completed),
+          "manifest: creating cannot skip to completed")
+    var stopping = RecordingManifest(recordingID: "lifecycle", lifecycle: .stopping)
+    check(stopping.canTransition(to: .finalizing),
+          "manifest: stopping transitions to finalizing")
+    check((try? stopping.transition(to: .finalizing)) != nil,
+          "manifest: transition mutates lifecycle")
+    checkEqual(stopping.lifecycle, .finalizing,
+               "manifest: transition stores destination lifecycle")
+}
+
 // MARK: - P0-1: Chinese multi-sentence partials must not repeat commits
 
 do {
@@ -738,6 +778,19 @@ do {
     check(fm.fileExists(atPath: createdDir.appendingPathComponent("recording.json").path)
           && fm.fileExists(atPath: createdDir.appendingPathComponent("recording.md").path),
           "compat: new recordings use recording.json/recording.md")
+    let createdManifest = store.loadManifest(in: createdDir)
+    checkEqual(createdManifest?.lifecycle, .creating,
+               "manifest: new recording starts in creating")
+    check(createdManifest?.completedArtifacts == [.metadata, .segments, .markdown],
+          "manifest: initial recording artifacts are complete")
+    try! store.updateManifest(in: createdDir, lifecycle: .recording)
+    checkEqual(store.loadManifest(in: createdDir)?.lifecycle, .recording,
+               "manifest: recording lifecycle persists")
+    try! store.saveMetadataOnly(recording: created, in: createdDir)
+    check(store.loadManifest(in: createdDir)?.completedArtifacts.contains(.metadata) == true,
+          "manifest: metadata-only save preserves artifact state")
+    check(store.loadManifest(in: legacyDir) == nil,
+          "compat: legacy recording without manifest remains manifest-free")
     check(store.totalBytes() > 0, "compat: storage bytes counted across both roots")
 }
 

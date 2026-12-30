@@ -56,6 +56,10 @@ final class SessionStore: ObservableObject {
     @Published var echoNotice: String?
     /// Prolonged silence notice ("已连续 5 分钟未检测到声音，是否忘记停止录制？")
     @Published var silenceNotice: String?
+    /// A recording was kept, but one or more persistence steps failed.
+    /// The directory remains recoverable and this notice is separate from
+    /// the live capture state.
+    @Published var persistenceNotice: String?
     /// Mic track is down (device lost, recovery pending/failed)
     /// while the session itself continues.
     @Published var micTrackInterrupted: Bool = false
@@ -200,7 +204,11 @@ final class SessionStore: ObservableObject {
               recording.sourceContext != source else { return }
         recording.sourceContext = source
         currentRecording = recording
-        try? store.saveMetadataOnly(recording: recording, in: directory)
+        do {
+            try store.saveMetadataOnly(recording: recording, in: directory)
+        } catch {
+            reportPersistenceFailure(error, in: directory)
+        }
     }
 
     /// Persist per-recording minutes preferences while a session is live.
@@ -209,7 +217,11 @@ final class SessionStore: ObservableObject {
               let directory = currentDirectory else { return }
         mutate(&recording)
         currentRecording = recording
-        try? store.saveMetadataOnly(recording: recording, in: directory)
+        do {
+            try store.saveMetadataOnly(recording: recording, in: directory)
+        } catch {
+            reportPersistenceFailure(error, in: directory)
+        }
     }
 
     func toggleWhisperCopilot() {
@@ -422,8 +434,7 @@ final class SessionStore: ObservableObject {
             // they came from. Detaching later does not erase it.
             if let source = attachedSourceProvider?() {
                 recording.sourceContext = source
-                try? store.save(recording: recording, segments: [],
-                                in: directory)
+                try store.save(recording: recording, segments: [], in: directory)
             }
             currentRecording = recording
             currentDirectory = directory
@@ -532,6 +543,11 @@ final class SessionStore: ObservableObject {
             startedAt = Date()
             viewingLiveSession = true
             state = .recording
+            do {
+                try store.updateManifest(in: directory, lifecycle: .recording)
+            } catch {
+                reportPersistenceFailure(error, in: directory)
+            }
             startDeviceMonitoring()
             eventBus.publish(.sessionStarted(recordingID: recording.id, kind: kind))
             timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -605,6 +621,7 @@ final class SessionStore: ObservableObject {
         let sessionID = activeSessionID ?? UUID()
         activeSessionID = sessionID
         state = .stopping
+        persistenceNotice = nil
         finalizingRecordingID = currentRecording?.id
         deviceEventTask?.cancel()
         deviceEventTask = nil
@@ -631,6 +648,13 @@ final class SessionStore: ObservableObject {
         }
         let gate = callbackGate
         let selectedIDAtStop = selectedRecordingIDProvider?()
+        if let directory = currentDirectory {
+            do {
+                try store.updateManifest(in: directory, lifecycle: .stopping)
+            } catch {
+                reportPersistenceFailure(error, in: directory)
+            }
+        }
         if var provisional = currentRecording, let dir = currentDirectory {
             provisional.endedAt = Date()
             onSessionStopping?(provisional, segments, dir)
@@ -691,12 +715,29 @@ final class SessionStore: ObservableObject {
         var finishedRecording = currentRecording
         let finishedDirectory = currentDirectory
         let finishedSegments = segments
+        var persistenceFailed = false
         if let recording = currentRecording, let directory = currentDirectory {
             // Save drained segments immediately before checkpoint/mic merge, leaving
             // `endedAt` unsealed until audio files finish finalizing so an interrupted
             // exit still qualifies for crash recovery.
-            try? store.save(recording: recording, segments: segments, in: directory)
+            do {
+                try store.save(recording: recording, segments: segments, in: directory)
+            } catch {
+                persistenceFailed = true
+                reportPersistenceFailure(error, in: directory)
+            }
             voiceprints.saveRecordingEmbeddings(sessionEmbeddings, in: directory)
+            if !sessionEmbeddings.isEmpty {
+                do {
+                    try store.updateManifest(
+                        in: directory,
+                        completedArtifacts: [.embeddings]
+                    )
+                } catch {
+                    persistenceFailed = true
+                    reportPersistenceFailure(error, in: directory)
+                }
+            }
             onSessionStopping?(recording, finishedSegments, directory)
         }
         // Compose any whisper question now that the drain has collected
@@ -714,6 +755,14 @@ final class SessionStore: ObservableObject {
         // system.m4a / mic.m4a before sealing `endedAt`.
         let partURLsSnapshot = micPartURLs
         let partOffsetsSnapshot = micPartOffsets
+        if let directory = finishedDirectory {
+            do {
+                try store.updateManifest(in: directory, lifecycle: .finalizing)
+            } catch {
+                persistenceFailed = true
+                reportPersistenceFailure(error, in: directory)
+            }
+        }
         if persistAudioFilesToDisk, let directory = finishedDirectory {
             let sysURL = directory.appendingPathComponent("system.m4a")
             let micTargetURL = micOutputURL ?? directory.appendingPathComponent("mic.m4a")
@@ -752,7 +801,9 @@ final class SessionStore: ObservableObject {
                     }
                 }.value
             } catch {
+                persistenceFailed = true
                 onError?(settings.l10n.t("session.micMergeFailed"))
+                reportPersistenceFailure(error, in: directory)
             }
             micPartURLs = []
             micPartOffsets = []
@@ -764,7 +815,26 @@ final class SessionStore: ObservableObject {
             recording.endedAt = Date()
             currentRecording = recording
             finishedRecording = recording
-            try? store.save(recording: recording, segments: finishedSegments, in: directory)
+            do {
+                try store.save(recording: recording, segments: finishedSegments, in: directory)
+            } catch {
+                persistenceFailed = true
+                reportPersistenceFailure(error, in: directory)
+            }
+            do {
+                if persistenceFailed {
+                    try store.updateManifest(in: directory, lifecycle: .recoverable)
+                } else {
+                    try store.updateManifest(
+                        in: directory,
+                        lifecycle: .completed,
+                        completedArtifacts: Self.manifestAudioArtifacts(in: directory)
+                    )
+                }
+            } catch {
+                persistenceFailed = true
+                reportPersistenceFailure(error, in: directory)
+            }
         }
         sessionEmbeddings.removeAll()
         systemLevelReset()
@@ -1198,8 +1268,35 @@ final class SessionStore: ObservableObject {
 
     private func persist() {
         guard let recording = currentRecording, let directory = currentDirectory else { return }
-        try? store.save(recording: recording, segments: segments, in: directory,
-                        includeMarkdown: false)
+        do {
+            try store.save(recording: recording, segments: segments, in: directory,
+                           includeMarkdown: false)
+        } catch {
+            reportPersistenceFailure(error, in: directory)
+        }
+    }
+
+    private func reportPersistenceFailure(_ error: Error, in directory: URL) {
+        let message = settings.l10n.tf("session.persistenceFailed", error.localizedDescription)
+        persistenceNotice = message
+        onError?(message)
+        try? store.updateManifest(
+            in: directory,
+            lifecycle: .recoverable,
+            failureMessage: error.localizedDescription
+        )
+    }
+
+    private static func manifestAudioArtifacts(in directory: URL) -> Set<RecordingArtifact> {
+        let fm = FileManager.default
+        var artifacts = Set<RecordingArtifact>()
+        if fm.fileExists(atPath: directory.appendingPathComponent("system.m4a").path) {
+            artifacts.insert(.systemAudio)
+        }
+        if fm.fileExists(atPath: directory.appendingPathComponent("mic.m4a").path) {
+            artifacts.insert(.micAudio)
+        }
+        return artifacts
     }
 
     private func systemLevelReset() {
