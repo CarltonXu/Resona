@@ -158,6 +158,7 @@ final class SessionStore: ObservableObject {
     var micDesired = false
     var systemDesired = false
     var persistAudioFilesToDisk = true
+    var audioWriteFailed = false
     var activeMicDeviceID: String?
     var pcmHandler: PCMHandler?
     var micOutputURL: URL?
@@ -348,6 +349,7 @@ final class SessionStore: ObservableObject {
         partialTracker.reset()
         speakerTracker.reset()
         sessionEmbeddings.removeAll()
+        audioWriteFailed = false
         isWhisperListening = false
         whisperBuffer.removeAll()
         whisperLatestPartial = ""
@@ -532,6 +534,7 @@ final class SessionStore: ObservableObject {
             if tracks.mic {
                 onMicCaptureActiveChanged?(true)
                 let micRecorder = MicrophoneRecorder(handler: handler)
+                micRecorder.onWriteFailure = makeAudioWriteFailureHandler()
                 let boundUID = try micRecorder.start(
                     outputURL: persistAudioFilesToDisk ? micOutputURL : nil,
                     preferredDeviceUID: settings.preferredMicUID,
@@ -542,6 +545,7 @@ final class SessionStore: ObservableObject {
             }
             if tracks.system {
                 let systemRecorder = SystemTapRecorder(handler: handler)
+                systemRecorder.onWriteFailure = makeAudioWriteFailureHandler()
                 try systemRecorder.start(
                     outputURL: persistAudioFilesToDisk
                         ? directory.appendingPathComponent("system.m4a")
@@ -736,8 +740,16 @@ final class SessionStore: ObservableObject {
                 persistenceFailed = true
                 reportPersistenceFailure(error, in: directory)
             }
-            voiceprints.saveRecordingEmbeddings(sessionEmbeddings, in: directory)
-            if !sessionEmbeddings.isEmpty {
+            let embeddingsSaved = voiceprints.saveRecordingEmbeddings(sessionEmbeddings, in: directory)
+            if !sessionEmbeddings.isEmpty && !embeddingsSaved {
+                persistenceFailed = true
+                let message = settings.l10n.t("voiceprint.saveEvidenceFailed")
+                let error = NSError(domain: "Resona.Persistence", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: message
+                ])
+                reportPersistenceFailure(error, in: directory)
+            }
+            if !sessionEmbeddings.isEmpty && embeddingsSaved {
                 do {
                     try store.updateManifest(
                         in: directory,
@@ -832,7 +844,7 @@ final class SessionStore: ObservableObject {
                 reportPersistenceFailure(error, in: directory)
             }
             do {
-                if persistenceFailed {
+                if persistenceFailed || audioWriteFailed {
                     try store.updateManifest(in: directory, lifecycle: .recoverable)
                 } else {
                     try store.updateManifest(
@@ -996,8 +1008,9 @@ final class SessionStore: ObservableObject {
         silenceMonitor.noteActivity()
         if silenceNotice != nil { silenceNotice = nil }
         let finalSentences = partialTracker.processFinal(segment)
-        guard !finalSentences.isEmpty else { return }
-        commitFinalSegments(finalSentences)
+        let evidenceIDs = partialTracker.takeFinalEvidenceSegmentIDs(for: segment.track)
+        guard !finalSentences.isEmpty || !evidenceIDs.isEmpty else { return }
+        commitFinalSegments(finalSentences, originalFinal: segment, earlyIDs: evidenceIDs)
     }
 
     /// Recent committed system sentences plus the live system
@@ -1057,9 +1070,17 @@ final class SessionStore: ObservableObject {
         echoNotice = nil
     }
 
-    private func commitFinalSegments(_ incoming: [Segment]) {
+    private func commitFinalSegments(
+        _ incoming: [Segment],
+        originalFinal: Segment? = nil,
+        earlyIDs: [UUID] = []
+    ) {
         var incoming = incoming
-        guard let first = incoming.first else { return }
+        let earlyTargets = earlyIDs.compactMap { id in
+            segments.first(where: { $0.id == id })
+        }
+        guard !incoming.isEmpty || !earlyTargets.isEmpty else { return }
+        let first = incoming.first ?? earlyTargets[0]
         // Reference snapshot before this batch lands, shared by the
         // mic-suppression and system-retro-removal paths below.
         // Batches are single-track today (split from one segment),
@@ -1074,46 +1095,68 @@ final class SessionStore: ObservableObject {
             let (kept, suppressed) = CrossTrackEchoFilter.partitionMicSegments(
                 incoming, reference: reference)
             if !suppressed.isEmpty { noteEchoSuppressed() }
+            for segment in suppressed {
+                sessionEmbeddings[segment.id] = nil
+            }
             incoming = kept
-            guard !incoming.isEmpty else { return }
         }
+        guard !incoming.isEmpty || !earlyTargets.isEmpty else { return }
         var resolved = incoming
         if settings.voiceprintEnabled {
-            let isChinese = settings.l10n.isChinese
-            var sharedSpeaker: (id: String?, name: String?, role: String?)?
-            for idx in resolved.indices {
-                if resolved[idx].tempEmbedding != nil {
-                    speakerTracker.resolve(
-                        segment: &resolved[idx],
-                        store: voiceprints,
-                        isChinese: isChinese
-                    )
-                    if let emb = resolved[idx].tempEmbedding {
-                        sessionEmbeddings[resolved[idx].id] = emb
-                        resolved[idx].tempEmbedding = nil
-                    }
-                    sharedSpeaker = (resolved[idx].speakerID, resolved[idx].speakerName, resolved[idx].speakerRole)
-                } else if let shared = sharedSpeaker {
-                    resolved[idx].speakerID = shared.id
-                    resolved[idx].speakerName = shared.name
-                    resolved[idx].speakerRole = shared.role
-                } else if resolved[idx].speakerID == nil {
-                    let duration = max(0, resolved[idx].end - resolved[idx].start)
-                    let chars = resolved[idx].text.trimmingCharacters(in: .whitespacesAndNewlines).count
-                    if (duration <= 3.5 || chars <= 20),
-                       let prev = segments.last(where: {
-                           $0.track == resolved[idx].track && $0.speakerID != nil
-                       }),
-                       resolved[idx].start - prev.end <= 2.5 {
-                        resolved[idx].speakerID = prev.speakerID
-                        resolved[idx].speakerName = prev.speakerName
-                        resolved[idx].speakerRole = prev.speakerRole
-                        sharedSpeaker = (prev.speakerID, prev.speakerName, prev.speakerRole)
+            let source = originalFinal ?? resolved.first
+            if let source, let embedding = source.tempEmbedding, !embedding.isEmpty {
+                var resolvedSource = source
+                speakerTracker.resolve(
+                    segment: &resolvedSource,
+                    store: voiceprints,
+                    isChinese: settings.l10n.isChinese
+                )
+                var evidenceTargets = earlyTargets + resolved
+                TranscriptEvidenceBackfill.apply(
+                    embedding: embedding,
+                    speakerID: resolvedSource.speakerID,
+                    speakerName: resolvedSource.speakerName,
+                    speakerRole: resolvedSource.speakerRole,
+                    segments: &evidenceTargets,
+                    embeddingsBySegmentID: &sessionEmbeddings
+                )
+                for target in evidenceTargets {
+                    if let index = segments.firstIndex(where: { $0.id == target.id }) {
+                        var target = target
+                        target.tempEmbedding = nil
+                        segments[index] = target
                     }
                 }
+                resolved = evidenceTargets.filter { target in
+                    incoming.contains(where: { $0.id == target.id })
+                }
+            } else {
+                resolved = resolved.map { segment in
+                    var segment = segment
+                    segment.tempEmbedding = nil
+                    return segment
+                }
+            }
+        } else {
+            for id in earlyIDs { sessionEmbeddings[id] = nil }
+            resolved = resolved.map { segment in
+                var segment = segment
+                segment.tempEmbedding = nil
+                return segment
             }
         }
+        for index in resolved.indices {
+            resolved[index].tempEmbedding = nil
+        }
+        if resolved.isEmpty {
+            schedulePersist()
+            return
+        }
         for seg in resolved {
+            if originalFinal == nil {
+                segments.append(seg)
+                continue
+            }
             let beforeCount = segments.count
             let beforeLastID = segments.last?.id
             TranscriptCoalescer.coalesce(seg, into: &segments)
@@ -1218,6 +1261,7 @@ final class SessionStore: ObservableObject {
             }
             segments[i].speakerName = name
             segments[i].speakerRole = role
+            segments[i].speakerLocked = true
             matched = true
         }
         if matched { schedulePersist() }
@@ -1296,6 +1340,7 @@ final class SessionStore: ObservableObject {
             failureMessage: error.localizedDescription
         )
     }
+
 
     private static func manifestAudioArtifacts(in directory: URL) -> Set<RecordingArtifact> {
         let fm = FileManager.default

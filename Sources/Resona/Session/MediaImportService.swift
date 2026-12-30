@@ -285,25 +285,31 @@ extension SessionStore {
                 Task { @MainActor in
                     defer { callbackGate.leave() }
                     guard let self, acceptsSegments else { return }
-                    if voiceprintOn {
-                        var shared: (id: String?, name: String?, role: String?)?
-                        for idx in split.indices {
-                            if split[idx].tempEmbedding != nil {
-                                importTracker.resolve(
-                                    segment: &split[idx],
-                                    store: self.voiceprints,
-                                    isChinese: isChinese
-                                )
-                                if let emb = split[idx].tempEmbedding {
-                                    collectedEmbeddings[split[idx].id] = emb
-                                    split[idx].tempEmbedding = nil
-                                }
-                                shared = (split[idx].speakerID, split[idx].speakerName, split[idx].speakerRole)
-                            } else if let s = shared {
-                                split[idx].speakerID = s.id
-                                split[idx].speakerName = s.name
-                                split[idx].speakerRole = s.role
-                            }
+                    if voiceprintOn, let embedding = segment.tempEmbedding, !embedding.isEmpty {
+                        var resolved = segment
+                        importTracker.resolve(
+                            segment: &resolved,
+                            store: self.voiceprints,
+                            isChinese: isChinese
+                        )
+                        TranscriptEvidenceBackfill.apply(
+                            embedding: embedding,
+                            speakerID: resolved.speakerID,
+                            speakerName: resolved.speakerName,
+                            speakerRole: resolved.speakerRole,
+                            segments: &split,
+                            embeddingsBySegmentID: &collectedEmbeddings
+                        )
+                        split = split.map { sentence in
+                            var sentence = sentence
+                            sentence.tempEmbedding = nil
+                            return sentence
+                        }
+                    } else {
+                        split = split.map { sentence in
+                            var sentence = sentence
+                            sentence.tempEmbedding = nil
+                            return sentence
                         }
                     }
                     collectedSegments.append(contentsOf: split)
@@ -448,7 +454,10 @@ extension SessionStore {
             var finished = recording
             finished.endedAt = recording.startedAt.addingTimeInterval(totalDuration)
             try store.save(recording: finished, segments: collectedSegments, in: directory)
-            voiceprints.saveRecordingEmbeddings(collectedEmbeddings, in: directory)
+            let embeddingsSaved = voiceprints.saveRecordingEmbeddings(collectedEmbeddings, in: directory)
+            if !embeddingsSaved {
+                onError?(settings.l10n.t("voiceprint.saveEvidenceFailed"))
+            }
 
             onImportFinished?(finished, collectedSegments, directory)
 
@@ -494,7 +503,9 @@ extension SessionStore {
                 let span = collectedSegments.map(\.end).max() ?? 1
                 partial.endedAt = rec.startedAt.addingTimeInterval(max(1, span))
                 try? store.save(recording: partial, segments: collectedSegments, in: dir)
-                voiceprints.saveRecordingEmbeddings(collectedEmbeddings, in: dir)
+                if !voiceprints.saveRecordingEmbeddings(collectedEmbeddings, in: dir) {
+                    onError?(settings.l10n.t("voiceprint.saveEvidenceFailed"))
+                }
                 onImportFinished?(partial, collectedSegments, dir)
             } else {
                 if let createdDir {

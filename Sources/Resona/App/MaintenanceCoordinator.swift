@@ -192,10 +192,14 @@ final class MaintenanceCoordinator {
 
     @discardableResult
     func reclusterSelectedRecording() -> Int {
+        guard !library.isLoadingSelection else { return 0 }
         guard let recording = library.selectedRecording else { return 0 }
         let directory = store.directory(for: recording)
         let embeddings = voiceprints.loadRecordingEmbeddings(in: directory)
         var updatedSegments = library.selectedSegments
+        let lockedSegments = Dictionary(
+            uniqueKeysWithValues: updatedSegments.filter(\.speakerLocked).map { ($0.id, $0) }
+        )
         guard !updatedSegments.isEmpty else {
             showSpeakerNotice(settings.l10n.t("speaker.reclusterNone"))
             return 0
@@ -206,13 +210,25 @@ final class MaintenanceCoordinator {
             profiles: voiceprints.profiles,
             isChinese: settings.l10n.isChinese
         )
+        for index in updatedSegments.indices {
+            if let locked = lockedSegments[updatedSegments[index].id] {
+                updatedSegments[index] = locked
+            }
+        }
         guard changed > 0 else {
             showSpeakerNotice(settings.l10n.t("speaker.reclusterNone"))
             return 0
         }
+        do {
+            try store.saveSegmentsOnly(updatedSegments, in: directory)
+        } catch {
+            setLastError?(settings.l10n.isChinese
+                ? "历史标注保存失败：\(error.localizedDescription)"
+                : "Failed to save historical speaker labels: \(error.localizedDescription)")
+            return 0
+        }
         library.updateSelectedSegments(for: recording.id) { $0 = updatedSegments }
         library.reloadSelectedEmbeddings()
-        try? store.saveSegmentsOnly(updatedSegments, in: directory)
         library.upsertRecord(recording, segments: updatedSegments)
         showSpeakerNotice(settings.l10n.tf("speaker.reclusterDone", changed))
         return changed

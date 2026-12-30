@@ -164,7 +164,7 @@ final class RecordingStore: RecordingRepository {
         if fm.fileExists(atPath: directory.appendingPathComponent("mic.m4a").path) {
             artifacts.insert(.micAudio)
         }
-        if fm.fileExists(atPath: directory.appendingPathComponent("voiceprint-embeddings.json").path) {
+        if fm.fileExists(atPath: directory.appendingPathComponent("voiceprints.json").path) {
             artifacts.insert(.embeddings)
         }
         return artifacts

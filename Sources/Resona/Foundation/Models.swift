@@ -33,12 +33,13 @@ struct Segment: Identifiable, Codable, Equatable {
     var speakerID: String?
     var speakerName: String?
     var speakerRole: String?
+    var speakerLocked: Bool = false
     /// Transient voiceprint embedding extracted during ASR (not encoded to segments.json).
     var tempEmbedding: [Float]? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, track, start, end, language, rawText, text, translation, translationError, isPartial
-        case speakerID, speakerName, speakerRole
+        case speakerID, speakerName, speakerRole, speakerLocked
     }
 
     init(id: UUID = UUID(), track: Track, start: Double, end: Double,
@@ -46,6 +47,7 @@ struct Segment: Identifiable, Codable, Equatable {
          translation: String? = nil, translationError: String? = nil,
          isPartial: Bool = false,
          speakerID: String? = nil, speakerName: String? = nil, speakerRole: String? = nil,
+         speakerLocked: Bool = false,
          tempEmbedding: [Float]? = nil) {
         self.id = id
         self.track = track
@@ -60,6 +62,7 @@ struct Segment: Identifiable, Codable, Equatable {
         self.speakerID = speakerID
         self.speakerName = speakerName
         self.speakerRole = speakerRole
+        self.speakerLocked = speakerLocked
         self.tempEmbedding = tempEmbedding
     }
 
@@ -78,6 +81,7 @@ struct Segment: Identifiable, Codable, Equatable {
         speakerID = try c.decodeIfPresent(String.self, forKey: .speakerID)
         speakerName = try c.decodeIfPresent(String.self, forKey: .speakerName)
         speakerRole = try c.decodeIfPresent(String.self, forKey: .speakerRole)
+        speakerLocked = try c.decodeIfPresent(Bool.self, forKey: .speakerLocked) ?? false
         tempEmbedding = nil
     }
 

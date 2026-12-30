@@ -4285,6 +4285,21 @@ do {
     checkEqual(t2.speakerID, "sys-1", "voiceprint: similar voice joins sys-1")
     checkEqual(t3.speakerID, "sys-2", "voiceprint: distinct voice gets sys-2")
 
+    let micCapTracker = SessionSpeakerTracker()
+    var micOne = Segment(track: .mic, start: 0, end: 2, language: "zh", rawText: "第一位发言", text: "第一位发言",
+                         tempEmbedding: [1, 0, 0, 0])
+    var micTwo = Segment(track: .mic, start: 2, end: 4, language: "zh", rawText: "第二位发言", text: "第二位发言",
+                         tempEmbedding: [0, 1, 0, 0])
+    var micThree = Segment(track: .mic, start: 4, end: 6, language: "zh", rawText: "第三位发言", text: "第三位发言",
+                           tempEmbedding: [0, 0, 1, 0])
+    micCapTracker.resolve(segment: &micOne, profiles: [], isChinese: true)
+    micCapTracker.resolve(segment: &micTwo, profiles: [], isChinese: true)
+    micCapTracker.resolve(segment: &micThree, profiles: [], isChinese: true)
+    checkEqual(micOne.speakerID, "mic-1", "voiceprint: first mic cluster is assigned")
+    checkEqual(micTwo.speakerID, "mic-2", "voiceprint: second mic cluster is assigned")
+    checkEqual(micThree.speakerID, nil,
+               "voiceprint: orthogonal third mic speaker stays unclassified at cap")
+
     // Interrupted recording recovery policy.
     let sortedParts = InterruptedRecordingRecoveryPolicy.sortMicPartFilenames([
         "mic-part10.m4a", "mic-part2.m4a", "mic.m4a", "mic-part3.m4a"
@@ -4358,7 +4373,7 @@ do {
     var mainA = Segment(track: .system, start: 0, end: 3.0, language: "zh", rawText: "今天讨论下周上线安排", text: "今天讨论下周上线安排",
                         tempEmbedding: [1, 0, 0, 0])
     var shortDip = Segment(track: .system, start: 3.2, end: 4.1, language: "zh", rawText: "好的", text: "好的",
-                           tempEmbedding: [0.50, 0.86, 0, 0]) // cosine 0.50 >= shortUtteranceAttachThreshold (0.44), < 0.54
+                           tempEmbedding: [0.50, 0.86, 0, 0]) // cosine 0.50 reaches shortUtteranceAttachThreshold, < 0.54
     fragTracker.resolve(segment: &mainA, profiles: [], isChinese: true)
     fragTracker.resolve(segment: &shortDip, profiles: [], isChinese: true)
     checkEqual(shortDip.speakerID, "sys-1",
@@ -5938,20 +5953,20 @@ do {
         in: &smoothed,
         enrolledProfileIDs: ["vp-sun", "vp-me"]
     )
-    checkEqual(smoothChanged, 2,
-               "smoothing: absorbs orphan nil & A->short B->A sandwich on same track")
-    checkEqual(smoothed[1].speakerID, "vp-sun",
-               "smoothing: nil short segment inherits flanking speaker")
-    checkEqual(smoothed[3].speakerID, "vp-sun",
-               "smoothing: short temporary cluster sandwich merges into flanking speaker")
+    checkEqual(smoothChanged, 0,
+               "smoothing: protects short answers and conflicting identities")
+    checkEqual(smoothed[1].speakerID, nil,
+               "smoothing: ultra-short orphan stays unassigned")
+    checkEqual(smoothed[3].speakerID, "sys-2",
+               "smoothing: explicit conflicting identity stays unchanged")
     checkEqual(smoothed[1].start, 4.4,
                "smoothing: preserves exact segment start timestamp")
 
     let turnGroups = TranscriptTurnGrouper.group(smoothed)
-    checkEqual(turnGroups.count, 3,
+    checkEqual(turnGroups.count, 7,
                "turnGrouper: merges consecutive same-speaker turn and breaks on track switch or >8s gap")
-    checkEqual(turnGroups.first?.segments.count, 5,
-               "turnGrouper: keeps all 5 sub-segments inside first turn with intact timestamps")
+    checkEqual(turnGroups.first?.segments.count, 1,
+               "turnGrouper: keeps same-speaker sub-segments inside first turn with intact timestamps")
 
     // Never steal distinct enrolled speaker even if short.
     var enrolledMid = final("收到", track: .system, start: 9.3, end: 10.0)
@@ -5963,6 +5978,67 @@ do {
     )
     checkEqual(protectedChanged, 0,
                "smoothing: preserves distinct enrolled profile even on short interjection")
+
+    var locked = final("人工指定的说话人", track: .system, start: 20, end: 22)
+    locked.speakerID = "manual-host"
+    locked.speakerName = "主持人"
+    locked.speakerLocked = true
+    var lockedNeighbor = final("短回答", track: .system, start: 22.2, end: 22.8)
+    lockedNeighbor.speakerID = "sys-9"
+    lockedNeighbor.speakerName = "说话人 9"
+    var lockedList = [s1, lockedNeighbor, locked]
+    _ = VoiceprintTagPlanner.smoothSpeakerTurns(
+        in: &lockedList,
+        enrolledProfileIDs: []
+    )
+    checkEqual(lockedList[2].speakerID, "manual-host",
+               "smoothing: locked identity remains unchanged")
+
+    let legacySegmentJSON = """
+    {"track":"system","start":0,"end":1,"language":"zh","rawText":"旧","text":"旧","speakerID":"legacy"}
+    """
+    let legacySegment = try? JSONDecoder().decode(Segment.self, from: Data(legacySegmentJSON.utf8))
+    checkEqual(legacySegment?.speakerLocked, false,
+               "segment: legacy format defaults speakerLocked to false")
+    if let legacySegment,
+       let encodedLegacy = try? JSONEncoder().encode(legacySegment),
+       let encodedObject = try? JSONSerialization.jsonObject(with: encodedLegacy) as? [String: Any] {
+        check((encodedObject["speakerLocked"] as? Bool) == false,
+              "segment: speakerLocked persists on re-encode")
+    } else {
+        check(false, "segment: legacy format re-encodes")
+    }
+
+    let duplicateA = final("重复向量 A", track: .system, start: 0, end: 1)
+    let duplicateB = final("重复向量 B", track: .system, start: 1, end: 2)
+    var duplicateAWithSpeaker = duplicateA
+    duplicateAWithSpeaker.speakerID = "sys-1"
+    var duplicateBWithSpeaker = duplicateB
+    duplicateBWithSpeaker.speakerID = "sys-1"
+    let duplicatePlan = VoiceprintTagPlanner.plan(
+        for: duplicateAWithSpeaker,
+        in: [duplicateAWithSpeaker, duplicateBWithSpeaker],
+        embeddingsBySegmentID: [duplicateA.id: [1, 0, 0], duplicateB.id: [2, 0, 0]],
+        enrolledProfileIDs: [],
+        includeSimilarClusters: false
+    )
+    checkEqual(duplicatePlan.collectedEmbeddings.count, 1,
+               "voiceprint: tag planner deduplicates repeated normalized vectors")
+
+    let lockedScanSegment = locked
+    let lockedScan = VoiceprintLibraryScanner.scanRecording(
+        segments: [lockedScanSegment],
+        embeddingsBySegmentID: [lockedScanSegment.id: [1, 0, 0]],
+        profiles: [SpeakerProfile(id: "manual-host", name: "Other", role: "", relationship: "",
+                                  notes: "", centroid: [1, 0, 0], sampleCount: 1)]
+    )
+    check(lockedScan[lockedScanSegment.id] == nil,
+          "voiceprint: scanner skips locked identity")
+    var lockedTracked = locked
+    lockedTracked.tempEmbedding = [0, 1, 0]
+    SessionSpeakerTracker().resolve(segment: &lockedTracked, profiles: [], isChinese: true)
+    checkEqual(lockedTracked.speakerID, "manual-host",
+               "voiceprint: online tracker skips locked identity")
 
     // TranscriptProofreadPolicy validation & alignment safety guardrails.
     checkEqual(TranscriptProofreadPolicy.parseCustomTerms("AI One, ChatCard\nResona，WorkBar"),
@@ -6408,6 +6484,19 @@ do {
     )
     check(nonMergeRC >= 0 && nonMergeSegs[0].speakerID == "host-1" && nonMergeSegs[1].speakerID == "sys-2",
           "voiceprint: recluster matches host >=0.56 while keeping 0.48 guest speaker separate")
+
+    var temporaryMatches = [Segment(track: .system, start: 10, end: 12, language: "zh",
+                                    rawText: "临时聚类", text: "临时聚类", speakerID: "sys-7")]
+    let temporaryMatchID = temporaryMatches[0].id
+    _ = VoiceprintTagPlanner.reclusterRecording(
+        segments: &temporaryMatches,
+        embeddingsBySegmentID: [temporaryMatchID: [1, 0, 0, 0]],
+        profiles: [SpeakerProfile(id: "host-1", name: "Host", role: "", relationship: "",
+                                  notes: "", centroid: [1, 0, 0, 0], sampleCount: 1)],
+        isChinese: true
+    )
+    checkEqual(temporaryMatches[0].speakerID, "host-1",
+               "voiceprint: recluster rematches unlocked temporary cluster")
 }
 
 // MARK: - Recording lifecycle integration seam
@@ -6770,6 +6859,10 @@ do {
         let segment = final("临时目录持久化", start: 0, end: 1)
         try? store.save(
             recording: created.recording, segments: [segment], in: directory)
+        let voiceprintsURL = directory.appendingPathComponent("voiceprints.json")
+        try? Data("{}".utf8).write(to: voiceprintsURL, options: .atomic)
+        check(RecordingStore.artifactSet(in: directory).contains(.embeddings),
+              "persistence: manifest detects actual voiceprints.json")
         let afterSave = store.loadManifest(in: directory)
         check(afterSave?.completedArtifacts.contains(.metadata) == true,
               "persistence: metadata recorded after save")
@@ -6869,6 +6962,8 @@ do {
 }
 
 // MARK: - Result
+
+runTranscriptEvidenceTests()
 
 if failures.isEmpty {
     print("All \(checks) core checks passed.")

@@ -116,19 +116,24 @@ enum TranscriptSplitter {
 final class PartialCommitTracker {
     private var previousUncommittedText: [Track: String] = [:]
     private var committedSentences: [Track: [String]] = [:]
+    private var committedSegmentIDs: [Track: [UUID]] = [:]
     private var committedEnd: [Track: Double] = [:]
     private var earlyCommitSuppressed: [Track: Bool] = [:]
+    private var finalEvidenceIDs: [Track: [UUID]] = [:]
 
     func reset() {
         previousUncommittedText.removeAll()
         committedSentences.removeAll()
+        committedSegmentIDs.removeAll()
         committedEnd.removeAll()
         earlyCommitSuppressed.removeAll()
+        finalEvidenceIDs.removeAll()
     }
 
     private func resetTrack(_ track: Track) {
         previousUncommittedText[track] = nil
         committedSentences[track] = nil
+        committedSegmentIDs[track] = nil
         committedEnd[track] = nil
         earlyCommitSuppressed[track] = nil
     }
@@ -262,6 +267,7 @@ final class PartialCommitTracker {
             )
             committedNow.append(seg)
             committedSentences[track, default: []].append(firstSentence)
+            committedSegmentIDs[track, default: []].append(seg.id)
             committedEnd[track] = estEnd
         }
 
@@ -288,6 +294,7 @@ final class PartialCommitTracker {
         let track = segment.track
         let committed = committedSentences[track] ?? []
         let lastEnd = committedEnd[track] ?? segment.start
+        finalEvidenceIDs[track] = committedSegmentIDs[track] ?? []
 
         // Reset tracker for the next utterance.
         resetTrack(track)
@@ -360,6 +367,13 @@ final class PartialCommitTracker {
         return []
     }
 
+    /// IDs of early-committed sentences belonging to the final VAD interval.
+    /// The final embedding is one utterance-level evidence sample, so callers
+    /// must store it once and may fan out only its resolved speaker metadata.
+    func takeFinalEvidenceSegmentIDs(for track: Track) -> [UUID] {
+        finalEvidenceIDs.removeValue(forKey: track) ?? []
+    }
+
     private static func recoverUncommittedTail(
         from fullText: String,
         committed: [String],
@@ -415,6 +429,26 @@ final class PartialCommitTracker {
             speakerRole: segment.speakerRole,
             tempEmbedding: segment.tempEmbedding
         )
+    }
+}
+
+enum TranscriptEvidenceBackfill {
+    static func apply(
+        embedding: [Float],
+        speakerID: String?,
+        speakerName: String?,
+        speakerRole: String?,
+        segments: inout [Segment],
+        embeddingsBySegmentID: inout [UUID: [Float]]
+    ) {
+        for index in segments.indices {
+            embeddingsBySegmentID[segments[index].id] = embedding
+        }
+        for index in segments.indices where !segments[index].speakerLocked {
+            segments[index].speakerID = speakerID
+            segments[index].speakerName = speakerName
+            segments[index].speakerRole = speakerRole
+        }
     }
 }
 
@@ -924,6 +958,9 @@ enum TranscriptCoalescer {
         guard let last = segments.last,
               last.track == newSegment.track,
               last.speakerID == newSegment.speakerID,
+              !last.speakerLocked,
+              !newSegment.speakerLocked,
+              !endsSentence(last.text),
               newSegment.start >= last.end - 0.5,
               newSegment.start - last.end <= 2.0,
               last.text.count < 24,
@@ -943,6 +980,13 @@ enum TranscriptCoalescer {
             merged.translation = t1 + " " + t2
         }
         segments[segments.count - 1] = merged
+    }
+
+    private static func endsSentence(_ text: String) -> Bool {
+        guard let last = text.trimmingCharacters(in: .whitespacesAndNewlines).last else {
+            return false
+        }
+        return "。？！.?!".contains(last)
     }
 }
 

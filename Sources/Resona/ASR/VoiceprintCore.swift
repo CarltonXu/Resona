@@ -28,12 +28,15 @@ enum VoiceprintVector {
             return existing
         }
         var acc = [Float](repeating: 0, count: dim)
+        var seen = Set<[Float]>()
         if existing.count == dim && existingCount > 0 {
             let w = Float(existingCount)
             for i in 0..<dim { acc[i] += existing[i] * w }
         }
         for s in newSamples where s.count == dim {
-            for i in 0..<dim { acc[i] += s[i] }
+            let normalized = l2Normalize(s)
+            guard normalized.count == dim, seen.insert(normalized).inserted else { continue }
+            for i in 0..<dim { acc[i] += normalized[i] }
         }
         return l2Normalize(acc)
     }
@@ -64,7 +67,7 @@ enum VoiceprintPolicy {
     static let sessionClusterThreshold: Float = 0.54
     /// Slightly looser threshold when attaching short (< 1.8s) or low-text
     /// utterances so breathing/interjections don't explode into dozens of clusters.
-    static let shortUtteranceAttachThreshold: Float = 0.44
+    static let shortUtteranceAttachThreshold: Float = 0.50
     /// Mic track usually represents the local user; keep it cohesive unless clearly distinct.
     static let micClusterThreshold: Float = 0.42
     static let maxAutoSystemClusters: Int = 10
@@ -183,7 +186,7 @@ enum VoiceprintTagPlanner {
         var matchedIDs = Set<UUID>()
 
         for seg in segments {
-            if seg.id == target.id || (targetSpeakerID != nil && seg.speakerID == targetSpeakerID) {
+            if seg.id == target.id || (!seg.speakerLocked && targetSpeakerID != nil && seg.speakerID == targetSpeakerID) {
                 matchedIDs.insert(seg.id)
             }
         }
@@ -204,6 +207,7 @@ enum VoiceprintTagPlanner {
                 // Group remaining same-track candidate segments by their speakerID (or per-segment when nil).
                 var clusterMembers: [String: [Segment]] = [:]
                 for seg in segments where !matchedIDs.contains(seg.id) && seg.track == target.track {
+                    if seg.speakerLocked { continue }
                     if let sid = seg.speakerID, enrolledProfileIDs.contains(sid) {
                         // Never silently steal segments already assigned to a distinct enrolled profile.
                         continue
@@ -233,12 +237,12 @@ enum VoiceprintTagPlanner {
             }
         }
 
-        // Collect embeddings once per segment in deterministic transcript order.
         var collected: [[Float]] = []
+        var collectedSet = Set<[Float]>()
         for seg in segments where matchedIDs.contains(seg.id) {
             guard let raw = embeddingsBySegmentID[seg.id] else { continue }
             let norm = VoiceprintVector.l2Normalize(raw)
-            if !norm.isEmpty {
+            if !norm.isEmpty && collectedSet.insert(norm).inserted {
                 collected.append(norm)
             }
         }
@@ -267,7 +271,7 @@ enum VoiceprintTagPlanner {
             var groups: [String: [Int]] = [:]
             for idx in segments.indices {
                 let seg = segments[idx]
-                guard !seg.isPartial, seg.track == track,
+                guard !seg.isPartial, seg.track == track, !seg.speakerLocked,
                       let sid = seg.speakerID,
                       !enrolledProfileIDs.contains(sid),
                       sid.hasPrefix(track == .mic ? "mic-" : "sys-")
@@ -323,6 +327,7 @@ enum VoiceprintTagPlanner {
                 let targetName = segments[repIdx].speakerName
                 let targetRole = segments[repIdx].speakerRole
                 for idx in minorIndices {
+                    guard !segments[idx].speakerLocked else { continue }
                     segments[idx].speakerID = targetID
                     segments[idx].speakerName = targetName
                     segments[idx].speakerRole = targetRole
@@ -352,7 +357,11 @@ enum VoiceprintTagPlanner {
         if !embeddingsBySegmentID.isEmpty, !usableProfiles.isEmpty {
             for idx in segments.indices {
                 let seg = segments[idx]
-                if let sid = seg.speakerID, enrolledIDs.contains(sid) { continue }
+                if seg.speakerLocked { continue }
+                if let sid = seg.speakerID,
+                   !sid.hasPrefix("sys-"), !sid.hasPrefix("mic-") {
+                    continue
+                }
                 guard let emb = embeddingsBySegmentID[seg.id],
                       let match = VoiceprintPolicy.matchProfile(
                         embedding: emb, profiles: usableProfiles, threshold: profileThreshold)
@@ -370,7 +379,7 @@ enum VoiceprintTagPlanner {
             var groups: [String: [Int]] = [:]
             for idx in segments.indices {
                 let seg = segments[idx]
-                guard !seg.isPartial, seg.track == track,
+                guard !seg.isPartial, seg.track == track, !seg.speakerLocked,
                       let sid = seg.speakerID,
                       !enrolledIDs.contains(sid)
                 else { continue }
@@ -409,6 +418,7 @@ enum VoiceprintTagPlanner {
                         let repName = repIdx.flatMap { segments[$0].speakerName }
                         let repRole = repIdx.flatMap { segments[$0].speakerRole }
                         for idx in groups[srcID] ?? [] {
+                            guard !segments[idx].speakerLocked else { continue }
                             segments[idx].speakerID = rootDst
                             segments[idx].speakerName = repName
                             segments[idx].speakerRole = repRole
@@ -435,21 +445,17 @@ enum VoiceprintTagPlanner {
         return changedCount
     }
 
-    /// Eliminate tiny same-track speaker switches that create fragmented alternating
-    /// rows without altering segment timestamps (`[start, end]` stay locked):
-    /// 1. Orphan adoption: short `speakerID == nil` utterances inherit immediate
-    ///    same-track neighbor speaker when gap is small.
-    /// 2. Sandwich smoothing: 1–2 short non-enrolled middle segments flanked by
-    ///    the same speaker on the same track adopt the flanking speaker.
+    /// Eliminate tiny same-track speaker switches without altering segment timestamps.
     @discardableResult
     static func smoothSpeakerTurns(
         in segments: inout [Segment],
-        enrolledProfileIDs: Set<String>
+        enrolledProfileIDs _: Set<String>
     ) -> Int {
         guard segments.count >= 2 else { return 0 }
         var changedCount = 0
 
         func assignSpeaker(at index: Int, from donor: Segment) {
+            guard !segments[index].speakerLocked else { return }
             segments[index].speakerID = donor.speakerID
             segments[index].speakerName = donor.speakerName
             segments[index].speakerRole = donor.speakerRole
@@ -459,10 +465,11 @@ enum VoiceprintTagPlanner {
         // Phase A: adopt unassigned short segments (`speakerID == nil`) from same-track neighbors.
         for idx in segments.indices {
             let seg = segments[idx]
-            guard !seg.isPartial, seg.speakerID == nil else { continue }
+            guard !seg.isPartial, !seg.speakerLocked, seg.speakerID == nil else { continue }
             let duration = max(0, seg.end - seg.start)
             let charCount = seg.text.trimmingCharacters(in: .whitespacesAndNewlines).count
-            guard duration <= 3.5 || charCount <= 20 else { continue }
+            guard duration <= 3.5 && charCount <= 20 else { continue }
+            if duration <= 1.8 && charCount <= 8 { continue }
 
             let prevIdx = segments[..<idx].lastIndex {
                 !$0.isPartial && $0.track == seg.track && $0.speakerID != nil
@@ -479,77 +486,6 @@ enum VoiceprintTagPlanner {
                 continue
             }
 
-            let prevGap = prevIdx.map { seg.start - segments[$0].end }
-            let nextGap = nextIdx.map { segments[$0].start - seg.end }
-            if let p = prevIdx, let pg = prevGap, pg <= 2.5,
-               (nextGap == nil || pg <= nextGap!) {
-                assignSpeaker(at: idx, from: segments[p])
-            } else if let n = nextIdx, let ng = nextGap, ng <= 2.5 {
-                assignSpeaker(at: idx, from: segments[n])
-            }
-        }
-
-        // Phase B: same-track A -> short B (1..2 non-enrolled segments) -> A sandwich smoothing.
-        for _ in 0..<2 {
-            var passChanged = false
-            for track in Track.allCases {
-                let trackIndices = segments.indices.filter {
-                    !segments[$0].isPartial && segments[$0].track == track
-                }
-                guard trackIndices.count >= 3 else { continue }
-
-                var pos = 0
-                while pos < trackIndices.count {
-                    let leftIdx = trackIndices[pos]
-                    guard let leftID = segments[leftIdx].speakerID, !leftID.isEmpty else {
-                        pos += 1
-                        continue
-                    }
-
-                    var matchedSandwich = false
-                    for span in [1, 2] {
-                        let rightPos = pos + span + 1
-                        guard rightPos < trackIndices.count else { continue }
-                        let rightIdx = trackIndices[rightPos]
-                        guard segments[rightIdx].speakerID == leftID else { continue }
-
-                        let midIndices = (1...span).map { trackIndices[pos + $0] }
-                        let hasDifferent = midIndices.contains { segments[$0].speakerID != leftID }
-                        guard hasDifferent else { continue }
-
-                        let touchesDistinctEnrolled = midIndices.contains {
-                            guard let sid = segments[$0].speakerID, sid != leftID else { return false }
-                            return enrolledProfileIDs.contains(sid)
-                        }
-                        guard !touchesDistinctEnrolled else { continue }
-
-                        let midDuration = midIndices.reduce(0.0) {
-                            $0 + max(0, segments[$1].end - segments[$1].start)
-                        }
-                        let midChars = midIndices.reduce(0) {
-                            $0 + segments[$1].text.trimmingCharacters(in: .whitespacesAndNewlines).count
-                        }
-                        let leftGap = segments[midIndices[0]].start - segments[leftIdx].end
-                        let rightGap = segments[rightIdx].start - segments[midIndices.last!].end
-                        let maxDur = span == 1 ? 2.8 : 3.6
-                        let maxChars = span == 1 ? 16 : 22
-                        if (midDuration <= maxDur || midChars <= maxChars),
-                           leftGap <= 4.5, rightGap <= 4.5 {
-                            for mIdx in midIndices where segments[mIdx].speakerID != leftID {
-                                assignSpeaker(at: mIdx, from: segments[leftIdx])
-                                passChanged = true
-                            }
-                            pos = rightPos
-                            matchedSandwich = true
-                            break
-                        }
-                    }
-                    if !matchedSandwich {
-                        pos += 1
-                    }
-                }
-            }
-            if !passChanged { break }
         }
 
         return changedCount
@@ -637,6 +573,7 @@ enum VoiceprintLibraryScanner {
 
         var clusters: [String: [Segment]] = [:]
         for seg in segments where !seg.isPartial {
+            if seg.speakerLocked { continue }
             if let sid = seg.speakerID, enrolledIDs.contains(sid) {
                 continue
             }
@@ -689,6 +626,7 @@ final class SessionSpeakerTracker {
         profiles: [SpeakerProfile],
         isChinese: Bool
     ) {
+        guard !segment.speakerLocked else { return }
         guard let rawEmb = segment.tempEmbedding, !rawEmb.isEmpty else { return }
         let emb = VoiceprintVector.l2Normalize(rawEmb)
         guard !emb.isEmpty else { return }
@@ -724,9 +662,8 @@ final class SessionSpeakerTracker {
         if let idx = bestIndex {
             let shouldJoinDirect = bestScore >= baseThreshold
             let shouldAttachShort = isShortUtterance && bestScore >= VoiceprintPolicy.shortUtteranceAttachThreshold
-            let atClusterCap = trackIndices.count >= maxClusters
 
-            if shouldJoinDirect || shouldAttachShort || atClusterCap {
+            if shouldJoinDirect || shouldAttachShort {
                 // Only update centroid with confident, non-fragment utterances
                 // so noisy 1s clips do not drift the speaker centroid.
                 if shouldJoinDirect && !isShortUtterance {
@@ -744,6 +681,7 @@ final class SessionSpeakerTracker {
         }
 
         let sameTrackCount = trackIndices.count
+        if sameTrackCount >= maxClusters { return }
         let letter = sameTrackCount < labels.count ? labels[sameTrackCount] : "\(sameTrackCount + 1)"
         let id = "\(prefix)-\(sameTrackCount + 1)"
         let label = segment.track == .mic

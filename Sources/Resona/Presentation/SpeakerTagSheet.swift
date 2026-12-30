@@ -16,9 +16,8 @@ struct SpeakerTagSheet: View {
     @State private var applyToWholeCluster: Bool = true
     @State private var propagateSimilar: Bool = false
     @State private var rebuildVoiceprint: Bool = false
-    @State private var enrollSingleLine: Bool = true
+    @State private var enrollSingleLine: Bool = false
     @State private var previewPlan: VoiceprintTagPlan?
-    @State private var confirmDeleteProfile = false
 
     private var l: L10n { settings.l10n }
 
@@ -55,41 +54,33 @@ struct SpeakerTagSheet: View {
                             role = p.role
                             relationship = p.relationship
                             notes = p.notes
-                            rebuildVoiceprint = false
                         } else {
                             name = ""
                             role = segment.speakerRole ?? ""
                             relationship = ""
                             notes = ""
-                            rebuildVoiceprint = false
                             if let sid = segment.speakerID,
                                voiceprints.profiles.contains(where: { $0.id == sid }) {
                                 // Separating/re-creating from an already-enrolled speaker defaults to
                                 // this utterance only so other utterances of that speaker stay intact.
                                 applyToWholeCluster = false
-                                enrollSingleLine = true
                             }
                         }
+                        enrollSingleLine = false
+                        rebuildVoiceprint = false
                         refreshPreview()
-                    }
-                    if !selectedProfileID.isEmpty {
-                        Button(role: .destructive) {
-                            confirmDeleteProfile = true
-                        } label: {
-                            Image(systemName: "trash")
-                        }
-                        .buttonStyle(.borderless)
-                        .help(l.t("voiceprint.deleteProfile"))
                     }
                 }
                 Text(selectedProfileID.isEmpty
-                     ? l.t("voiceprint.modeCreate")
-                     : l.tf("voiceprint.modeUpdate",
-                            voiceprints.profiles.first { $0.id == selectedProfileID }?.name ?? ""))
+                     ? (enrollSingleLine ? l.t("voiceprint.modeCreate") : l.t("voiceprint.modeLocal"))
+                     : rebuildVoiceprint
+                        ? l.tf("voiceprint.modeUpdate",
+                               voiceprints.profiles.first { $0.id == selectedProfileID }?.name ?? "")
+                        : l.t("voiceprint.selectExisting"))
                     .font(Theme.TypeScale.metaCaption)
                     .foregroundStyle(selectedProfileID.isEmpty ? Color.secondary : Theme.accent)
             } else {
-                Text(l.t("voiceprint.modeCreate"))
+                Text(enrollSingleLine ? l.t("voiceprint.modeCreate") : l.t("voiceprint.modeLocal"))
                     .font(Theme.TypeScale.metaCaption)
                     .foregroundStyle(.secondary)
             }
@@ -98,10 +89,12 @@ struct SpeakerTagSheet: View {
                 .textFieldStyle(.roundedBorder)
             TextField(l.t("voiceprint.role"), text: $role)
                 .textFieldStyle(.roundedBorder)
-            TextField(l.t("voiceprint.relationship"), text: $relationship)
-                .textFieldStyle(.roundedBorder)
-            TextField(l.t("voiceprint.notes"), text: $notes)
-                .textFieldStyle(.roundedBorder)
+            if rebuildVoiceprint || (selectedProfileID.isEmpty && enrollSingleLine) {
+                TextField(l.t("voiceprint.relationship"), text: $relationship)
+                    .textFieldStyle(.roundedBorder)
+                TextField(l.t("voiceprint.notes"), text: $notes)
+                    .textFieldStyle(.roundedBorder)
+            }
 
             Picker("", selection: $applyToWholeCluster) {
                 Text(l.t("voiceprint.scopeCluster")).tag(true)
@@ -110,6 +103,8 @@ struct SpeakerTagSheet: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .onChange(of: applyToWholeCluster) { _, _ in
+                enrollSingleLine = false
+                rebuildVoiceprint = false
                 refreshPreview()
             }
 
@@ -119,9 +114,14 @@ struct SpeakerTagSheet: View {
                     .onChange(of: propagateSimilar) { _, _ in
                         refreshPreview()
                     }
-            } else if selectedProfileID.isEmpty && hasEmbeddings {
-                Toggle(l.t("voiceprint.enrollSingleLine"), isOn: $enrollSingleLine)
-                    .font(Theme.TypeScale.uiControl)
+            }
+
+            if selectedProfileID.isEmpty && hasEmbeddings {
+                Toggle(
+                    l.t(applyToWholeCluster ? "voiceprint.enrollForCluster" : "voiceprint.enrollSingleLine"),
+                    isOn: $enrollSingleLine
+                )
+                .font(Theme.TypeScale.uiControl)
             }
 
             if !selectedProfileID.isEmpty && hasEmbeddings {
@@ -134,7 +134,7 @@ struct SpeakerTagSheet: View {
                     Label(
                         selectedProfileID.isEmpty && enrollSingleLine && hasEmbeddings
                             ? l.t("voiceprint.modeCreate")
-                            : l.t("voiceprint.singleLineHint"),
+                            : l.t("voiceprint.modeLocal"),
                         systemImage: "text.line.first.and.arrowtriangle.forward"
                     )
                     .font(Theme.TypeScale.toolbarActionRegular)
@@ -177,8 +177,8 @@ struct SpeakerTagSheet: View {
                         notes: notes,
                         applyToCluster: applyToWholeCluster,
                         propagateSimilar: propagateSimilar,
-                        replaceExistingVoiceprint: rebuildVoiceprint,
-                        enrollSingleSegment: enrollSingleLine
+                        replaceExistingVoiceprint: rebuildVoiceprint && hasEmbeddings,
+                        enrollSingleSegment: enrollSingleLine && hasEmbeddings
                     )
                 }
                 .buttonStyle(.borderedProminent)
@@ -202,22 +202,6 @@ struct SpeakerTagSheet: View {
                 }
             }
             refreshPreview()
-        }
-        .confirmationDialog(
-            l.t("voiceprint.deleteConfirmTitle"),
-            isPresented: $confirmDeleteProfile,
-            titleVisibility: .visible
-        ) {
-            Button(l.t("action.delete"), role: .destructive) {
-                appState.deleteVoiceprintProfile(
-                    id: selectedProfileID,
-                    clearCurrentSelection: true
-                )
-                dismiss()
-            }
-            Button(l.t("action.cancel"), role: .cancel) {}
-        } message: {
-            Text(l.t("voiceprint.deleteConfirmBody"))
         }
     }
 

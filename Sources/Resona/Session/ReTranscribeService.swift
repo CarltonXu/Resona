@@ -96,25 +96,31 @@ extension SessionStore {
                 Task { @MainActor in
                     defer { callbackGate.leave() }
                     guard let self, acceptsSegments else { return }
-                    if voiceprintOn {
-                        var shared: (id: String?, name: String?, role: String?)?
-                        for idx in split.indices {
-                            if split[idx].tempEmbedding != nil {
-                                reTracker.resolve(
-                                    segment: &split[idx],
-                                    store: self.voiceprints,
-                                    isChinese: isChinese
-                                )
-                                if let emb = split[idx].tempEmbedding {
-                                    collectedEmbeddings[split[idx].id] = emb
-                                    split[idx].tempEmbedding = nil
-                                }
-                                shared = (split[idx].speakerID, split[idx].speakerName, split[idx].speakerRole)
-                            } else if let s = shared {
-                                split[idx].speakerID = s.id
-                                split[idx].speakerName = s.name
-                                split[idx].speakerRole = s.role
-                            }
+                    if voiceprintOn, let embedding = segment.tempEmbedding, !embedding.isEmpty {
+                        var resolved = segment
+                        reTracker.resolve(
+                            segment: &resolved,
+                            store: self.voiceprints,
+                            isChinese: isChinese
+                        )
+                        TranscriptEvidenceBackfill.apply(
+                            embedding: embedding,
+                            speakerID: resolved.speakerID,
+                            speakerName: resolved.speakerName,
+                            speakerRole: resolved.speakerRole,
+                            segments: &split,
+                            embeddingsBySegmentID: &collectedEmbeddings
+                        )
+                        split = split.map { sentence in
+                            var sentence = sentence
+                            sentence.tempEmbedding = nil
+                            return sentence
+                        }
+                    } else {
+                        split = split.map { sentence in
+                            var sentence = sentence
+                            sentence.tempEmbedding = nil
+                            return sentence
                         }
                     }
                     collectedSegments.append(contentsOf: split)
@@ -231,9 +237,13 @@ extension SessionStore {
             let hasMic = collectedSegments.contains { $0.track == .mic }
             if hasSystem && hasMic {
                 let sysSegs = collectedSegments.filter { $0.track == .system }
+                let beforeEchoFilter = collectedSegments
                 collectedSegments = collectedSegments.filter { seg in
                     guard seg.track == .mic else { return true }
                     return !CrossTrackEchoFilter.isEcho(mic: seg, reference: sysSegs)
+                }
+                for removed in beforeEchoFilter where !collectedSegments.contains(where: { $0.id == removed.id }) {
+                    collectedEmbeddings[removed.id] = nil
                 }
             }
 
@@ -245,10 +255,15 @@ extension SessionStore {
                     isChinese: isChinese
                 )
             }
+            let latestLockedSegments = store.loadSegments(in: directory).filter(\.speakerLocked)
+            Self.restoreLockedSpeakerTags(from: latestLockedSegments, onto: &collectedSegments)
 
             let latestRecording = store.loadRecording(in: directory) ?? recording
             try store.save(recording: latestRecording, segments: collectedSegments, in: directory)
-            voiceprints.saveRecordingEmbeddings(collectedEmbeddings, in: directory)
+            let embeddingsSaved = voiceprints.saveRecordingEmbeddings(collectedEmbeddings, in: directory)
+            if !embeddingsSaved {
+                onError?(settings.l10n.t("voiceprint.saveEvidenceFailed"))
+            }
 
             onReTranscribeFinished?(latestRecording, collectedSegments, directory)
             isImportingMedia = false
@@ -274,6 +289,38 @@ extension SessionStore {
             importProgress = 0
             importStatusText = ""
             importTask = nil
+        }
+    }
+
+    private static func restoreLockedSpeakerTags(
+        from lockedSegments: [Segment], onto segments: inout [Segment]
+    ) {
+        for locked in lockedSegments {
+            let candidates = segments.indices.filter { index in
+                let candidate = segments[index]
+                guard candidate.track == locked.track else { return false }
+                let overlap = max(0, min(candidate.end, locked.end) - max(candidate.start, locked.start))
+                let candidateDuration = max(candidate.end - candidate.start, 0.001)
+                guard overlap / candidateDuration > 0.5 else { return false }
+                let conflictingLock = lockedSegments.contains { other in
+                    guard other.id != locked.id,
+                          other.track == candidate.track,
+                          other.speakerID != locked.speakerID else { return false }
+                    let otherOverlap = max(0, min(candidate.end, other.end) - max(candidate.start, other.start))
+                    return otherOverlap / candidateDuration > 0.5
+                }
+                return !conflictingLock
+            }
+            for index in candidates {
+                if segments[index].speakerLocked,
+                   segments[index].speakerID != locked.speakerID {
+                    continue
+                }
+                segments[index].speakerID = locked.speakerID
+                segments[index].speakerName = locked.speakerName
+                segments[index].speakerRole = locked.speakerRole
+                segments[index].speakerLocked = true
+            }
         }
     }
 }

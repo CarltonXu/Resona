@@ -113,11 +113,19 @@ final class NativeASREngine: ASREngine {
         if batchMode {
             resona_asr_set_batch_mode(created, 1)
         }
-        if enableVoiceprint && settings.voiceprintEnabled,
-           !settings.speakerModelPath.isEmpty,
-           FileManager.default.fileExists(atPath: settings.speakerModelPath) {
-            _ = settings.speakerModelPath.withCString { spkPtr in
-                resona_asr_set_speaker_model(created, spkPtr, 1)
+        if enableVoiceprint && settings.voiceprintEnabled {
+            guard !settings.speakerModelPath.isEmpty,
+                  FileManager.default.fileExists(atPath: settings.speakerModelPath)
+            else {
+                onError?(settings.l10n.t("voiceprint.modelMissing"))
+                handle = created
+                return
+            }
+            let speakerModelReady = settings.speakerModelPath.withCString { spkPtr in
+                resona_asr_set_speaker_model(created, spkPtr, 1) == 1
+            }
+            if !speakerModelReady {
+                onError?(settings.l10n.t("voiceprint.initFailed"))
             }
         }
         handle = created

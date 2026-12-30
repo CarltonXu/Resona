@@ -34,6 +34,7 @@ private func check(_ step: String, _ status: OSStatus) throws {
 final class MicrophoneRecorder {
     private static let logger = Logger(subsystem: "com.carlton.resona", category: "Capture")
     var isPaused = false
+    var onWriteFailure: ((Error) -> Void)?
     private let engine = AVAudioEngine()
     private var writer: CheckpointM4AAudioWriter?
     private let handler: PCMHandler
@@ -42,6 +43,7 @@ final class MicrophoneRecorder {
     private var gapAligner = AudioGapAligner()
     private var configObserver: NSObjectProtocol?
     private var isStopping = false
+    private var hasReportedWriteFailure = false
 
     init(handler: @escaping PCMHandler) {
         self.handler = handler
@@ -55,6 +57,7 @@ final class MicrophoneRecorder {
         preferredDeviceUID: String? = nil,
         enableHardwareAEC: Bool = false
     ) throws -> String? {
+        hasReportedWriteFailure = false
         guard Self.hasValidDefaultInputDevice() else {
             throw CaptureError.message("No valid microphone input device available")
         }
@@ -143,7 +146,7 @@ final class MicrophoneRecorder {
                 )
                 if gapFrames > 0,
                    let silence = AudioBufferHelpers.makeSilenceBuffer(format: copy.format, frameCount: gapFrames) {
-                    try? self.writer?.write(silence)
+                    self.writeAudio(silence)
                     self.handler(.mic, silence)
                 }
                 if var dsp = self.dsp,
@@ -153,9 +156,19 @@ final class MicrophoneRecorder {
                     dsp.processPlanar(channels: channels, frameCount: count)
                     self.dsp = dsp
                 }
-                try? self.writer?.write(copy)
+                self.writeAudio(copy)
                 self.handler(.mic, copy)
             }
+        }
+    }
+
+    private func writeAudio(_ buffer: AVAudioPCMBuffer) {
+        do {
+            try writer?.write(buffer)
+        } catch {
+            guard !hasReportedWriteFailure else { return }
+            hasReportedWriteFailure = true
+            onWriteFailure?(error)
         }
     }
 
@@ -293,6 +306,7 @@ final class SystemTapRecorder {
             }
         }
     }
+    var onWriteFailure: ((Error) -> Void)?
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
@@ -305,6 +319,7 @@ final class SystemTapRecorder {
     private var isFloat32Format: Bool = true
     private var tapListenerBlock: AudioObjectPropertyListenerBlock?
     private var gapAligner = AudioGapAligner()
+    private var hasReportedWriteFailure = false
 
     init(handler: @escaping PCMHandler) {
         self.handler = handler
@@ -313,6 +328,7 @@ final class SystemTapRecorder {
     /// Capture the whole system output, or one process when `pid` is given.
     /// Pass `outputURL: nil` for transcript-only privacy mode.
     func start(outputURL: URL?, pid: pid_t? = nil) throws {
+        hasReportedWriteFailure = false
         let description: CATapDescription
         if let pid {
             let processObject = try Self.processObject(for: pid)
@@ -392,15 +408,25 @@ final class SystemTapRecorder {
                           )
                           if gapFrames > 0,
                              let silence = AudioBufferHelpers.makeSilenceBuffer(format: buffer.format, frameCount: gapFrames) {
-                              try? self.writer?.write(silence)
+                              self.writeAudio(silence)
                               self.handler(.system, silence)
                           }
-                          try? self.writer?.write(buffer)
+                          self.writeAudio(buffer)
                           self.handler(.system, buffer)
                       }
                   })
         procID = newProcID
         try check("AudioDeviceStart", AudioDeviceStart(aggregateID, procID))
+    }
+
+    private func writeAudio(_ buffer: AVAudioPCMBuffer) {
+        do {
+            try writer?.write(buffer)
+        } catch {
+            guard !hasReportedWriteFailure else { return }
+            hasReportedWriteFailure = true
+            onWriteFailure?(error)
+        }
     }
 
     func stop() {

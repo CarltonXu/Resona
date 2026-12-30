@@ -1171,121 +1171,109 @@ final class AppState: ObservableObject {
         guard !trimmedName.isEmpty || existingProfileID != nil else { return }
 
         let inLive = session.isActive && session.viewingLiveSession
+        guard inLive || (!library.isLoadingSelection && library.selectedRecording != nil) else { return }
+        let currentSegments = inLive ? session.segments : library.selectedSegments
+        guard currentSegments.contains(where: { $0.id == segment.id }) else {
+            lastError = settings.l10n.isChinese
+                ? "标注目标不属于当前录音"
+                : "Speaker tag target is not in the current recording"
+            return
+        }
+        if let existingProfileID,
+           !voiceprints.profiles.contains(where: { $0.id == existingProfileID }) {
+            lastError = settings.l10n.isChinese
+                ? "所选声纹档案不存在"
+                : "Selected voiceprint profile no longer exists"
+            return
+        }
         let rawRoleInput = role.trimmingCharacters(in: .whitespacesAndNewlines)
+        let plan = speakerTagPreview(
+            for: segment,
+            applyToCluster: applyToCluster,
+            propagateSimilar: applyToCluster && propagateSimilar
+        )
+        guard !replaceExistingVoiceprint || !plan.collectedEmbeddings.isEmpty else {
+            lastError = settings.l10n.isChinese
+                ? "没有可用于重建的声纹样本"
+                : "No voiceprint samples are available for rebuilding"
+            return
+        }
 
-        if !applyToCluster {
-            let plan = speakerTagPreview(for: segment, applyToCluster: false, propagateSimilar: false)
-            var profile: SpeakerProfile?
-            if let existingProfileID,
-               let existing = voiceprints.profiles.first(where: { $0.id == existingProfileID }) {
-                if replaceExistingVoiceprint {
-                    profile = voiceprints.upsertProfile(
-                        existingID: existing.id,
-                        name: trimmedName.isEmpty ? existing.name : trimmedName,
-                        role: rawRoleInput.isEmpty ? existing.role : rawRoleInput,
-                        relationship: relationship.isEmpty ? existing.relationship : relationship,
-                        notes: notes,
-                        embeddings: plan.collectedEmbeddings,
-                        replaceCentroid: true
-                    )
-                } else {
-                    profile = existing
-                }
-            } else if enrollSingleSegment, !trimmedName.isEmpty {
-                profile = voiceprints.upsertProfile(
+        let profile: SpeakerProfile?
+        let selectedExisting = existingProfileID.flatMap { id in
+            voiceprints.profiles.first(where: { $0.id == id })
+        }
+        if let existing = selectedExisting {
+            profile = replaceExistingVoiceprint
+                ? voiceprints.upsertProfile(
+                    existingID: existing.id,
+                    name: trimmedName.isEmpty ? existing.name : trimmedName,
+                    role: rawRoleInput.isEmpty ? existing.role : rawRoleInput,
+                    relationship: relationship.isEmpty ? existing.relationship : relationship,
+                    notes: notes,
+                    embeddings: plan.collectedEmbeddings,
+                    replaceCentroid: true
+                )
+                : existing
+        } else if enrollSingleSegment, !trimmedName.isEmpty {
+            profile = voiceprints.upsertProfile(
                     name: trimmedName,
                     role: rawRoleInput,
                     relationship: relationship,
                     notes: notes,
                     embeddings: plan.collectedEmbeddings
                 )
-            }
-
-            let resolvedID = profile?.id
-                ?? "single-\(segment.id.uuidString.prefix(8))"
-            let resolvedName = profile?.name ?? trimmedName
-            let resolvedRoleRaw = profile?.role ?? rawRoleInput
-            let roleVal = resolvedRoleRaw.isEmpty ? nil : resolvedRoleRaw
-            let singleSet: Set<UUID> = [segment.id]
-
-            if inLive {
-                session.applySpeakerTag(
-                    segmentIDs: singleSet,
-                    profileID: resolvedID,
-                    name: resolvedName,
-                    role: roleVal
-                )
-            } else if let rec = library.selectedRecording {
-                library.updateSelectedSegments(for: rec.id) { selected in
-                    for i in selected.indices where selected[i].id == segment.id {
-                        selected[i].speakerID = resolvedID
-                        selected[i].speakerName = resolvedName
-                        selected[i].speakerRole = roleVal
-                    }
-                }
-                try? store.saveSegmentsOnly(library.selectedSegments, in: store.directory(for: rec))
-                library.upsertRecord(rec, segments: library.selectedSegments)
-            }
-            eventBus.publish(.speakerTagged(speakerID: resolvedID, name: resolvedName))
-            if replaceExistingVoiceprint, profile != nil {
-                showTranscriptNotice(settings.l10n.tf("voiceprint.rebuiltNotice", resolvedName))
-            }
-            taggingSegment = nil
+        } else {
+            profile = nil
+        }
+        let shouldLearn = !plan.collectedEmbeddings.isEmpty
+            && (replaceExistingVoiceprint || (existingProfileID == nil && enrollSingleSegment))
+        if shouldLearn, profile == nil {
+            lastError = settings.l10n.isChinese
+                ? "声纹档案保存失败：\(voiceprints.lastPersistenceError ?? "未知错误")"
+                : "Failed to save voiceprint profile: \(voiceprints.lastPersistenceError ?? "unknown error")"
             return
         }
 
-        let plan = speakerTagPreview(for: segment, applyToCluster: true, propagateSimilar: propagateSimilar)
-
-        let profile: SpeakerProfile?
-        if let existingProfileID,
-           let existing = voiceprints.profiles.first(where: { $0.id == existingProfileID }) {
-            profile = voiceprints.upsertProfile(
-                existingID: existing.id,
-                name: trimmedName.isEmpty ? existing.name : trimmedName,
-                role: rawRoleInput.isEmpty ? existing.role : rawRoleInput,
-                relationship: relationship.isEmpty ? existing.relationship : relationship,
-                notes: notes,
-                embeddings: plan.collectedEmbeddings,
-                replaceCentroid: replaceExistingVoiceprint
-            )
-        } else {
-            profile = voiceprints.upsertProfile(
-                name: trimmedName,
-                role: rawRoleInput,
-                relationship: relationship,
-                notes: notes,
-                embeddings: plan.collectedEmbeddings
-            )
-        }
-
-        let resolvedID: String
-        if let profile {
-            resolvedID = profile.id
-        } else if existingProfileID == nil {
-            resolvedID = "local-\(segment.track.rawValue)-\(UUID().uuidString.prefix(6))"
-        } else {
-            resolvedID = segment.speakerID ?? "local-\(segment.track.rawValue)-\(UUID().uuidString.prefix(6))"
-        }
-        let resolvedName = profile?.name ?? trimmedName
-        let rawRole = profile?.role ?? rawRoleInput
+        let resolvedID = profile?.id
+            ?? existingProfileID
+            ?? "local-\(segment.track.rawValue)-\(UUID().uuidString.prefix(6))"
+        let resolvedName = trimmedName.isEmpty
+            ? (profile?.name ?? selectedExisting?.name ?? segment.speakerName ?? "")
+            : trimmedName
+        let rawRole = rawRoleInput.isEmpty
+            ? (profile?.role ?? selectedExisting?.role ?? segment.speakerRole ?? "")
+            : rawRoleInput
         let roleVal = rawRole.isEmpty ? nil : rawRole
 
+        let targetIDs: Set<UUID> = applyToCluster ? plan.matchedSegmentIDs : [segment.id]
         if inLive {
             session.applySpeakerTag(
-                segmentIDs: plan.matchedSegmentIDs,
+                segmentIDs: targetIDs,
                 profileID: resolvedID,
                 name: resolvedName,
                 role: roleVal
             )
-        } else if let rec = library.selectedRecording {
+        } else {
+            guard let rec = library.selectedRecording else {
+                lastError = settings.l10n.isChinese
+                    ? "标注目标不属于当前录音"
+                    : "Speaker tag target is not in the current recording"
+                return
+            }
+            let previousSegments = library.selectedSegments
             library.updateSelectedSegments(for: rec.id) { selected in
-                for i in selected.indices where plan.matchedSegmentIDs.contains(selected[i].id) {
+                for i in selected.indices where targetIDs.contains(selected[i].id) {
                     selected[i].speakerID = resolvedID
                     selected[i].speakerName = resolvedName
                     selected[i].speakerRole = roleVal
+                    selected[i].speakerLocked = true
                 }
             }
-            try? store.saveSegmentsOnly(library.selectedSegments, in: store.directory(for: rec))
+            guard saveManuallyTaggedSegments(library.selectedSegments, in: store.directory(for: rec)) else {
+                library.updateSelectedSegments(for: rec.id) { $0 = previousSegments }
+                return
+            }
             library.upsertRecord(rec, segments: library.selectedSegments)
         }
 
@@ -1295,19 +1283,17 @@ final class AppState: ObservableObject {
         }
         taggingSegment = nil
 
-        if profile != nil {
-            let sid = resolvedID
-            let sname = resolvedName
-            let srole = roleVal
-            propagateSpeakerAttributionAcrossLibrary(excluding: library.selectedRecordingID) { seg in
-                guard seg.speakerID == sid,
-                      seg.speakerName != sname || seg.speakerRole != srole
-                else { return nil }
-                var copy = seg
-                copy.speakerName = sname
-                copy.speakerRole = srole
-                return copy
-            }
+    }
+
+    private func saveManuallyTaggedSegments(_ segments: [Segment], in directory: URL) -> Bool {
+        do {
+            try store.saveSegmentsOnly(segments, in: directory)
+            return true
+        } catch {
+            lastError = settings.l10n.isChinese
+                ? "历史标注保存失败：\(error.localizedDescription)"
+                : "Failed to save historical speaker labels: \(error.localizedDescription)"
+            return false
         }
     }
 
@@ -1344,48 +1330,24 @@ final class AppState: ObservableObject {
     }
 
     func mergeRecordingSpeakers(from sources: [SpeakerSummary], to target: SpeakerSummary) {
+        let inLive = session.isActive && session.viewingLiveSession
+        guard inLive || (!library.isLoadingSelection && library.selectedRecording != nil) else { return }
         let validSources = sources.filter { $0.id != target.id }
         guard !validSources.isEmpty else { return }
 
-        var remainingNonEnrolled: [SpeakerSummary] = []
-        for source in validSources {
-            if source.isEnrolledProfile, target.isEnrolledProfile,
-               let srcID = source.speakerID, let dstID = target.speakerID {
-                mergeVoiceprintProfiles(sourceID: srcID, targetID: dstID)
-            } else {
-                remainingNonEnrolled.append(source)
-            }
-        }
-        guard !remainingNonEnrolled.isEmpty else { return }
-
-        let inLive = session.isActive && session.viewingLiveSession
         let targetSegments = inLive ? session.segments : library.selectedSegments
-        let sourceIDs = Set(remainingNonEnrolled.map(\.id))
-        let matchedIDs = Set(
+        let sourceIDs = Set(validSources.map(\.id))
+        var matchedIDs = Set(
             targetSegments
                 .filter { sourceIDs.contains($0.speakerID ?? "__track_\($0.track.rawValue)") }
                 .map(\.id)
         )
+        matchedIDs.formUnion(
+            targetSegments
+                .filter { target.id == ($0.speakerID ?? "__track_\($0.track.rawValue)") }
+                .map(\.id)
+        )
         guard !matchedIDs.isEmpty else { return }
-
-        if target.isEnrolledProfile, let targetProfileID = target.speakerID {
-            let embeddings = inLive
-                ? session.currentSessionEmbeddings
-                : (library.selectedRecording.map {
-                    voiceprints.loadRecordingEmbeddings(in: store.directory(for: $0))
-                } ?? [:])
-            let collected = matchedIDs.compactMap { embeddings[$0] }
-            if let existing = voiceprints.profiles.first(where: { $0.id == targetProfileID }) {
-                _ = voiceprints.upsertProfile(
-                    existingID: existing.id,
-                    name: existing.name,
-                    role: existing.role,
-                    relationship: existing.relationship,
-                    notes: existing.notes,
-                    embeddings: collected
-                )
-            }
-        }
 
         let resolvedID = target.speakerID ?? "local-\(target.track.rawValue)-\(UUID().uuidString.prefix(6))"
         let roleVal = target.role?.isEmpty == false ? target.role : nil
@@ -1396,15 +1358,22 @@ final class AppState: ObservableObject {
                 name: target.displayName,
                 role: roleVal
             )
-        } else if let rec = library.selectedRecording {
+        } else {
+            guard let rec = library.selectedRecording else { return }
+            let previousSegments = library.selectedSegments
             library.updateSelectedSegments(for: rec.id) { selected in
                 for i in selected.indices where matchedIDs.contains(selected[i].id) {
                     selected[i].speakerID = resolvedID
                     selected[i].speakerName = target.displayName
                     selected[i].speakerRole = roleVal
+                    selected[i].speakerLocked = true
                 }
             }
-            try? store.saveSegmentsOnly(library.selectedSegments, in: store.directory(for: rec))
+            guard saveManuallyTaggedSegments(library.selectedSegments, in: store.directory(for: rec)) else {
+                library.updateSelectedSegments(for: rec.id) { $0 = previousSegments }
+                return
+            }
+            library.upsertRecord(rec, segments: library.selectedSegments)
         }
     }
 
@@ -1416,15 +1385,21 @@ final class AppState: ObservableObject {
         notes: String
     ) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let updated = voiceprints.updateMetadata(
+        guard !trimmed.isEmpty else { return }
+        guard let updated = voiceprints.updateMetadata(
                 id: id,
                 name: trimmed,
                 role: role.trimmingCharacters(in: .whitespacesAndNewlines),
                 relationship: relationship.trimmingCharacters(in: .whitespacesAndNewlines),
                 notes: notes.trimmingCharacters(in: .whitespacesAndNewlines)
-              )
-        else { return }
+              ) else {
+            if let error = voiceprints.lastPersistenceError {
+                lastError = settings.l10n.isChinese
+                    ? "声纹档案保存失败：\(error)"
+                    : "Failed to save voiceprint profile: \(error)"
+            }
+            return
+        }
         let roleVal = updated.role.isEmpty ? nil : updated.role
         session.syncSpeakerProfile(id: updated.id, name: updated.name, role: roleVal)
         let selectedID = library.selectedRecording?.id
@@ -1456,7 +1431,14 @@ final class AppState: ObservableObject {
     }
 
     func mergeVoiceprintProfiles(sourceID: String, targetID: String) {
-        guard let merged = voiceprints.mergeProfiles(sourceID: sourceID, targetID: targetID) else { return }
+        guard let merged = voiceprints.mergeProfiles(sourceID: sourceID, targetID: targetID) else {
+            if let error = voiceprints.lastPersistenceError {
+                lastError = settings.l10n.isChinese
+                    ? "声纹档案保存失败：\(error)"
+                    : "Failed to save voiceprint profile: \(error)"
+            }
+            return
+        }
         let roleVal = merged.role.isEmpty ? nil : merged.role
         session.replaceSpeakerProfile(fromID: sourceID, toID: merged.id, name: merged.name, role: roleVal)
         let selectedID = library.selectedRecording?.id
@@ -1490,7 +1472,14 @@ final class AppState: ObservableObject {
     }
 
     func deleteVoiceprintProfile(id: String, clearCurrentSelection: Bool) {
-        voiceprints.deleteProfile(id: id)
+        guard voiceprints.deleteProfile(id: id) else {
+            if let error = voiceprints.lastPersistenceError {
+                lastError = settings.l10n.isChinese
+                    ? "声纹档案保存失败：\(error)"
+                    : "Failed to save voiceprint profile: \(error)"
+            }
+            return
+        }
         // Always unbind `speakerID` from live/archived segments while preserving
         // already-assigned human speaker names & roles (matches confirmation copy).
         session.clearSpeakerProfile(id: id)
@@ -1614,15 +1603,23 @@ final class AppState: ObservableObject {
                 : store.loadSegments(in: dir)
             var changed = false
             for idx in segments.indices {
-                if let profile = matched[segments[idx].id] {
-                    segments[idx].speakerID = profile.id
-                    segments[idx].speakerName = profile.name
-                    segments[idx].speakerRole = profile.role.isEmpty ? nil : profile.role
-                    changed = true
-                }
+                guard !segments[idx].speakerLocked,
+                      let profile = matched[segments[idx].id]
+                else { continue }
+                segments[idx].speakerID = profile.id
+                segments[idx].speakerName = profile.name
+                segments[idx].speakerRole = profile.role.isEmpty ? nil : profile.role
+                changed = true
             }
             if changed {
-                try? store.saveSegmentsOnly(segments, in: dir)
+                do {
+                    try store.saveSegmentsOnly(segments, in: dir)
+                } catch {
+                    lastError = settings.l10n.isChinese
+                        ? "历史标注保存失败：\(error.localizedDescription)"
+                        : "Failed to save historical speaker labels: \(error.localizedDescription)"
+                    continue
+                }
                 if rec.id == selectedID {
                     library.updateSelectedSegments(for: rec.id) { $0 = segments }
                 }

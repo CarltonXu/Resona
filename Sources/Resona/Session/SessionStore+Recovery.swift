@@ -6,6 +6,28 @@ import Foundation
 // MARK: - Mic device-change recovery & interrupted-session recovery
 
 extension SessionStore {
+    func makeAudioWriteFailureHandler() -> (Error) -> Void {
+        let recordingID = currentRecording?.id ?? finalizingRecordingID
+        let directory = currentDirectory
+        return { [weak self] error in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let recordingID,
+                      self.currentRecording?.id == recordingID
+                        || self.finalizingRecordingID == recordingID
+                else { return }
+                self.audioWriteFailed = true
+                self.onError?(self.settings.l10n.tf(
+                    "session.audioWriteFailed", error.localizedDescription))
+                if let directory {
+                    try? self.store.updateManifest(
+                        in: directory,
+                        lifecycle: .recoverable,
+                        failureMessage: error.localizedDescription)
+                }
+            }
+        }
+    }
+
     /// Watch for the mic hardware changing under a live session:
     /// Core Audio default-input changes (headset unplugged,
     /// Bluetooth mic switch), AVCaptureDevice connect/disconnect,
@@ -122,6 +144,7 @@ extension SessionStore {
         let partURL = outputURL.deletingLastPathComponent()
             .appendingPathComponent("mic-part\(micPartURLs.count + 2).m4a")
         let recorder = MicrophoneRecorder(handler: handler)
+        recorder.onWriteFailure = makeAudioWriteFailureHandler()
         let enableAEC = AudioOutputRoutePolicy.shouldEnableHardwareAEC(
             mode: .auto,
             outputTransport: AudioRouteInspector.currentOutputTransportKind(),

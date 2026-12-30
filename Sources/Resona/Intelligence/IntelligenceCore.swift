@@ -112,6 +112,10 @@ enum TranscriptRevision {
                 segment.language,
                 segment.rawText,
                 segment.text,
+                segment.speakerID ?? "",
+                segment.speakerName ?? "",
+                segment.speakerRole ?? "",
+                String(segment.speakerLocked),
             ].joined(separator: "\u{1f}")
             for byte in value.utf8 {
                 hash ^= UInt64(byte)

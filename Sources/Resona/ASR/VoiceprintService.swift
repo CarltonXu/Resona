@@ -5,11 +5,13 @@ import Foundation
 @MainActor
 final class VoiceprintStore: ObservableObject {
     @Published private(set) var profiles: [SpeakerProfile] = []
+    @Published private(set) var lastPersistenceError: String?
 
     private var fileURL: URL
 
-    init() {
-        let url = DataStoragePaths.voiceprintsURL()
+    init(baseRoot: URL? = nil) {
+        let url = baseRoot.map { DataStoragePaths.voiceprintsURL(root: $0) }
+            ?? DataStoragePaths.voiceprintsURL()
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true
         )
@@ -34,9 +36,20 @@ final class VoiceprintStore: ObservableObject {
         profiles = decoded
     }
 
-    private func save() {
-        guard let data = try? JSONEncoder().encode(profiles) else { return }
-        try? data.write(to: fileURL, options: .atomic)
+    @discardableResult
+    private func save() -> Bool {
+        guard let data = try? JSONEncoder().encode(profiles) else {
+            lastPersistenceError = "voiceprint profile encoding failed"
+            return false
+        }
+        do {
+            try data.write(to: fileURL, options: .atomic)
+            lastPersistenceError = nil
+            return true
+        } catch {
+            lastPersistenceError = error.localizedDescription
+            return false
+        }
     }
 
     /// Find the closest enrolled speaker profile above the cosine similarity threshold.
@@ -60,9 +73,23 @@ final class VoiceprintStore: ObservableObject {
         embeddings: [[Float]],
         replaceCentroid: Bool = false
     ) -> SpeakerProfile? {
-        let normalizedList = embeddings.map(VoiceprintVector.l2Normalize).filter { !$0.isEmpty }
+        let previousProfiles = profiles
+        let dimensions = Set(embeddings.filter { !$0.isEmpty }.map(\.count))
+        guard dimensions.count <= 1,
+              embeddings.allSatisfy({ $0.allSatisfy(\.isFinite) })
+        else {
+            lastPersistenceError = "invalid voiceprint embedding"
+            return nil
+        }
+        let normalizedList = deduplicatedEmbeddings(embeddings)
         if let existingID, let idx = profiles.firstIndex(where: { $0.id == existingID }) {
             var p = profiles[idx]
+            if let dimension = dimensions.first,
+               !p.centroid.isEmpty,
+               p.centroid.count != dimension {
+                lastPersistenceError = "voiceprint embedding dimension mismatch"
+                return nil
+            }
             p.name = name
             p.role = role
             p.relationship = relationship
@@ -86,7 +113,10 @@ final class VoiceprintStore: ObservableObject {
             }
             p.updatedAt = Date()
             profiles[idx] = p
-            save()
+            guard save() else {
+                profiles = previousProfiles
+                return nil
+            }
             return p
         }
 
@@ -101,7 +131,10 @@ final class VoiceprintStore: ObservableObject {
             sampleCount: normalizedList.count
         )
         profiles.insert(profile, at: 0)
-        save()
+        guard save() else {
+            profiles = previousProfiles
+            return nil
+        }
         return profile
     }
 
@@ -113,6 +146,7 @@ final class VoiceprintStore: ObservableObject {
         relationship: String,
         notes: String
     ) -> SpeakerProfile? {
+        let previousProfiles = profiles
         guard let idx = profiles.firstIndex(where: { $0.id == id }) else { return nil }
         profiles[idx].name = name
         profiles[idx].role = role
@@ -120,31 +154,73 @@ final class VoiceprintStore: ObservableObject {
         profiles[idx].notes = notes
         profiles[idx].updatedAt = Date()
         let updated = profiles[idx]
-        save()
+        guard save() else {
+            profiles = previousProfiles
+            return nil
+        }
         return updated
     }
 
     @discardableResult
     func mergeProfiles(sourceID: String, targetID: String) -> SpeakerProfile? {
+        let previousProfiles = profiles
         let result = VoiceprintPolicy.mergeProfiles(sourceID: sourceID, targetID: targetID, in: profiles)
         guard let merged = result.merged else { return nil }
         profiles = result.profiles
-        save()
+        guard save() else {
+            profiles = previousProfiles
+            return nil
+        }
         return merged
     }
 
-    func deleteProfile(id: String) {
+    @discardableResult
+    func deleteProfile(id: String) -> Bool {
+        let previousProfiles = profiles
         profiles.removeAll { $0.id == id }
-        save()
+        if !save() {
+            profiles = previousProfiles
+            return false
+        }
+        return true
     }
 
     // MARK: - Per-recording embedding sidecar (`voiceprints.json` inside recording dir)
 
-    func saveRecordingEmbeddings(_ map: [UUID: [Float]], in directory: URL) {
-        guard !map.isEmpty else { return }
+    @discardableResult
+    func saveRecordingEmbeddings(_ map: [UUID: [Float]], in directory: URL) -> Bool {
+        guard !map.isEmpty else { return true }
+        let dimensions = Set(map.values.filter { !$0.isEmpty }.map(\.count))
+        guard dimensions.count <= 1,
+              map.values.allSatisfy({ $0.allSatisfy(\.isFinite) })
+        else { return false }
         let stringMap = Dictionary(uniqueKeysWithValues: map.map { ($0.key.uuidString, $0.value) })
-        guard let data = try? JSONEncoder().encode(stringMap) else { return }
-        try? data.write(to: directory.appendingPathComponent("voiceprints.json"), options: .atomic)
+        guard let data = try? JSONEncoder().encode(stringMap) else { return false }
+        do {
+            try data.write(to: directory.appendingPathComponent("voiceprints.json"), options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func deduplicatedEmbeddings(_ embeddings: [[Float]]) -> [[Float]] {
+        var rawSeen = Set<[Float]>()
+        var normalizedSeen = Set<[Float]>()
+        var result: [[Float]] = []
+        for embedding in embeddings {
+            guard !embedding.isEmpty,
+                  embedding.allSatisfy(\.isFinite),
+                  rawSeen.insert(embedding).inserted
+            else { continue }
+            let normalized = VoiceprintVector.l2Normalize(embedding)
+            guard !normalized.isEmpty,
+                  normalized.allSatisfy(\.isFinite),
+                  normalizedSeen.insert(normalized).inserted
+            else { continue }
+            result.append(normalized)
+        }
+        return result
     }
 
     nonisolated func loadRecordingEmbeddings(in directory: URL) -> [UUID: [Float]] {

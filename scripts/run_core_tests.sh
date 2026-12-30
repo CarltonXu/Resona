@@ -53,6 +53,7 @@ swiftc -Onone \
   "$ROOT/Sources/Resona/Session/RecordingRepository.swift" \
   "$ROOT/Sources/Resona/Session/RecordingRecoveryService.swift" \
   "$ROOT/Sources/Resona/Session/RecordingStore.swift" \
+  "$ROOT/Tests/CoreTests/TranscriptEvidenceTests.swift" \
   "$ROOT/Tests/CoreTests/main.swift" \
   -o "$OUT"
 
