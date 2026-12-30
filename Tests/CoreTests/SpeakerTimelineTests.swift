@@ -175,4 +175,97 @@ func runSpeakerTimelineTests() {
                            profiles: [], isChinese: true, fragmentThreshold: 0.50)
     check(lockedRefinement[1].speakerID == "cluster-b" && lockedRefinement[1].speakerLocked,
           "timeline: refine preserves manual lock")
+
+    var duplicateWindows = source
+    duplicateWindows.speakerWindows = [
+        SpeakerWindow(track: .system, start: 0, end: 1, embedding: [1, 0]),
+        SpeakerWindow(track: .system, start: 0, end: 1, embedding: [1, 0]),
+        SpeakerWindow(track: .system, start: 1, end: 2, embedding: [1, 0]),
+        SpeakerWindow(track: .system, start: 2, end: 3, embedding: [1, 0])
+    ]
+    check(SpeakerTimeline.changePoints(source: duplicateWindows).isEmpty,
+          "timeline: duplicate window is not matched twice")
+
+    var conflictingDuplicateWindows = source
+    conflictingDuplicateWindows.speakerWindows = [
+        SpeakerWindow(track: .system, start: 0, end: 1, embedding: [1, 0]),
+        SpeakerWindow(track: .system, start: 0, end: 1, embedding: [0, 1]),
+        SpeakerWindow(track: .system, start: 1, end: 2, embedding: [1, 0]),
+        SpeakerWindow(track: .system, start: 2, end: 3, embedding: [1, 0])
+    ]
+    check(SpeakerTimeline.changePoints(source: conflictingDuplicateWindows).isEmpty,
+          "timeline: conflicting same-time windows are not arbitrarily deduplicated")
+
+    var explicitChange = source
+    explicitChange.speakerWindows = [
+        SpeakerWindow(track: .system, start: 0, end: 1.5, embedding: [1, 0]),
+        SpeakerWindow(track: .system, start: 1.5, end: 1.9, embedding: [0, 1]),
+        SpeakerWindow(track: .system, start: 1.9, end: 3.4, embedding: [1, 0])
+    ]
+    var explicitChangeSentences = [
+        Segment(track: .system, start: 0, end: 1.5, language: "zh", rawText: "甲", text: "甲"),
+        Segment(track: .system, start: 1.5, end: 1.9, language: "zh", rawText: "短换人", text: "短换人"),
+        Segment(track: .system, start: 1.9, end: 3.4, language: "zh", rawText: "乙", text: "乙")
+    ]
+    var explicitChangeEmbeddings: [UUID: [Float]] = [:]
+    SpeakerTimeline.attribute(source: explicitChange, sentences: &explicitChangeSentences,
+                              embeddings: &explicitChangeEmbeddings, tracker: SessionSpeakerTracker(),
+                              profiles: [], isChinese: true)
+    check(explicitChangeSentences[1].speakerID != nil
+              && explicitChangeSentences[1].speakerID != explicitChangeSentences[0].speakerID
+              && explicitChangeSentences[1].speakerID != explicitChangeSentences[2].speakerID,
+          "timeline: explicit short change is not smoothed away")
+
+    var ambiguousFragments = [
+        Segment(track: .system, start: 0, end: 2, language: "zh", rawText: "主一", text: "主一", speakerID: "main"),
+        Segment(track: .system, start: 2, end: 4, language: "zh", rawText: "主二", text: "主二", speakerID: "main"),
+        Segment(track: .system, start: 4, end: 6, language: "zh", rawText: "甲一", text: "甲一", speakerID: "near-a"),
+        Segment(track: .system, start: 6, end: 8, language: "zh", rawText: "甲二", text: "甲二", speakerID: "near-a"),
+        Segment(track: .system, start: 8, end: 8.5, language: "zh", rawText: "乙", text: "乙", speakerID: "near-b")
+    ]
+    let ambiguousFragmentEmbeddings: [UUID: [Float]] = [
+        ambiguousFragments[0].id: [1, 0],
+        ambiguousFragments[1].id: [1, 0],
+        ambiguousFragments[2].id: [0, 1],
+        ambiguousFragments[3].id: [0, 1],
+        ambiguousFragments[4].id: [0.707, 0.707]
+    ]
+    SpeakerTimeline.refine(segments: &ambiguousFragments, embeddings: ambiguousFragmentEmbeddings,
+                           profiles: [], isChinese: true, fragmentThreshold: 0.50)
+    check(ambiguousFragments[4].speakerID == "near-b",
+          "timeline: fragment merge protects close top-two candidates")
+
+    var anonymousEdgeSource = source
+    anonymousEdgeSource.end = 2
+    anonymousEdgeSource.speakerWindows = [
+        SpeakerWindow(track: .system, start: 0, end: 1, embedding: [1, 0]),
+        SpeakerWindow(track: .system, start: 1, end: 2, embedding: [0, 1])
+    ]
+    var anonymousEdgeSentences = [
+        Segment(track: .system, start: 0, end: 1, language: "zh", rawText: "边", text: "边"),
+        Segment(track: .system, start: 1, end: 2, language: "zh", rawText: "尾", text: "尾")
+    ]
+    var anonymousEdgeEmbeddings: [UUID: [Float]] = [:]
+    SpeakerTimeline.attribute(source: anonymousEdgeSource, sentences: &anonymousEdgeSentences,
+                              embeddings: &anonymousEdgeEmbeddings, tracker: SessionSpeakerTracker(),
+                              profiles: [], isChinese: true)
+    check(anonymousEdgeSentences.allSatisfy { $0.speakerID == nil },
+          "timeline: short leading and trailing anonymous runs remain unlabeled")
+
+    var longAnonymousEdgeSource = source
+    longAnonymousEdgeSource.end = 3
+    longAnonymousEdgeSource.speakerWindows = [
+        SpeakerWindow(track: .system, start: 0, end: 1.5, embedding: [1, 0]),
+        SpeakerWindow(track: .system, start: 1.5, end: 3, embedding: [0, 1])
+    ]
+    var longAnonymousEdgeSentences = [
+        Segment(track: .system, start: 0, end: 1.5, language: "zh", rawText: "长边", text: "长边"),
+        Segment(track: .system, start: 1.5, end: 3, language: "zh", rawText: "长尾", text: "长尾")
+    ]
+    var longAnonymousEdgeEmbeddings: [UUID: [Float]] = [:]
+    SpeakerTimeline.attribute(source: longAnonymousEdgeSource, sentences: &longAnonymousEdgeSentences,
+                              embeddings: &longAnonymousEdgeEmbeddings, tracker: SessionSpeakerTracker(),
+                              profiles: [], isChinese: true)
+    check(longAnonymousEdgeSentences.allSatisfy { $0.speakerID?.hasPrefix("sys-") == true },
+          "timeline: long leading and trailing anonymous runs retain labels")
 }

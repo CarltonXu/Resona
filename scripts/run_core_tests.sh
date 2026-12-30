@@ -58,6 +58,7 @@ swiftc -Onone \
   "$ROOT/Tests/CoreTests/SpeakerMergeSuggestionTests.swift" \
   "$ROOT/Tests/CoreTests/SpeakerTimelineTests.swift" \
   "$ROOT/Tests/CoreTests/TranscriptEvidenceTests.swift" \
+  "$ROOT/Tests/CoreTests/ReclusterTests.swift" \
   "$ROOT/Tests/CoreTests/main.swift" \
   -o "$OUT"
 

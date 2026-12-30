@@ -77,6 +77,14 @@ struct VoiceprintIntegrationTests {
         )
         check(blockedProfile == nil, "profile upsert reports archive write failure")
         check(blockedStore.profiles.isEmpty, "profile upsert rolls back in-memory archive on write failure")
+
+        let stable = reloaded.profiles.first
+        let failedRebuild = reloaded.upsertProfile(
+            existingID: stable?.id, name: "Changed", role: "", relationship: "",
+            embeddings: [[1, 0, 0, 0], [-1, 0, 0, 0]], replaceCentroid: true
+        )
+        check(failedRebuild == nil, "opposite rebuild samples are rejected")
+        check(reloaded.profiles.first == stable, "rejected rebuild preserves the existing archive")
     }
 
     private static func runMeetingIsolationChecks() {
@@ -106,6 +114,138 @@ struct VoiceprintIntegrationTests {
         check(plan.collectedEmbeddings.count == 1, "meeting tagging collects one deduplicated sample")
 
         check(locked.speakerID == "temporary-b" && locked.speakerLocked, "meeting annotation remains manually locked")
+
+        let outlierID = UUID()
+        let shortID = UUID()
+        let wrongTrackID = UUID()
+        let partialID = UUID()
+        let outlier = Segment(
+            id: outlierID, track: .system, start: 2, end: 4,
+            language: "en", rawText: "outlier", text: "outlier", speakerID: "temporary-a"
+        )
+        let short = Segment(
+            id: shortID, track: .system, start: 4, end: 4.5,
+            language: "en", rawText: "short", text: "short", speakerID: "temporary-a"
+        )
+        let wrongTrack = Segment(
+            id: wrongTrackID, track: .mic, start: 2, end: 4,
+            language: "en", rawText: "mic", text: "mic", speakerID: "temporary-a"
+        )
+        let partial = Segment(
+            id: partialID, track: .system, start: 4, end: 6,
+            language: "en", rawText: "partial", text: "partial", isPartial: true,
+            speakerID: "temporary-a"
+        )
+        let contaminated = [target, outlier, short, wrongTrack, partial]
+        let contaminatedPlan = VoiceprintTagPlanner.plan(
+            for: target,
+            in: contaminated,
+            embeddingsBySegmentID: [
+                targetID: [1, 0, 0, 0], outlierID: [0, 1, 0, 0],
+                shortID: [0, 1, 0, 0], wrongTrackID: [1, 0, 0, 0], partialID: [1, 0, 0, 0]
+            ],
+            enrolledProfileIDs: [], includeSimilarClusters: false
+        )
+        check(contaminatedPlan.matchedSegmentIDs == [targetID], "tag planner anchors an exact group to the selected target")
+        check(contaminatedPlan.collectedEmbeddings == [[1, 0, 0, 0]], "tag planner excludes outlier, short, partial, and wrong-track samples")
+
+        let shortSameID = UUID()
+        let shortSame = Segment(
+            id: shortSameID, track: .system, start: 2, end: 2.5,
+            language: "en", rawText: "short same", text: "short same", speakerID: "temporary-a"
+        )
+        let shortPlan = VoiceprintTagPlanner.plan(
+            for: target, in: [target, shortSame],
+            embeddingsBySegmentID: [targetID: [1, 0, 0, 0], shortSameID: [1, 0, 0, 0]],
+            enrolledProfileIDs: [], includeSimilarClusters: false
+        )
+        check(shortPlan.matchedSegmentIDs.contains(shortSameID), "short same-group segments remain annotatable")
+        check(shortPlan.collectedEmbeddings == [[1, 0, 0, 0]], "short non-target segments are excluded from training")
+
+        let mixedID = UUID()
+        let mixed = Segment(
+            id: mixedID, track: .system, start: 6, end: 8,
+            language: "en", rawText: "mixed", text: "mixed", speakerID: "sys-mixed"
+        )
+        let protectedPlan = VoiceprintTagPlanner.plan(
+            for: target, in: [target, mixed], embeddingsBySegmentID: [
+                targetID: [1, 0, 0, 0], mixedID: [0.48, 0.877, 0, 0]
+            ], enrolledProfileIDs: [], includeSimilarClusters: true, threshold: 0.56
+        )
+        check(!protectedPlan.matchedSegmentIDs.contains(mixedID), "similar propagation keeps a clearly different temporary speaker separate")
+
+        let noAnchorTargetID = UUID()
+        let noAnchorAliceID = UUID()
+        let noAnchorBobID = UUID()
+        let noAnchorTarget = Segment(
+            id: noAnchorTargetID, track: .system, start: 0, end: 2,
+            language: "en", rawText: "no anchor", text: "no anchor", speakerID: "sys-no-anchor"
+        )
+        let noAnchorAlice = Segment(
+            id: noAnchorAliceID, track: .system, start: 2, end: 4,
+            language: "en", rawText: "alice", text: "alice", speakerID: "sys-no-anchor"
+        )
+        let noAnchorBob = Segment(
+            id: noAnchorBobID, track: .system, start: 4, end: 6,
+            language: "en", rawText: "bob", text: "bob", speakerID: "sys-no-anchor"
+        )
+        let noAnchorPlan = VoiceprintTagPlanner.plan(
+            for: noAnchorTarget,
+            in: [noAnchorTarget, noAnchorAlice, noAnchorBob],
+            embeddingsBySegmentID: [
+                noAnchorAliceID: [1, 0, 0, 0], noAnchorBobID: [0, 1, 0, 0]
+            ],
+            enrolledProfileIDs: [], includeSimilarClusters: true
+        )
+        check(noAnchorPlan.matchedSegmentIDs == [noAnchorTargetID, noAnchorAliceID, noAnchorBobID],
+              "no-anchor tagging keeps the selected same-track group for annotation")
+        check(noAnchorPlan.collectedEmbeddings.isEmpty,
+              "no-anchor tagging never learns mutually conflicting group samples")
+
+        let alice = SpeakerProfile(
+            id: "alice", name: "Alice", role: "", relationship: "", notes: "",
+            centroid: [1, 0, 0, 0], sampleCount: 2
+        )
+        let bob = SpeakerProfile(
+            id: "bob", name: "Bob", role: "", relationship: "", notes: "",
+            centroid: [0, 1, 0, 0], sampleCount: 2
+        )
+        let consistentID = UUID()
+        let conflictID = UUID()
+        let noEvidenceID = UUID()
+        let conflictSiblingID = UUID()
+        let manualID = UUID()
+        let lockedScanID = UUID()
+        let scanSegments = [
+            Segment(id: consistentID, track: .system, start: 0, end: 2,
+                    language: "en", rawText: "known", text: "known", speakerID: "sys-a"),
+            Segment(id: noEvidenceID, track: .system, start: 2, end: 4,
+                    language: "en", rawText: "sibling", text: "sibling", speakerID: "sys-a"),
+            Segment(id: conflictID, track: .system, start: 4, end: 6,
+                    language: "en", rawText: "conflict", text: "conflict", speakerID: "sys-conflict"),
+            Segment(id: conflictSiblingID, track: .system, start: 6, end: 8,
+                    language: "en", rawText: "conflict sibling", text: "conflict sibling", speakerID: "sys-conflict"),
+            Segment(id: manualID, track: .system, start: 8, end: 10,
+                    language: "en", rawText: "manual", text: "manual", speakerID: "manual"),
+            Segment(id: lockedScanID, track: .system, start: 10, end: 12,
+                    language: "en", rawText: "locked", text: "locked", speakerID: "sys-b",
+                    speakerLocked: true)
+        ]
+        let scanAssignments = VoiceprintLibraryScanner.scanRecording(
+            segments: scanSegments,
+            embeddingsBySegmentID: [
+                consistentID: [1, 0, 0, 0],
+                conflictID: [0, 1, 0, 0],
+                conflictSiblingID: [1, 0, 0, 0]
+            ],
+            profiles: [alice, bob]
+        )
+        check(scanAssignments[consistentID]?.id == "alice", "scanner matches a consistent temporary cluster by track")
+        check(scanAssignments[noEvidenceID]?.id == "alice", "scanner propagates to an embedding-less consistent sibling")
+        check(scanAssignments[conflictID] == nil && scanAssignments[conflictSiblingID] == nil,
+              "scanner blocks a conflicting cluster from propagating to evidence-less siblings")
+        check(scanAssignments[manualID] == nil && scanAssignments[lockedScanID] == nil,
+              "scanner preserves manual and locked identities")
     }
 
     @MainActor

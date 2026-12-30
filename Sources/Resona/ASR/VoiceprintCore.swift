@@ -5,10 +5,10 @@ import Foundation
 /// exercises it directly without AppKit or SwiftUI.
 enum VoiceprintVector {
     static func l2Normalize(_ vec: [Float]) -> [Float] {
-        guard !vec.isEmpty else { return [] }
+        guard !vec.isEmpty, vec.allSatisfy(\.isFinite) else { return [] }
         let sumSq = vec.reduce(Float(0)) { $0 + $1 * $1 }
         let norm = sqrt(sumSq)
-        guard norm > 1e-6 else { return [] }
+        guard sumSq.isFinite, norm.isFinite, norm > 1e-6 else { return [] }
         return vec.map { $0 / norm }
     }
 
@@ -76,25 +76,105 @@ enum VoiceprintPolicy {
     static let fragmentConsolidationThreshold: Float = 0.46
     static let similarClusterPropagationThreshold: Float = 0.56
 
+    static func profileThreshold(for segment: Segment) -> Float {
+        if segment.track == .system && max(0, segment.end - segment.start) < 1.0 {
+            return 0.62
+        }
+        return profileMatchThreshold
+    }
+
+    enum MatchRejectionReason: Equatable {
+        case invalidEmbedding
+        case noUsableProfiles
+        case belowThreshold
+        case ambiguousMargin
+    }
+
+    struct MatchDecision: Equatable {
+        let acceptedProfile: SpeakerProfile?
+        let top1Profile: SpeakerProfile?
+        let top1Score: Float?
+        let top2Profile: SpeakerProfile?
+        let top2Score: Float?
+        let margin: Float?
+        let validDimension: Int
+        let isAnomalousVector: Bool
+        let rejectionReason: MatchRejectionReason?
+
+        var accepted: Bool { acceptedProfile != nil }
+    }
+
+    static func explainProfileMatch(
+        embedding: [Float],
+        profiles: [SpeakerProfile],
+        threshold: Float = profileMatchThreshold,
+        margin: Float = profileMatchMargin
+    ) -> MatchDecision {
+        let finite = embedding.allSatisfy(\.isFinite)
+        let sumSq = embedding.reduce(Float(0)) { $0 + $1 * $1 }
+        let validDimension = finite && sumSq.isFinite && sumSq > 1e-12 ? embedding.count : 0
+        if profiles.isEmpty {
+            return MatchDecision(acceptedProfile: nil, top1Profile: nil, top1Score: nil,
+                                 top2Profile: nil, top2Score: nil, margin: nil,
+                                 validDimension: validDimension, isAnomalousVector: validDimension == 0,
+                                 rejectionReason: validDimension == 0 ? .invalidEmbedding : .noUsableProfiles)
+        }
+        let normalized: [Float]
+        if validDimension > 0 {
+            let norm = sqrt(sumSq)
+            normalized = norm.isFinite && norm > 1e-6 ? embedding.map { $0 / norm } : []
+        } else {
+            normalized = []
+        }
+        guard !normalized.isEmpty else {
+            return MatchDecision(acceptedProfile: nil, top1Profile: nil, top1Score: nil,
+                                 top2Profile: nil, top2Score: nil, margin: nil,
+                                 validDimension: 0, isAnomalousVector: true,
+                                 rejectionReason: .invalidEmbedding)
+        }
+
+        let candidates = profiles.compactMap { profile -> (SpeakerProfile, Float)? in
+            let centroid = VoiceprintVector.l2Normalize(profile.centroid)
+            guard centroid.count == normalized.count else { return nil }
+            let score = VoiceprintVector.cosineSimilarity(normalized, centroid)
+            return score.isFinite ? (profile, score) : nil
+        }.sorted { $0.1 > $1.1 }
+        guard let top1 = candidates.first else {
+            return MatchDecision(acceptedProfile: nil, top1Profile: nil, top1Score: nil,
+                                 top2Profile: nil, top2Score: nil, margin: nil,
+                                 validDimension: normalized.count, isAnomalousVector: false,
+                                 rejectionReason: .noUsableProfiles)
+        }
+        let top2 = candidates.dropFirst().first
+        let scoreMargin = top2.map { top1.1 - $0.1 }
+        let reason: MatchRejectionReason?
+        if top1.1 < threshold {
+            reason = .belowThreshold
+        } else if scoreMargin.map({ $0 < margin }) ?? false {
+            reason = .ambiguousMargin
+        } else {
+            reason = nil
+        }
+        return MatchDecision(
+            acceptedProfile: reason == nil ? top1.0 : nil,
+            top1Profile: top1.0, top1Score: top1.1,
+            top2Profile: top2?.0, top2Score: top2?.1, margin: scoreMargin,
+            validDimension: normalized.count, isAnomalousVector: false,
+            rejectionReason: reason)
+    }
+
     static func matchProfile(
         embedding: [Float],
         profiles: [SpeakerProfile],
         threshold: Float = profileMatchThreshold,
         margin: Float = profileMatchMargin
     ) -> (profile: SpeakerProfile, score: Float)? {
-        let norm = VoiceprintVector.l2Normalize(embedding)
-        guard !norm.isEmpty else { return nil }
-        let candidates = profiles.compactMap { profile -> (SpeakerProfile, Float)? in
-            let centroid = VoiceprintVector.l2Normalize(profile.centroid)
-            guard centroid.count == norm.count else { return nil }
-            let score = VoiceprintVector.cosineSimilarity(norm, centroid)
-            return score.isFinite ? (profile, score) : nil
-        }.sorted { $0.1 > $1.1 }
-        guard let best = candidates.first, best.1 >= threshold else { return nil }
-        if let second = candidates.dropFirst().first, best.1 - second.1 < margin {
-            return nil
-        }
-        return best
+        guard !profiles.isEmpty else { return nil }
+        let decision = explainProfileMatch(
+            embedding: embedding, profiles: profiles, threshold: threshold, margin: margin
+        )
+        guard let profile = decision.acceptedProfile, let score = decision.top1Score else { return nil }
+        return (profile, score)
     }
 
     /// Merging two profiles combines their sample-weighted centroids and
@@ -297,56 +377,82 @@ enum VoiceprintTagPlanner {
         includeSimilarClusters: Bool = true,
         threshold: Float = VoiceprintPolicy.similarClusterPropagationThreshold
     ) -> VoiceprintTagPlan {
-        let targetSpeakerID = target.speakerID
         var matchedIDs = Set<UUID>()
 
-        for seg in segments {
-            if seg.id == target.id || (targetSpeakerID != nil && seg.speakerID == targetSpeakerID) {
+        let minimumReliableDuration = 1.8
+        let normalizedEmbedding: (Segment) -> [Float]? = { seg in
+            guard !seg.isPartial, seg.track == target.track,
+                  let raw = embeddingsBySegmentID[seg.id],
+                  raw.allSatisfy(\.isFinite)
+            else { return nil }
+            let normalized = VoiceprintVector.l2Normalize(raw)
+            return normalized.isEmpty ? nil : normalized
+        }
+
+        let targetEmbedding = normalizedEmbedding(target)
+        matchedIDs.insert(target.id)
+
+        if let targetSpeakerID = target.speakerID {
+            for seg in segments where seg.id != target.id {
+                guard !seg.isPartial, !seg.speakerLocked, seg.track == target.track,
+                      seg.speakerID == targetSpeakerID
+                else { continue }
+                if let targetEmbedding, let embedding = normalizedEmbedding(seg) {
+                    let score = VoiceprintVector.cosineSimilarity(targetEmbedding, embedding)
+                    let isLongEnough = seg.end - seg.start >= minimumReliableDuration
+                    guard score >= threshold && (isLongEnough || score >= 0.90) else { continue }
+                }
                 matchedIDs.insert(seg.id)
             }
         }
 
-        // Build target centroid from all already-matched segments that have embeddings.
-        let seedEmbeddings = matchedIDs.compactMap { id -> [Float]? in
-            guard let raw = embeddingsBySegmentID[id] else { return nil }
-            let norm = VoiceprintVector.l2Normalize(raw)
-            return norm.isEmpty ? nil : norm
+        guard let targetEmbedding else {
+            return VoiceprintTagPlan(
+                matchedSegmentIDs: matchedIDs,
+                collectedEmbeddings: [],
+                similarPropagatedCount: 0
+            )
         }
 
         var similarCount = 0
-        if includeSimilarClusters, !seedEmbeddings.isEmpty {
-            let targetCentroid = VoiceprintVector.mergeCentroid(
-                existing: [], existingCount: 0, newSamples: seedEmbeddings
-            )
-            if !targetCentroid.isEmpty {
-                // Group remaining same-track candidate segments by their speakerID (or per-segment when nil).
-                var clusterMembers: [String: [Segment]] = [:]
-                for seg in segments where !matchedIDs.contains(seg.id) && seg.track == target.track {
-                    if seg.speakerLocked { continue }
-                    if let sid = seg.speakerID, enrolledProfileIDs.contains(sid) {
-                        // Never silently steal segments already assigned to a distinct enrolled profile.
-                        continue
-                    }
-                    let key = seg.speakerID ?? "__nil_\(seg.id.uuidString)"
-                    clusterMembers[key, default: []].append(seg)
+        if includeSimilarClusters {
+            var clusterMembers: [String: [Segment]] = [:]
+            for seg in segments where !matchedIDs.contains(seg.id) && seg.track == target.track {
+                guard !seg.isPartial, !seg.speakerLocked,
+                      seg.end - seg.start >= minimumReliableDuration,
+                      normalizedEmbedding(seg) != nil
+                else { continue }
+                if let sid = seg.speakerID, enrolledProfileIDs.contains(sid) {
+                    continue
                 }
+                if let sid = seg.speakerID,
+                   !sid.hasPrefix(seg.track == .mic ? "mic-" : "sys-") {
+                    continue
+                }
+                let key = seg.speakerID ?? "__nil_\(seg.id.uuidString)"
+                clusterMembers[key, default: []].append(seg)
+            }
 
-                for (_, members) in clusterMembers {
-                    let memberEmbs = members.compactMap { seg -> [Float]? in
-                        guard let raw = embeddingsBySegmentID[seg.id] else { return nil }
-                        let norm = VoiceprintVector.l2Normalize(raw)
-                        return norm.isEmpty ? nil : norm
-                    }
-                    guard !memberEmbs.isEmpty else { continue }
-                    let clusterCentroid = VoiceprintVector.mergeCentroid(
-                        existing: [], existingCount: 0, newSamples: memberEmbs
-                    )
-                    let score = VoiceprintVector.cosineSimilarity(targetCentroid, clusterCentroid)
-                    if score >= threshold {
-                        for m in members {
-                            matchedIDs.insert(m.id)
-                            similarCount += 1
-                        }
+            for (_, members) in clusterMembers {
+                let memberEmbs = members.compactMap { seg -> [Float]? in
+                    guard let raw = embeddingsBySegmentID[seg.id] else { return nil }
+                    let norm = VoiceprintVector.l2Normalize(raw)
+                    return norm.isEmpty ? nil : norm
+                }
+                guard !memberEmbs.isEmpty else { continue }
+                let allMembersMatch = memberEmbs.allSatisfy {
+                    VoiceprintVector.cosineSimilarity(targetEmbedding, $0) >= threshold
+                }
+                guard allMembersMatch else { continue }
+                let clusterCentroid = VoiceprintVector.mergeCentroid(
+                    existing: [], existingCount: 0, newSamples: memberEmbs
+                )
+                guard !clusterCentroid.isEmpty else { continue }
+                let score = VoiceprintVector.cosineSimilarity(targetEmbedding, clusterCentroid)
+                if score >= threshold {
+                    for member in members {
+                        matchedIDs.insert(member.id)
+                        similarCount += 1
                     }
                 }
             }
@@ -355,8 +461,11 @@ enum VoiceprintTagPlanner {
         var collected: [[Float]] = []
         var collectedSet = Set<[Float]>()
         for seg in segments where matchedIDs.contains(seg.id) {
-            guard let raw = embeddingsBySegmentID[seg.id] else { continue }
-            let norm = VoiceprintVector.l2Normalize(raw)
+            guard seg.id == target.id || seg.end - seg.start >= minimumReliableDuration else { continue }
+            guard let norm = normalizedEmbedding(seg) else { continue }
+            if VoiceprintVector.cosineSimilarity(targetEmbedding, norm) < threshold {
+                continue
+            }
             if !norm.isEmpty && collectedSet.insert(norm).inserted {
                 collected.append(norm)
             }
@@ -377,7 +486,9 @@ enum VoiceprintTagPlanner {
         in segments: inout [Segment],
         embeddingsBySegmentID: [UUID: [Float]],
         enrolledProfileIDs: Set<String>,
-        threshold: Float = VoiceprintPolicy.fragmentConsolidationThreshold
+        threshold: Float = VoiceprintPolicy.fragmentConsolidationThreshold,
+        protectedSegmentIDs: Set<UUID> = [],
+        excludedSegmentIDs: Set<UUID> = []
     ) -> Int {
         guard !embeddingsBySegmentID.isEmpty else { return 0 }
         var changedCount = 0
@@ -387,6 +498,8 @@ enum VoiceprintTagPlanner {
             for idx in segments.indices {
                 let seg = segments[idx]
                 guard !seg.isPartial, seg.track == track, !seg.speakerLocked,
+                      !protectedSegmentIDs.contains(seg.id),
+                      !excludedSegmentIDs.contains(seg.id),
                       let sid = seg.speakerID,
                       !enrolledProfileIDs.contains(sid),
                       sid.hasPrefix(track == .mic ? "mic-" : "sys-")
@@ -411,39 +524,49 @@ enum VoiceprintTagPlanner {
 
             let majorIDs = groups
                 .filter { $0.value.count >= 3 && centroids[$0.key] != nil }
-                .sorted { $0.value.count > $1.value.count }
+                .sorted {
+                    if $0.value.count != $1.value.count { return $0.value.count > $1.value.count }
+                    return $0.key < $1.key
+                }
                 .map(\.key)
             guard !majorIDs.isEmpty else { continue }
 
             let minorIDs = groups
                 .filter { $0.value.count <= 2 }
+                .sorted { $0.key < $1.key }
                 .map(\.key)
 
             for minorID in minorIDs {
-                guard let minorCentroid = centroids[minorID],
-                      let minorIndices = groups[minorID]
+                guard let minorCentroid = centroids[minorID]
                 else { continue }
 
-                var bestTarget: String?
-                var bestScore: Float = -1
-                for majorID in majorIDs where majorID != minorID {
-                    guard let majorCentroid = centroids[majorID] else { continue }
+                let rankedTargets = majorIDs.compactMap { majorID -> (id: String, score: Float)? in
+                    guard majorID != minorID, let majorCentroid = centroids[majorID] else { return nil }
                     let score = VoiceprintVector.cosineSimilarity(minorCentroid, majorCentroid)
-                    if score > bestScore {
-                        bestScore = score
-                        bestTarget = majorID
-                    }
+                    return score.isFinite ? (majorID, score) : nil
+                }.sorted {
+                    if $0.score != $1.score { return $0.score > $1.score }
+                    return $0.id < $1.id
                 }
-                guard let targetID = bestTarget,
-                      bestScore >= threshold,
-                      let repIdx = groups[targetID]?.first
+                if let best = rankedTargets.first,
+                   best.score >= threshold,
+                   rankedTargets.dropFirst().first.map({ best.score - $0.score < VoiceprintPolicy.profileMatchMargin }) == true {
+                    continue
+                }
+                guard let best = rankedTargets.first,
+                      best.score >= threshold,
+                      let minorIndices = groups[minorID],
+                      let repIdx = groups[best.id]?.first
                 else { continue }
 
                 let targetName = segments[repIdx].speakerName
                 let targetRole = segments[repIdx].speakerRole
                 for idx in minorIndices {
-                    guard !segments[idx].speakerLocked else { continue }
-                    segments[idx].speakerID = targetID
+                    guard !segments[idx].speakerLocked,
+                          !segments[idx].isPartial,
+                          !protectedSegmentIDs.contains(segments[idx].id)
+                    else { continue }
+                    segments[idx].speakerID = best.id
                     segments[idx].speakerName = targetName
                     segments[idx].speakerRole = targetRole
                     changedCount += 1
@@ -467,23 +590,36 @@ enum VoiceprintTagPlanner {
         var changedCount = 0
         let usableProfiles = profiles.filter { !$0.centroid.isEmpty }
         let enrolledIDs = Set(profiles.map(\.id))
+        var protectedSegmentIDs = Set<UUID>()
+        var step2RewrittenSegmentIDs = Set<UUID>()
+
+        func isTemporaryID(_ id: String?, for track: Track) -> Bool {
+            guard let id else { return false }
+            return id.hasPrefix(track == .mic ? "mic-" : "sys-")
+        }
 
         // Step 1: Attach any matching enrolled profile to un-enrolled utterances.
         if !embeddingsBySegmentID.isEmpty, !usableProfiles.isEmpty {
             for idx in segments.indices {
                 let seg = segments[idx]
-                if seg.speakerLocked { continue }
+                if seg.isPartial || seg.speakerLocked { continue }
                 if let sid = seg.speakerID,
-                   !sid.hasPrefix("sys-"), !sid.hasPrefix("mic-") {
+                   enrolledIDs.contains(sid) || !isTemporaryID(sid, for: seg.track) { continue }
+                guard let emb = embeddingsBySegmentID[seg.id] else { continue }
+                let decision = VoiceprintPolicy.explainProfileMatch(
+                    embedding: emb,
+                    profiles: usableProfiles,
+                    threshold: max(profileThreshold, VoiceprintPolicy.profileThreshold(for: seg)))
+                guard let matchProfile = decision.acceptedProfile
+                else {
+                    if decision.rejectionReason == .ambiguousMargin {
+                        protectedSegmentIDs.insert(seg.id)
+                    }
                     continue
                 }
-                guard let emb = embeddingsBySegmentID[seg.id],
-                      let match = VoiceprintPolicy.matchProfile(
-                        embedding: emb, profiles: usableProfiles, threshold: profileThreshold)
-                else { continue }
-                let roleVal = match.profile.role.isEmpty ? nil : match.profile.role
-                segments[idx].speakerID = match.profile.id
-                segments[idx].speakerName = match.profile.name
+                let roleVal = matchProfile.role.isEmpty ? nil : matchProfile.role
+                segments[idx].speakerID = matchProfile.id
+                segments[idx].speakerName = matchProfile.name
                 segments[idx].speakerRole = roleVal
                 changedCount += 1
             }
@@ -495,13 +631,18 @@ enum VoiceprintTagPlanner {
             for idx in segments.indices {
                 let seg = segments[idx]
                 guard !seg.isPartial, seg.track == track, !seg.speakerLocked,
+                      !protectedSegmentIDs.contains(seg.id),
                       let sid = seg.speakerID,
-                      !enrolledIDs.contains(sid)
+                      !enrolledIDs.contains(sid),
+                      isTemporaryID(sid, for: track)
                 else { continue }
                 groups[sid, default: []].append(idx)
             }
             let sortedIDs = groups.keys.sorted {
-                (groups[$0]?.count ?? 0) > (groups[$1]?.count ?? 0)
+                let leftCount = groups[$0]?.count ?? 0
+                let rightCount = groups[$1]?.count ?? 0
+                if leftCount != rightCount { return leftCount > rightCount }
+                return $0 < $1
             }
             guard sortedIDs.count > 1 else { continue }
 
@@ -519,29 +660,43 @@ enum VoiceprintTagPlanner {
                 }
             }
 
-            var mergedInto: [String: String] = [:]
+            var mergedSources = Set<String>()
             for i in 0..<sortedIDs.count {
                 let srcID = sortedIDs[i]
-                guard mergedInto[srcID] == nil, let srcC = centroids[srcID] else { continue }
-                for j in 0..<i {
-                    let dstID = sortedIDs[j]
-                    let rootDst = mergedInto[dstID] ?? dstID
-                    guard let dstC = centroids[rootDst] else { continue }
-                    if VoiceprintVector.cosineSimilarity(srcC, dstC) >= clusterThreshold {
-                        mergedInto[srcID] = rootDst
-                        let repIdx = groups[rootDst]?.first
-                        let repName = repIdx.flatMap { segments[$0].speakerName }
-                        let repRole = repIdx.flatMap { segments[$0].speakerRole }
-                        for idx in groups[srcID] ?? [] {
-                            guard !segments[idx].speakerLocked else { continue }
-                            segments[idx].speakerID = rootDst
-                            segments[idx].speakerName = repName
-                            segments[idx].speakerRole = repRole
-                            changedCount += 1
-                        }
-                        break
-                    }
+                guard let srcC = centroids[srcID] else { continue }
+                let rankedTargets = sortedIDs[..<i].compactMap { dstID -> (id: String, score: Float)? in
+                    guard !mergedSources.contains(dstID), let dstC = centroids[dstID] else { return nil }
+                    let score = VoiceprintVector.cosineSimilarity(srcC, dstC)
+                    return score.isFinite ? (dstID, score) : nil
+                }.sorted {
+                    if $0.score != $1.score { return $0.score > $1.score }
+                    return $0.id < $1.id
                 }
+                if let best = rankedTargets.first,
+                   best.score >= clusterThreshold,
+                   rankedTargets.dropFirst().first.map({ best.score - $0.score < VoiceprintPolicy.profileMatchMargin }) == true {
+                    protectedSegmentIDs.formUnion((groups[srcID] ?? []).map { segments[$0].id })
+                    continue
+                }
+                guard let best = rankedTargets.first,
+                      best.score >= clusterThreshold,
+                      let repIdx = groups[best.id]?.first
+                else { continue }
+
+                let repName = segments[repIdx].speakerName
+                let repRole = segments[repIdx].speakerRole
+                for idx in groups[srcID] ?? [] {
+                    guard !segments[idx].speakerLocked,
+                          !segments[idx].isPartial,
+                          !protectedSegmentIDs.contains(segments[idx].id)
+                    else { continue }
+                    segments[idx].speakerID = best.id
+                    segments[idx].speakerName = repName
+                    segments[idx].speakerRole = repRole
+                    changedCount += 1
+                    step2RewrittenSegmentIDs.insert(segments[idx].id)
+                }
+                mergedSources.insert(srcID)
             }
         }
 
@@ -549,13 +704,17 @@ enum VoiceprintTagPlanner {
         changedCount += consolidateFragmentClusters(
             in: &segments,
             embeddingsBySegmentID: embeddingsBySegmentID,
-            enrolledProfileIDs: enrolledIDs
+            enrolledProfileIDs: enrolledIDs,
+            protectedSegmentIDs: protectedSegmentIDs,
+            excludedSegmentIDs: step2RewrittenSegmentIDs
         )
         // Step 4: Smooth short unassigned utterances & A->B->A sandwiches
         // on the same track without altering segment timestamps.
         changedCount += smoothSpeakerTurns(
             in: &segments,
-            enrolledProfileIDs: enrolledIDs
+            enrolledProfileIDs: enrolledIDs,
+            embeddingsBySegmentID: embeddingsBySegmentID,
+            protectedSegmentIDs: protectedSegmentIDs
         )
         return changedCount
     }
@@ -564,7 +723,9 @@ enum VoiceprintTagPlanner {
     @discardableResult
     static func smoothSpeakerTurns(
         in segments: inout [Segment],
-        enrolledProfileIDs _: Set<String>
+        enrolledProfileIDs: Set<String>,
+        embeddingsBySegmentID: [UUID: [Float]] = [:],
+        protectedSegmentIDs: Set<UUID> = []
     ) -> Int {
         guard segments.count >= 2 else { return 0 }
         var changedCount = 0
@@ -580,23 +741,50 @@ enum VoiceprintTagPlanner {
         // Phase A: adopt unassigned short segments (`speakerID == nil`) from same-track neighbors.
         for idx in segments.indices {
             let seg = segments[idx]
-            guard !seg.isPartial, !seg.speakerLocked, seg.speakerID == nil else { continue }
+            guard !seg.isPartial, !seg.speakerLocked, seg.speakerID == nil,
+                  !protectedSegmentIDs.contains(seg.id)
+            else { continue }
             let duration = max(0, seg.end - seg.start)
             let charCount = seg.text.trimmingCharacters(in: .whitespacesAndNewlines).count
             guard duration <= 3.5 && charCount <= 20 else { continue }
             if duration <= 1.8 && charCount <= 8 { continue }
 
             let prevIdx = segments[..<idx].lastIndex {
-                !$0.isPartial && $0.track == seg.track && $0.speakerID != nil
+                !$0.isPartial && $0.track == seg.track
             }
-            let nextIdx = segments[segments.index(after: idx)...].firstIndex {
-                !$0.isPartial && $0.track == seg.track && $0.speakerID != nil
+            let nextIdx: Int? = idx + 1 < segments.count
+                ? segments[(idx + 1)..<segments.count].firstIndex {
+                    !$0.isPartial && $0.track == seg.track
+                }
+                : nil
+
+            let evidenceAllowsAssignment: (Segment, Segment, Segment) -> Bool = { target, left, right in
+                guard let targetRaw = embeddingsBySegmentID[target.id] else { return true }
+                guard let leftRaw = embeddingsBySegmentID[left.id],
+                      let rightRaw = embeddingsBySegmentID[right.id]
+                else { return false }
+                let targetEmbedding = VoiceprintVector.l2Normalize(targetRaw)
+                let leftEmbedding = VoiceprintVector.l2Normalize(leftRaw)
+                let rightEmbedding = VoiceprintVector.l2Normalize(rightRaw)
+                guard !targetEmbedding.isEmpty, !leftEmbedding.isEmpty, !rightEmbedding.isEmpty else {
+                    return false
+                }
+                let threshold = VoiceprintPolicy.sessionClusterThreshold
+                return VoiceprintVector.cosineSimilarity(targetEmbedding, leftEmbedding) >= threshold
+                    && VoiceprintVector.cosineSimilarity(targetEmbedding, rightEmbedding) >= threshold
             }
 
             if let p = prevIdx, let n = nextIdx,
-               segments[p].speakerID == segments[n].speakerID,
+               let donorID = segments[p].speakerID,
+               donorID == segments[n].speakerID,
+               donorID.hasPrefix(seg.track == .mic ? "mic-" : "sys-"),
+               !enrolledProfileIDs.contains(donorID),
+               !segments[p].speakerLocked,
+               !segments[n].speakerLocked,
+               idx == p + 1, idx == n - 1,
                seg.start - segments[p].end <= 4.5,
-               segments[n].start - seg.end <= 4.5 {
+               segments[n].start - seg.end <= 4.5,
+               evidenceAllowsAssignment(seg, segments[p], segments[n]) {
                 assignSpeaker(at: idx, from: segments[p])
                 continue
             }
@@ -692,26 +880,37 @@ enum VoiceprintLibraryScanner {
             if let sid = seg.speakerID, enrolledIDs.contains(sid) {
                 continue
             }
-            let key = seg.speakerID ?? "__nil_\(seg.id.uuidString)"
+            if let sid = seg.speakerID,
+               !sid.hasPrefix(seg.track == .mic ? "mic-" : "sys-") {
+                continue
+            }
+            let key = "\(seg.track.rawValue):\(seg.speakerID ?? "__nil_\(seg.id.uuidString)")"
             clusters[key, default: []].append(seg)
         }
 
         var assignments: [UUID: SpeakerProfile] = [:]
         for (_, members) in clusters {
-            let embs = members.compactMap { seg -> [Float]? in
-                guard let raw = embeddingsBySegmentID[seg.id] else { return nil }
-                let norm = VoiceprintVector.l2Normalize(raw)
-                return norm.isEmpty ? nil : norm
+            var hit: SpeakerProfile?
+            var hasInvalidEvidence = false
+            for member in members {
+                guard let raw = embeddingsBySegmentID[member.id] else { continue }
+                let memberThreshold = max(threshold, VoiceprintPolicy.profileThreshold(for: member))
+                let decision = VoiceprintPolicy.explainProfileMatch(
+                    embedding: raw, profiles: profiles, threshold: memberThreshold
+                )
+                guard let memberHit = decision.acceptedProfile else {
+                    hasInvalidEvidence = true
+                    break
+                }
+                if let hit, hit.id != memberHit.id {
+                    hasInvalidEvidence = true
+                    break
+                }
+                hit = memberHit
             }
-            guard !embs.isEmpty else { continue }
-            let centroid = VoiceprintVector.mergeCentroid(
-                existing: [], existingCount: 0, newSamples: embs
-            )
-            guard let hit = VoiceprintPolicy.matchProfile(
-                embedding: centroid, profiles: profiles, threshold: threshold
-            ) else { continue }
+            guard !hasInvalidEvidence, let hit else { continue }
             for seg in members {
-                assignments[seg.id] = hit.profile
+                assignments[seg.id] = hit
             }
         }
         return assignments
@@ -728,6 +927,9 @@ final class SessionSpeakerTracker {
     }
 
     private var clusters: [Cluster] = []
+    private var lastClusterIDByTrack: [Track: String] = [:]
+    private var lastClusterEndByTrack: [Track: Double] = [:]
+    private var continuityUsedByTrack: Set<Track> = []
     private let labels = ["A", "B", "C", "D", "E", "F", "G", "H"]
     private let systemThreshold: Float
     private let shortThreshold: Float
@@ -746,6 +948,9 @@ final class SessionSpeakerTracker {
 
     func reset() {
         clusters.removeAll()
+        lastClusterIDByTrack.removeAll()
+        lastClusterEndByTrack.removeAll()
+        continuityUsedByTrack.removeAll()
     }
 
     /// Resolve a segment's speaker identity using enrolled profiles first,
@@ -755,12 +960,24 @@ final class SessionSpeakerTracker {
         profiles: [SpeakerProfile],
         isChinese: Bool
     ) {
-        guard !segment.speakerLocked else { return }
+        if segment.speakerLocked {
+            clearContinuity(for: segment.track)
+            return
+        }
+        if segment.speakerID != nil {
+            clearContinuity(for: segment.track)
+            return
+        }
         guard let rawEmb = segment.tempEmbedding, !rawEmb.isEmpty else { return }
         let emb = VoiceprintVector.l2Normalize(rawEmb)
         guard !emb.isEmpty else { return }
 
-        if let hit = VoiceprintPolicy.matchProfile(embedding: emb, profiles: profiles) {
+        if let hit = VoiceprintPolicy.matchProfile(
+            embedding: emb,
+            profiles: profiles,
+            threshold: VoiceprintPolicy.profileThreshold(for: segment)
+        ) {
+            clearContinuity(for: segment.track)
             segment.speakerID = hit.profile.id
             segment.speakerName = hit.profile.name
             segment.speakerRole = hit.profile.role.isEmpty ? nil : hit.profile.role
@@ -769,15 +986,11 @@ final class SessionSpeakerTracker {
 
         let prefix = segment.track == .mic ? "mic" : "sys"
         let trackIndices = clusters.indices.filter { clusters[$0].id.hasPrefix(prefix) }
-        var bestIndex: Int?
-        var bestScore: Float = -1
-        for idx in trackIndices {
-            let score = VoiceprintVector.cosineSimilarity(emb, clusters[idx].centroid)
-            if score > bestScore {
-                bestScore = score
-                bestIndex = idx
-            }
-        }
+        let ranked = trackIndices.map { index in
+            (index: index, score: VoiceprintVector.cosineSimilarity(emb, clusters[index].centroid))
+        }.filter { $0.score.isFinite }.sorted { $0.score > $1.score }
+        let bestIndex = ranked.first?.index
+        let bestScore = ranked.first?.score ?? -1
 
         let duration = max(0, segment.end - segment.start)
         let isShortUtterance = duration < 1.8 || segment.text.trimmingCharacters(in: .whitespacesAndNewlines).count < 8
@@ -787,27 +1000,57 @@ final class SessionSpeakerTracker {
         let baseThreshold = segment.track == .mic
             ? VoiceprintPolicy.micClusterThreshold
             : systemThreshold
+        let shortAttachThreshold = segment.track == .mic
+            ? VoiceprintPolicy.shortUtteranceAttachThreshold
+            : min(systemThreshold, shortThreshold)
 
+        let competitionThreshold = isShortUtterance
+            ? shortAttachThreshold
+            : baseThreshold
+        let isCompetitive = segment.track == .system
+            && bestScore >= competitionThreshold && ranked.count > 1
+            && bestScore - ranked[1].score < VoiceprintPolicy.profileMatchMargin
         if let idx = bestIndex {
             let shouldJoinDirect = bestScore >= baseThreshold
-            let shortAttachThreshold = segment.track == .mic
-                ? VoiceprintPolicy.shortUtteranceAttachThreshold
-                : min(systemThreshold, shortThreshold)
             let shouldAttachShort = isShortUtterance && bestScore >= shortAttachThreshold
+
+            let continuityID = lastClusterIDByTrack[segment.track]
+            let continuityGap = lastClusterEndByTrack[segment.track].map { segment.start - $0 }
+            let continuityCandidate = continuityID.flatMap { id in
+                ranked.prefix(2).first(where: { clusters[$0.index].id == id })
+            }
+            let strongContinuity = isCompetitive && !continuityUsedByTrack.contains(segment.track)
+                && continuityCandidate != nil
+                && continuityGap.map { $0 >= 0 && $0 <= 2.5 } == true
+                && (continuityCandidate?.score ?? -1) >= baseThreshold + 0.04
+
+            if isCompetitive && !strongContinuity {
+                return
+            }
 
             if shouldJoinDirect || shouldAttachShort {
                 // Only update centroid with confident, non-fragment utterances
                 // so noisy 1s clips do not drift the speaker centroid.
-                if shouldJoinDirect && !isShortUtterance {
-                    clusters[idx].centroid = VoiceprintVector.mergeCentroid(
-                        existing: clusters[idx].centroid,
-                        existingCount: clusters[idx].count,
+                let resolvedIndex = strongContinuity ? (continuityCandidate?.index ?? idx) : idx
+                if shouldJoinDirect && !isShortUtterance && !strongContinuity {
+                    clusters[resolvedIndex].centroid = VoiceprintVector.mergeCentroid(
+                        existing: clusters[resolvedIndex].centroid,
+                        existingCount: clusters[resolvedIndex].count,
                         newSamples: [emb]
                     )
                 }
-                clusters[idx].count += 1
-                segment.speakerID = clusters[idx].id
-                segment.speakerName = clusters[idx].label
+                if !isShortUtterance && !strongContinuity {
+                    clusters[resolvedIndex].count += 1
+                }
+                if strongContinuity {
+                    continuityUsedByTrack.insert(segment.track)
+                } else {
+                    continuityUsedByTrack.remove(segment.track)
+                }
+                lastClusterIDByTrack[segment.track] = clusters[resolvedIndex].id
+                lastClusterEndByTrack[segment.track] = segment.end
+                segment.speakerID = clusters[resolvedIndex].id
+                segment.speakerName = clusters[resolvedIndex].label
                 return
             }
         }
@@ -820,8 +1063,17 @@ final class SessionSpeakerTracker {
             ? (isChinese ? "我方 \(letter)" : "Me \(letter)")
             : (isChinese ? "说话人 \(letter)" : "Speaker \(letter)")
         clusters.append(Cluster(id: id, label: label, centroid: emb, count: 1))
+        lastClusterIDByTrack[segment.track] = id
+        lastClusterEndByTrack[segment.track] = segment.end
+        continuityUsedByTrack.remove(segment.track)
         segment.speakerID = id
         segment.speakerName = label
+    }
+
+    private func clearContinuity(for track: Track) {
+        lastClusterIDByTrack.removeValue(forKey: track)
+        lastClusterEndByTrack.removeValue(forKey: track)
+        continuityUsedByTrack.remove(track)
     }
 }
 

@@ -82,6 +82,10 @@ final class VoiceprintStore: ObservableObject {
             return nil
         }
         let normalizedList = deduplicatedEmbeddings(embeddings)
+        if replaceCentroid && normalizedList.isEmpty {
+            lastPersistenceError = "no valid voiceprint embeddings for rebuild"
+            return nil
+        }
         if let existingID, let idx = profiles.firstIndex(where: { $0.id == existingID }) {
             var p = profiles[idx]
             if let dimension = dimensions.first,
@@ -96,18 +100,28 @@ final class VoiceprintStore: ObservableObject {
             if !notes.isEmpty { p.notes = notes }
             if !normalizedList.isEmpty {
                 if replaceCentroid {
-                    p.centroid = VoiceprintVector.mergeCentroid(
+                    let rebuiltCentroid = VoiceprintVector.mergeCentroid(
                         existing: [],
                         existingCount: 0,
                         newSamples: normalizedList
                     )
+                    guard !rebuiltCentroid.isEmpty else {
+                        lastPersistenceError = "voiceprint rebuild produced an empty centroid"
+                        return nil
+                    }
+                    p.centroid = rebuiltCentroid
                     p.sampleCount = normalizedList.count
                 } else {
-                    p.centroid = VoiceprintVector.mergeCentroid(
+                    let mergedCentroid = VoiceprintVector.mergeCentroid(
                         existing: p.centroid,
                         existingCount: p.sampleCount,
                         newSamples: normalizedList
                     )
+                    guard !mergedCentroid.isEmpty else {
+                        lastPersistenceError = "voiceprint merge produced an empty centroid"
+                        return nil
+                    }
+                    p.centroid = mergedCentroid
                     p.sampleCount += normalizedList.count
                 }
             }
@@ -122,6 +136,10 @@ final class VoiceprintStore: ObservableObject {
 
         guard !normalizedList.isEmpty else { return nil }
         let centroid = VoiceprintVector.mergeCentroid(existing: [], existingCount: 0, newSamples: normalizedList)
+        guard !centroid.isEmpty else {
+            lastPersistenceError = "voiceprint creation produced an empty centroid"
+            return nil
+        }
         let profile = SpeakerProfile(
             name: name,
             role: role,

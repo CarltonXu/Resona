@@ -325,3 +325,43 @@ DER 按 `reference_track_seconds` 加权，单位为百分比；每场输入均�
 - `Mix-Headset` 是单一数据源口径；八场追加会议使用 train RTTM 的前 300 秒裁剪，不能与整场 train 标注混合比较，也不能据此代表 AMI 全部 train 分布。
 - `evaluate_speakers.py` 的最佳映射使用整个 300 秒窗口的信息，不能代表系统在实时运行中已经知道该映射。时间偏移、VAD 断句、重叠标注完整性、未知标签和裁剪边界都会影响结果。
 - 结果仅适用于本节固定的 16 场、前 300 秒、`Mix-Headset` 和评测专用增益门控，不能外推到产品其他轨道或全场会议。
+
+## v0.17.3 复现说明
+
+v0.17.3 沿用 v0.17.2 的预处理、`Mix-Headset`、前 300 秒裁剪和匿名 RTTM 口径，并固定启用 `RESONA_OFFLINE_GAIN=1`。回放仍会生成完整的 56 组候选；本比较仅使用固定配置 `s46_t46_f70.json`，不重新搜索阈值。
+
+评测集合包含原 v0.17.2 的 16 场回归，以及额外独立、未调参的 `train` RTTM 前 300 秒四场：`ES2006a`、`IS1003a`、`TS3007a`、`EN2004a`。额外四场不参与参数选择，与原 16 场分开记录后再汇总。
+
+基线使用带有 `v0.17.2` tag 的既有预测目录；候选目录由同一配置重新回放生成：
+
+```sh
+EVAL_ROOT=/path/outside/resona-speaker-eval-v0.17.3
+BASELINE=/path/to/predictions-v0.17.2
+CANDIDATE="$EVAL_ROOT/predictions-candidate"
+TRUTH="$EVAL_ROOT/prepared/truth"
+BINARY="$EVAL_ROOT/bin/speaker-replay"
+
+export RESONA_SPEAKER_MODEL=/path/to/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
+export RESONA_ALLOW_EMPTY_REPLAY=1
+export RESONA_OFFLINE_GAIN=1
+for id in ES2011a IS1008a TS3004a IB4001 ES2004a IS1009a TS3003a EN2002a \
+          ES2002a IS1000a TS3005a EN2001a ES2003a IS1001a TS3006a EN2003a \
+          ES2006a IS1003a TS3007a EN2004a; do
+  "$BINARY" "$EVAL_ROOT/prepared/wav/$id.wav" "$CANDIDATE/$id"
+done
+
+python3 scripts/compare_speaker_decisions.py \
+  --baseline "$BASELINE" --candidate "$CANDIDATE" --truth "$TRUTH" --pretty \
+  > "$EVAL_ROOT/compare.v0.17.3.json"
+```
+
+比较结果只表示固定评测范围内的匿名说话人时间轴变化，不代表实名识别准确率，也不代表实时、麦克风或其他产品轨道的表现。
+
+
+### v0.17.3 实测结果
+
+原 16 场回归的 DER 为 `34.0086% → 32.9135%`，其中 13 场改善、3 场退化；混淆为 `303.0005s → 302.4265s`，碎片数为 `82 → 81`。额外独立、未调参的 `train` 前 300 秒四场 DER 为 `22.3335% → 21.6951%`，其中 2 场改善、2 场持平；混淆为 `48.5125s → 43.7755s`，碎片数为 `42 → 41`。
+
+20 场合计覆盖 100 分钟：加权 DER 为 `31.3960% → 30.4031%`，15 场改善、3 场退化、2 场持平；漏检为 `625.756s → 576.7145s`，误检为 `415.1315s → 425.452s`，混淆为 `351.513s → 346.202s`，碎片数为 `124 → 122`。
+
+回退场次为：`TS3006a` `+5.39` 个百分点（漏检增加 `13.728s`）、`IB4001` `+0.15` 个百分点、`IS1008a` `+0.12` 个百分点。以上仅是固定配置下的匿名说话人时间轴结果，不代表实名识别准确率。

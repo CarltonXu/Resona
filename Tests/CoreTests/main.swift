@@ -7163,10 +7163,140 @@ func runSpeakerEditTests() {
           "speaker edit: applying rejects identity conflict")
 }
 
+func runSpeakerDecisionTests() {
+    let enrolled = SpeakerProfile(id: "enrolled", name: "Enrolled", role: "",
+                                  relationship: "", notes: "", centroid: [1, 0, 0], sampleCount: 1)
+    let invalid = VoiceprintPolicy.explainProfileMatch(
+        embedding: [Float.nan, 0, 0], profiles: [enrolled])
+    checkEqual(invalid.rejectionReason, .invalidEmbedding,
+               "speaker decision: invalid vector rejection reason")
+    check(invalid.isAnomalousVector && invalid.validDimension == 0,
+          "speaker decision: invalid vector exposes anomaly and dimension")
+
+    let noProfiles = VoiceprintPolicy.explainProfileMatch(
+        embedding: [1, 0, 0], profiles: [])
+    checkEqual(noProfiles.rejectionReason, .noUsableProfiles,
+               "speaker decision: empty profiles rejection reason")
+    checkEqual(noProfiles.validDimension, 3,
+               "speaker decision: valid dimension is retained without profiles")
+
+    let below = VoiceprintPolicy.explainProfileMatch(
+        embedding: [0, 1, 0], profiles: [enrolled])
+    checkEqual(below.rejectionReason, .belowThreshold,
+               "speaker decision: below threshold rejection reason")
+    checkEqual(below.top1Profile?.id, "enrolled",
+               "speaker decision: below threshold still reports top1")
+
+    let nearProfile = SpeakerProfile(id: "near", name: "Near", role: "",
+                                     relationship: "", notes: "", centroid: [0.998, 0.063, 0], sampleCount: 1)
+    let ambiguous = VoiceprintPolicy.explainProfileMatch(
+        embedding: [1, 0, 0], profiles: [enrolled, nearProfile])
+    checkEqual(ambiguous.rejectionReason, .ambiguousMargin,
+               "speaker decision: ambiguous margin rejection reason")
+    check(ambiguous.top1Profile != nil && ambiguous.top2Profile != nil && ambiguous.margin != nil,
+          "speaker decision: ambiguous result exposes top1 top2 and margin")
+
+    let tracker = SessionSpeakerTracker()
+    var speakerA = Segment(track: .system, start: 0, end: 2, language: "zh",
+                           rawText: "A", text: "A", tempEmbedding: [1, 0, 0])
+    var speakerB = Segment(track: .system, start: 2, end: 4, language: "zh",
+                           rawText: "B", text: "B", tempEmbedding: [0, 1, 0])
+    var speakerC = Segment(track: .system, start: 4, end: 6, language: "zh",
+                           rawText: "C", text: "C", tempEmbedding: [0, 0, 1])
+    tracker.resolve(segment: &speakerA, profiles: [], isChinese: true)
+    tracker.resolve(segment: &speakerB, profiles: [], isChinese: true)
+    tracker.resolve(segment: &speakerC, profiles: [], isChinese: true)
+    checkEqual(speakerA.speakerID, "sys-1", "speaker decision: first speaker creates sys-1")
+    checkEqual(speakerB.speakerID, "sys-2", "speaker decision: second speaker creates sys-2")
+    checkEqual(speakerC.speakerID, "sys-3", "speaker decision: low-score third speaker creates sys-3")
+
+    var switchBack = Segment(track: .system, start: 6, end: 8, language: "zh",
+                             rawText: "A again", text: "A again", tempEmbedding: [1, 0, 0])
+    tracker.resolve(segment: &switchBack, profiles: [], isChinese: true)
+    checkEqual(switchBack.speakerID, "sys-1", "speaker decision: A-B-A switches back")
+
+    let shortTracker = SessionSpeakerTracker()
+    var shortBase = Segment(track: .system, start: 0, end: 2, language: "zh",
+                            rawText: "base", text: "base", tempEmbedding: [1, 0, 0])
+    var shortWeak = Segment(track: .system, start: 2, end: 2.8, language: "zh",
+                            rawText: "嗯", text: "嗯", tempEmbedding: [0.5, 0.866, 0])
+    shortTracker.resolve(segment: &shortBase, profiles: [], isChinese: true)
+    shortTracker.resolve(segment: &shortWeak, profiles: [], isChinese: true)
+    checkEqual(shortWeak.speakerID, "sys-1", "speaker decision: short weak utterance attaches")
+
+    let micTracker = SessionSpeakerTracker()
+    var micA = Segment(track: .mic, start: 0, end: 2, language: "zh",
+                       rawText: "A", text: "A", tempEmbedding: [1, 0, 0])
+    var micB = Segment(track: .mic, start: 2, end: 4, language: "zh",
+                       rawText: "B", text: "B", tempEmbedding: [0, 1, 0])
+    var micTie = Segment(track: .mic, start: 4, end: 6, language: "zh",
+                         rawText: "tie", text: "tie", tempEmbedding: [0.707, 0.707, 0])
+    micTracker.resolve(segment: &micA, profiles: [], isChinese: true)
+    micTracker.resolve(segment: &micB, profiles: [], isChinese: true)
+    micTracker.resolve(segment: &micTie, profiles: [], isChinese: true)
+    checkEqual(micTie.speakerID, "mic-1", "speaker decision: mic preserves compatible behavior")
+
+    let ambiguousTracker = SessionSpeakerTracker()
+    var first = Segment(track: .system, start: 0, end: 2, language: "zh",
+                        rawText: "first", text: "first", tempEmbedding: [1, 0, 0])
+    var second = Segment(track: .system, start: 2, end: 4, language: "zh",
+                         rawText: "second", text: "second", tempEmbedding: [0, 1, 0])
+    ambiguousTracker.resolve(segment: &first, profiles: [], isChinese: true)
+    ambiguousTracker.resolve(segment: &second, profiles: [], isChinese: true)
+    var lockedBoundary = Segment(track: .system, start: 4, end: 4.1, language: "zh",
+                                 rawText: "locked", text: "locked", speakerLocked: true)
+    ambiguousTracker.resolve(segment: &lockedBoundary, profiles: [], isChinese: true)
+    var rejected = Segment(track: .system, start: 4.1, end: 6.1, language: "zh",
+                           rawText: "ambiguous", text: "ambiguous", tempEmbedding: [0.707, 0.707, 0])
+    ambiguousTracker.resolve(segment: &rejected, profiles: [], isChinese: true)
+    checkEqual(rejected.speakerID, nil,
+               "speaker decision: system double candidate is rejected")
+
+    let continuityTracker = SessionSpeakerTracker()
+    var continuityA = Segment(track: .system, start: 0, end: 2, language: "zh",
+                              rawText: "A", text: "A", tempEmbedding: [1, 0, 0])
+    var continuityB = Segment(track: .system, start: 2, end: 4, language: "zh",
+                              rawText: "B", text: "B", tempEmbedding: [0, 1, 0])
+    continuityTracker.resolve(segment: &continuityA, profiles: [], isChinese: true)
+    continuityTracker.resolve(segment: &continuityB, profiles: [], isChinese: true)
+    var consumed = Segment(track: .system, start: 4, end: 6, language: "zh",
+                           rawText: "turn", text: "turn", tempEmbedding: [0.707, 0.707, 0])
+    continuityTracker.resolve(segment: &consumed, profiles: [], isChinese: true)
+    checkEqual(consumed.speakerID, "sys-2",
+               "speaker decision: continuity disambiguates once")
+    var notRefilled = Segment(track: .system, start: 6, end: 8, language: "zh",
+                              rawText: "turn again", text: "turn again", tempEmbedding: [0.707, 0.707, 0])
+    continuityTracker.resolve(segment: &notRefilled, profiles: [], isChinese: true)
+    checkEqual(notRefilled.speakerID, nil,
+               "speaker decision: continuity cannot be reused")
+
+    let timeoutTracker = SessionSpeakerTracker()
+    var timeoutA = Segment(track: .system, start: 0, end: 2, language: "zh",
+                           rawText: "A", text: "A", tempEmbedding: [1, 0, 0])
+    var timeoutB = Segment(track: .system, start: 2, end: 4, language: "zh",
+                           rawText: "B", text: "B", tempEmbedding: [0, 1, 0])
+    timeoutTracker.resolve(segment: &timeoutA, profiles: [], isChinese: true)
+    timeoutTracker.resolve(segment: &timeoutB, profiles: [], isChinese: true)
+    var timedOut = Segment(track: .system, start: 7, end: 9, language: "zh",
+                           rawText: "late", text: "late", tempEmbedding: [0.707, 0.707, 0])
+    timeoutTracker.resolve(segment: &timedOut, profiles: [], isChinese: true)
+    checkEqual(timedOut.speakerID, nil,
+               "speaker decision: continuity expires after 2.5 seconds")
+
+    timeoutTracker.reset()
+    var afterReset = Segment(track: .system, start: 9, end: 11, language: "zh",
+                             rawText: "reset", text: "reset", tempEmbedding: [0.707, 0.707, 0])
+    timeoutTracker.resolve(segment: &afterReset, profiles: [], isChinese: true)
+    checkEqual(afterReset.speakerID, "sys-1",
+               "speaker decision: reset clears clusters and continuity")
+}
+
 runTranscriptEvidenceTests()
 runSpeakerEditTests()
 runSpeakerMergeSuggestionTests()
 runSpeakerTimelineTests()
+runSpeakerDecisionTests()
+runReclusterTests()
 
 if failures.isEmpty {
     print("All \(checks) core checks passed.")

@@ -58,13 +58,7 @@ enum SpeakerTimeline {
                 text: source.text.isEmpty ? "voiceprint" : source.text,
                 tempEmbedding: window.embedding
             )
-            if let match = VoiceprintPolicy.matchProfile(embedding: window.embedding, profiles: profiles) {
-                resolved.speakerID = match.profile.id
-                resolved.speakerName = match.profile.name
-                resolved.speakerRole = match.profile.role.isEmpty ? nil : match.profile.role
-            } else {
-                tracker.resolve(segment: &resolved, profiles: profiles, isChinese: isChinese)
-            }
+            tracker.resolve(segment: &resolved, profiles: profiles, isChinese: isChinese)
             labels.append(resolved.speakerID)
             identities.append(resolved.speakerID == nil ? nil : SpeakerIdentityFields(resolved))
         }
@@ -128,13 +122,18 @@ enum SpeakerTimeline {
             guard !segments[index].isPartial, !segments[index].speakerLocked,
                   let raw = embeddings[segments[index].id],
                   !VoiceprintVector.l2Normalize(raw).isEmpty else { continue }
-            guard let match = VoiceprintPolicy.matchProfile(embedding: raw, profiles: profiles) else { continue }
-            if let existing = segments[index].speakerID, enrolledIDs.contains(existing), existing != match.profile.id {
+            let decision = VoiceprintPolicy.explainProfileMatch(
+                embedding: raw,
+                profiles: profiles,
+                threshold: VoiceprintPolicy.profileThreshold(for: segments[index])
+            )
+            guard let match = decision.acceptedProfile else { continue }
+            if let existing = segments[index].speakerID, enrolledIDs.contains(existing), existing != match.id {
                 continue
             }
-            segments[index].speakerID = match.profile.id
-            segments[index].speakerName = match.profile.name
-            segments[index].speakerRole = match.profile.role.isEmpty ? nil : match.profile.role
+            segments[index].speakerID = match.id
+            segments[index].speakerName = match.name
+            segments[index].speakerRole = match.role.isEmpty ? nil : match.role
         }
 
         for track in Track.allCases {
@@ -157,27 +156,43 @@ enum SpeakerTimeline {
                 let centroid = VoiceprintVector.mergeCentroid(existing: [], existingCount: 0, newSamples: samples)
                 if !centroid.isEmpty { centroids[id] = centroid }
             }
+            var mergedSourceIDs: Set<String> = []
             for sourceID in ordered.dropFirst() {
-                guard let sourceIndexes = groups[sourceID], sourceIndexes.count <= 2,
+                guard !mergedSourceIDs.contains(sourceID),
+                      let sourceIndexes = groups[sourceID], sourceIndexes.count <= 2,
                       let sourceCentroid = centroids[sourceID] else { continue }
-                var targetID: String?
-                var bestScore: Float = fragmentThreshold
+                var targetScores: [(id: String, score: Float)] = []
                 for target in ordered where target != sourceID {
                     guard let targetCentroid = centroids[target],
-                          (groups[target]?.count ?? 0) > sourceIndexes.count else { continue }
-                    let score = VoiceprintVector.cosineSimilarity(sourceCentroid, targetCentroid)
-                    if score > bestScore {
-                        bestScore = score
-                        targetID = target
+                          (groups[target]?.count ?? 0) > sourceIndexes.count,
+                          !mergedSourceIDs.contains(target) else { continue }
+                    let baseScore = VoiceprintVector.cosineSimilarity(sourceCentroid, targetCentroid)
+                    let nearNeighbor = sourceIndexes.contains { sourceIndex in
+                        groups[target, default: []].contains { targetIndex in
+                            let sourceSegment = segments[sourceIndex]
+                            let targetSegment = segments[targetIndex]
+                            let gap = max(targetSegment.start - sourceSegment.end,
+                                          sourceSegment.start - targetSegment.end)
+                            return gap <= 1.0
+                        }
                     }
+                    targetScores.append((target, baseScore + (nearNeighbor ? 0.03 : 0)))
                 }
-                guard let targetID, let targetIndex = groups[targetID]?.first else { continue }
+                let orderedTargets = targetScores.sorted { $0.score > $1.score }
+                guard let best = orderedTargets.first,
+                      best.score > fragmentThreshold,
+                      orderedTargets.dropFirst().first.map({
+                          best.score - $0.score < max(0.06, best.score * 0.08)
+                      }) != true else { continue }
+                let targetID = best.id
+                guard let targetIndex = groups[targetID]?.first else { continue }
                 let targetSegment = segments[targetIndex]
                 for index in sourceIndexes where !segments[index].speakerLocked {
                     segments[index].speakerID = targetID
                     segments[index].speakerName = targetSegment.speakerName
                     segments[index].speakerRole = targetSegment.speakerRole
                 }
+                mergedSourceIDs.insert(sourceID)
             }
         }
         _ = isChinese
@@ -189,7 +204,8 @@ enum SpeakerTimeline {
         for window in source where window.track == track && window.start >= start - epsilon && window.end <= end + epsilon && window.start.isFinite && window.end.isFinite && window.end > window.start {
             guard !VoiceprintVector.l2Normalize(window.embedding).isEmpty else { continue }
             guard !result.contains(where: {
-                $0.track == window.track && $0.start == window.start && $0.end == window.end && $0.embedding == window.embedding
+                $0.track == window.track && $0.start == window.start && $0.end == window.end
+                    && $0.embedding == window.embedding
             }) else { continue }
             result.append(window)
         }
@@ -234,17 +250,44 @@ enum SpeakerTimeline {
             let protected = identities[start..<end].contains { identity in
                 identity?.id.map { protectedIDs.contains($0) } == true
             }
+            let donor: String? = {
+                guard start > 0, end < labels.count,
+                      let candidate = labels[start - 1], candidate == labels[end],
+                      !protectedIDs.contains(candidate) else { return nil }
+                return candidate
+            }()
+            let canSmooth = donor != nil && !protected
             if end - start == 1 {
-                if start > 0, end < labels.count, labels[start - 1] == labels[end], !protected {
-                    labels[start] = labels[start - 1]
-                    identities[start] = identities[start - 1]
+                if canSmooth,
+                   closeEnough(windows[start - 1], windows[start]),
+                   closeEnough(windows[start], windows[end]) {
+                    let leftSimilarity = VoiceprintVector.cosineSimilarity(
+                        VoiceprintVector.l2Normalize(windows[start].embedding),
+                        VoiceprintVector.l2Normalize(windows[start - 1].embedding))
+                    let rightSimilarity = VoiceprintVector.cosineSimilarity(
+                        VoiceprintVector.l2Normalize(windows[start].embedding),
+                        VoiceprintVector.l2Normalize(windows[end].embedding))
+                    if min(leftSimilarity, rightSimilarity) >= 0.70 {
+                        labels[start] = labels[start - 1]
+                        identities[start] = identities[start - 1]
+                    }
                 } else if duration < 1.2 && !protected {
                     labels[start] = nil
                     identities[start] = nil
                 }
-            } else if duration < 1.0 && start > 0 && end < labels.count && !protected {
-                labels.replaceSubrange(start..<end, with: repeatElement(labels[start - 1], count: end - start))
-                identities.replaceSubrange(start..<end, with: repeatElement(identities[start - 1], count: end - start))
+            } else if duration < 1.0, duration > 0, canSmooth,
+                      closeEnough(windows[start - 1], windows[start]),
+                      closeEnough(windows[end - 1], windows[end]) {
+                let leftSimilarity = VoiceprintVector.cosineSimilarity(
+                    VoiceprintVector.l2Normalize(windows[start].embedding),
+                    VoiceprintVector.l2Normalize(windows[start - 1].embedding))
+                let rightSimilarity = VoiceprintVector.cosineSimilarity(
+                    VoiceprintVector.l2Normalize(windows[end - 1].embedding),
+                    VoiceprintVector.l2Normalize(windows[end].embedding))
+                if min(leftSimilarity, rightSimilarity) >= 0.70 {
+                    labels.replaceSubrange(start..<end, with: repeatElement(labels[start - 1], count: end - start))
+                    identities.replaceSubrange(start..<end, with: repeatElement(identities[start - 1], count: end - start))
+                }
             }
             start = end
         }
@@ -253,6 +296,10 @@ enum SpeakerTimeline {
     private static func overlap(_ firstStart: Double, _ firstEnd: Double, _ secondStart: Double, _ secondEnd: Double) -> Double? {
         let value = min(firstEnd, secondEnd) - max(firstStart, secondStart)
         return value > 0 ? value : nil
+    }
+
+    private static func closeEnough(_ first: SpeakerWindow, _ second: SpeakerWindow) -> Bool {
+        max(second.start - first.end, first.start - second.end) <= 1.0
     }
 
     private static func apply(_ identity: SpeakerIdentityFields, to segment: inout Segment) {
