@@ -16,6 +16,13 @@ extern "C" {
 
 typedef struct ResonaASR ResonaASR;
 
+typedef struct ResonaSpeakerWindow {
+  int64_t start_sample;
+  int32_t num_samples;
+  float *embedding;
+  int32_t embedding_dim;
+} ResonaSpeakerWindow;
+
 typedef struct ResonaSegment {
   int64_t start_sample;  // at 16 kHz
   int32_t num_samples;
@@ -24,6 +31,8 @@ typedef struct ResonaSegment {
   int32_t is_partial;  // 1 = streaming preview, replaced by the final segment
   float *embedding;      // malloc'ed speaker embedding (or NULL)
   int32_t embedding_dim; // length of embedding vector
+  ResonaSpeakerWindow *speaker_windows;
+  int32_t speaker_window_count;
 } ResonaSegment;
 
 // lib_dir contains libsherpa-onnx-c-api.dylib (+ libonnxruntime.dylib).

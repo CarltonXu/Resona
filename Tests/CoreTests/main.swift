@@ -7037,6 +7037,7 @@ func runSpeakerEditTests() {
 runTranscriptEvidenceTests()
 runSpeakerEditTests()
 runSpeakerMergeSuggestionTests()
+runSpeakerTimelineTests()
 
 if failures.isEmpty {
     print("All \(checks) core checks passed.")

@@ -91,38 +91,25 @@ extension SessionStore {
                 callbackGate.markFlushComplete()
             }
             asr.onSegment = { [weak self] segment in
-                var split = TranscriptSplitter.splitSentences(from: segment)
+                var split = voiceprintOn
+                    ? TranscriptSplitter.splitAtSpeakerChanges(
+                        TranscriptSplitter.splitSentences(from: segment), source: segment)
+                    : TranscriptSplitter.splitSentences(from: segment)
                 callbackGate.enter()
                 Task { @MainActor in
                     defer { callbackGate.leave() }
                     guard let self, acceptsSegments else { return }
-                    if voiceprintOn, let embedding = segment.tempEmbedding, !embedding.isEmpty {
-                        var resolved = segment
-                        reTracker.resolve(
-                            segment: &resolved,
-                            store: self.voiceprints,
+                    if voiceprintOn {
+                        SpeakerTimeline.attribute(
+                            source: segment,
+                            sentences: &split,
+                            embeddings: &collectedEmbeddings,
+                            tracker: reTracker,
+                            profiles: self.voiceprints.profiles,
                             isChinese: isChinese
                         )
-                        TranscriptEvidenceBackfill.apply(
-                            embedding: embedding,
-                            speakerID: resolved.speakerID,
-                            speakerName: resolved.speakerName,
-                            speakerRole: resolved.speakerRole,
-                            segments: &split,
-                            embeddingsBySegmentID: &collectedEmbeddings
-                        )
-                        split = split.map { sentence in
-                            var sentence = sentence
-                            sentence.tempEmbedding = nil
-                            return sentence
-                        }
-                    } else {
-                        split = split.map { sentence in
-                            var sentence = sentence
-                            sentence.tempEmbedding = nil
-                            return sentence
-                        }
                     }
+                    Self.transientCleanedSegments(&split)
                     collectedSegments.append(contentsOf: split)
                 }
             }
@@ -247,13 +234,14 @@ extension SessionStore {
                 }
             }
 
-            if voiceprintOn, !collectedEmbeddings.isEmpty {
-                _ = VoiceprintTagPlanner.reclusterRecording(
-                    segments: &collectedSegments,
-                    embeddingsBySegmentID: collectedEmbeddings,
+            if voiceprintOn, !collectedSegments.isEmpty {
+                collectedSegments = await Self.refinedSegments(
+                    collectedSegments,
+                    embeddings: collectedEmbeddings,
                     profiles: voiceprints.profiles,
                     isChinese: isChinese
                 )
+                try Task.checkCancellation()
             }
             let latestLockedSegments = store.loadSegments(in: directory).filter(\.speakerLocked)
             Self.restoreLockedSpeakerTags(from: latestLockedSegments, onto: &collectedSegments)

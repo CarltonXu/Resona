@@ -14,6 +14,7 @@ swiftc -Onone -parse-as-library \
   "$ROOT/Sources/Resona/ASR/TranscriptHelper.swift" \
   "$ROOT/Sources/Resona/ASR/FuzzyGlossaryCore.swift" \
   "$ROOT/Sources/Resona/ASR/VoiceprintCore.swift" \
+  "$ROOT/Sources/Resona/ASR/SpeakerTimelineCore.swift" \
   "$ROOT/Sources/Resona/Session/SessionLifecycle.swift" \
   "$ROOT/Sources/Resona/Session/SessionIntegrationCore.swift" \
   "$ROOT/Sources/Resona/Session/RecordingManifest.swift" \

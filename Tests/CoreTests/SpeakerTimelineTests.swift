@@ -1,0 +1,130 @@
+import Foundation
+
+func runSpeakerTimelineTests() {
+    let first = SpeakerProfile(id: "first", name: "同名", role: "", relationship: "", notes: "", centroid: [1, 0], sampleCount: 2)
+    let second = SpeakerProfile(id: "second", name: "同名", role: "", relationship: "", notes: "", centroid: [0, 1], sampleCount: 2)
+    let source = Segment(track: .system, start: 0, end: 6, language: "zh", rawText: "源", text: "源")
+    let windows = [
+        SpeakerWindow(track: .system, start: 0, end: 1.5, embedding: [1, 0]),
+        SpeakerWindow(track: .system, start: 1.5, end: 3, embedding: [1, 0]),
+        SpeakerWindow(track: .system, start: 3, end: 4.5, embedding: [0, 1]),
+        SpeakerWindow(track: .system, start: 4.5, end: 6, embedding: [0, 1])
+    ]
+    var attributedSource = source
+    attributedSource.speakerWindows = windows
+    var sentences = [
+        Segment(track: .system, start: 0, end: 3, language: "zh", rawText: "甲", text: "甲"),
+        Segment(track: .system, start: 3, end: 6, language: "zh", rawText: "乙", text: "乙")
+    ]
+    var embeddings: [UUID: [Float]] = [:]
+    SpeakerTimeline.attribute(source: attributedSource, sentences: &sentences, embeddings: &embeddings,
+                              tracker: SessionSpeakerTracker(), profiles: [first, second], isChinese: true)
+    check(sentences[0].speakerID == "first" && sentences[1].speakerID == "second", "timeline: stable change")
+
+    var noisy = source
+    noisy.speakerWindows = [
+        SpeakerWindow(track: .system, start: 0, end: 1, embedding: [1, 0]),
+        SpeakerWindow(track: .system, start: 1, end: 1.5, embedding: [0, 1]),
+        SpeakerWindow(track: .system, start: 1.5, end: 3, embedding: [1, 0])
+    ]
+    var noiseSentences = [Segment(track: .system, start: 0, end: 3, language: "zh", rawText: "噪声", text: "噪声")]
+    SpeakerTimeline.attribute(source: noisy, sentences: &noiseSentences, embeddings: &embeddings,
+                              tracker: SessionSpeakerTracker(), profiles: [first, second], isChinese: true)
+    check(noiseSentences[0].speakerID == "first", "timeline: isolated noise")
+
+    var registeredShort = source
+    registeredShort.speakerWindows = [
+        SpeakerWindow(track: .system, start: 0, end: 1.5, embedding: [1, 0]),
+        SpeakerWindow(track: .system, start: 1.5, end: 2, embedding: [0, 1]),
+        SpeakerWindow(track: .system, start: 2, end: 3.5, embedding: [1, 0])
+    ]
+    var registeredSentences = [
+        Segment(track: .system, start: 0, end: 1.5, language: "zh", rawText: "甲", text: "甲"),
+        Segment(track: .system, start: 1.5, end: 2, language: "zh", rawText: "短", text: "短"),
+        Segment(track: .system, start: 2, end: 3.5, language: "zh", rawText: "乙", text: "乙")
+    ]
+    var registeredEmbeddings: [UUID: [Float]] = [:]
+    SpeakerTimeline.attribute(source: registeredShort, sentences: &registeredSentences,
+                              embeddings: &registeredEmbeddings, tracker: SessionSpeakerTracker(),
+                              profiles: [first, second], isChinese: true)
+    check(registeredSentences[1].speakerID == "second", "timeline: registered short answer survives smoothing")
+
+    var changeSource = source
+    changeSource.end = 8.5
+    changeSource.speakerWindows = [
+        SpeakerWindow(track: .system, start: 0, end: 2, embedding: [1, 0]),
+        SpeakerWindow(track: .system, start: 0.875, end: 2.875, embedding: [0.98, 0.2]),
+        SpeakerWindow(track: .system, start: 1.75, end: 3.75, embedding: [1, 0]),
+        SpeakerWindow(track: .system, start: 2.625, end: 4.625, embedding: [0, 1]),
+        SpeakerWindow(track: .system, start: 3.5, end: 5.5, embedding: [0.1, 0.99]),
+        SpeakerWindow(track: .system, start: 4.375, end: 6.375, embedding: [0, 1]),
+        SpeakerWindow(track: .system, start: 5.25, end: 7.25, embedding: [1, 0]),
+        SpeakerWindow(track: .system, start: 6.125, end: 8.125, embedding: [0.98, 0.2])
+    ]
+    let points = SpeakerTimeline.changePoints(source: changeSource)
+    check(points.count == 2, "timeline: stable A-B-A change count")
+    check(points.first.map { abs($0 - 3.1875) < 0.001 } == true,
+          "timeline: first change point uses window centers")
+    check(points.last.map { abs($0 - 5.8125) < 0.001 } == true,
+          "timeline: second change point uses window centers")
+
+    var locked = sentences
+    locked[0].speakerLocked = true
+    locked[0].speakerID = "manual"
+    SpeakerTimeline.attribute(source: attributedSource, sentences: &locked, embeddings: &embeddings,
+                              tracker: SessionSpeakerTracker(), profiles: [first, second], isChinese: true)
+    check(locked[0].speakerID == "manual", "timeline: lock")
+
+    var fallback = [Segment(track: .system, start: 0, end: 2, language: "zh", rawText: "回退", text: "回退")]
+    var fallbackSource = source
+    fallbackSource.tempEmbedding = [1, 0]
+    SpeakerTimeline.attribute(source: fallbackSource, sentences: &fallback, embeddings: &embeddings,
+                              tracker: SessionSpeakerTracker(), profiles: [first], isChinese: true)
+    check(fallback[0].speakerID == "first", "timeline: no-window fallback")
+
+    let nearA = SpeakerProfile(id: "near-a", name: "同名", role: "", relationship: "", notes: "", centroid: [1, 0], sampleCount: 1)
+    let nearB = SpeakerProfile(id: "near-b", name: "同名", role: "", relationship: "", notes: "", centroid: [0.99, 0.1], sampleCount: 1)
+    check(VoiceprintPolicy.matchProfile(embedding: [1, 0], profiles: [nearA, nearB]) == nil, "timeline: near profile rejection")
+    check(VoiceprintPolicy.matchProfile(embedding: [0, 0], profiles: [first]) == nil, "timeline: invalid embedding")
+
+    var ambiguous = source
+    ambiguous.speakerWindows = [
+        SpeakerWindow(track: .system, start: 0, end: 1.5, embedding: [1, 0]),
+        SpeakerWindow(track: .system, start: 1.5, end: 3, embedding: [1, 0])
+    ]
+    var ambiguousSentences = [Segment(track: .system, start: 0, end: 3, language: "zh", rawText: "不确定", text: "不确定")]
+    var ambiguousEmbeddings: [UUID: [Float]] = [:]
+    let closeFirst = SpeakerProfile(id: "close-first", name: "同名", role: "", relationship: "", notes: "", centroid: [1, 0], sampleCount: 1)
+    let closeSecond = SpeakerProfile(id: "close-second", name: "同名", role: "", relationship: "", notes: "", centroid: [0.99, 0.1], sampleCount: 1)
+    SpeakerTimeline.attribute(source: ambiguous, sentences: &ambiguousSentences,
+                              embeddings: &ambiguousEmbeddings, tracker: SessionSpeakerTracker(),
+                              profiles: [closeFirst, closeSecond], isChinese: true)
+    check(ambiguousEmbeddings[ambiguousSentences[0].id]?.count == 2,
+          "timeline: ambiguous speaker evidence retained")
+
+    var conflicting = source
+    conflicting.speakerWindows = [
+        SpeakerWindow(track: .system, start: 0, end: 1.5, embedding: [1, 0]),
+        SpeakerWindow(track: .system, start: 1.5, end: 3, embedding: [0, 1])
+    ]
+    var conflictingSentences = [Segment(track: .system, start: 0, end: 3, language: "zh", rawText: "冲突", text: "冲突")]
+    var conflictingEmbeddings: [UUID: [Float]] = [:]
+    SpeakerTimeline.attribute(source: conflicting, sentences: &conflictingSentences,
+                              embeddings: &conflictingEmbeddings, tracker: SessionSpeakerTracker(),
+                              profiles: [], isChinese: true)
+    check(conflictingSentences[0].speakerID == nil && conflictingEmbeddings.isEmpty,
+          "timeline: conflicting speakers do not cross-contaminate")
+
+    let fragmentID = UUID()
+    var refined = [
+        Segment(track: .system, start: 0, end: 2, language: "zh", rawText: "一", text: "一", speakerID: "cluster-a", speakerName: "A"),
+        Segment(track: .system, start: 2, end: 4, language: "zh", rawText: "二", text: "二", speakerID: "cluster-a", speakerName: "A"),
+        Segment(id: fragmentID, track: .system, start: 4, end: 4.5, language: "zh", rawText: "短", text: "短", speakerID: "cluster-b", speakerName: "B")
+    ]
+    var refineEmbeddings: [UUID: [Float]] = [:]
+    refineEmbeddings[refined[0].id] = [1, 0]
+    refineEmbeddings[refined[1].id] = [1, 0]
+    refineEmbeddings[fragmentID] = [0.99, 0.01]
+    SpeakerTimeline.refine(segments: &refined, embeddings: refineEmbeddings, profiles: [], isChinese: true)
+    check(refined[2].speakerID == "cluster-a", "timeline: global fragment refinement")
+}

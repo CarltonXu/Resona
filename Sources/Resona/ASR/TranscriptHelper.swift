@@ -5,6 +5,7 @@ import Foundation
 /// completed sentences can be finalized and translated early.
 enum TranscriptSplitter {
     private static let sentenceEndings: Set<Character> = ["。", "？", "！", ".", "?", "!"]
+    private static let minimumSpeakerSplitDuration = 0.5
 
     /// Split a segment containing multiple sentences into individual short segments,
     /// interpolating `start` and `end` proportionally by character count.
@@ -41,6 +42,181 @@ enum TranscriptSplitter {
             cursor = partEnd
         }
         return result
+    }
+
+    static func splitAtSpeakerChanges(_ sentences: [Segment], source: Segment) -> [Segment] {
+        guard !source.speakerLocked, !source.speakerWindows.isEmpty else { return sentences }
+        let points = SpeakerTimeline.changePoints(source: source)
+            .filter { $0 > source.start && $0 < source.end }
+            .sorted()
+        guard !points.isEmpty else { return sentences }
+
+        var result: [Segment] = []
+        for sentence in sentences {
+            guard !sentence.speakerLocked else {
+                result.append(sentence)
+                continue
+            }
+            let cuts = points.filter {
+                $0 - sentence.start >= minimumSpeakerSplitDuration
+                    && sentence.end - $0 >= minimumSpeakerSplitDuration
+            }
+            guard !cuts.isEmpty else {
+                result.append(sentence)
+                continue
+            }
+            result.append(contentsOf: split(sentence, at: cuts))
+        }
+        return result
+    }
+
+    private static func split(_ sentence: Segment, at points: [Double]) -> [Segment] {
+        let text = sentence.text
+        let characters = Array(text)
+        guard characters.count > 1,
+              sentence.end > sentence.start else { return [sentence] }
+
+        let naturalBoundaries: Set<Character> = [",", "，", ";", "；", "、", ":", "："]
+        var parts: [(text: String, end: Double)] = []
+        var startIndex = 0
+        var startTime = sentence.start
+        var remainingPoints = points
+
+        while let point = remainingPoints.first,
+              point > startTime,
+              point < sentence.end,
+              startIndex < characters.count - 1 {
+            if point - startTime < minimumSpeakerSplitDuration
+                || sentence.end - point < minimumSpeakerSplitDuration {
+                remainingPoints.removeFirst()
+                continue
+            }
+            if let nextPoint = remainingPoints.dropFirst().first,
+               nextPoint - point < minimumSpeakerSplitDuration {
+                remainingPoints.removeFirst()
+                continue
+            }
+            let duration = max(sentence.end - startTime, 0.001)
+            let ratio = min(max((point - startTime) / duration, 0), 1)
+            let targetIndex = min(max(Int((Double(characters.count - startIndex) * ratio).rounded()), 1), characters.count - startIndex - 1)
+            let candidates = (startIndex..<(characters.count - 1)).filter {
+                isNaturalBoundary(characters, at: $0, allowed: naturalBoundaries)
+            }
+            guard let boundary = candidates.min(by: {
+                abs($0 - (startIndex + targetIndex)) < abs($1 - (startIndex + targetIndex))
+            }), abs(boundary - (startIndex + targetIndex)) <= max(8, characters.count / 5) else {
+                remainingPoints.removeFirst()
+                continue
+            }
+
+            let endIndex = boundary + 1
+            let part = String(characters[startIndex..<endIndex])
+            guard !part.isEmpty else {
+                remainingPoints.removeFirst()
+                continue
+            }
+            parts.append((part, point))
+            startIndex = endIndex
+            startTime = point
+            remainingPoints.removeFirst()
+        }
+
+        guard !parts.isEmpty, startIndex < characters.count else { return [sentence] }
+        let tail = String(characters[startIndex...])
+        guard !tail.isEmpty else { return [sentence] }
+
+        var result: [Segment] = []
+        let textParts = parts.map(\.text) + [tail]
+        let rawParts = rawSlices(
+            rawText: sentence.rawText,
+            text: sentence.text,
+            parts: textParts
+        )
+        var cursor = sentence.start
+        for (index, part) in parts.enumerated() {
+            let end = min(max(part.end, cursor), sentence.end)
+            result.append(copy(
+                sentence,
+                rawText: rawParts[index],
+                text: part.text,
+                start: cursor,
+                end: end,
+                keepID: index == 0
+            ))
+            cursor = end
+        }
+        result.append(copy(
+            sentence,
+            rawText: rawParts[rawParts.count - 1],
+            text: tail,
+            start: cursor,
+            end: sentence.end,
+            keepID: false
+        ))
+        return result
+    }
+
+    private static func rawSlices(rawText: String, text: String, parts: [String]) -> [String] {
+        guard rawText != text, !rawText.isEmpty, !text.isEmpty else {
+            return rawText.isEmpty ? parts.map { _ in "" } : parts
+        }
+        let rawCharacters = Array(rawText)
+        let textCount = max(text.count, 1)
+        var result: [String] = []
+        var start = 0
+        var consumedText = 0
+        for (index, part) in parts.enumerated() {
+            consumedText += part.count
+            let end = index == parts.count - 1
+                ? rawCharacters.count
+                : min(rawCharacters.count, max(start, Int((Double(consumedText) / Double(textCount) * Double(rawCharacters.count)).rounded())))
+            result.append(String(rawCharacters[start..<end]))
+            start = end
+        }
+        return result
+    }
+
+    private static func isNaturalBoundary(
+        _ characters: [Character], at index: Int, allowed: Set<Character>
+    ) -> Bool {
+        let character = characters[index]
+        guard allowed.contains(character) else { return false }
+        guard index > 0, index + 1 < characters.count else { return false }
+        if character == "," || character == "，" {
+            if characters[index - 1].isNumber && characters[index + 1].isNumber {
+                return false
+            }
+        }
+        if character == ":" || character == "：" {
+            if characters[index - 1].isNumber && characters[index + 1].isNumber {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func copy(
+        _ sentence: Segment, rawText: String, text: String,
+        start: Double, end: Double, keepID: Bool
+    ) -> Segment {
+        Segment(
+            id: keepID ? sentence.id : UUID(),
+            track: sentence.track,
+            start: start,
+            end: end,
+            language: sentence.language,
+            rawText: rawText,
+            text: text,
+            translation: keepID ? sentence.translation : nil,
+            translationError: keepID ? sentence.translationError : nil,
+            isPartial: sentence.isPartial,
+            speakerID: sentence.speakerID,
+            speakerName: sentence.speakerName,
+            speakerRole: sentence.speakerRole,
+            speakerLocked: sentence.speakerLocked,
+            tempEmbedding: keepID ? sentence.tempEmbedding : nil,
+            speakerWindows: keepID ? sentence.speakerWindows : []
+        )
     }
 
     /// Extract complete sentences ending with `。？！.?!`, leaving any trailing

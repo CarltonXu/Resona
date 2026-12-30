@@ -24,6 +24,7 @@ swiftc -Onone \
   "$ROOT/Sources/Resona/ASR/FuzzyGlossaryCore.swift" \
   "$ROOT/Sources/Resona/ASR/VoiceprintCore.swift" \
   "$ROOT/Sources/Resona/ASR/SpeakerMergeSuggestionCore.swift" \
+  "$ROOT/Sources/Resona/ASR/SpeakerTimelineCore.swift" \
   "$ROOT/Sources/Resona/Session/SessionLifecycle.swift" \
   "$ROOT/Sources/Resona/Session/SessionIntegrationCore.swift" \
   "$ROOT/Sources/Resona/Session/RecordingManifest.swift" \
@@ -55,6 +56,7 @@ swiftc -Onone \
   "$ROOT/Sources/Resona/Session/RecordingRecoveryService.swift" \
   "$ROOT/Sources/Resona/Session/RecordingStore.swift" \
   "$ROOT/Tests/CoreTests/SpeakerMergeSuggestionTests.swift" \
+  "$ROOT/Tests/CoreTests/SpeakerTimelineTests.swift" \
   "$ROOT/Tests/CoreTests/TranscriptEvidenceTests.swift" \
   "$ROOT/Tests/CoreTests/main.swift" \
   -o "$OUT"

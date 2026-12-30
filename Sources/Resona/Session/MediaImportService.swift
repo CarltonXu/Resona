@@ -195,6 +195,8 @@ extension SessionStore {
         var tempTranscodedURL: URL?
         var collectedEmbeddings: [UUID: [Float]] = [:]
         var collectedSegments: [Segment] = []
+        let voiceprintOn = settings.voiceprintEnabled
+        let isChinese = settings.l10n.isChinese
         defer {
             if let tempTranscodedURL {
                 try? fm.removeItem(at: tempTranscodedURL)
@@ -270,8 +272,6 @@ extension SessionStore {
             engine = asr
 
             let importTracker = SessionSpeakerTracker()
-            let voiceprintOn = settings.voiceprintEnabled
-            let isChinese = settings.l10n.isChinese
             // acceptsSegments closes once import saves/cancels: late
             // callbacks after a drain timeout must not mutate UI state
             // that no longer matches what was persisted.
@@ -280,38 +280,25 @@ extension SessionStore {
                 callbackGate.markFlushComplete()
             }
             asr.onSegment = { [weak self] segment in
-                var split = TranscriptSplitter.splitSentences(from: segment)
+                var split = voiceprintOn
+                    ? TranscriptSplitter.splitAtSpeakerChanges(
+                        TranscriptSplitter.splitSentences(from: segment), source: segment)
+                    : TranscriptSplitter.splitSentences(from: segment)
                 callbackGate.enter()
                 Task { @MainActor in
                     defer { callbackGate.leave() }
                     guard let self, acceptsSegments else { return }
-                    if voiceprintOn, let embedding = segment.tempEmbedding, !embedding.isEmpty {
-                        var resolved = segment
-                        importTracker.resolve(
-                            segment: &resolved,
-                            store: self.voiceprints,
+                    if voiceprintOn {
+                        SpeakerTimeline.attribute(
+                            source: segment,
+                            sentences: &split,
+                            embeddings: &collectedEmbeddings,
+                            tracker: importTracker,
+                            profiles: self.voiceprints.profiles,
                             isChinese: isChinese
                         )
-                        TranscriptEvidenceBackfill.apply(
-                            embedding: embedding,
-                            speakerID: resolved.speakerID,
-                            speakerName: resolved.speakerName,
-                            speakerRole: resolved.speakerRole,
-                            segments: &split,
-                            embeddingsBySegmentID: &collectedEmbeddings
-                        )
-                        split = split.map { sentence in
-                            var sentence = sentence
-                            sentence.tempEmbedding = nil
-                            return sentence
-                        }
-                    } else {
-                        split = split.map { sentence in
-                            var sentence = sentence
-                            sentence.tempEmbedding = nil
-                            return sentence
-                        }
                     }
+                    Self.transientCleanedSegments(&split)
                     collectedSegments.append(contentsOf: split)
                     self.onImportSegments?(recording.id, collectedSegments)
                 }
@@ -444,12 +431,14 @@ extension SessionStore {
             acceptsSegments = false
             try Task.checkCancellation()
 
-            if voiceprintOn, !collectedEmbeddings.isEmpty {
-                _ = VoiceprintTagPlanner.consolidateFragmentClusters(
-                    in: &collectedSegments,
-                    embeddingsBySegmentID: collectedEmbeddings,
-                    enrolledProfileIDs: Set(voiceprints.profiles.map(\.id))
+            if voiceprintOn, !collectedSegments.isEmpty {
+                collectedSegments = await Self.refinedSegments(
+                    collectedSegments,
+                    embeddings: collectedEmbeddings,
+                    profiles: voiceprints.profiles,
+                    isChinese: isChinese
                 )
+                try Task.checkCancellation()
             }
             var finished = recording
             finished.endedAt = recording.startedAt.addingTimeInterval(totalDuration)
@@ -499,14 +488,24 @@ extension SessionStore {
             }
             // If partial transcript segments already arrived before decode failure, preserve them cleanly.
             if let rec = createdRecording, let dir = createdDir, !collectedSegments.isEmpty {
-                var partial = rec
-                let span = collectedSegments.map(\.end).max() ?? 1
-                partial.endedAt = rec.startedAt.addingTimeInterval(max(1, span))
-                try? store.save(recording: partial, segments: collectedSegments, in: dir)
-                if !voiceprints.saveRecordingEmbeddings(collectedEmbeddings, in: dir) {
-                    onError?(settings.l10n.t("voiceprint.saveEvidenceFailed"))
+                if !Task.isCancelled, voiceprintOn {
+                    collectedSegments = await Self.refinedSegments(
+                        collectedSegments,
+                        embeddings: collectedEmbeddings,
+                        profiles: voiceprints.profiles,
+                        isChinese: isChinese
+                    )
                 }
-                onImportFinished?(partial, collectedSegments, dir)
+                if !Task.isCancelled {
+                    var partial = rec
+                    let span = collectedSegments.map(\.end).max() ?? 1
+                    partial.endedAt = rec.startedAt.addingTimeInterval(max(1, span))
+                    try? store.save(recording: partial, segments: collectedSegments, in: dir)
+                    if !voiceprints.saveRecordingEmbeddings(collectedEmbeddings, in: dir) {
+                        onError?(settings.l10n.t("voiceprint.saveEvidenceFailed"))
+                    }
+                    onImportFinished?(partial, collectedSegments, dir)
+                }
             } else {
                 if let createdDir {
                     try? fm.removeItem(at: createdDir)

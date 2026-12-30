@@ -64,6 +64,7 @@ enum VoiceprintVector {
 
 enum VoiceprintPolicy {
     static let profileMatchThreshold: Float = 0.56
+    static let profileMatchMargin: Float = 0.06
     static let sessionClusterThreshold: Float = 0.54
     /// Slightly looser threshold when attaching short (< 1.8s) or low-text
     /// utterances so breathing/interjections don't explode into dozens of clusters.
@@ -78,17 +79,20 @@ enum VoiceprintPolicy {
     static func matchProfile(
         embedding: [Float],
         profiles: [SpeakerProfile],
-        threshold: Float = profileMatchThreshold
+        threshold: Float = profileMatchThreshold,
+        margin: Float = profileMatchMargin
     ) -> (profile: SpeakerProfile, score: Float)? {
         let norm = VoiceprintVector.l2Normalize(embedding)
         guard !norm.isEmpty else { return nil }
-        var best: (SpeakerProfile, Float)?
-        for profile in profiles
-        where !profile.centroid.isEmpty && profile.centroid.count == norm.count {
-            let score = VoiceprintVector.cosineSimilarity(norm, profile.centroid)
-            if score >= threshold && (best == nil || score > best!.1) {
-                best = (profile, score)
-            }
+        let candidates = profiles.compactMap { profile -> (SpeakerProfile, Float)? in
+            let centroid = VoiceprintVector.l2Normalize(profile.centroid)
+            guard centroid.count == norm.count else { return nil }
+            let score = VoiceprintVector.cosineSimilarity(norm, centroid)
+            return score.isFinite ? (profile, score) : nil
+        }.sorted { $0.1 > $1.1 }
+        guard let best = candidates.first, best.1 >= threshold else { return nil }
+        if let second = candidates.dropFirst().first, best.1 - second.1 < margin {
+            return nil
         }
         return best
     }

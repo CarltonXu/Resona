@@ -173,12 +173,36 @@ final class NativeASREngine: ASREngine {
         while resona_asr_poll(handle, Int32(track.frameID), &segment) == 1 {
             let rawText = segment.text.map { String(cString: $0) } ?? ""
             let language = segment.lang.map { String(cString: $0) } ?? ""
+            let isPartial = segment.is_partial != 0
             let start = Double(segment.start_sample) / 16000.0
             let end = Double(segment.start_sample
                              + Int64(segment.num_samples)) / 16000.0
             var embedding: [Float]? = nil
             if let embPtr = segment.embedding, segment.embedding_dim > 0 {
                 embedding = Array(UnsafeBufferPointer(start: embPtr, count: Int(segment.embedding_dim)))
+            }
+            var speakerWindows: [SpeakerWindow] = []
+            if let windows = segment.speaker_windows,
+               segment.speaker_window_count > 0 {
+                let finalStart = start
+                let finalEnd = end
+                for index in 0..<Int(segment.speaker_window_count) {
+                    let window = windows[index]
+                    guard let windowEmbedding = window.embedding,
+                          window.embedding_dim > 0 else { continue }
+                    let windowStart = Double(window.start_sample) / 16000.0
+                    let windowEnd = Double(window.start_sample + Int64(window.num_samples)) / 16000.0
+                    guard windowEnd > finalStart, windowStart < finalEnd else { continue }
+                    speakerWindows.append(SpeakerWindow(
+                        track: track,
+                        start: windowStart,
+                        end: windowEnd,
+                        embedding: Array(UnsafeBufferPointer(
+                            start: windowEmbedding,
+                            count: Int(window.embedding_dim)
+                        ))
+                    ))
+                }
             }
             resona_asr_free_segment(&segment)
             let trimmed = WhisperHallucinationFilter.clean(
@@ -194,8 +218,9 @@ final class NativeASREngine: ASREngine {
                 language: language,
                 rawText: trimmed,
                 text: FuzzyGlossaryMatcher.apply(compiledGlossary, to: trimmed),
-                isPartial: segment.is_partial != 0,
-                tempEmbedding: embedding
+                isPartial: isPartial,
+                tempEmbedding: embedding,
+                speakerWindows: speakerWindows
             )
             if decoded.isPartial {
                 onPartial?(decoded)

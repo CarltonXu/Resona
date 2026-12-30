@@ -13,6 +13,13 @@
 #define kTracks 2
 #define kWindow 512
 #define kSampleRate 16000
+#define kSpeakerWindowSamples 32000
+#define kSpeakerWindowStride 14000
+#define kSpeakerWindowMinTail 12000
+#define kSpeakerWindowMinRms 0.0025
+#define kSpeakerWindowMinActiveRatio 0.20
+#define kSpeakerWindowActiveLevel 0.005
+#define kMaxSpeakerWindows 32
 
 typedef const SherpaOnnxOfflineRecognizer *(*CreateRecognizerFn)(
     const SherpaOnnxOfflineRecognizerConfig *);
@@ -150,11 +157,23 @@ static char *dup_or_empty(const char *s) {
   return copy;
 }
 
+static void free_segment_payload(ResonaSegment *segment) {
+  if (!segment) return;
+  free(segment->text);
+  free(segment->lang);
+  free(segment->embedding);
+  if (segment->speaker_windows) {
+    for (int32_t i = 0; i < segment->speaker_window_count; i++) {
+      free(segment->speaker_windows[i].embedding);
+    }
+    free(segment->speaker_windows);
+  }
+}
+
 static void enqueue(TrackState *track, ResonaSegment segment) {
   SegmentNode *node = (SegmentNode *)malloc(sizeof(SegmentNode));
   if (!node) {
-    free(segment.text);
-    free(segment.lang);
+    free_segment_payload(&segment);
     return;
   }
   node->segment = segment;
@@ -165,6 +184,98 @@ static void enqueue(TrackState *track, ResonaSegment segment) {
     track->head = node;
   }
   track->tail = node;
+}
+
+static float *compute_embedding(ResonaASR *asr, const float *samples,
+                                int32_t n) {
+  if (!asr || !samples || n <= 0 || !asr->spk_extractor || asr->spk_dim <= 0) {
+    return NULL;
+  }
+  const SherpaOnnxOnlineStream *stream =
+      asr->spk_create_stream(asr->spk_extractor);
+  if (!stream) return NULL;
+  asr->spk_accept_waveform(stream, kSampleRate, samples, n);
+  asr->spk_input_finished(stream);
+  float *copy = NULL;
+  if (asr->spk_is_ready(asr->spk_extractor, stream)) {
+    const float *embedding = asr->spk_compute(asr->spk_extractor, stream);
+    if (embedding) {
+      copy = (float *)malloc((size_t)asr->spk_dim * sizeof(float));
+      if (copy) {
+        memcpy(copy, embedding, (size_t)asr->spk_dim * sizeof(float));
+      }
+      asr->spk_destroy_embedding(embedding);
+    }
+  }
+  asr->spk_destroy_stream(stream);
+  return copy;
+}
+
+static int speaker_window_has_energy(const float *samples, int32_t n) {
+  if (!samples || n <= 0) return 0;
+  double sum_sq = 0.0;
+  int32_t active = 0;
+  for (int32_t i = 0; i < n; i++) {
+    double sample = (double)samples[i];
+    sum_sq += sample * sample;
+    if (sample > kSpeakerWindowActiveLevel ||
+        sample < -kSpeakerWindowActiveLevel) {
+      active++;
+    }
+  }
+  double mean_sq = sum_sq / (double)n;
+  return mean_sq >= (kSpeakerWindowMinRms * kSpeakerWindowMinRms) &&
+         (double)active / (double)n >= kSpeakerWindowMinActiveRatio;
+}
+
+static int extract_speaker_windows(ResonaASR *asr, ResonaSegment *out,
+                                   const float *samples, int32_t n,
+                                   int64_t start_sample) {
+  if (!asr || !out || !samples || n < kSpeakerWindowSamples ||
+      !asr->spk_extractor || asr->spk_dim <= 0) {
+    return -1;
+  }
+  int32_t starts[kMaxSpeakerWindows];
+  int32_t count = 0;
+  for (int32_t start = 0;
+       start + kSpeakerWindowSamples <= n && count < kMaxSpeakerWindows;
+       start += kSpeakerWindowStride) {
+    starts[count++] = start;
+  }
+  int32_t last_start = n - kSpeakerWindowSamples;
+  if (count < kMaxSpeakerWindows && count > 0 &&
+      last_start - starts[count - 1] >= kSpeakerWindowMinTail &&
+      last_start != starts[count - 1]) {
+    starts[count++] = last_start;
+  }
+  if (count == 0) return -1;
+  ResonaSpeakerWindow *windows = (ResonaSpeakerWindow *)calloc(
+      (size_t)count, sizeof(ResonaSpeakerWindow));
+  if (!windows) return -1;
+  int32_t valid = 0;
+  int32_t energy_candidates = 0;
+  for (int32_t i = 0; i < count; i++) {
+    const float *window_samples = samples + starts[i];
+    if (!speaker_window_has_energy(window_samples, kSpeakerWindowSamples)) {
+      continue;
+    }
+    energy_candidates++;
+    float *embedding = compute_embedding(asr, window_samples,
+                                         kSpeakerWindowSamples);
+    if (!embedding) continue;
+    windows[valid].start_sample = start_sample + starts[i];
+    windows[valid].num_samples = kSpeakerWindowSamples;
+    windows[valid].embedding = embedding;
+    windows[valid].embedding_dim = asr->spk_dim;
+    valid++;
+  }
+  if (valid == 0) {
+    free(windows);
+    return energy_candidates == 0 ? 0 : -1;
+  }
+  out->speaker_windows = windows;
+  out->speaker_window_count = valid;
+  return 1;
 }
 
 static void decode_audio(ResonaASR *asr, TrackState *track,
@@ -184,25 +295,20 @@ static void decode_audio(ResonaASR *asr, TrackState *track,
     out.is_partial = is_partial;
     out.embedding = NULL;
     out.embedding_dim = 0;
+    out.speaker_windows = NULL;
+    out.speaker_window_count = 0;
 
     if (!is_partial && n >= kSampleRate && asr->spk_extractor && asr->spk_dim > 0) {
-      const SherpaOnnxOnlineStream *spk_stream = asr->spk_create_stream(asr->spk_extractor);
-      if (spk_stream) {
-        asr->spk_accept_waveform(spk_stream, kSampleRate, samples, n);
-        asr->spk_input_finished(spk_stream);
-        if (asr->spk_is_ready(asr->spk_extractor, spk_stream)) {
-          const float *emb = asr->spk_compute(asr->spk_extractor, spk_stream);
-          if (emb) {
-            float *copy = (float *)malloc((size_t)asr->spk_dim * sizeof(float));
-            if (copy) {
-              memcpy(copy, emb, (size_t)asr->spk_dim * sizeof(float));
-              out.embedding = copy;
-              out.embedding_dim = asr->spk_dim;
-            }
-            asr->spk_destroy_embedding(emb);
-          }
+      if (n >= kSpeakerWindowSamples) {
+        int window_status = extract_speaker_windows(
+            asr, &out, samples, n, start_sample);
+        if (window_status < 0) {
+          out.embedding = compute_embedding(asr, samples, n);
+          if (out.embedding) out.embedding_dim = asr->spk_dim;
         }
-        asr->spk_destroy_stream(spk_stream);
+      } else {
+        out.embedding = compute_embedding(asr, samples, n);
+        if (out.embedding) out.embedding_dim = asr->spk_dim;
       }
     }
     enqueue(track, out);
@@ -562,18 +668,23 @@ int32_t resona_asr_set_speaker_model(ResonaASR *asr, const char *spk_model,
   asr->spk_extractor = asr->spk_create_extractor(&cfg);
   if (!asr->spk_extractor) return 0;
   asr->spk_dim = asr->spk_get_dim(asr->spk_extractor);
-  return asr->spk_dim > 0 ? 1 : 0;
+  if (asr->spk_dim <= 0) {
+    asr->spk_destroy_extractor(asr->spk_extractor);
+    asr->spk_extractor = NULL;
+    return 0;
+  }
+  return 1;
 }
 
 void resona_asr_free_segment(ResonaSegment *segment) {
   if (!segment) return;
-  free(segment->text);
-  free(segment->lang);
-  free(segment->embedding);
+  free_segment_payload(segment);
   segment->text = NULL;
   segment->lang = NULL;
   segment->embedding = NULL;
   segment->embedding_dim = 0;
+  segment->speaker_windows = NULL;
+  segment->speaker_window_count = 0;
 }
 
 void resona_asr_destroy(ResonaASR *asr) {

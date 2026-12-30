@@ -686,6 +686,7 @@ final class SessionStore: ObservableObject {
         sessionID: UUID, engine: ASREngine?, gate: CallbackDrainGate,
         selectedIDAtStop: String?
     ) async {
+        defer { finalizeTask = nil }
         // The drain timeout runs from stop initiation and races engine
         // stop itself: a hung engine must not wedge the app in
         // `.stopping` before the wait loop is even reached.
@@ -709,22 +710,20 @@ final class SessionStore: ObservableObject {
             guard activeSessionID == sessionID else { return }
         }
         guard activeSessionID == sessionID else { return }
+        let finalizingIDSnapshot = currentRecording?.id
         activeSessionID = nil
-        finalizeTask = nil
 
         if settings.voiceprintEnabled, !segments.isEmpty {
-            let enrolledIDs = Set(voiceprints.profiles.map(\.id))
-            if !sessionEmbeddings.isEmpty {
-                _ = VoiceprintTagPlanner.consolidateFragmentClusters(
-                    in: &segments,
-                    embeddingsBySegmentID: sessionEmbeddings,
-                    enrolledProfileIDs: enrolledIDs
-                )
-            }
-            _ = VoiceprintTagPlanner.smoothSpeakerTurns(
-                in: &segments,
-                enrolledProfileIDs: enrolledIDs
+            let snapshot = segments
+            let embeddings = sessionEmbeddings
+            let refined = await Self.refinedSegments(
+                snapshot,
+                embeddings: embeddings,
+                profiles: voiceprints.profiles,
+                isChinese: settings.l10n.isChinese
             )
+            guard state == .stopping, currentRecording?.id == finalizingIDSnapshot else { return }
+            applyRefinedSpeakerIdentities(from: refined)
         }
         var finishedRecording = currentRecording
         let finishedDirectory = currentDirectory
@@ -735,7 +734,7 @@ final class SessionStore: ObservableObject {
             // `endedAt` unsealed until audio files finish finalizing so an interrupted
             // exit still qualifies for crash recovery.
             do {
-                try store.save(recording: recording, segments: segments, in: directory)
+                try store.save(recording: recording, segments: finishedSegments, in: directory)
             } catch {
                 persistenceFailed = true
                 reportPersistenceFailure(error, in: directory)
@@ -1007,7 +1006,10 @@ final class SessionStore: ObservableObject {
         partialSegments[segment.track] = nil
         silenceMonitor.noteActivity()
         if silenceNotice != nil { silenceNotice = nil }
-        let finalSentences = partialTracker.processFinal(segment)
+        let finalSentences = settings.voiceprintEnabled
+            ? TranscriptSplitter.splitAtSpeakerChanges(
+                partialTracker.processFinal(segment), source: segment)
+            : partialTracker.processFinal(segment)
         let evidenceIDs = partialTracker.takeFinalEvidenceSegmentIDs(for: segment.track)
         guard !finalSentences.isEmpty || !evidenceIDs.isEmpty else { return }
         commitFinalSegments(finalSentences, originalFinal: segment, earlyIDs: evidenceIDs)
@@ -1070,6 +1072,46 @@ final class SessionStore: ObservableObject {
         echoNotice = nil
     }
 
+    static func transientCleanedSegments(_ segments: inout [Segment]) {
+        for index in segments.indices {
+            segments[index].tempEmbedding = nil
+            segments[index].speakerWindows = []
+        }
+    }
+
+    static func refinedSegments(
+        _ snapshot: [Segment], embeddings: [UUID: [Float]],
+        profiles: [SpeakerProfile], isChinese: Bool
+    ) async -> [Segment] {
+        await Task.detached(priority: .utility) {
+            var refined = snapshot
+            SpeakerTimeline.refine(
+                segments: &refined,
+                embeddings: embeddings,
+                profiles: profiles,
+                isChinese: isChinese
+            )
+            return refined
+        }.value
+    }
+
+    private func applyRefinedSpeakerIdentities(from refined: [Segment]) {
+        var byID: [UUID: Segment] = [:]
+        byID.reserveCapacity(refined.count)
+        for segment in refined {
+            byID[segment.id] = segment
+        }
+        var updatedSegments = segments
+        for index in updatedSegments.indices {
+            guard !updatedSegments[index].speakerLocked,
+                  let updated = byID[updatedSegments[index].id] else { continue }
+            updatedSegments[index].speakerID = updated.speakerID
+            updatedSegments[index].speakerName = updated.speakerName
+            updatedSegments[index].speakerRole = updated.speakerRole
+        }
+        segments = updatedSegments
+    }
+
     private func commitFinalSegments(
         _ incoming: [Segment],
         originalFinal: Segment? = nil,
@@ -1101,52 +1143,27 @@ final class SessionStore: ObservableObject {
             incoming = kept
         }
         guard !incoming.isEmpty || !earlyTargets.isEmpty else { return }
-        var resolved = incoming
+        var evidenceTargets = earlyTargets + incoming
         if settings.voiceprintEnabled {
-            let source = originalFinal ?? resolved.first
-            if let source, let embedding = source.tempEmbedding, !embedding.isEmpty {
-                var resolvedSource = source
-                speakerTracker.resolve(
-                    segment: &resolvedSource,
-                    store: voiceprints,
-                    isChinese: settings.l10n.isChinese
-                )
-                var evidenceTargets = earlyTargets + resolved
-                TranscriptEvidenceBackfill.apply(
-                    embedding: embedding,
-                    speakerID: resolvedSource.speakerID,
-                    speakerName: resolvedSource.speakerName,
-                    speakerRole: resolvedSource.speakerRole,
-                    segments: &evidenceTargets,
-                    embeddingsBySegmentID: &sessionEmbeddings
-                )
-                for target in evidenceTargets {
-                    if let index = segments.firstIndex(where: { $0.id == target.id }) {
-                        var target = target
-                        target.tempEmbedding = nil
-                        segments[index] = target
-                    }
-                }
-                resolved = evidenceTargets.filter { target in
-                    incoming.contains(where: { $0.id == target.id })
-                }
-            } else {
-                resolved = resolved.map { segment in
-                    var segment = segment
-                    segment.tempEmbedding = nil
-                    return segment
-                }
-            }
+            SpeakerTimeline.attribute(
+                source: originalFinal ?? incoming.first ?? earlyTargets[0],
+                sentences: &evidenceTargets,
+                embeddings: &sessionEmbeddings,
+                tracker: speakerTracker,
+                profiles: voiceprints.profiles,
+                isChinese: settings.l10n.isChinese
+            )
         } else {
             for id in earlyIDs { sessionEmbeddings[id] = nil }
-            resolved = resolved.map { segment in
-                var segment = segment
-                segment.tempEmbedding = nil
-                return segment
+        }
+        Self.transientCleanedSegments(&evidenceTargets)
+        for target in evidenceTargets {
+            if let index = segments.firstIndex(where: { $0.id == target.id }) {
+                segments[index] = target
             }
         }
-        for index in resolved.indices {
-            resolved[index].tempEmbedding = nil
+        let resolved = evidenceTargets.filter { target in
+            incoming.contains(where: { $0.id == target.id })
         }
         if resolved.isEmpty {
             schedulePersist()

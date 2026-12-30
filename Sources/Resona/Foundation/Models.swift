@@ -1,6 +1,6 @@
 import Foundation
 
-enum Track: String, Codable, CaseIterable {
+enum Track: String, Codable, CaseIterable, Sendable {
     case system
     case mic
 
@@ -14,6 +14,13 @@ enum Track: String, Codable, CaseIterable {
     func displayName(_ l: L10n) -> String {
         l.t(self == .system ? "track.system" : "track.mic")
     }
+}
+
+struct SpeakerWindow: Equatable, Sendable {
+    let track: Track
+    let start: Double
+    let end: Double
+    let embedding: [Float]
 }
 
 struct Segment: Identifiable, Codable, Equatable {
@@ -36,6 +43,7 @@ struct Segment: Identifiable, Codable, Equatable {
     var speakerLocked: Bool = false
     /// Transient voiceprint embedding extracted during ASR (not encoded to segments.json).
     var tempEmbedding: [Float]? = nil
+    var speakerWindows: [SpeakerWindow] = []
 
     enum CodingKeys: String, CodingKey {
         case id, track, start, end, language, rawText, text, translation, translationError, isPartial
@@ -48,7 +56,8 @@ struct Segment: Identifiable, Codable, Equatable {
          isPartial: Bool = false,
          speakerID: String? = nil, speakerName: String? = nil, speakerRole: String? = nil,
          speakerLocked: Bool = false,
-         tempEmbedding: [Float]? = nil) {
+         tempEmbedding: [Float]? = nil,
+         speakerWindows: [SpeakerWindow] = []) {
         self.id = id
         self.track = track
         self.start = start
@@ -64,6 +73,7 @@ struct Segment: Identifiable, Codable, Equatable {
         self.speakerRole = speakerRole
         self.speakerLocked = speakerLocked
         self.tempEmbedding = tempEmbedding
+        self.speakerWindows = speakerWindows
     }
 
     init(from decoder: Decoder) throws {
