@@ -92,9 +92,9 @@ struct OnboardingView: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Resona")
-                        .font(.title3.weight(.bold))
+                        .font(Theme.TypeScale.brandTitle)
                     Text(l.t("app.tagline"))
-                        .font(.caption)
+                        .font(Theme.TypeScale.metaCaption)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -119,11 +119,11 @@ struct OnboardingView: View {
                                     )
                                 if isDone {
                                     Image(systemName: "checkmark")
-                                        .font(.caption.bold())
+                                        .font(Theme.TypeScale.toolbarActionBold)
                                         .foregroundStyle(.white)
                                 } else {
                                     Image(systemName: step.icon)
-                                        .font(.caption.weight(.semibold))
+                                        .font(Theme.TypeScale.toolbarActionSemibold)
                                         .foregroundStyle(isCurrent ? Theme.accent : .secondary)
                                 }
                             }
@@ -157,11 +157,11 @@ struct OnboardingView: View {
 
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "lock.shield.fill")
-                    .font(.callout)
+                    .font(Theme.TypeScale.uiControl)
                     .foregroundStyle(Theme.accent)
                     .padding(.top, 1)
                 Text(l.t("onboard.privacy"))
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(.secondary)
                     .lineSpacing(3)
             }
@@ -207,7 +207,7 @@ struct OnboardingView: View {
                     Text(l.t("onboard.welcomeTitle"))
                         .font(.system(size: 30, weight: .bold))
                     Text(l.t("onboard.welcomeSubtitle"))
-                        .font(.title3)
+                        .font(Theme.TypeScale.docH1.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
             }
@@ -259,7 +259,7 @@ struct OnboardingView: View {
             VStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(l.t("settings.language"))
-                        .font(.headline)
+                        .font(Theme.TypeScale.sectionTitle)
                     HStack(spacing: 12) {
                         languageCard("system", l.t("settings.languageSystem"), badge: "Auto")
                         languageCard("zh", "简体中文", badge: "中")
@@ -271,7 +271,7 @@ struct OnboardingView: View {
 
                 VStack(alignment: .leading, spacing: 12) {
                     Text(l.t("settings.appearance"))
-                        .font(.headline)
+                        .font(Theme.TypeScale.sectionTitle)
                     HStack(spacing: 14) {
                         appearancePreviewCard("system", l.t("settings.appearanceSystem"))
                         appearancePreviewCard("light", l.t("settings.appearanceLight"))
@@ -301,10 +301,10 @@ struct OnboardingView: View {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
                     Label(l.t("storage.currentLocation"), systemImage: "externaldrive.fill")
-                        .font(.headline)
+                        .font(Theme.TypeScale.sectionTitle)
                     Spacer()
                     Text(isDefault ? l.t("storage.defaultTag") : l.t("storage.customTag"))
-                        .font(.caption2.weight(.semibold))
+                        .font(Theme.TypeScale.metaCaptionSemibold)
                         .foregroundStyle(isDefault ? .secondary : Theme.accent)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
@@ -316,7 +316,7 @@ struct OnboardingView: View {
 
                 HStack(spacing: 10) {
                     Text(appState.currentDataDirectoryURL.path)
-                        .font(.callout.monospaced())
+                        .font(Theme.TypeScale.uiControlMono)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
@@ -349,12 +349,12 @@ struct OnboardingView: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     Label(l.t("storage.scopeNote"), systemImage: "lock.fill")
-                        .font(.callout)
+                        .font(Theme.TypeScale.uiControl)
                         .foregroundStyle(.secondary)
                     Label(l.t("storage.onboardingHint"), systemImage: "info.circle")
-                        .font(.callout)
+                        .font(Theme.TypeScale.uiControl)
                         .foregroundStyle(.secondary)
-                        .lineSpacing(2)
+                        .lineSpacing(2.5)
                 }
             }
             .padding(22)
@@ -395,9 +395,9 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(l.t("onboard.permTitle"))
-                    .font(.system(size: 28, weight: .bold))
+                    .font(Theme.TypeScale.heroLarge)
                 Text(l.t("onboard.permNote"))
-                    .font(.system(size: 14))
+                    .font(.system(size: 15))
                     .foregroundStyle(.secondary)
             }
 
@@ -420,13 +420,13 @@ struct OnboardingView: View {
                     Text(!setup.hasMicrophoneDevice
                          ? l.t("onboard.micMissing")
                          : l.t("onboard.permMic"))
-                        .font(.headline)
+                        .font(Theme.TypeScale.sectionTitle)
                     Text(!setup.hasMicrophoneDevice
                          ? l.t("onboard.micMissingBody")
                          : (setup.micPermissionGranted && !setup.micDeviceName.isEmpty
                             ? l.tf("onboard.micGranted", setup.micDeviceName)
                             : l.t("onboard.permMicBody")))
-                        .font(.callout)
+                        .font(Theme.TypeScale.uiControl)
                         .lineSpacing(3)
                         .foregroundStyle(.secondary)
                 }
@@ -467,16 +467,16 @@ struct OnboardingView: View {
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Text(l.t("onboard.permSystem"))
-                        .font(.headline)
+                        .font(Theme.TypeScale.sectionTitle)
                     Text(setup.systemAudioAuthorized
                          ? l.t("onboard.permSystemGranted")
                          : l.t("onboard.permSystemBody"))
-                        .font(.callout)
+                        .font(Theme.TypeScale.uiControl)
                         .lineSpacing(3)
                         .foregroundStyle(.secondary)
                     if let err = setup.systemAudioCheckError {
                         Text(err)
-                            .font(.caption)
+                            .font(Theme.TypeScale.toolbarActionRegular)
                             .foregroundStyle(Theme.recordRed)
                     }
                 }
@@ -530,9 +530,9 @@ struct OnboardingView: View {
                         Text(setup.engineReady
                              ? l.t("settings.engineReady")
                              : l.t("settings.engine"))
-                            .font(.headline)
+                            .font(Theme.TypeScale.sectionTitle)
                         Text(setup.currentEngineLabel)
-                            .font(.caption)
+                            .font(Theme.TypeScale.toolbarActionRegular)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -580,7 +580,7 @@ struct OnboardingView: View {
                 }
 
                 Toggle(l.t("setup.mirror"), isOn: $setup.setupUseMirror)
-                    .font(.callout)
+                    .font(Theme.TypeScale.uiControl)
                     .disabled(setup.setupRunning)
 
                 if setup.setupRunning || setup.setupProgress > 0 {
@@ -589,12 +589,12 @@ struct OnboardingView: View {
                             .tint(Theme.accent)
                         HStack {
                             Text(setup.setupStatus)
-                                .font(.caption.weight(.medium))
+                                .font(Theme.TypeScale.toolbarAction)
                                 .foregroundStyle(.secondary)
                             Spacer()
                             if !setup.setupDetail.isEmpty {
                                 Text(setup.setupDetail)
-                                    .font(.caption.monospacedDigit())
+                                    .font(Theme.TypeScale.toolbarActionMono)
                                     .foregroundStyle(.secondary)
                             }
                         }
@@ -604,7 +604,7 @@ struct OnboardingView: View {
                 if !setup.setupLog.isEmpty {
                     ScrollView {
                         Text(setup.setupLog)
-                            .font(.system(.caption2, design: .monospaced))
+                            .font(Theme.TypeScale.metaCode)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
                     }
@@ -625,7 +625,7 @@ struct OnboardingView: View {
                     Spacer()
                     if !setup.engineReady {
                         Text(l.t("onboard.engineRequired"))
-                            .font(.caption)
+                            .font(Theme.TypeScale.toolbarActionRegular)
                             .foregroundStyle(.orange)
                     }
                 }
@@ -673,12 +673,12 @@ struct OnboardingView: View {
                                 ProviderLogo(provider: item.id, size: 18)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(item.title)
-                                        .font(.callout.weight(selected ? .semibold : .medium))
+                                        .font(selected ? Theme.TypeScale.listTitleSemibold : Theme.TypeScale.listTitle)
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
                                     if !item.model.isEmpty {
                                         Text(item.model)
-                                            .font(.caption2.monospaced())
+                                            .font(Theme.TypeScale.metaCode)
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
                                     }
@@ -686,7 +686,7 @@ struct OnboardingView: View {
                                 Spacer()
                                 if selected {
                                     Image(systemName: "chevron.right")
-                                        .font(.caption2.weight(.bold))
+                                        .font(Theme.TypeScale.metaCaptionSemibold)
                                         .foregroundStyle(Theme.accent)
                                 }
                             }
@@ -727,9 +727,9 @@ struct OnboardingView: View {
                 ProviderLogo(provider: active.id, size: 22)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(active.title)
-                        .font(.title3.weight(.bold))
+                        .font(Theme.TypeScale.docH1)
                     Text(active.hint)
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -740,10 +740,10 @@ struct OnboardingView: View {
             if settings.translationProvider == "none" {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(l.t("onboard.providerNoneHint"))
-                        .font(.callout)
+                        .font(Theme.TypeScale.uiControl)
                         .foregroundStyle(.secondary)
                     Text(l.t("insight.notConfigured"))
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.tertiary)
                 }
                 .padding(.vertical, 12)
@@ -753,7 +753,7 @@ struct OnboardingView: View {
                         || settings.translationProvider == "openai" {
                         HStack(alignment: .center, spacing: 14) {
                             Text(l.t("settings.apiProtocol"))
-                                .font(.callout)
+                                .font(Theme.TypeScale.uiControl)
                                 .foregroundStyle(.primary)
                                 .frame(width: 112, alignment: .leading)
                             LLMProtocolCapsulePicker(
@@ -804,7 +804,7 @@ struct OnboardingView: View {
                             Label(intelligence.aiTestMessage,
                                   systemImage: ok ? "checkmark.circle.fill"
                                                   : "xmark.circle.fill")
-                                .font(.caption.weight(.medium))
+                                .font(Theme.TypeScale.toolbarAction)
                                 .foregroundStyle(ok ? .green : Theme.recordRed)
                                 .lineLimit(2)
                         }
@@ -841,7 +841,7 @@ struct OnboardingView: View {
 
             VStack(alignment: .leading, spacing: 12) {
                 Text(l.t("hotkey.label"))
-                    .font(.subheadline.weight(.semibold))
+                    .font(Theme.TypeScale.sectionTitle)
                     .foregroundStyle(.secondary)
                 HStack(spacing: 12) {
                     HStack(spacing: 5) {
@@ -860,7 +860,7 @@ struct OnboardingView: View {
                         settings.resetMemoHotKey()
                     }
                     .buttonStyle(.plain)
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(.secondary)
                 }
             }
@@ -869,10 +869,10 @@ struct OnboardingView: View {
 
             HStack(spacing: 8) {
                 Image(systemName: "lock.shield")
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(Theme.accent)
                 Text(l.t("onboard.donePrivacyNote"))
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(.secondary)
             }
             .padding(.top, 2)
@@ -927,10 +927,10 @@ struct OnboardingView: View {
                     .foregroundStyle(color)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.headline)
+                Text(title).font(Theme.TypeScale.sectionTitle)
                 Text(detail)
-                    .font(.callout)
-                    .lineSpacing(2)
+                    .font(Theme.TypeScale.uiControl)
+                    .lineSpacing(2.5)
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
@@ -941,12 +941,12 @@ struct OnboardingView: View {
                            _ title: String, _ detail: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Image(systemName: icon)
-                .font(.callout.weight(.semibold))
+                .font(Theme.TypeScale.uiControlSemibold)
                 .foregroundStyle(color)
             Text(title)
-                .font(.subheadline.weight(.semibold))
+                .font(Theme.TypeScale.listTitleSemibold)
             Text(detail)
-                .font(.caption)
+                .font(Theme.TypeScale.toolbarActionRegular)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
         }
@@ -968,13 +968,13 @@ struct OnboardingView: View {
         } label: {
             HStack(spacing: 10) {
                 Text(badge)
-                    .font(.caption.weight(.bold))
+                    .font(Theme.TypeScale.toolbarActionBold)
                     .foregroundStyle(selected ? .white : Theme.accent)
                     .frame(width: 28, height: 28)
                     .background(selected ? Theme.accent : Theme.accentTint,
                                 in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 Text(title)
-                    .font(.callout.weight(selected ? .semibold : .medium))
+                    .font(selected ? Theme.TypeScale.uiControlSemibold : Theme.TypeScale.uiControlMedium)
                     .foregroundStyle(.primary)
                 Spacer()
             }
@@ -1032,7 +1032,7 @@ struct OnboardingView: View {
                 )
 
                 Text(title)
-                    .font(.callout.weight(selected ? .semibold : .medium))
+                    .font(selected ? Theme.TypeScale.uiControlSemibold : Theme.TypeScale.uiControlMedium)
                     .foregroundStyle(selected ? .primary : .secondary)
             }
             .padding(10)
@@ -1051,7 +1051,7 @@ struct OnboardingView: View {
 
     private func keyCap(_ text: String) -> some View {
         Text(text)
-            .font(.callout.monospaced().weight(.semibold))
+            .font(Theme.TypeScale.uiControlMono)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(Theme.subtleFill,

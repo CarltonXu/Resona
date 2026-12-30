@@ -139,11 +139,11 @@ struct SettingsSubtitlePage: View {
     ) -> some View {
         HStack(spacing: 14) {
             Text(title)
-                .font(.callout)
+                .font(Theme.TypeScale.listRowRegular)
                 .frame(width: 152, alignment: .leading)
             slider()
             Text(valueText)
-                .font(.callout.monospacedDigit())
+                .font(Theme.TypeScale.uiControlMono)
                 .foregroundStyle(.secondary)
                 .frame(width: 44, alignment: .trailing)
         }

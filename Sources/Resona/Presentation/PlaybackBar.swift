@@ -58,7 +58,7 @@ struct PlaybackBar: View {
                         .fill(kindColor.opacity(0.14))
                         .frame(width: 44, height: 44)
                     Image(systemName: recording.kind.systemImage)
-                        .font(.title3.weight(.semibold))
+                        .font(Theme.TypeScale.docH1)
                         .foregroundStyle(kindColor)
                 }
 
@@ -67,7 +67,7 @@ struct PlaybackBar: View {
                         if isEditingTitle {
                             TextField(l.t("action.rename"), text: $titleDraft)
                                 .textFieldStyle(.roundedBorder)
-                                .font(.title3.weight(.bold))
+                                .font(Theme.TypeScale.pageTitle)
                                 .focused($titleFocused)
                                 .onSubmit { commitTitleEdit() }
                                 .onExitCommand { isEditingTitle = false }
@@ -80,11 +80,11 @@ struct PlaybackBar: View {
                         } else {
                             HStack(spacing: 5) {
                                 Text(recording.title)
-                                    .font(.title3.weight(.bold))
+                                    .font(Theme.TypeScale.pageTitle)
                                     .lineLimit(1)
                                 if isHoveringTitle {
                                     Image(systemName: "pencil")
-                                        .font(.caption2)
+                                        .font(Theme.TypeScale.metaCaption)
                                         .foregroundStyle(.tertiary)
                                 }
                             }
@@ -100,7 +100,7 @@ struct PlaybackBar: View {
                             .help(l.t("playback.doubleClickEditTitle"))
                         }
                         Text(recording.kind.displayName(l))
-                            .font(.caption2.weight(.semibold))
+                            .font(Theme.TypeScale.metaCaptionSemibold)
                             .foregroundStyle(kindColor)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
@@ -108,13 +108,13 @@ struct PlaybackBar: View {
                     }
                     HStack(spacing: 10) {
                         Label(Self.formattedDate(recording.startedAt), systemImage: "calendar")
-                            .font(.caption)
+                            .font(Theme.TypeScale.toolbarActionRegular)
                             .foregroundStyle(.secondary)
                         if let source = recording.sourceContext,
                            !source.sourceLabel.isEmpty {
                             Label(l.tf("attach.source", source.sourceLabel),
                                   systemImage: "eye")
-                                .font(.caption)
+                                .font(Theme.TypeScale.toolbarActionRegular)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
@@ -129,7 +129,7 @@ struct PlaybackBar: View {
                                       text: $summaryDraft,
                                       axis: .vertical)
                                 .textFieldStyle(.roundedBorder)
-                                .font(.caption)
+                                .font(Theme.TypeScale.toolbarActionRegular)
                                 .lineLimit(1...3)
                                 .focused($summaryFocused)
                                 .onSubmit { commitSummaryEdit() }
@@ -161,12 +161,12 @@ struct PlaybackBar: View {
                             Text(hasSummary
                                  ? (recording.summary ?? "")
                                  : l.t("playback.addDescription"))
-                                .font(.caption)
+                                .font(Theme.TypeScale.toolbarActionRegular)
                                 .foregroundStyle(hasSummary ? .secondary : .tertiary)
                                 .lineLimit(2)
                             if isHoveringSummary {
                                 Image(systemName: "pencil")
-                                    .font(.system(size: 10))
+                                    .font(Theme.TypeScale.metaCaption)
                                     .foregroundStyle(.tertiary)
                             }
                         }
@@ -193,9 +193,9 @@ struct PlaybackBar: View {
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "bubble.left.and.text.bubble.right")
-                                .font(.caption.weight(.semibold))
+                                .font(Theme.TypeScale.toolbarActionSemibold)
                             Text(l.t("qa.buttonTitle"))
-                                .font(.caption.weight(.semibold))
+                                .font(Theme.TypeScale.toolbarActionSemibold)
                                 .lineLimit(1)
                             if !library.selectedQAs.isEmpty && !appState.qaExpanded {
                                 Circle()
@@ -226,7 +226,7 @@ struct PlaybackBar: View {
                         library.toggleFavorite(recording)
                     } label: {
                         Image(systemName: recording.isFavorite ? "star.fill" : "star")
-                            .font(.callout)
+                            .font(Theme.TypeScale.uiControl)
                             .foregroundStyle(recording.isFavorite ? .orange : .secondary)
                             .frame(width: 30, height: 30)
                             .background(Theme.subtleFill, in: Circle())
@@ -275,7 +275,7 @@ struct PlaybackBar: View {
                         }
                     } label: {
                         Image(systemName: "ellipsis")
-                            .font(.callout.weight(.semibold))
+                            .font(Theme.TypeScale.uiControlSemibold)
                             .foregroundStyle(.secondary)
                             .frame(width: 30, height: 30)
                             .background(Theme.subtleFill, in: Circle())
@@ -294,7 +294,7 @@ struct PlaybackBar: View {
                 HStack(spacing: 8) {
                     Button { player.skip(by: -10) } label: {
                         Image(systemName: "gobackward.10")
-                            .font(.callout.weight(.medium))
+                            .font(Theme.TypeScale.uiControlMedium)
                             .frame(width: 30, height: 30)
                             .background(Theme.subtleFill, in: Circle())
                     }
@@ -312,7 +312,7 @@ struct PlaybackBar: View {
                                 .shadow(color: player.isPlaying ? Theme.accent.opacity(0.35) : .clear,
                                         radius: 8, y: 2)
                             Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.callout.weight(.bold))
+                                .font(Theme.TypeScale.uiControlSemibold)
                                 .foregroundStyle(player.hasAudio ? .white : .secondary)
                         }
                     }
@@ -322,7 +322,7 @@ struct PlaybackBar: View {
 
                     Button { player.skip(by: 10) } label: {
                         Image(systemName: "goforward.10")
-                            .font(.callout.weight(.medium))
+                            .font(Theme.TypeScale.uiControlMedium)
                             .frame(width: 30, height: 30)
                             .background(Theme.subtleFill, in: Circle())
                     }
@@ -341,7 +341,7 @@ struct PlaybackBar: View {
                         .fixedSize()
 
                         Text(PlaybackController.clock(player.currentTime))
-                            .font(.caption.monospacedDigit().weight(.medium))
+                            .font(Theme.TypeScale.toolbarActionMono)
                             .foregroundStyle(.secondary)
                             .fixedSize()
 
@@ -356,7 +356,7 @@ struct PlaybackBar: View {
                         .frame(minWidth: 110)
 
                         Text(PlaybackController.clock(player.duration))
-                            .font(.caption.monospacedDigit().weight(.medium))
+                            .font(Theme.TypeScale.toolbarActionMono)
                             .foregroundStyle(.secondary)
                             .fixedSize()
                     }
@@ -364,13 +364,13 @@ struct PlaybackBar: View {
                     HStack(spacing: 7) {
                         ProgressView().controlSize(.small)
                         Text(l.t("playback.finalizingAudio"))
-                            .font(.callout)
+                            .font(Theme.TypeScale.uiControl)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
                 } else {
                     Text(l.t("playback.noAudio"))
-                        .font(.callout)
+                        .font(Theme.TypeScale.uiControl)
                         .foregroundStyle(.secondary)
                     Spacer()
                 }
@@ -379,7 +379,7 @@ struct PlaybackBar: View {
                     if player.isFilteredPlaybackActive {
                         Label(l.t("playback.filteredMode"),
                               systemImage: "line.3.horizontal.decrease.circle.fill")
-                            .font(.caption2.weight(.semibold))
+                            .font(Theme.TypeScale.metaCaptionSemibold)
                             .foregroundStyle(Theme.accent)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
@@ -389,7 +389,7 @@ struct PlaybackBar: View {
                     if player.hasAudio && AudioRouteInspector.currentOutputTransportKind() == .bluetooth {
                         Label(l.t("playback.bluetoothHint"),
                               systemImage: "headphones")
-                            .font(.caption2.weight(.medium))
+                            .font(Theme.TypeScale.metaCaptionMedium)
                             .foregroundStyle(.orange)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
@@ -409,7 +409,7 @@ struct PlaybackBar: View {
                             }
                         } label: {
                             Text("\(player.rate, specifier: "%.2g")×")
-                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .font(Theme.TypeScale.toolbarActionMono)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                                 .background(Theme.subtleFill, in: Capsule())
@@ -445,10 +445,10 @@ struct PlaybackBar: View {
                     Group {
                         if iconOnly {
                             Image(systemName: item.1)
-                                .font(.caption2.weight(selected ? .semibold : .medium))
+                                .font(selected ? Theme.TypeScale.metaCaptionSemibold : Theme.TypeScale.metaCaptionMedium)
                         } else {
                             Label(item.2, systemImage: item.1)
-                                .font(.caption2.weight(selected ? .semibold : .medium))
+                                .font(selected ? Theme.TypeScale.metaCaptionSemibold : Theme.TypeScale.metaCaptionMedium)
                                 .lineLimit(1)
                         }
                     }

@@ -8,11 +8,11 @@ extension MainView {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
                 Text(l.tf("import.title", session.importMediaTitle))
-                    .font(.subheadline.weight(.semibold))
+                    .font(Theme.TypeScale.uiControlSemibold)
                     .lineLimit(1)
                 if session.importQueueCount > 0 {
                     Text("+\(session.importQueueCount)")
-                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .font(Theme.TypeScale.microBadgeMono)
                         .foregroundStyle(Theme.accent)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -20,7 +20,7 @@ extension MainView {
                 }
                 Spacer()
                 Text(session.importStatusText)
-                    .font(.caption.monospacedDigit())
+                    .font(Theme.TypeScale.toolbarActionMono)
                     .foregroundStyle(.secondary)
                 Button(l.t("update.cancel")) {
                     session.cancelMediaImport()
@@ -41,7 +41,7 @@ extension MainView {
         HStack(spacing: 10) {
             Image(systemName: session.micTrackInterrupted
                   ? "mic.slash.fill" : "mic.fill")
-            Text(notice).font(.callout)
+            Text(notice).font(Theme.TypeScale.uiControl)
             Spacer()
             Button {
                 session.dismissDeviceNotice()
@@ -63,7 +63,7 @@ extension MainView {
     func echoNoticeBanner(_ notice: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "speaker.wave.2.fill")
-            Text(notice).font(.callout)
+            Text(notice).font(Theme.TypeScale.uiControl)
             Spacer()
             Button {
                 session.dismissEchoNotice()
@@ -83,7 +83,7 @@ extension MainView {
         HStack(spacing: 10) {
             Image(systemName: "video.badge.waveform.fill")
             Text(l.tf("meeting.alertDetected", appName))
-                .font(.callout)
+                .font(Theme.TypeScale.uiControl)
             Spacer()
             Button(l.t("meeting.alertStart")) {
                 appState.snoozeMeetingAlert()
@@ -113,7 +113,7 @@ extension MainView {
     func silenceNoticeBanner(_ notice: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "waveform.slash")
-            Text(notice).font(.callout)
+            Text(notice).font(Theme.TypeScale.uiControl)
             Spacer()
             Button(l.t("session.pause")) {
                 session.pause()
@@ -143,7 +143,7 @@ extension MainView {
     func errorBanner(_ error: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
-            Text(error).font(.callout)
+            Text(error).font(Theme.TypeScale.uiControl)
             Spacer()
             if setup.micPermissionDenied {
                 Button(l.t("mic.openSettings")) {
@@ -220,7 +220,7 @@ extension MainView {
                             appState.copyMinutes()
                         } label: {
                             Label(l.t("minutes.copy"), systemImage: "doc.on.doc")
-                                .font(.caption.weight(.medium))
+                                .font(Theme.TypeScale.toolbarAction)
                                 .lineLimit(1)
                         }
                         .buttonStyle(SoftButtonStyle())
@@ -260,7 +260,7 @@ extension MainView {
                                 }
                             } label: {
                                 Label(l.t("minutes.push"), systemImage: "paperplane")
-                                    .font(.caption.weight(.medium))
+                                    .font(Theme.TypeScale.toolbarAction)
                             }
                             .menuStyle(.borderlessButton)
                             .fixedSize()
@@ -273,7 +273,7 @@ extension MainView {
                                 intelligence.cancelTask(.minutes)
                             } label: {
                                 Image(systemName: "stop.fill")
-                                    .font(.caption2.weight(.bold))
+                                    .font(Theme.TypeScale.metaCaptionSemibold)
                             }
                             .buttonStyle(SoftButtonStyle(destructive: true))
                             .controlSize(.small)
@@ -284,7 +284,7 @@ extension MainView {
                             showRegeneratePopover = true
                         } label: {
                             Label(l.t("minutes.generate"), systemImage: "sparkles")
-                                .font(.caption.weight(.medium))
+                                .font(Theme.TypeScale.toolbarAction)
                                 .lineLimit(1)
                         }
                         .buttonStyle(PrimaryPillButtonStyle())
@@ -299,7 +299,7 @@ extension MainView {
                             showRegeneratePopover = true
                         } label: {
                             Label(l.t("minutes.regenerate"), systemImage: "arrow.clockwise")
-                                .font(.caption.weight(.medium))
+                                .font(Theme.TypeScale.toolbarAction)
                                 .lineLimit(1)
                         }
                         .buttonStyle(SoftButtonStyle())
@@ -319,13 +319,13 @@ extension MainView {
                                 ProgressView().controlSize(.mini)
                                 Text(l.tf("transcript.proofreading",
                                           Int(intelligence.batchProofreadProgress * 100)))
-                                    .font(.caption.weight(.semibold))
+                                    .font(Theme.TypeScale.toolbarActionSemibold)
                                     .foregroundStyle(Theme.accent)
                                 Button {
                                     intelligence.cancelTask(.batchProofread)
                                 } label: {
                                     Image(systemName: "stop.fill")
-                                        .font(.system(size: 9, weight: .bold))
+                                        .font(Theme.TypeScale.microBadgeBold)
                                         .foregroundStyle(Theme.recordRed)
                                 }
                                 .buttonStyle(.plain)
@@ -339,7 +339,7 @@ extension MainView {
                                 showProofreadPopover = true
                             } label: {
                                 Label(l.t("transcript.proofreadAll"), systemImage: "text.badge.checkmark")
-                                    .font(.caption.weight(.semibold))
+                                    .font(Theme.TypeScale.toolbarActionSemibold)
                                     .foregroundStyle(Theme.accent)
                                     .padding(.horizontal, 9)
                                     .padding(.vertical, 5)
@@ -373,7 +373,7 @@ extension MainView {
                                     Text(l.t("transcript.translateAll"))
                                 }
                             }
-                            .font(.caption.weight(.semibold))
+                            .font(Theme.TypeScale.toolbarActionSemibold)
                             .foregroundStyle(Theme.accent)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 5)
@@ -399,7 +399,7 @@ extension MainView {
                             Label(l.t("session.showTranslation"),
                                   systemImage: settings.showTranslation
                                       ? "character.bubble.fill" : "character.bubble")
-                                .font(.caption2.weight(.semibold))
+                                .font(Theme.TypeScale.metaCaptionSemibold)
                                 .foregroundStyle(settings.showTranslation ? Theme.accent : .secondary)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 5)
@@ -420,7 +420,7 @@ extension MainView {
                     }
 
                     Text(l.tf("transcript.count", appState.displayedSegments.count))
-                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .font(Theme.TypeScale.toolbarActionMono)
                         .foregroundStyle(Theme.accent)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
@@ -436,7 +436,7 @@ extension MainView {
             if detailSearchExpanded && detailSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 HStack(spacing: 6) {
                     Text(l.t("detail.searchSuggestions"))
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                     ForEach([l.t("detail.suggestAction"), l.t("detail.suggestDecision"), l.t("detail.suggestRisk")], id: \.self) { chip in
                         Button(chip) {
@@ -444,7 +444,7 @@ extension MainView {
                             jumpToDetailSearchMatch(delta: 0)
                         }
                         .buttonStyle(.plain)
-                        .font(.caption.weight(.medium))
+                        .font(Theme.TypeScale.toolbarAction)
                         .foregroundStyle(Theme.accent)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
@@ -460,17 +460,17 @@ extension MainView {
             if (appState.detailTab == "minutes" || appState.detailTab == "split") && focusPromptExpanded {
                 HStack(spacing: 8) {
                     Image(systemName: "scope")
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(Theme.accent)
                     TextField(l.t("minutes.focusPlaceholder"), text: focusPromptBinding)
                         .textFieldStyle(.plain)
-                        .font(.callout)
+                        .font(Theme.TypeScale.uiControl)
                     if !focusPromptText.isEmpty {
                         Button {
                             updateFocusPrompt("")
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .font(.caption)
+                                .font(Theme.TypeScale.metaCaption)
                                 .foregroundStyle(.tertiary)
                         }
                         .buttonStyle(.plain)
@@ -595,10 +595,10 @@ extension MainView {
                 if let notice = appState.speakerActionNotice {
                     HStack(spacing: 6) {
                         Image(systemName: "info.circle.fill")
-                            .font(.caption2)
+                            .font(Theme.TypeScale.metaCaption)
                             .foregroundStyle(Theme.accent)
                         Text(notice)
-                            .font(.caption)
+                            .font(Theme.TypeScale.toolbarActionRegular)
                             .foregroundStyle(.secondary)
                         Spacer()
                     }
@@ -688,7 +688,7 @@ extension MainView {
                             appState.resumeLiveAutoScroll()
                         } label: {
                             Label(l.t("transcript.resumeLiveScroll"), systemImage: "arrow.down.circle.fill")
-                                .font(.caption.weight(.semibold))
+                                .font(Theme.TypeScale.toolbarActionSemibold)
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7)
@@ -728,7 +728,7 @@ extension MainView {
             }
         } label: {
             Label(title, systemImage: icon)
-                .font(.caption.weight(selected ? .semibold : .medium))
+                .font(selected ? Theme.TypeScale.toolbarActionSemibold : Theme.TypeScale.toolbarAction)
                 .foregroundStyle(selected ? Theme.accent : .secondary)
                 .padding(.horizontal, 11)
                 .padding(.vertical, 6)
@@ -773,7 +773,7 @@ extension MainView {
             Text(session.isActive
                  ? l.t("transcript.emptyLive")
                  : l.t("transcript.emptyIdle"))
-                .font(.callout)
+                .font(Theme.TypeScale.uiControl)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 380)
@@ -841,7 +841,7 @@ private struct SpeakerSummaryBar: View {
                     onRecluster()
                 } label: {
                     Image(systemName: "wand.and.stars")
-                        .font(.caption2.weight(.semibold))
+                        .font(Theme.TypeScale.metaCaptionSemibold)
                         .foregroundStyle(Theme.accent)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 5)
@@ -860,11 +860,11 @@ private struct SpeakerSummaryBar: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "person.2.fill")
-                            .font(.caption2)
+                            .font(Theme.TypeScale.metaCaption)
                         Text(l.tf("speaker.allCount", speakers.count))
-                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .font(Theme.TypeScale.metaMono)
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .bold))
+                            .font(Theme.TypeScale.microBadgeBold)
                     }
                     .foregroundStyle(showDirectory ? Theme.accent : .secondary)
                     .padding(.horizontal, 9)
@@ -893,7 +893,7 @@ private struct SpeakerSummaryBar: View {
                     speakerFilterKey = nil
                 }
                 .buttonStyle(.plain)
-                .font(.caption2.weight(.medium))
+                .font(Theme.TypeScale.metaCaptionMedium)
                 .foregroundStyle(Theme.accent)
                 .padding(.horizontal, 6)
                 .fixedSize()
@@ -936,22 +936,22 @@ private struct SpeakerSummaryBar: View {
             } label: {
                 HStack(spacing: 5) {
                     Text(badge)
-                        .font(.system(size: 9, weight: .bold))
+                        .font(Theme.TypeScale.microBadgeBold)
                         .foregroundStyle(.white)
-                        .frame(width: 15, height: 15)
+                        .frame(width: 17, height: 17)
                         .background(color, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                     Text(speaker.displayName)
-                        .font(.caption2.weight(.semibold))
+                        .font(Theme.TypeScale.metaCaptionSemibold)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     if let role = speaker.role, !role.isEmpty {
                         Text("· \(role)")
-                            .font(.caption2)
+                            .font(Theme.TypeScale.metaCaption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                     Text("\(speaker.segmentCount)")
-                        .font(.caption2.monospacedDigit())
+                        .font(Theme.TypeScale.metaMono)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -966,7 +966,7 @@ private struct SpeakerSummaryBar: View {
                     Image(systemName: isFiltered
                           ? "line.3.horizontal.decrease.circle.fill"
                           : "line.3.horizontal.decrease.circle")
-                        .font(.caption2)
+                        .font(Theme.TypeScale.metaCaption)
                         .foregroundStyle(isFiltered ? color : .secondary)
                 }
                 .buttonStyle(.plain)
@@ -1019,13 +1019,13 @@ private struct SpeakerSummaryBar: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(l.tf("speaker.directoryTitle", speakers.count))
-                    .font(.subheadline.weight(.semibold))
+                    .font(Theme.TypeScale.sectionTitle)
                 Spacer()
                 if singleLineUnknownCount > 0 {
                     Toggle(l.tf("speaker.hideFragments", singleLineUnknownCount),
                            isOn: $hideSingleLineUnknown)
                         .toggleStyle(.checkbox)
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                 }
             }
 
@@ -1064,7 +1064,7 @@ private struct SpeakerSummaryBar: View {
                         } label: {
                             Label(l.tf("speaker.mergeSelected", chosen.count),
                                   systemImage: "arrow.triangle.merge")
-                                .font(.caption.weight(.semibold))
+                                .font(Theme.TypeScale.toolbarActionSemibold)
                         }
                         .menuStyle(.borderedButton)
                         .controlSize(.small)
@@ -1074,11 +1074,11 @@ private struct SpeakerSummaryBar: View {
                             selectedForMerge.removeAll()
                         }
                         .buttonStyle(.plain)
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                     } else {
                         Text(l.t("speaker.mergeHint"))
-                            .font(.caption2)
+                            .font(Theme.TypeScale.metaCaption)
                             .foregroundStyle(.tertiary)
                     }
                     Spacer()
@@ -1106,14 +1106,14 @@ private struct SpeakerSummaryBar: View {
                                     }
                                 } label: {
                                     Image(systemName: isSelected ? "checkmark.square.fill" : "square")
-                                        .font(.caption)
+                                        .font(Theme.TypeScale.toolbarActionRegular)
                                         .foregroundStyle(isSelected ? Theme.accent : .secondary)
                                 }
                                 .buttonStyle(.plain)
                             }
 
                             Text(badge)
-                                .font(.system(size: 10, weight: .bold))
+                                .font(Theme.TypeScale.microBadgeBold)
                                 .foregroundStyle(.white)
                                 .frame(width: 22, height: 22)
                                 .background(color, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -1121,17 +1121,17 @@ private struct SpeakerSummaryBar: View {
                             VStack(alignment: .leading, spacing: 1) {
                                 HStack(spacing: 4) {
                                     Text(speaker.displayName)
-                                        .font(.callout.weight(.medium))
+                                        .font(Theme.TypeScale.listTitle)
                                         .lineLimit(1)
                                     if let role = speaker.role, !role.isEmpty {
                                         Text("· \(role)")
-                                            .font(.caption)
+                                            .font(Theme.TypeScale.toolbarActionRegular)
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
                                     }
                                 }
                                 Text(l.tf("transcript.count", speaker.segmentCount))
-                                    .font(.caption2.monospacedDigit())
+                                    .font(Theme.TypeScale.metaMono)
                                     .foregroundStyle(.secondary)
                             }
 
@@ -1144,7 +1144,7 @@ private struct SpeakerSummaryBar: View {
                                     Image(systemName: isFiltered
                                           ? "line.3.horizontal.decrease.circle.fill"
                                           : "line.3.horizontal.decrease.circle")
-                                        .font(.callout)
+                                        .font(Theme.TypeScale.uiControl)
                                         .foregroundStyle(isFiltered ? color : .secondary)
                                 }
                                 .buttonStyle(.plain)
@@ -1157,7 +1157,7 @@ private struct SpeakerSummaryBar: View {
                                     onTag(seg)
                                 } label: {
                                     Image(systemName: "pencil")
-                                        .font(.caption)
+                                        .font(Theme.TypeScale.toolbarActionRegular)
                                         .foregroundStyle(.secondary)
                                         .frame(width: 24, height: 24)
                                         .background(Theme.subtleFill, in: Circle())
@@ -1191,11 +1191,11 @@ extension MainView {
             if detailSearchExpanded {
                 HStack(spacing: 5) {
                     Image(systemName: "magnifyingglass")
-                        .font(.caption2)
+                        .font(Theme.TypeScale.metaCaption)
                         .foregroundStyle(.secondary)
                     TextField(l.t("detail.searchPlaceholder"), text: $detailSearchQuery)
                         .textFieldStyle(.plain)
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .frame(width: 120)
                         .onSubmit {
                             jumpToDetailSearchMatch(delta: 1)
@@ -1207,25 +1207,25 @@ extension MainView {
                     if !q.isEmpty {
                         if !matchedIDs.isEmpty {
                             Text("\(min(detailSearchMatchIndex + 1, matchedIDs.count))/\(matchedIDs.count)")
-                                .font(.caption2.monospacedDigit())
+                                .font(Theme.TypeScale.metaMono)
                                 .foregroundStyle(.secondary)
                             Button {
                                 jumpToDetailSearchMatch(delta: -1)
                             } label: {
                                 Image(systemName: "chevron.up")
-                                    .font(.system(size: 9, weight: .bold))
+                                    .font(Theme.TypeScale.microBadgeBold)
                             }
                             .buttonStyle(.plain)
                             Button {
                                 jumpToDetailSearchMatch(delta: 1)
                             } label: {
                                 Image(systemName: "chevron.down")
-                                    .font(.system(size: 9, weight: .bold))
+                                    .font(Theme.TypeScale.microBadgeBold)
                             }
                             .buttonStyle(.plain)
                         } else {
                             Text("0")
-                                .font(.caption2.monospacedDigit())
+                                .font(Theme.TypeScale.metaMono)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -1237,7 +1237,7 @@ extension MainView {
                         }
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.caption2)
+                            .font(Theme.TypeScale.metaCaption)
                             .foregroundStyle(.tertiary)
                     }
                     .buttonStyle(.plain)
@@ -1254,7 +1254,7 @@ extension MainView {
                     }
                 } label: {
                     Image(systemName: "magnifyingglass")
-                        .font(.caption.weight(.medium))
+                        .font(Theme.TypeScale.toolbarAction)
                 }
                 .buttonStyle(SoftButtonStyle())
                 .controlSize(.small)
@@ -1293,11 +1293,11 @@ extension MainView {
         let currentCustomTemplates = Self.loadCustomTemplates()
         VStack(alignment: .leading, spacing: 12) {
             Text(l.t("minutes.regenerate"))
-                .font(.headline)
+                .font(Theme.TypeScale.sectionTitle)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(l.t("minutes.templateMenu"))
-                    .font(.caption.weight(.medium))
+                    .font(Theme.TypeScale.toolbarAction)
                     .foregroundStyle(.secondary)
                 Picker("", selection: $settings.minutesTemplate) {
                     ForEach(MinutesTemplate.allCases) { tpl in
@@ -1309,14 +1309,14 @@ extension MainView {
                 }
                 .labelsHidden()
                 Text(l.t("minutes.tplDesc.\(MinutesTemplate.from(settings.minutesTemplate).rawValue)"))
-                    .font(.caption)
+                    .font(Theme.TypeScale.metaCaption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(l.t("minutes.languageMenu"))
-                    .font(.caption.weight(.medium))
+                    .font(Theme.TypeScale.toolbarAction)
                     .foregroundStyle(.secondary)
                 Picker("", selection: Binding(
                     get: { settings.summaryLanguage },
@@ -1328,14 +1328,14 @@ extension MainView {
                 }
                 .labelsHidden()
                 Text(l.t("minutes.tplDesc.\(MinutesTemplate.from(settings.minutesTemplate).rawValue)"))
-                    .font(.caption)
+                    .font(Theme.TypeScale.metaCaption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(l.t("minutes.focus"))
-                    .font(.caption.weight(.medium))
+                    .font(Theme.TypeScale.toolbarAction)
                     .foregroundStyle(.secondary)
                 TextField(l.t("minutes.focusPlaceholder"), text: $focusPromptDraft)
                     .textFieldStyle(.roundedBorder)
@@ -1359,10 +1359,10 @@ extension MainView {
     func translateOptionsPopover() -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(l.t("transcript.translateAll"))
-                .font(.headline)
+                .font(Theme.TypeScale.sectionTitle)
             VStack(alignment: .leading, spacing: 4) {
                 Text(l.t("settings.targetLanguage"))
-                    .font(.caption.weight(.medium))
+                    .font(Theme.TypeScale.toolbarAction)
                     .foregroundStyle(.secondary)
                 Picker("", selection: $settings.translationTargetLanguage) {
                     Text("简体中文").tag("zh-Hans")
@@ -1393,15 +1393,15 @@ extension MainView {
         }
         VStack(alignment: .leading, spacing: 12) {
             Text(l.t("transcript.proofreadAll"))
-                .font(.headline)
+                .font(Theme.TypeScale.sectionTitle)
             Text(l.t("transcript.proofreadDesc"))
-                .font(.caption)
+                .font(Theme.TypeScale.toolbarActionRegular)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(l.t("transcript.proofreadTerms"))
-                    .font(.caption.weight(.medium))
+                    .font(Theme.TypeScale.toolbarAction)
                     .foregroundStyle(.secondary)
                 TextField(
                     l.t("transcript.proofreadTermsPlaceholder"),
@@ -1409,12 +1409,12 @@ extension MainView {
                     axis: .vertical
                 )
                 .textFieldStyle(.roundedBorder)
-                .font(.caption)
+                .font(Theme.TypeScale.toolbarActionRegular)
                 .lineLimit(1...3)
             }
 
             Toggle(l.t("transcript.proofreadAutoToggle"), isOn: $settings.autoProofreadOnStop)
-                .font(.caption)
+                .font(Theme.TypeScale.toolbarActionRegular)
 
             HStack(spacing: 8) {
                 if hasRestorableOriginal {

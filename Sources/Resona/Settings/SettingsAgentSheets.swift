@@ -51,7 +51,7 @@ struct SkillInstallSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text(l.t("agent.addSkill"))
-                    .font(.headline)
+                    .font(Theme.TypeScale.docH1)
                 Spacer()
                 Button(l.t("agent.cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -67,7 +67,7 @@ struct SkillInstallSheet: View {
 
             if let sheetError {
                 Text(sheetError)
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(Theme.recordRed)
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -99,11 +99,11 @@ struct SkillInstallSheet: View {
         Text(l.isChinese
              ? "粘贴外部服务（如 ChatsHub、内部 Agent Wiki 等）给出的安装提示词。Resona 将在本地解析参数，严格执行无重定向 /health 校验 → 带 Token 查 /status 与 Skill 文档 → UTF-8 SHA-256 比对 → 备份旧版后确认安装。"
              : "Paste installation instructions from another service (e.g. ChatsHub). Resona parses connection facts locally and enforces no-redirect /health → Bearer /status & SKILL.md → UTF-8 SHA-256 verification before installing.")
-            .font(.caption)
+            .font(Theme.TypeScale.toolbarActionRegular)
             .foregroundStyle(.secondary)
 
         TextEditor(text: $promptText)
-            .font(.system(.caption, design: .monospaced))
+            .font(Theme.TypeScale.toolbarCode)
             .frame(height: 126)
             .padding(6)
             .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
@@ -126,7 +126,7 @@ struct SkillInstallSheet: View {
 
             if let hint = parsedHint {
                 Text("\(hint.skillName) \(hint.version.isEmpty ? "" : "v\(hint.version)") · \(hint.baseURL)")
-                    .font(.caption.monospaced())
+                    .font(Theme.TypeScale.toolbarCode)
                     .foregroundStyle(Theme.accent)
             }
             Spacer()
@@ -150,7 +150,7 @@ struct SkillInstallSheet: View {
                 )
 
                 Toggle(l.t("agent.autoScoutAllow"), isOn: $allowAutoScoutBootstrap)
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
 
                 HStack {
                     Button {
@@ -189,14 +189,14 @@ struct SkillInstallSheet: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(preview.verificationLog, id: \.self) { line in
                     Label(line, systemImage: "checkmark.circle.fill")
-                        .font(.caption.monospaced())
+                        .font(Theme.TypeScale.toolbarCode)
                         .foregroundStyle(.green)
                 }
                 Text("SKILL.md Preview (\(preview.skillMarkdown.count) chars · SHA256 \(preview.computedSHA256.prefix(12))…)")
-                    .font(.caption.weight(.semibold))
+                    .font(Theme.TypeScale.toolbarActionSemibold)
                 ScrollView {
                     Text(preview.skillMarkdown)
-                        .font(.system(.caption2, design: .monospaced))
+                        .font(Theme.TypeScale.metaCode)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
                 }
@@ -217,15 +217,15 @@ struct SkillInstallSheet: View {
                         : "Installed \(report.name) v\(report.version) (HTTP \(report.statusHTTPCode) · \(report.authorizedSourcesSummary))",
                     systemImage: "checkmark.seal.fill"
                 )
-                .font(.caption.weight(.semibold))
+                .font(Theme.TypeScale.toolbarActionSemibold)
                 .foregroundStyle(.green)
                 if let backup = report.backupFileName {
                     Text(l.isChinese ? "已备份旧版 SKILL.md → \(backup)" : "Backed up prior SKILL.md → \(backup)")
-                        .font(.caption2)
+                        .font(Theme.TypeScale.metaCaption)
                         .foregroundStyle(.secondary)
                 }
                 Text(report.installDirectoryPath)
-                    .font(.caption2.monospaced())
+                    .font(Theme.TypeScale.metaCode)
                     .foregroundStyle(.secondary)
             }
             .padding(10)
@@ -246,7 +246,7 @@ struct SkillInstallSheet: View {
         SettingsInputField(title: "Token Env Name", text: $httpTokenEnvName, prompt: "CHATSHUB_API_TOKEN", monospaced: true)
         SettingsSecretField(title: "Bearer Token", text: $httpToken, prompt: l.t("agent.tokenPlaceholder"))
         Toggle(l.t("agent.autoScoutAllow"), isOn: $httpAllowAutoScout)
-            .font(.callout)
+            .font(Theme.TypeScale.uiControl)
         if httpAllowAutoScout {
             SettingsInputField(
                 title: l.t("agent.scoutQueryPath"),
@@ -255,15 +255,15 @@ struct SkillInstallSheet: View {
                 monospaced: true
             )
             Text(l.t("agent.scoutQueryHint"))
-                .font(.caption2)
+                .font(Theme.TypeScale.metaCaption)
                 .foregroundStyle(.secondary)
         }
 
         Text("SKILL.md")
-            .font(.caption.weight(.semibold))
+            .font(Theme.TypeScale.toolbarActionSemibold)
             .foregroundStyle(.secondary)
         TextEditor(text: $httpMarkdown)
-            .font(.system(.caption, design: .monospaced))
+            .font(Theme.TypeScale.toolbarCode)
             .frame(height: 110)
             .padding(6)
             .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
@@ -321,10 +321,10 @@ struct SkillInstallSheet: View {
             SettingsSecretField(title: "Secret Value", text: $cliEnvVal, prompt: l.t("agent.tokenPlaceholder"))
         }
         Text("SKILL.md (usage hints for Agent)")
-            .font(.caption.weight(.semibold))
+            .font(Theme.TypeScale.toolbarActionSemibold)
             .foregroundStyle(.secondary)
         TextEditor(text: $cliMarkdown)
-            .font(.system(.caption, design: .monospaced))
+            .font(Theme.TypeScale.toolbarCode)
             .frame(height: 110)
             .padding(6)
             .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
@@ -377,10 +377,10 @@ struct SkillInstallSheet: View {
     private func labeledPill(_ k: String, _ v: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(k)
-                .font(.caption2)
+                .font(Theme.TypeScale.metaCaption)
                 .foregroundStyle(.secondary)
             Text(v)
-                .font(.caption.monospaced())
+                .font(Theme.TypeScale.toolbarCode)
                 .lineLimit(1)
         }
     }
@@ -405,9 +405,9 @@ struct SkillDetailSheet: View {
             HStack {
                 if let m = loaded?.manifest {
                     Text("\(m.name) v\(m.version)")
-                        .font(.headline)
+                        .font(Theme.TypeScale.docH1)
                     Text(m.mode == .http ? "HTTP" : "CLI")
-                        .font(.caption2.weight(.semibold))
+                        .font(Theme.TypeScale.metaCaptionSemibold)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
                         .background(Theme.accentTint, in: Capsule())
@@ -421,10 +421,10 @@ struct SkillDetailSheet: View {
             if let m = loaded?.manifest {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(m.mode == .http ? "Base URL: \(m.baseURL)" : "Executable: \(m.executablePath)")
-                        .font(.caption.monospaced())
+                        .font(Theme.TypeScale.toolbarCode)
                     if !m.contentHash.isEmpty {
                         Text("SHA-256: \(m.contentHash)")
-                            .font(.caption2.monospaced())
+                            .font(Theme.TypeScale.metaCode)
                             .foregroundStyle(.secondary)
                     }
                     if !m.tokenEnvName.isEmpty {
@@ -436,7 +436,7 @@ struct SkillDetailSheet: View {
                     }
                     if m.mode == .http {
                         Toggle(l.t("agent.autoScoutAllow"), isOn: $allowAutoScoutInput)
-                            .font(.caption)
+                            .font(Theme.TypeScale.toolbarActionRegular)
                             .onChange(of: allowAutoScoutInput) { _, newValue in
                                 skillService.setAllowAutoScout(newValue, for: m.id)
                             }
@@ -448,7 +448,7 @@ struct SkillDetailSheet: View {
                                 monospaced: true
                             )
                             Text(l.t("agent.scoutQueryHint"))
-                                .font(.caption2)
+                                .font(Theme.TypeScale.metaCaption)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -496,7 +496,7 @@ struct SkillDetailSheet: View {
 
             if let statusMessage {
                 Text(statusMessage)
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(isSuccess == true ? .green : Theme.recordRed)
             }
 
@@ -547,7 +547,7 @@ struct MCPServerEditorSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text(existing == nil ? l.t("agent.addMCP") : existing!.name)
-                    .font(.headline)
+                    .font(Theme.TypeScale.docH1)
                 Spacer()
                 Button(l.t("agent.cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -584,7 +584,7 @@ struct MCPServerEditorSheet: View {
 
             if let testStatus {
                 Text(testStatus)
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(testOK == true ? .green : Theme.recordRed)
             }
 

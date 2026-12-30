@@ -226,7 +226,7 @@ struct FloatingPanelView: View {
                                         .foregroundStyle(.tertiary)
                                 )
                             Text(session.currentKind.displayName(l))
-                                .font(.title3.weight(.bold))
+                                .font(Theme.TypeScale.docH1)
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
                             Spacer()
@@ -265,9 +265,9 @@ struct FloatingPanelView: View {
                                         HStack(spacing: 4) {
                                             Image(systemName: session.sessionTranslateEnabled
                                                   ? "character.bubble.fill" : "character.bubble")
-                                                .font(.system(size: 10, weight: .semibold))
+                                                .font(Theme.TypeScale.metaCaptionSemibold)
                                             Text(l.t("session.liveTranslate"))
-                                                .font(.caption.weight(.medium))
+                                                .font(Theme.TypeScale.toolbarAction)
                                         }
                                         .foregroundStyle(session.sessionTranslateEnabled ? Theme.accent : .secondary)
                                         .padding(.horizontal, 8)
@@ -307,7 +307,7 @@ struct FloatingPanelView: View {
 
                         HStack(spacing: 10) {
                             LiveElapsedText(meter: session.meter)
-                                .font(.callout.monospacedDigit().weight(.semibold))
+                                .font(Theme.TypeScale.uiControlMono)
                                 .foregroundStyle(.primary)
 
                             Spacer()
@@ -317,9 +317,9 @@ struct FloatingPanelView: View {
                             } label: {
                                 HStack(spacing: 5) {
                                     Image(systemName: session.isPaused ? "play.fill" : "pause.fill")
-                                        .font(.system(size: 12, weight: .semibold))
+                                        .font(Theme.TypeScale.toolbarActionSemibold)
                                     Text(session.isPaused ? l.t("session.resume") : l.t("session.pause"))
-                                        .font(.caption.weight(.semibold))
+                                        .font(Theme.TypeScale.toolbarActionSemibold)
                                 }
                                 .foregroundStyle(Theme.accent)
                                 .padding(.horizontal, 14)
@@ -333,9 +333,9 @@ struct FloatingPanelView: View {
                             } label: {
                                 HStack(spacing: 5) {
                                     Image(systemName: "stop.fill")
-                                        .font(.system(size: 11, weight: .semibold))
+                                        .font(Theme.TypeScale.metaCaptionSemibold)
                                     Text(l.t("session.stop"))
-                                        .font(.caption.weight(.semibold))
+                                        .font(Theme.TypeScale.toolbarActionSemibold)
                                 }
                                 .foregroundStyle(Theme.recordRed)
                                 .padding(.horizontal, 14)
@@ -369,7 +369,7 @@ struct FloatingPanelView: View {
                             .frame(maxWidth: .infinity, maxHeight: 28)
                             .overlay(alignment: .leading) {
                                 Text(l.t("tab.minutes"))
-                                    .font(.headline.weight(.semibold))
+                                    .font(Theme.TypeScale.sectionTitle)
                                     .foregroundStyle(.primary)
                             }
                         if intelligence.state(for: .minutes).isRunning {
@@ -418,7 +418,7 @@ struct FloatingPanelView: View {
                                         .foregroundStyle(Theme.accent)
                                 }
                                 Text(l.t("overlay.minutesEmpty"))
-                                    .font(.callout)
+                                    .font(Theme.TypeScale.uiControl)
                                     .foregroundStyle(.secondary)
                                     .multilineTextAlignment(.center)
                                     .frame(maxWidth: 300)
@@ -456,7 +456,7 @@ struct FloatingPanelView: View {
                     if items.isEmpty {
                         Text(session.micTrackInterrupted ? l.t("session.micInterrupted")
                              : session.isPaused ? l.t("overlay.paused") : l.t("overlay.listening"))
-                            .font(.callout)
+                            .font(Theme.TypeScale.uiControl)
                             .foregroundStyle(.secondary)
                             .padding(.top, 8)
                     }
@@ -471,8 +471,8 @@ struct FloatingPanelView: View {
                         HStack(alignment: .top, spacing: 8) {
                             Text(badgeText)
                                 .font(badgeText.count > 1
-                                      ? .system(size: 9, weight: .bold)
-                                      : .caption2.weight(.bold))
+                                      ? Theme.TypeScale.microBadgeBold
+                                      : Theme.TypeScale.metaCaptionSemibold)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.75)
                                 .foregroundStyle(.white)
@@ -489,18 +489,18 @@ struct FloatingPanelView: View {
                                     speakerName: name, speakerID: segment.speakerID
                                    ) {
                                     Text(name)
-                                        .font(.caption2.weight(.semibold))
+                                        .font(Theme.TypeScale.metaCaptionSemibold)
                                         .foregroundStyle(speakerColor)
                                 }
                                 Text(segment.text)
-                                    .font(.callout)
+                                    .font(Theme.TypeScale.readingBody)
                                     .foregroundStyle(segment.isPartial ? .secondary : .primary)
                                     .italic(segment.isPartial)
                                 if settings.showTranslation,
                                    let translation = segment.translation,
                                    !translation.isEmpty {
                                     Text(translation)
-                                        .font(.caption)
+                                        .font(Theme.TypeScale.uiControl)
                                         .foregroundStyle(Theme.accent)
                                 }
                             }
@@ -541,7 +541,7 @@ struct FloatingPanelView: View {
             )
             .frame(width: 76, height: 22)
             LiveElapsedText(meter: session.meter)
-                .font(.callout.monospacedDigit().weight(.semibold))
+                .font(Theme.TypeScale.toolbarActionMono)
                 .foregroundStyle(.white)
             barButton(systemImage: "chevron.up", help: l.t("overlay.expand")) {
                 appState.overlayCollapsed = false
@@ -610,8 +610,8 @@ struct FloatingPanelView: View {
                         HStack(alignment: .top, spacing: 10) {
                             Text(badgeText)
                                 .font(badgeText.count > 1
-                                      ? .system(size: 9, weight: .bold)
-                                      : .caption2.weight(.bold))
+                                      ? Theme.TypeScale.microBadgeBold
+                                      : Theme.TypeScale.metaCaptionSemibold)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.75)
                                 .foregroundStyle(.white)
@@ -628,7 +628,7 @@ struct FloatingPanelView: View {
                                     speakerName: name, speakerID: segment.speakerID
                                    ) {
                                     Text(name)
-                                        .font(.caption2.weight(.semibold))
+                                        .font(Theme.TypeScale.metaCaptionSemibold)
                                         .foregroundStyle(.white.opacity(0.72))
                                 }
                                 if settings.showOriginal {
@@ -666,7 +666,7 @@ struct FloatingPanelView: View {
                     .fill(session.isRecording ? Theme.recordRed : Color.orange)
                     .frame(width: 8, height: 8)
                 LiveElapsedText(meter: session.meter)
-                    .font(.callout.monospacedDigit().weight(.semibold))
+                    .font(Theme.TypeScale.toolbarActionMono)
                     .foregroundStyle(.white)
             }
 
@@ -849,7 +849,7 @@ struct OverlayStylePreview: View {
                     HStack(spacing: 10) {
                         Circle().fill(Theme.recordRed).frame(width: 7, height: 7)
                         Text("01:24")
-                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .font(Theme.TypeScale.metaMono)
                             .foregroundStyle(.white)
                         ResonanceWave(level: 0.55, active: false, color: .white)
                             .frame(width: 50, height: 16)

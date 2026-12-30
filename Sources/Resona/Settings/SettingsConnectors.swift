@@ -182,7 +182,7 @@ private struct SettingsConnectorsContent: View {
                     if let res = intelligence.connectorTestResults["notion"] {
                         let ok = res.ok
                         Text(res.message)
-                            .font(.caption)
+                            .font(Theme.TypeScale.toolbarActionRegular)
                             .foregroundStyle(ok ? .green : Theme.recordRed)
                     }
                     Spacer()
@@ -190,7 +190,7 @@ private struct SettingsConnectorsContent: View {
                 .settingsAnchor("connectors.notionTest", highlightID: highlightID)
 
                 Text(l.t("connectors.notionHint"))
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(.secondary)
             } header: {
                 SettingsSectionHeader(
@@ -236,7 +236,7 @@ private struct SettingsConnectorsContent: View {
                     if let res = intelligence.connectorTestResults["feishu"] {
                         let ok = res.ok
                         Text(res.message)
-                            .font(.caption)
+                            .font(Theme.TypeScale.toolbarActionRegular)
                             .foregroundStyle(ok ? .green : Theme.recordRed)
                     }
                     Spacer()
@@ -244,7 +244,7 @@ private struct SettingsConnectorsContent: View {
                 .settingsAnchor("connectors.feishuTest", highlightID: highlightID)
 
                 Text(l.t("connectors.feishuHint"))
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(.secondary)
             } header: {
                 SettingsSectionHeader(
@@ -289,7 +289,7 @@ private struct SettingsConnectorsContent: View {
                 .settingsAnchor("connectors.customToken", highlightID: highlightID)
 
                 Text(l.t("connectors.customHint"))
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(.secondary)
 
                 SettingsRowDivider()
@@ -303,7 +303,7 @@ private struct SettingsConnectorsContent: View {
                     if let res = intelligence.connectorTestResults["custom-http"] {
                         let ok = res.ok
                         Text(res.message)
-                            .font(.caption)
+                            .font(Theme.TypeScale.toolbarActionRegular)
                             .foregroundStyle(ok ? .green : Theme.recordRed)
                     }
                     Spacer()
@@ -356,7 +356,7 @@ private struct SettingsConnectorsContent: View {
                     .fill(detected != nil ? Color.green : Color.orange)
                     .frame(width: 7, height: 7)
                 Text(detected.map { l.tf("agent.detected", $0) } ?? l.t("agent.notDetected"))
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(.secondary)
                 Spacer()
                 if let detected, externalRunner.config.executablePath != detected {
@@ -439,7 +439,7 @@ private struct SettingsConnectorsContent: View {
 
             if let externalTestMessage {
                 Text(externalTestMessage)
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(externalTestOK == true ? .green : Theme.recordRed)
                     .lineLimit(2)
             }
@@ -451,7 +451,7 @@ private struct SettingsConnectorsContent: View {
     private var skillsSectionBody: some View {
         HStack {
             Text(l.t("agent.skillsTitle"))
-                .font(.callout.weight(.medium))
+                .font(Theme.TypeScale.listTitleSemibold)
             Spacer()
             Button {
                 showSkillInstaller = true
@@ -464,7 +464,7 @@ private struct SettingsConnectorsContent: View {
 
         if skillService.skills.isEmpty {
             Text(l.t("agent.skillsEmpty"))
-                .font(.caption)
+                .font(Theme.TypeScale.toolbarActionRegular)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
@@ -473,19 +473,19 @@ private struct SettingsConnectorsContent: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         Text(skill.name)
-                            .font(.callout.weight(.semibold))
+                            .font(Theme.TypeScale.listTitleSemibold)
                         Text("v\(skill.version)")
-                            .font(.caption2.monospaced())
+                            .font(Theme.TypeScale.metaCode)
                             .foregroundStyle(.secondary)
                         Text(skill.mode == .http ? "HTTP" : "CLI")
-                            .font(.caption2.weight(.semibold))
+                            .font(Theme.TypeScale.metaCaptionSemibold)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(Theme.accentTint, in: Capsule())
                             .foregroundStyle(Theme.accent)
                         if skill.mode == .http && skill.allowAutoScout {
                             Text(l.t("agent.autoScoutBadge"))
-                                .font(.caption2.weight(.medium))
+                                .font(Theme.TypeScale.metaCaptionMedium)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(Color.green.opacity(0.14), in: Capsule())
@@ -515,7 +515,7 @@ private struct SettingsConnectorsContent: View {
                         .buttonStyle(.plain)
                     }
                     Text(skill.mode == .http ? skill.baseURL : skill.executablePath)
-                        .font(.caption2.monospaced())
+                        .font(Theme.TypeScale.metaCode)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -527,7 +527,7 @@ private struct SettingsConnectorsContent: View {
     private var mcpSectionBody: some View {
         HStack {
             Text(l.t("agent.mcpTitle"))
-                .font(.callout.weight(.medium))
+                .font(Theme.TypeScale.listTitleSemibold)
             Spacer()
             Button {
                 showMCPAddSheet = true
@@ -540,7 +540,7 @@ private struct SettingsConnectorsContent: View {
 
         if mcpService.servers.isEmpty {
             Text(l.t("agent.mcpEmpty"))
-                .font(.caption)
+                .font(Theme.TypeScale.toolbarActionRegular)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
@@ -551,16 +551,16 @@ private struct SettingsConnectorsContent: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         Text(server.name)
-                            .font(.callout.weight(.semibold))
+                            .font(Theme.TypeScale.listTitleSemibold)
                         Text(server.transport == .stdio ? "stdio" : "HTTP")
-                            .font(.caption2.weight(.semibold))
+                            .font(Theme.TypeScale.metaCaptionSemibold)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(Theme.accentTint, in: Capsule())
                             .foregroundStyle(Theme.accent)
                         if !tools.isEmpty {
                             Text(l.tf("agent.toolsCount", tools.count))
-                                .font(.caption2)
+                                .font(Theme.TypeScale.metaCaption)
                                 .foregroundStyle(.green)
                         }
                         Spacer()
@@ -599,12 +599,12 @@ private struct SettingsConnectorsContent: View {
                     Text(server.transport == .stdio
                          ? "\(server.command) \(server.args.joined(separator: " "))"
                          : server.endpointURL)
-                        .font(.caption2.monospaced())
+                        .font(Theme.TypeScale.metaCode)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     if let status {
                         Text(status)
-                            .font(.caption2)
+                            .font(Theme.TypeScale.metaCaption)
                             .foregroundStyle(status.hasPrefix("OK") ? .green : .orange)
                             .lineLimit(2)
                     }

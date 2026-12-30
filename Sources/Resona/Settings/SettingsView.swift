@@ -155,7 +155,7 @@ struct SettingsPrivacyBadge: View {
 
     var body: some View {
         Label(kind.label(l), systemImage: kind.icon)
-            .font(.caption2.weight(.medium))
+            .font(Theme.TypeScale.metaCaptionMedium)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
@@ -185,7 +185,7 @@ struct SettingsSectionHeader: View {
     var body: some View {
         HStack(spacing: 6) {
             Text(title)
-                .font(.subheadline.weight(.semibold))
+                .font(Theme.TypeScale.sectionTitle)
                 .foregroundStyle(.secondary)
             if let badge {
                 SettingsPrivacyBadge(kind: badge, l: l)
@@ -250,7 +250,7 @@ struct SettingsStatusJumpRow: View {
                 Text(status)
                     .foregroundStyle(.secondary)
                 Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
+                    .font(Theme.TypeScale.toolbarActionSemibold)
                     .foregroundStyle(.tertiary)
             }
             .contentShape(Rectangle())
@@ -279,7 +279,7 @@ struct SettingsAnchorBar: View {
                     onTap(item.anchorID)
                 } label: {
                     Text(item.title)
-                        .font(.caption.weight(.medium))
+                        .font(Theme.TypeScale.toolbarAction)
                         .foregroundStyle(.primary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
@@ -406,7 +406,7 @@ struct SettingsView: View {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
-                    .font(.callout)
+                    .font(Theme.TypeScale.uiControl)
                 SettingsNativeTextField(
                     text: $searchQuery,
                     prompt: l.t("settings.searchPlaceholder"),
@@ -457,10 +457,10 @@ struct SettingsView: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: SettingsTab.icon(tab))
-                    .font(.callout.weight(.medium))
+                    .font(Theme.TypeScale.listRowRegular.weight(.medium))
                     .frame(width: 18, alignment: .center)
                 Text(l.t(SettingsTab.titleKey(tab)))
-                    .font(.callout.weight(selected ? .semibold : .regular))
+                    .font(selected ? Theme.TypeScale.listTitleSemibold : Theme.TypeScale.listRowRegular)
                     .lineLimit(1)
                     .minimumScaleFactor(0.88)
                 Spacer(minLength: 0)
@@ -485,7 +485,7 @@ struct SettingsView: View {
         return Group {
             if results.isEmpty {
                 Text(l.t("settings.searchNoResults"))
-                    .font(.callout)
+                    .font(Theme.TypeScale.uiControl)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
@@ -503,7 +503,7 @@ struct SettingsView: View {
                                         .displayTitle(
                                             entry, l: l,
                                             petName: appState.voice.petName))
-                                        .font(.callout)
+                                        .font(Theme.TypeScale.uiControl)
                                         .foregroundStyle(.primary)
                                         .lineLimit(2)
                                         .multilineTextAlignment(.leading)
@@ -514,7 +514,7 @@ struct SettingsView: View {
                                             .displaySection(
                                                 entry, l: l,
                                                 petName: appState.voice.petName))
-                                        .font(.caption)
+                                        .font(Theme.TypeScale.metaCaption)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                 }

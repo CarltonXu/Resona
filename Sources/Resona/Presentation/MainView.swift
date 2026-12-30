@@ -311,9 +311,9 @@ struct MainView: View {
                                 .fill(session.isRecording ? Theme.recordRed : Color.orange)
                                 .frame(width: 7, height: 7)
                             LiveElapsedText(meter: session.meter)
-                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .font(Theme.TypeScale.metaMono)
                             Text(l.t("recording.returnToLive"))
-                                .font(.caption2.weight(.semibold))
+                                .font(Theme.TypeScale.metaCaptionSemibold)
                         }
                         .foregroundStyle(Theme.recordRed)
                         .padding(.horizontal, 9)
@@ -337,7 +337,7 @@ struct MainView: View {
                 } label: {
                     Image(systemName: setup.hasMicrophoneDevice
                           ? "mic.fill" : "mic.slash.fill")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(Theme.TypeScale.toolbarActionSemibold)
                         .foregroundStyle(setup.hasMicrophoneDevice
                                          ? Theme.memoAccent : Color.orange)
                         .frame(width: 26, height: 26, alignment: .center)
@@ -361,7 +361,7 @@ struct MainView: View {
                     openWindow(id: "settings")
                 } label: {
                     Image(systemName: "sparkles")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(Theme.TypeScale.toolbarActionSemibold)
                         .foregroundStyle(intelligence.isConfigured
                                          ? Theme.accent : Theme.accent.opacity(0.45))
                         .frame(width: 26, height: 26, alignment: .center)
@@ -377,7 +377,7 @@ struct MainView: View {
                     openWindow(id: "settings")
                 } label: {
                     Image(systemName: "gearshape.fill")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(Theme.TypeScale.toolbarActionSemibold)
                         .foregroundStyle(Theme.accent)
                         .frame(width: 26, height: 26, alignment: .center)
                         .background(Theme.accentTint, in: Circle())
@@ -398,9 +398,9 @@ struct MainView: View {
                         .fill(session.isRecording ? Theme.recordRed : Color.orange)
                         .frame(width: 9, height: 9)
                     Text(session.currentKind.displayName(l))
-                        .font(.subheadline.weight(.semibold))
+                        .font(Theme.TypeScale.uiControlSemibold)
                     LiveElapsedText(meter: session.meter)
-                        .font(.callout.monospacedDigit().weight(.semibold))
+                        .font(Theme.TypeScale.uiControlMono)
                         .foregroundStyle(.secondary)
                 }
             } else if let rec = library.selectedRecording {
@@ -409,9 +409,9 @@ struct MainView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.left")
-                            .font(.caption.weight(.semibold))
+                            .font(Theme.TypeScale.toolbarActionSemibold)
                         Text(l.t("nav.workspace"))
-                            .font(.callout.weight(.medium))
+                            .font(Theme.TypeScale.uiControlMedium)
                     }
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 8)
@@ -424,7 +424,7 @@ struct MainView: View {
                 .help(rec.title)
             } else {
                 Text(l.t("app.tagline"))
-                    .font(.subheadline.weight(.medium))
+                    .font(Theme.TypeScale.uiControlMedium)
                     .foregroundStyle(.secondary)
             }
 
@@ -639,7 +639,7 @@ extension MainView {
         HStack(spacing: 10) {
             Image(systemName: "arrow.counterclockwise.circle.fill")
             Text(l.tf("recovery.bannerText", info.count, info.latestTitle))
-                .font(.callout)
+                .font(Theme.TypeScale.uiControl)
             Spacer()
             if let id = info.latestID {
                 Button(l.t("recovery.openLatest")) {
@@ -671,7 +671,7 @@ extension MainView {
         HStack(spacing: 10) {
             Image(systemName: "hand.raised.fill")
             Text(l.t("compliance.bannerText"))
-                .font(.callout)
+                .font(Theme.TypeScale.uiControl)
             Spacer()
             Button(l.t("compliance.confirm")) {
                 appState.complianceNoticeDismissedThisSession = true
@@ -683,7 +683,7 @@ extension MainView {
                 appState.complianceNoticeDismissedThisSession = true
             }
             .buttonStyle(.plain)
-            .font(.caption)
+            .font(Theme.TypeScale.toolbarActionRegular)
             .foregroundStyle(.secondary)
         }
         .foregroundStyle(Theme.accent)
@@ -705,9 +705,9 @@ private struct ImportDropOverlayView: View {
                     .font(.system(size: 36, weight: .semibold))
                     .foregroundStyle(Theme.accent)
                 Text(l.t("import.dropTitle"))
-                    .font(.headline)
+                    .font(Theme.TypeScale.docH1)
                 Text(l.t("import.dropSubtitle"))
-                    .font(.caption)
+                    .font(Theme.TypeScale.uiControl)
                     .foregroundStyle(.secondary)
             }
             .padding(28)
@@ -733,9 +733,9 @@ private struct RetranscribeOptionsSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(l.t("retranscribe.confirmTitle"))
-                .font(.title3.weight(.bold))
+                .font(Theme.TypeScale.pageTitle)
             Text(l.tf("retranscribe.sheetSubtitle", recording.title))
-                .font(.callout)
+                .font(Theme.TypeScale.uiControl)
                 .foregroundStyle(.secondary)
 
             SettingsControlRow(title: l.t("settings.asrModelFamily")) {

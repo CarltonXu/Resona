@@ -13,13 +13,13 @@ struct UpdateToolbarBadge: View {
             Button(action: onTap) {
                 HStack(spacing: 5) {
                     Image(systemName: "arrow.down.circle.fill")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(Theme.TypeScale.metaCaptionSemibold)
                     if case .downloading(_, let progress, _, _) = updater.state {
                         Text("\(Int(progress * 100))%")
-                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .font(Theme.TypeScale.metaMono)
                     } else {
                         Text(l.tf("update.badge", release.tagName))
-                            .font(.caption2.weight(.semibold))
+                            .font(Theme.TypeScale.metaCaptionSemibold)
                     }
                 }
                 .foregroundStyle(Theme.accent)
@@ -68,15 +68,15 @@ struct UpdateSheetView: View {
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(l.tf("update.title", release.tagName))
-                            .font(.title3.weight(.bold))
+                            .font(Theme.TypeScale.pageTitle)
                         Text(l.tf("update.currentToNew", UpdateService.currentVersion, release.version))
-                            .font(.caption.monospacedDigit())
+                            .font(Theme.TypeScale.toolbarActionMono)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
                     if let date = release.publishedAt {
                         Text(date.formatted(date: .abbreviated, time: .omitted))
-                            .font(.caption)
+                            .font(Theme.TypeScale.toolbarActionRegular)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -84,12 +84,12 @@ struct UpdateSheetView: View {
                 Divider()
 
                 Text(l.t("update.releaseNotes"))
-                    .font(.subheadline.weight(.semibold))
+                    .font(Theme.TypeScale.sectionTitle)
 
                 ScrollView {
                     if release.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Text(l.t("update.noNotes"))
-                            .font(.callout)
+                            .font(Theme.TypeScale.uiControl)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
@@ -128,17 +128,17 @@ struct UpdateSheetView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text(l.t("update.downloading"))
-                        .font(.callout.weight(.medium))
+                        .font(Theme.TypeScale.uiControlMedium)
                     Spacer()
                     Text("\(Int(progress * 100))%")
-                        .font(.callout.weight(.bold).monospacedDigit())
+                        .font(Theme.TypeScale.uiControlMono)
                         .foregroundStyle(Theme.accent)
                 }
                 ProgressView(value: progress)
                     .tint(Theme.accent)
                 HStack {
                     Text(formatBytesPair(received: received, total: total))
-                        .font(.caption.monospacedDigit())
+                        .font(Theme.TypeScale.toolbarActionMono)
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button(l.t("update.cancel")) {
@@ -151,14 +151,14 @@ struct UpdateSheetView: View {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
                 Text(l.t("update.preparing"))
-                    .font(.callout.weight(.medium))
+                    .font(Theme.TypeScale.uiControlMedium)
                 Spacer()
             }
         case .readyToRestart(let info, _, _, _):
             VStack(alignment: .leading, spacing: 10) {
                 Label(l.tf("update.readyToRestart", info.tagName),
                       systemImage: "checkmark.circle.fill")
-                    .font(.callout.weight(.medium))
+                    .font(Theme.TypeScale.uiControlMedium)
                     .foregroundStyle(.green)
                 HStack {
                     Button(l.t("update.later")) {
@@ -176,7 +176,7 @@ struct UpdateSheetView: View {
         case .downloaded:
             VStack(alignment: .leading, spacing: 10) {
                 Label(l.t("update.downloaded"), systemImage: "checkmark.circle.fill")
-                    .font(.callout.weight(.medium))
+                    .font(Theme.TypeScale.uiControlMedium)
                     .foregroundStyle(.green)
                 HStack {
                     Button(l.t("update.openInstaller")) {
@@ -195,14 +195,14 @@ struct UpdateSheetView: View {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
                 Text(l.t("update.installing"))
-                    .font(.callout.weight(.medium))
+                    .font(Theme.TypeScale.uiControlMedium)
                 Spacer()
             }
         default:
             VStack(alignment: .leading, spacing: 10) {
                 if let name = release.assetName, release.assetSize > 0 {
                     Text("\(name) · \(ByteCountFormatter.string(fromByteCount: release.assetSize, countStyle: .file))")
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                 }
                 HStack {

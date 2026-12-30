@@ -52,11 +52,11 @@ struct SettingsStoragePage: View {
                     HStack(alignment: .center, spacing: 14) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(l.t("storage.currentLocation"))
-                                .font(.callout)
+                                .font(Theme.TypeScale.listRowRegular)
                             Text(isUsingDefaultPath
                                  ? l.t("storage.defaultTag")
                                  : l.t("storage.customTag"))
-                                .font(.caption2.weight(.semibold))
+                                .font(Theme.TypeScale.metaCaptionSemibold)
                                 .foregroundStyle(isUsingDefaultPath ? .secondary : Theme.accent)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
@@ -68,7 +68,7 @@ struct SettingsStoragePage: View {
                         .frame(width: 152, alignment: .leading)
 
                         Text(currentPathString)
-                            .font(.caption.monospaced())
+                            .font(Theme.TypeScale.toolbarCode)
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -121,17 +121,17 @@ struct SettingsStoragePage: View {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
                             Text(l.t("storage.migrating"))
-                                .font(.caption)
+                                .font(Theme.TypeScale.toolbarActionRegular)
                                 .foregroundStyle(.secondary)
                         }
                     } else if isBusyCapturing {
                         Label(l.t("storage.busyError"), systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption)
+                            .font(Theme.TypeScale.toolbarActionRegular)
                             .foregroundStyle(.orange)
                     }
 
                     Text(l.t("storage.scopeNote"))
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                 } header: {
                     SettingsSectionHeader(
@@ -164,7 +164,7 @@ struct SettingsStoragePage: View {
                                         stats.recordingCount,
                                         RecordingStore.formatBytes(stats.reclaimableBytes))
                                  : l.t("storage.nothingToClean"))
-                                .font(.caption)
+                                .font(Theme.TypeScale.toolbarActionRegular)
                                 .foregroundStyle(.secondary)
                             Spacer()
                             if stats.recordingCount > 0 {
@@ -181,7 +181,7 @@ struct SettingsStoragePage: View {
                     }
 
                     Text(l.t("storage.retentionHint"))
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                 } header: {
                     SettingsSectionHeader(
@@ -197,7 +197,7 @@ struct SettingsStoragePage: View {
                             .foregroundStyle(.secondary)
                         Spacer()
                         Text("\(library.recordings.count)")
-                            .font(.callout.monospacedDigit().weight(.semibold))
+                            .font(Theme.TypeScale.uiControlMono)
                     }
 
                     SettingsRowDivider()
@@ -207,7 +207,7 @@ struct SettingsStoragePage: View {
                             .foregroundStyle(.secondary)
                         Spacer()
                         Text(RecordingStore.formatBytes(library.storageBytes))
-                            .font(.callout.monospacedDigit().weight(.semibold))
+                            .font(Theme.TypeScale.uiControlMono)
                     }
                     .settingsAnchor("storage.storageUsed", highlightID: highlightID)
 

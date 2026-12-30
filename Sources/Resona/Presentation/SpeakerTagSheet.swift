@@ -31,10 +31,10 @@ struct SpeakerTagSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(l.t("voiceprint.tagTitle"))
-                .font(.title3.weight(.bold))
+                .font(Theme.TypeScale.pageTitle)
 
             Text("“\(segment.text)”")
-                .font(.caption)
+                .font(Theme.TypeScale.uiControl)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
 
@@ -69,11 +69,11 @@ struct SpeakerTagSheet: View {
                      ? l.t("voiceprint.modeCreate")
                      : l.tf("voiceprint.modeUpdate",
                             voiceprints.profiles.first { $0.id == selectedProfileID }?.name ?? ""))
-                    .font(.caption2)
+                    .font(Theme.TypeScale.metaCaption)
                     .foregroundStyle(selectedProfileID.isEmpty ? Color.secondary : Theme.accent)
             } else {
                 Text(l.t("voiceprint.modeCreate"))
-                    .font(.caption2)
+                    .font(Theme.TypeScale.metaCaption)
                     .foregroundStyle(.secondary)
             }
 
@@ -95,7 +95,7 @@ struct SpeakerTagSheet: View {
 
             if applyToWholeCluster {
                 Toggle(l.t("voiceprint.propagateSimilar"), isOn: $propagateSimilar)
-                    .font(.callout)
+                    .font(Theme.TypeScale.uiControl)
                     .onChange(of: propagateSimilar) { _, newValue in
                         previewPlan = appState.speakerTagPreview(for: segment, propagateSimilar: newValue)
                     }
@@ -104,7 +104,7 @@ struct SpeakerTagSheet: View {
             VStack(alignment: .leading, spacing: 4) {
                 if !applyToWholeCluster {
                     Label(l.t("voiceprint.singleLineHint"), systemImage: "text.line.first.and.arrowtriangle.forward")
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                 } else if let plan = previewPlan {
                     if plan.similarPropagatedCount > 0 {
@@ -112,19 +112,19 @@ struct SpeakerTagSheet: View {
                             l.tf("voiceprint.previewMatchSimilar", matchedCount, plan.similarPropagatedCount),
                             systemImage: "waveform.and.person.filled"
                         )
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(Theme.accent)
                     } else {
                         Label(
                             l.tf("voiceprint.previewMatchCount", matchedCount),
                             systemImage: "person.wave.2"
                         )
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                     }
                     if !hasEmbeddings && selectedProfileID.isEmpty {
                         Label(l.t("voiceprint.noEmbeddingHint"), systemImage: "info.circle")
-                            .font(.caption)
+                            .font(Theme.TypeScale.toolbarActionRegular)
                             .foregroundStyle(.orange)
                     }
                 }

@@ -49,7 +49,7 @@ struct AIInspectorPanel: View {
                     }
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
+                        .font(Theme.TypeScale.toolbarActionSemibold)
                         .foregroundStyle(.secondary)
                         .frame(width: 26, height: 26)
                         .background(Theme.subtleFill, in: Circle())
@@ -81,7 +81,7 @@ struct AIInspectorPanel: View {
     ) -> some View {
         Button(action: action) {
             Label(title, systemImage: icon)
-                .font(.caption.weight(active ? .semibold : .medium))
+                .font(active ? Theme.TypeScale.toolbarActionSemibold : Theme.TypeScale.toolbarAction)
                 .foregroundStyle(active ? color : .secondary)
                 .lineLimit(1)
                 .padding(.horizontal, 9)
@@ -117,15 +117,15 @@ struct InsightCard: View {
                             .fill(Theme.accentTint)
                             .frame(width: 30, height: 30)
                         Image(systemName: "sparkles")
-                            .font(.caption.weight(.semibold))
+                            .font(Theme.TypeScale.toolbarActionSemibold)
                             .foregroundStyle(Theme.accent)
                     }
                     VStack(alignment: .leading, spacing: 1) {
                         Text(l.t("insight.title"))
-                            .font(.subheadline.weight(.semibold))
+                            .font(Theme.TypeScale.sectionTitle)
                         if let insight = library.selectedInsight {
                             Text(l.tf("insight.generatedBy", insight.model))
-                                .font(.caption2)
+                                .font(Theme.TypeScale.metaCaption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
@@ -140,7 +140,7 @@ struct InsightCard: View {
                                 )
                             } label: {
                                 Image(systemName: "chevron.left")
-                                    .font(.caption2.weight(.semibold))
+                                    .font(Theme.TypeScale.metaCaptionSemibold)
                                     .frame(width: 20, height: 20)
                                     .contentShape(Rectangle())
                             }
@@ -149,7 +149,7 @@ struct InsightCard: View {
                             .disabled(library.selectedInsightIndex >= library.selectedInsights.count - 1)
 
                             Text("\(library.selectedInsights.count - library.selectedInsightIndex)/\(library.selectedInsights.count)")
-                                .font(.caption2.monospacedDigit().weight(.medium))
+                                .font(Theme.TypeScale.metaMono)
                                 .foregroundStyle(.secondary)
                                 .fixedSize()
 
@@ -157,7 +157,7 @@ struct InsightCard: View {
                                 library.selectedInsightIndex = max(0, library.selectedInsightIndex - 1)
                             } label: {
                                 Image(systemName: "chevron.right")
-                                    .font(.caption2.weight(.semibold))
+                                    .font(Theme.TypeScale.metaCaptionSemibold)
                                     .frame(width: 20, height: 20)
                                     .contentShape(Rectangle())
                             }
@@ -249,7 +249,7 @@ struct InsightCard: View {
                         HStack(spacing: 8) {
                             ForEach(insight.tags, id: \.self) { tag in
                                 Text("# \(tag)")
-                                    .font(.caption.weight(.medium))
+                                    .font(Theme.TypeScale.toolbarAction)
                                     .foregroundStyle(Theme.accent)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 4)
@@ -279,7 +279,7 @@ struct InsightCard: View {
                     Image(systemName: "wand.and.stars.inverse")
                         .foregroundStyle(Theme.accent)
                     Text(l.t("insight.prompt"))
-                        .font(.callout)
+                        .font(Theme.TypeScale.uiControl)
                         .foregroundStyle(.secondary)
                 }
             } else {
@@ -287,12 +287,12 @@ struct InsightCard: View {
                     Image(systemName: "info.circle")
                         .foregroundStyle(.secondary)
                     Text(l.t("insight.notConfigured"))
-                        .font(.callout)
+                        .font(Theme.TypeScale.uiControl)
                         .foregroundStyle(.secondary)
                 }
             }
             if let error = intelligence.state(for: .insight).errorMessage {
-                Text(error).font(.callout).foregroundStyle(Theme.recordRed)
+                Text(error).font(Theme.TypeScale.uiControl).foregroundStyle(Theme.recordRed)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -307,17 +307,17 @@ struct InsightCard: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Label(title, systemImage: systemImage)
-                .font(.subheadline.weight(.semibold))
+                .font(Theme.TypeScale.sectionTitle)
                 .foregroundStyle(iconColor)
             ForEach(items, id: \.self) { item in
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: itemIcon)
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(iconColor)
                         .padding(.top, 3)
                     RichMarkdownView.inlineText(item)
-                        .font(.callout)
-                        .lineSpacing(2)
+                        .font(Theme.TypeScale.compactReading)
+                        .lineSpacing(2.5)
                         .textSelection(.enabled)
                 }
             }
@@ -350,7 +350,7 @@ struct QACard: View {
                     intelligence.qaScopeAll = false
                 } label: {
                     Text(l.t("qa.scopeCurrent"))
-                        .font(.caption2.weight(!intelligence.qaScopeAll ? .semibold : .medium))
+                        .font(!intelligence.qaScopeAll ? Theme.TypeScale.metaCaptionSemibold : Theme.TypeScale.metaCaptionMedium)
                         .foregroundStyle(!intelligence.qaScopeAll ? Theme.memoAccent : .secondary)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
@@ -366,7 +366,7 @@ struct QACard: View {
                     }
                 } label: {
                     Text(l.t("qa.scopeLibrary"))
-                        .font(.caption2.weight(intelligence.qaScopeAll ? .semibold : .medium))
+                        .font(intelligence.qaScopeAll ? Theme.TypeScale.metaCaptionSemibold : Theme.TypeScale.metaCaptionMedium)
                         .foregroundStyle(intelligence.qaScopeAll ? Theme.memoAccent : .secondary)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
@@ -384,9 +384,9 @@ struct QACard: View {
                     let isExt = settings.agentExecutionMode == AgentExecutionMode.externalAgent.rawValue
                     HStack(spacing: 4) {
                         Image(systemName: isExt ? "terminal.fill" : "cpu.fill")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(Theme.TypeScale.metaCaptionSemibold)
                         Text(l.t(isExt ? "agent.pillExternal" : "agent.pillBuiltIn"))
-                            .font(.caption2.weight(.semibold))
+                            .font(Theme.TypeScale.metaCaptionSemibold)
                     }
                     .foregroundStyle(isExt ? Color.orange : Theme.memoAccent)
                     .padding(.horizontal, 8)
@@ -401,7 +401,7 @@ struct QACard: View {
             HStack(spacing: 8) {
                 HStack(spacing: 8) {
                     Image(systemName: "sparkles")
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(Theme.memoAccent)
                     TextField(l.t(intelligence.qaScopeAll ? "qa.libraryPlaceholder" : "qa.placeholder"),
                               text: $intelligence.qaQuestion)
@@ -424,7 +424,7 @@ struct QACard: View {
                             intelligence.cancelTask(.questionAnswer)
                         } label: {
                             Image(systemName: "stop.fill")
-                                .font(.caption2.weight(.bold))
+                                .font(Theme.TypeScale.metaCaptionSemibold)
                         }
                         .buttonStyle(SoftButtonStyle(destructive: true))
                         .controlSize(.small)
@@ -435,7 +435,7 @@ struct QACard: View {
                         intelligence.askActiveQAScope()
                     } label: {
                         Image(systemName: "paperplane.fill")
-                            .font(.callout.weight(.semibold))
+                            .font(Theme.TypeScale.uiControlSemibold)
                     }
                     .buttonStyle(PrimaryPillButtonStyle(
                         tint: LinearGradient(
@@ -449,7 +449,7 @@ struct QACard: View {
 
             if let err = intelligence.state(for: .questionAnswer).errorMessage {
                 Text(err)
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(Theme.recordRed)
             }
 
@@ -462,21 +462,21 @@ struct QACard: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 6) {
                                     Image(systemName: "person.fill")
-                                        .font(.caption2)
+                                        .font(Theme.TypeScale.metaCaption)
                                         .foregroundStyle(.secondary)
                                     Text(streamingQ)
-                                        .font(.callout.weight(.semibold))
+                                        .font(Theme.TypeScale.listTitleSemibold)
                                     Spacer()
                                     ProgressView().controlSize(.mini)
                                 }
                                 HStack(alignment: .top, spacing: 8) {
                                     Image(systemName: "quote.bubble.fill")
-                                        .font(.caption)
+                                        .font(Theme.TypeScale.toolbarActionRegular)
                                         .foregroundStyle(Theme.memoAccent)
                                         .padding(.top, 2)
                                     if streamingAnswer.isEmpty {
                                         Text(intelligence.agentHub.activeToolStatus ?? "…")
-                                            .font(.callout)
+                                            .font(Theme.TypeScale.compactReading)
                                             .foregroundStyle(.secondary)
                                     } else {
                                         RichMarkdownView(
@@ -500,16 +500,16 @@ struct QACard: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 6) {
                                     Image(systemName: "person.fill")
-                                        .font(.caption2)
+                                        .font(Theme.TypeScale.metaCaption)
                                         .foregroundStyle(.secondary)
                                     Text(entry.question)
-                                        .font(.callout.weight(.semibold))
+                                        .font(Theme.TypeScale.listTitleSemibold)
                                     Spacer()
                                     Button {
                                         appState.copyText(entry.answer)
                                     } label: {
                                         Image(systemName: "doc.on.doc")
-                                            .font(.caption2)
+                                            .font(Theme.TypeScale.metaCaption)
                                             .foregroundStyle(.secondary)
                                     }
                                     .buttonStyle(.plain)
@@ -517,7 +517,7 @@ struct QACard: View {
                                 }
                                 HStack(alignment: .top, spacing: 8) {
                                     Image(systemName: "quote.bubble.fill")
-                                        .font(.caption)
+                                        .font(Theme.TypeScale.toolbarActionRegular)
                                         .foregroundStyle(Theme.memoAccent)
                                         .padding(.top, 2)
                                     RichMarkdownView(
@@ -562,7 +562,7 @@ struct LiveSproutPanel: View {
                 Image(systemName: "leaf.fill")
                     .foregroundStyle(.green)
                 Text(l.t("copilot.sproutsTitle"))
-                    .font(.subheadline.weight(.semibold))
+                    .font(Theme.TypeScale.sectionTitle)
                 Spacer()
                 if intelligence.state(for: .copilot).isRunning {
                     ProgressView().controlSize(.small)
@@ -570,7 +570,7 @@ struct LiveSproutPanel: View {
                         intelligence.cancelTask(.copilot)
                     } label: {
                         Image(systemName: "stop.fill")
-                            .font(.caption2.weight(.bold))
+                            .font(Theme.TypeScale.metaCaptionSemibold)
                     }
                     .buttonStyle(SoftButtonStyle(destructive: true))
                     .controlSize(.small)
@@ -582,7 +582,7 @@ struct LiveSproutPanel: View {
                     }
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
+                        .font(Theme.TypeScale.toolbarActionSemibold)
                         .foregroundStyle(.secondary)
                         .frame(width: 24, height: 24)
                         .background(Theme.subtleFill, in: Circle())
@@ -593,13 +593,13 @@ struct LiveSproutPanel: View {
 
             if intelligence.state(for: .copilot).isRunning {
                 Text(intelligence.agentHub.activeToolStatus ?? l.t("copilot.thinking"))
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(.secondary)
             }
 
             if let notice = intelligence.scoutFailureNotice {
                 Label(notice, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(.orange)
             }
 
@@ -611,7 +611,7 @@ struct LiveSproutPanel: View {
                             HStack(spacing: 6) {
                                 ProgressView().controlSize(.mini)
                                 Text(l.t("copilot.thinking"))
-                                    .font(.caption.weight(.semibold))
+                                    .font(Theme.TypeScale.toolbarActionSemibold)
                                     .foregroundStyle(Theme.accent)
                             }
                             RichMarkdownView(
@@ -629,10 +629,10 @@ struct LiveSproutPanel: View {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 6) {
                                 Image(systemName: item.isCopilotAnswer ? "sparkles" : "lightbulb.fill")
-                                    .font(.caption2.weight(.semibold))
+                                    .font(Theme.TypeScale.metaCaptionSemibold)
                                     .foregroundStyle(item.isCopilotAnswer ? Theme.accent : .orange)
                                 Text(item.title)
-                                    .font(.callout.weight(.semibold))
+                                    .font(Theme.TypeScale.listTitleSemibold)
                                     .lineLimit(2)
                             }
                             RichMarkdownView(
@@ -642,7 +642,7 @@ struct LiveSproutPanel: View {
 
                             if let failureNote = item.failureNote {
                                 Label(failureNote, systemImage: "exclamationmark.triangle.fill")
-                                    .font(.caption)
+                                    .font(Theme.TypeScale.toolbarActionRegular)
                                     .foregroundStyle(.orange)
                             }
 
@@ -695,9 +695,9 @@ private struct FlowLayoutSources: View {
                     } label: {
                         HStack(spacing: 3) {
                             Text(hit.sourceName)
-                                .font(.caption.weight(.semibold))
+                                .font(Theme.TypeScale.metaCaptionSemibold)
                             Text("· \(hit.title)")
-                                .font(.caption)
+                                .font(Theme.TypeScale.metaCaption)
                                 .lineLimit(1)
                         }
                         .foregroundStyle(Theme.accent)

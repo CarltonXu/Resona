@@ -88,7 +88,7 @@ struct TranscriptTurnView: View {
         if settings.showOriginal {
             HStack(spacing: 4) {
                 Text(leadSegment.text)
-                    .font(.body.italic())
+                    .font(Theme.TypeScale.readingItalic)
                     .foregroundStyle(.secondary)
                 Text("…").foregroundStyle(.secondary)
             }
@@ -98,9 +98,9 @@ struct TranscriptTurnView: View {
            !translation.isEmpty {
             translationContainer {
                 Text(translation)
-                    .font(.callout)
+                    .font(Theme.TypeScale.uiControl)
                     .foregroundStyle(.secondary)
-                    .lineSpacing(3)
+                    .lineSpacing(3.5)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -123,7 +123,7 @@ struct TranscriptTurnView: View {
                     playback: library.playback,
                     highlightColor: trackColor,
                     textColor: .labelColor,
-                    font: .systemFont(ofSize: NSFont.systemFontSize),
+                    font: Theme.TypeScale.readingBodyNS,
                     fillAlpha: 0.20,
                     headAlpha: 0.36,
                     menuStrings: menuStrings,
@@ -145,8 +145,8 @@ struct TranscriptTurnView: View {
                     searchQuery: searchQuery,
                     baseColor: .primary
                 ))
-                .font(.body)
-                .lineSpacing(4)
+                .font(Theme.TypeScale.readingBody)
+                .lineSpacing(4.5)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contextMenu { liveContextMenu(fullText: originalComposed.text) }
@@ -188,7 +188,7 @@ struct TranscriptTurnView: View {
                             playback: library.playback,
                             highlightColor: trackColor,
                             textColor: .secondaryLabelColor,
-                            font: .systemFont(ofSize: 12),
+                            font: Theme.TypeScale.translationNS,
                             fillAlpha: 0.14,
                             headAlpha: 0.26,
                             menuStrings: menuStrings,
@@ -210,8 +210,8 @@ struct TranscriptTurnView: View {
                             searchQuery: searchQuery,
                             baseColor: .secondary
                         ))
-                        .font(.callout)
-                        .lineSpacing(3)
+                        .font(Theme.TypeScale.uiControl)
+                        .lineSpacing(3.5)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contextMenu { liveContextMenu(fullText: translationComposed.text) }
@@ -219,7 +219,7 @@ struct TranscriptTurnView: View {
                 }
             } else if let error = firstError {
                 Text(l.tf("transcript.translationFailed", error))
-                    .font(.caption)
+                    .font(Theme.TypeScale.metaCaption)
                     .foregroundStyle(Theme.recordRed)
             }
         }
@@ -339,8 +339,8 @@ private struct SpeakerTurnAvatar: View {
                 .frame(width: 28, height: 28)
             Text(badgeText)
                 .font(badgeText.count > 1
-                      ? .system(size: 10, weight: .bold)
-                      : .caption.weight(.bold))
+                      ? Theme.TypeScale.microBadgeBold
+                      : Theme.TypeScale.toolbarActionBold)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .foregroundStyle(trackColor)
@@ -365,11 +365,11 @@ private struct SpeakerTurnHeader: View {
             Button(action: onTag) {
                 HStack(spacing: 4) {
                     Text(segment.speakerName ?? segment.track.displayName(l))
-                        .font(.caption.weight(.semibold))
+                        .font(Theme.TypeScale.toolbarActionSemibold)
                         .foregroundStyle(trackColor)
                     if let role = segment.speakerRole, !role.isEmpty {
                         Text("· \(role)")
-                            .font(.caption2)
+                            .font(Theme.TypeScale.metaCaption)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -381,12 +381,12 @@ private struct SpeakerTurnHeader: View {
             .disabled(segment.isPartial)
 
             Text(timeText)
-                .font(.caption2.monospacedDigit())
+                .font(Theme.TypeScale.metaMono)
                 .foregroundStyle(.tertiary)
 
             if isPlayingActive {
                 Image(systemName: "speaker.wave.2.fill")
-                    .font(.caption2)
+                    .font(Theme.TypeScale.metaCaption)
                     .foregroundStyle(Theme.accent)
                     .transition(.opacity)
             }
@@ -395,11 +395,11 @@ private struct SpeakerTurnHeader: View {
                 Button(action: onDismissJump) {
                     HStack(spacing: 4) {
                         Image(systemName: "scope")
-                            .font(.caption2.weight(.bold))
+                            .font(Theme.TypeScale.metaCaptionSemibold)
                         Text(locatedLabel)
-                            .font(.caption2.weight(.semibold))
+                            .font(Theme.TypeScale.metaCaptionSemibold)
                         Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
+                            .font(Theme.TypeScale.microBadgeBold)
                             .opacity(0.75)
                     }
                     .foregroundStyle(.orange)
@@ -452,11 +452,11 @@ private struct SegmentInlineEditor: View {
         VStack(alignment: .leading, spacing: 6) {
             TextField("", text: $draft, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
-                .font(.body)
+                .font(Theme.TypeScale.readingBody)
             if let pair = detectedPair {
                 Toggle(isOn: $rememberInGlossary) {
                     Text(l.tf("transcript.addToGlossary", pair.wrong, pair.right))
-                        .font(.caption)
+                        .font(Theme.TypeScale.metaCaption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -750,7 +750,7 @@ private struct InteractiveTurnParagraphText: NSViewRepresentable {
     private func applyText(to view: ClickableTurnTextView, stateKey: TurnParagraphRenderKey) {
         view.cachedState = stateKey
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 4
+        paragraph.lineSpacing = 4.5
         let result = NSMutableAttributedString(
             string: composed.text,
             attributes: [

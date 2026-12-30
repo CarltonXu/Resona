@@ -105,7 +105,7 @@ struct SettingsPetPage: View {
                 .settingsAnchor("pet.summonHotKeyRecord", highlightID: highlightID)
 
                 Text(l.tf("pet.summonHotKeyHint", settings.petSummonHotKeyTokens.joined()))
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(.secondary)
 
                 Group {
@@ -187,7 +187,7 @@ struct SettingsPetPage: View {
                     .settingsAnchor("pet.birthdayDay", highlightID: highlightID)
 
                     Text(l.t("pet.outfitHint"))
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                 }
                 .disabled(!settings.showOctopusPet)
@@ -236,12 +236,12 @@ struct SettingsPetPage: View {
                     .settingsAnchor("pet.screenTextToLLM", highlightID: highlightID)
 
                     Text(l.t("settings.screenTextPrivacy"))
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
 
                     if !settings.showOctopusPet {
                         Text(l.t("settings.petPerceptionOffHint"))
-                            .font(.caption)
+                            .font(Theme.TypeScale.toolbarActionRegular)
                             .foregroundStyle(.secondary)
                     }
                 }

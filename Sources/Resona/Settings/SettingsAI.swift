@@ -175,7 +175,7 @@ struct SettingsAIPage: View {
                     }
                     if let err = fetchModelsError {
                         Text(err)
-                            .font(.caption2)
+                            .font(Theme.TypeScale.metaCaption)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
                     }
@@ -225,7 +225,7 @@ struct SettingsAIPage: View {
                                   systemImage: ok
                                       ? "checkmark.circle.fill"
                                       : "xmark.circle.fill")
-                                .font(.caption)
+                                .font(Theme.TypeScale.toolbarActionRegular)
                                 .foregroundStyle(ok ? .green : Theme.recordRed)
                                 .lineLimit(2)
                         }
@@ -234,7 +234,7 @@ struct SettingsAIPage: View {
                     .settingsAnchor("ai.test", highlightID: highlightID)
 
                     Text(l.t("settings.aiHint"))
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                 } header: {
                     SettingsSectionHeader(
@@ -324,7 +324,7 @@ struct SettingsAIPage: View {
                     .settingsAnchor("ai.summaryLanguage", highlightID: highlightID)
 
                     Text(l.t("settings.autoHint"))
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                 } header: {
                     SettingsSectionHeader(
@@ -359,7 +359,7 @@ struct SettingsAIPage: View {
                     .settingsAnchor("ai.replySprout", highlightID: highlightID)
 
                     Text(l.t("connectors.privacyNote"))
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
 
                     SettingsRowDivider()
@@ -403,7 +403,7 @@ struct LLMProtocolCapsulePicker: View {
                     selection = option.id
                 } label: {
                     Text(option.title)
-                        .font(.caption.weight(isSelected ? .semibold : .medium))
+                        .font(isSelected ? Theme.TypeScale.toolbarActionSemibold : Theme.TypeScale.toolbarAction)
                         .foregroundStyle(isSelected ? .white : .primary)
                         .padding(.horizontal, 11)
                         .padding(.vertical, 5)

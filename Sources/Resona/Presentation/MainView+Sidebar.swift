@@ -25,9 +25,9 @@ extension MainView {
                         .frame(width: 20, height: 13)
                 }
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Resona").font(.headline.weight(.bold))
+                    Text("Resona").font(Theme.TypeScale.brandTitle)
                     Text(l.t("app.tagline"))
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(Theme.TypeScale.metaCaption).foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
                 Spacer()
@@ -52,13 +52,13 @@ extension MainView {
                 let isHome = library.selectedRecordingID == nil
                 HStack(spacing: 8) {
                     Image(systemName: isHome ? "house.fill" : "house")
-                        .font(.caption.weight(.semibold))
+                        .font(Theme.TypeScale.uiControlSemibold)
                     Text(l.t("nav.workspace"))
-                        .font(.callout.weight(isHome ? .semibold : .medium))
+                        .font(isHome ? Theme.TypeScale.uiControlSemibold : Theme.TypeScale.uiControlMedium)
                     Spacer()
                     if !library.recordings.isEmpty {
                         Text("\(library.recordings.count)")
-                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .font(Theme.TypeScale.microBadgeMono)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
                             .background(
@@ -89,16 +89,16 @@ extension MainView {
             HStack(spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary).font(.caption)
+                        .foregroundStyle(.secondary).font(Theme.TypeScale.toolbarActionRegular)
                     TextField(l.t("library.search"), text: $library.searchQuery)
                         .textFieldStyle(.plain)
-                        .font(.callout)
+                        .font(Theme.TypeScale.uiControl)
                     if !library.searchQuery.isEmpty {
                         Button {
                             library.searchQuery = ""
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .font(.caption)
+                                .font(Theme.TypeScale.metaCaption)
                                 .foregroundStyle(.tertiary)
                         }
                         .buttonStyle(.plain)
@@ -118,7 +118,7 @@ extension MainView {
                     }
                 } label: {
                     Image(systemName: library.favoritesOnly ? "star.fill" : "star")
-                        .font(.caption.weight(.semibold))
+                        .font(Theme.TypeScale.toolbarActionSemibold)
                         .foregroundStyle(library.favoritesOnly ? Color.orange : .secondary)
                         .frame(width: 28, height: 28)
                         .background(
@@ -154,10 +154,10 @@ extension MainView {
                     } label: {
                         HStack(spacing: 4) {
                             Text(filter.displayName(l))
-                                .font(.caption.weight(selected ? .semibold : .medium))
+                                .font(selected ? Theme.TypeScale.toolbarActionSemibold : Theme.TypeScale.toolbarAction)
                             if count > 0 {
                                 Text("\(count)")
-                                    .font(.caption2.monospacedDigit())
+                                    .font(Theme.TypeScale.microBadgeMono)
                                     .foregroundStyle(selected ? Theme.accent : .secondary)
                             }
                         }
@@ -188,7 +188,7 @@ extension MainView {
             if !library.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || library.favoritesOnly {
                 HStack {
                     Text(l.tf("library.matchCount", filtered.count))
-                        .font(.caption2)
+                        .font(Theme.TypeScale.metaCaption)
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button(l.t("library.clearFilters")) {
@@ -197,7 +197,7 @@ extension MainView {
                         library.filter = .all
                     }
                     .buttonStyle(.plain)
-                    .font(.caption2.weight(.medium))
+                    .font(Theme.TypeScale.metaCaptionMedium)
                     .foregroundStyle(Theme.accent)
                 }
                 .padding(.horizontal, 14)
@@ -219,7 +219,7 @@ extension MainView {
                         Text(hasActiveFilter
                              ? l.t("library.noMatches")
                              : l.t("library.empty"))
-                            .font(.callout)
+                            .font(Theme.TypeScale.uiControl)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                         if hasActiveFilter {
@@ -271,7 +271,7 @@ extension MainView {
                             intelligence.cancelTask(.digest)
                         } label: {
                             Image(systemName: "stop.fill")
-                                .font(.caption2.weight(.bold))
+                                .font(Theme.TypeScale.metaCaptionSemibold)
                         }
                         .buttonStyle(SoftButtonStyle(destructive: true))
                         .controlSize(.small)
@@ -290,9 +290,9 @@ extension MainView {
                                 Image(systemName: isSuccess
                                       ? "checkmark.circle.fill"
                                       : "exclamationmark.triangle.fill")
-                                    .font(.caption2)
+                                    .font(Theme.TypeScale.metaCaption)
                                 Text(status)
-                                    .font(.caption2.weight(.medium))
+                                    .font(Theme.TypeScale.metaCaptionMedium)
                                     .lineLimit(2)
                                     .multilineTextAlignment(.leading)
                             }
@@ -306,7 +306,7 @@ extension MainView {
                             intelligence.dismissDigestStatus()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 9, weight: .bold))
+                                .font(Theme.TypeScale.microBadgeBold)
                         }
                         .buttonStyle(.plain)
                     }
@@ -329,14 +329,14 @@ extension MainView {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "internaldrive")
-                            .font(.caption2)
+                            .font(Theme.TypeScale.metaCaption)
                         Text("\(appState.currentDataDirectoryURL.lastPathComponent) · \(RecordingStore.formatBytes(library.storageBytes))")
-                            .font(.caption2)
+                            .font(Theme.TypeScale.metaCaption)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer(minLength: 0)
                         Image(systemName: "folder")
-                            .font(.caption)
+                            .font(Theme.TypeScale.toolbarActionRegular)
                     }
                     .contentShape(Rectangle())
                 }
@@ -348,7 +348,7 @@ extension MainView {
                     appState.openSettingsWindow(tab: "storage")
                 } label: {
                     Image(systemName: "gearshape")
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .frame(width: 22, height: 22)
                         .contentShape(Rectangle())
                 }
@@ -387,34 +387,34 @@ extension MainView {
                         .fill(iconColor.opacity(0.13))
                         .frame(width: 28, height: 28)
                     Image(systemName: recording.kind.systemImage)
-                        .font(.caption.weight(.semibold))
+                        .font(Theme.TypeScale.toolbarActionSemibold)
                         .foregroundStyle(iconColor)
                 }
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(recording.title)
-                    .font(.subheadline.weight(.medium))
+                    .font(Theme.TypeScale.listTitle)
                     .lineLimit(1)
                 HStack(spacing: 5) {
                     Text(timeLabel)
-                        .font(.caption2.monospacedDigit())
+                        .font(Theme.TypeScale.metaMono)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     if isFinalizingAudio {
                         Text("· \(l.t("sidebar.finalizing"))")
-                            .font(.caption2.weight(.semibold))
+                            .font(Theme.TypeScale.metaCaptionSemibold)
                             .foregroundStyle(iconColor)
                             .lineLimit(1)
                     } else if isGeneratingAI {
                         Text("· \(l.t("sidebar.generating"))")
-                            .font(.caption2.weight(.semibold))
+                            .font(Theme.TypeScale.metaCaptionSemibold)
                             .foregroundStyle(Theme.accent)
                             .lineLimit(1)
                     }
                 }
                 if let matchSnippet {
                     Text(matchSnippet)
-                        .font(.caption2)
+                        .font(Theme.TypeScale.metaCaption)
                         .foregroundStyle(Theme.accent.opacity(0.9))
                         .lineLimit(2)
                         .truncationMode(.tail)
@@ -423,7 +423,7 @@ extension MainView {
             Spacer(minLength: 0)
             if recording.isFavorite {
                 Image(systemName: "star.fill")
-                    .font(.caption2)
+                    .font(Theme.TypeScale.metaCaption)
                     .foregroundStyle(.orange)
             }
         }
@@ -531,16 +531,17 @@ private struct SidebarPetStatusPill: View {
                     .fill(info.dot)
                     .frame(width: 6.5, height: 6.5)
                 Text(info.title)
-                    .font(.caption.weight(.medium))
+                    .font(Theme.TypeScale.toolbarAction)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 4)
                 Text(info.actionLabel)
-                    .font(.caption2.weight(.semibold))
+                    .font(Theme.TypeScale.metaCaptionSemibold)
                     .foregroundStyle(info.dot == .secondary ? Color.secondary : info.dot)
+                    .fixedSize()
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .bold))
+                    .font(Theme.TypeScale.microBadgeBold)
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 9)

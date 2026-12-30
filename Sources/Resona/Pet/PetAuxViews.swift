@@ -377,12 +377,12 @@ struct PetAuxContainerView: View {
     ) -> some View {
         HStack(spacing: 6) {
             Image(systemName: icon)
-                .font(.system(size: 9, weight: .bold))
+                .font(Theme.TypeScale.microBadgeBold)
                 .foregroundStyle(.white)
-                .frame(width: 16, height: 16)
+                .frame(width: 17, height: 17)
                 .background(Theme.accent, in: Circle())
             Text(text)
-                .font(.caption2.weight(.medium))
+                .font(Theme.TypeScale.metaCaptionMedium)
                 .foregroundStyle(.primary)
                 .lineLimit(2)
             Spacer(minLength: 0)
@@ -414,10 +414,10 @@ struct PetAuxContainerView: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "text.bubble.fill")
-                    .font(.caption2.weight(.bold))
+                    .font(Theme.TypeScale.metaCaptionSemibold)
                     .foregroundStyle(Theme.accent)
                 Text(l.t("reply.bubbleTitle"))
-                    .font(.caption.weight(.semibold))
+                    .font(Theme.TypeScale.toolbarActionSemibold)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -425,7 +425,7 @@ struct PetAuxContainerView: View {
                     controller.replyBubbleExpanded.toggle()
                 } label: {
                     Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 9, weight: .bold))
+                        .font(Theme.TypeScale.microBadgeBold)
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
@@ -435,7 +435,7 @@ struct PetAuxContainerView: View {
                     intelligence.dismissReplySuggestion()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
+                        .font(Theme.TypeScale.microBadgeBold)
                         .foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.plain)
@@ -457,13 +457,13 @@ struct PetAuxContainerView: View {
                                     Image(systemName:
                                         intelligence.replyCopiedText == alt
                                             ? "checkmark" : "doc.on.doc")
-                                        .font(.system(size: 9, weight: .bold))
+                                        .font(Theme.TypeScale.microBadgeBold)
                                         .padding(.top, 2)
                                     RichMarkdownView.inlineText(alt)
                                         .multilineTextAlignment(.leading)
                                     Spacer(minLength: 0)
                                 }
-                                .font(.caption2)
+                                .font(Theme.TypeScale.metaCaption)
                                 .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
@@ -473,7 +473,7 @@ struct PetAuxContainerView: View {
                 .frame(maxHeight: .infinity)
             } else {
                 RichMarkdownView.inlineText(suggestion.reply)
-                    .font(.callout)
+                    .font(Theme.TypeScale.uiControl)
                     .foregroundStyle(.primary)
                     .lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -485,11 +485,11 @@ struct PetAuxContainerView: View {
                             Image(systemName:
                                 intelligence.replyCopiedText == alt
                                     ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: 9, weight: .bold))
+                                .font(Theme.TypeScale.microBadgeBold)
                             RichMarkdownView.inlineText(alt).lineLimit(2)
                             Spacer(minLength: 0)
                         }
-                        .font(.caption2)
+                        .font(Theme.TypeScale.metaCaption)
                         .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
@@ -508,7 +508,7 @@ struct PetAuxContainerView: View {
                             intelligence.replyCopiedText
                                 == suggestion.reply
                                 ? "checkmark" : "doc.on.doc")
-                        .font(.caption.weight(.semibold))
+                        .font(Theme.TypeScale.toolbarActionSemibold)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
@@ -526,7 +526,7 @@ struct PetAuxContainerView: View {
                                 : l.t("reply.fillInput"),
                             systemImage: intelligence.replyFilledText == suggestion.reply
                                 ? "checkmark" : "square.and.pencil")
-                            .font(.caption.weight(.semibold))
+                            .font(Theme.TypeScale.toolbarActionSemibold)
                             .lineLimit(1)
                     }
                     .buttonStyle(.bordered)
@@ -538,7 +538,7 @@ struct PetAuxContainerView: View {
             Text(l.t(perception.isAttached
                      ? "reply.draftOnlyShort"
                      : "reply.copyOnlyShort"))
-                .font(.caption)
+                .font(Theme.TypeScale.metaCaption)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
         }
@@ -557,12 +557,12 @@ struct PetAuxContainerView: View {
     private func sproutBubble(_ item: LiveSproutItem) -> some View {
         HStack(alignment: .top, spacing: 6) {
             Image(systemName: item.isCopilotAnswer ? "sparkles" : "leaf.fill")
-                .font(.caption2.weight(.bold))
+                .font(Theme.TypeScale.metaCaptionSemibold)
                 .foregroundStyle(item.isCopilotAnswer ? Theme.accent : .green)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title)
-                    .font(.caption2.weight(.semibold))
+                    .font(Theme.TypeScale.toolbarActionSemibold)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 RichMarkdownView(
@@ -581,7 +581,7 @@ struct PetAuxContainerView: View {
                 controller.dismissedSproutID = item.id
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(Theme.TypeScale.microBadgeBold)
                     .foregroundStyle(.tertiary)
             }
             .buttonStyle(.plain)

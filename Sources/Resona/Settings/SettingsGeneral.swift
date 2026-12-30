@@ -108,12 +108,12 @@ struct SettingsGeneralPage: View {
                             ResonanceWave(level: 0.6, active: false, color: .white)
                                 .frame(width: 52, height: 28)
                         }
-                        Text("Resona").font(.title2.bold())
+                        Text("Resona").font(Theme.TypeScale.heroTitle)
                         Text(l.tf("settings.version", UpdateService.currentVersion))
-                            .font(.callout.monospacedDigit())
+                            .font(Theme.TypeScale.uiControlMono)
                             .foregroundStyle(.secondary)
                         Text(l.t("settings.aboutBody"))
-                            .font(.callout)
+                            .font(Theme.TypeScale.uiControl)
                             .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: 460)
@@ -127,7 +127,7 @@ struct SettingsGeneralPage: View {
                     HStack {
                         Label(l.t("update.section"),
                               systemImage: "arrow.triangle.2.circlepath.circle")
-                            .font(.subheadline.weight(.semibold))
+                            .font(Theme.TypeScale.sectionTitle)
                         Spacer()
                         updateStatusBadge
                     }
@@ -194,11 +194,11 @@ struct SettingsGeneralPage: View {
                     SettingsRowDivider()
                     HStack {
                         Text(l.t("about.license"))
-                            .font(.callout)
+                            .font(Theme.TypeScale.uiControl)
                             .foregroundStyle(.secondary)
                         Spacer()
                         Text("MIT License")
-                            .font(.callout.monospaced())
+                            .font(Theme.TypeScale.uiControlMono)
                             .foregroundStyle(.primary)
                     }
                     .settingsAnchor("general.license", highlightID: highlightID)
@@ -217,36 +217,36 @@ struct SettingsGeneralPage: View {
             EmptyView()
         case .checking:
             Text(l.t("update.checking"))
-                .font(.caption).foregroundStyle(.secondary)
+                .font(Theme.TypeScale.toolbarActionRegular).foregroundStyle(.secondary)
         case .upToDate:
             Label(l.t("update.upToDate"), systemImage: "checkmark.circle.fill")
-                .font(.caption.weight(.medium))
+                .font(Theme.TypeScale.toolbarAction)
                 .foregroundStyle(.green)
         case .available(let info):
             Text(l.tf("update.badge", info.tagName))
-                .font(.caption.weight(.semibold))
+                .font(Theme.TypeScale.toolbarActionSemibold)
                 .foregroundStyle(Theme.accent)
         case .downloading(_, let progress, _, _):
             Text("\(Int(progress * 100))%")
-                .font(.caption.weight(.semibold).monospacedDigit())
+                .font(Theme.TypeScale.toolbarActionMono)
                 .foregroundStyle(Theme.accent)
         case .downloaded:
             Text(l.t("update.downloaded"))
-                .font(.caption.weight(.medium))
+                .font(Theme.TypeScale.toolbarAction)
                 .foregroundStyle(.green)
         case .preparing:
             Text(l.t("update.preparing"))
-                .font(.caption).foregroundStyle(.secondary)
+                .font(Theme.TypeScale.toolbarActionRegular).foregroundStyle(.secondary)
         case .readyToRestart:
             Text(l.t("update.restartNow"))
-                .font(.caption.weight(.semibold))
+                .font(Theme.TypeScale.toolbarActionSemibold)
                 .foregroundStyle(.green)
         case .installing:
             Text(l.t("update.installing"))
-                .font(.caption).foregroundStyle(.secondary)
+                .font(Theme.TypeScale.toolbarActionRegular).foregroundStyle(.secondary)
         case .failed(let failure):
             Text(updateFailureText(failure, l))
-                .font(.caption)
+                .font(Theme.TypeScale.toolbarActionRegular)
                 .foregroundStyle(.red)
                 .lineLimit(1)
         }
@@ -256,7 +256,7 @@ struct SettingsGeneralPage: View {
                               url: URL, anchorID: String) -> some View {
         HStack {
             Text(title)
-                .font(.callout)
+                .font(Theme.TypeScale.uiControl)
                 .foregroundStyle(.secondary)
             Spacer()
             Button {
@@ -264,9 +264,9 @@ struct SettingsGeneralPage: View {
             } label: {
                 HStack(spacing: 4) {
                     Text(value)
-                        .font(.callout.weight(.medium))
+                        .font(Theme.TypeScale.uiControlMedium)
                     Image(systemName: "arrow.up.right.square")
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                 }
                 .foregroundStyle(Theme.accent)
             }

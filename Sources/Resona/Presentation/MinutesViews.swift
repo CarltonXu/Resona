@@ -120,7 +120,7 @@ struct SmartMinutesView: View {
                                 isEditingMinutes = true
                             } label: {
                                 Label(l.t("minutes.edit"), systemImage: "pencil")
-                                    .font(.caption2.weight(.medium))
+                                    .font(Theme.TypeScale.toolbarAction)
                             }
                             .buttonStyle(SoftButtonStyle())
                             .controlSize(.small)
@@ -135,7 +135,7 @@ struct SmartMinutesView: View {
                 } else if isEditingMinutes {
                     VStack(alignment: .leading, spacing: 6) {
                         TextEditor(text: $minutesDraft)
-                            .font(.system(.callout, design: .monospaced))
+                            .font(Theme.TypeScale.uiControlMono)
                             .frame(minHeight: 340)
                             .scrollContentBackground(.hidden)
                             .padding(10)
@@ -146,7 +146,7 @@ struct SmartMinutesView: View {
                                     .stroke(Theme.accentBorder, lineWidth: 1)
                             )
                         Text(l.t("minutes.editHint"))
-                            .font(.caption2)
+                            .font(Theme.TypeScale.metaCaption)
                             .foregroundStyle(.secondary)
                     }
                 } else if md.contains(where: { !$0.isWhitespace }) {
@@ -179,7 +179,7 @@ struct SmartMinutesView: View {
                         Text(intelligence.isConfigured
                              ? l.t("minutes.prompt")
                              : l.t("insight.notConfigured"))
-                            .font(.callout)
+                            .font(Theme.TypeScale.uiControl)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: 360)
@@ -190,7 +190,7 @@ struct SmartMinutesView: View {
 
                 if let err = intelligence.state(for: .minutes).errorMessage {
                     Text(err)
-                        .font(.callout)
+                        .font(Theme.TypeScale.uiControl)
                         .foregroundStyle(Theme.recordRed)
                 }
             }
@@ -227,20 +227,20 @@ struct SmartMinutesView: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "note.text")
-                        .font(.caption.weight(.semibold))
+                        .font(Theme.TypeScale.toolbarActionSemibold)
                         .foregroundStyle(Theme.accent)
                     Text(l.t("minutes.scratchpadTitle"))
-                        .font(.caption.weight(.semibold))
+                        .font(Theme.TypeScale.toolbarActionSemibold)
                         .foregroundStyle(.primary)
                     if !scratchpadText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !scratchpadOpen {
                         Text(scratchpadText)
-                            .font(.caption)
+                            .font(Theme.TypeScale.toolbarActionRegular)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                     Spacer()
                     Image(systemName: scratchpadOpen ? "chevron.up" : "chevron.down")
-                        .font(.caption2)
+                        .font(Theme.TypeScale.metaCaption)
                         .foregroundStyle(.secondary)
                 }
                 .contentShape(Rectangle())
@@ -249,7 +249,7 @@ struct SmartMinutesView: View {
 
             if scratchpadOpen {
                 TextEditor(text: $scratchpadText)
-                    .font(.callout)
+                    .font(Theme.TypeScale.readingBody)
                     .frame(minHeight: 56, maxHeight: 110)
                     .scrollContentBackground(.hidden)
                     .padding(6)
@@ -259,7 +259,7 @@ struct SmartMinutesView: View {
                         scheduleScratchpadSave()
                     }
                 Text(l.t("minutes.scratchpadHint"))
-                    .font(.caption2)
+                    .font(Theme.TypeScale.metaCaption)
                     .foregroundStyle(.secondary)
             }
         }
@@ -293,10 +293,10 @@ private struct SeenTimelineView: View {
         }
         HStack(spacing: 6) {
             Image(systemName: "eye.fill")
-                .font(.caption.weight(.semibold))
+                .font(Theme.TypeScale.uiControlSemibold)
                 .foregroundStyle(Theme.accentSecondary)
             Text(headerText)
-                .font(.caption.weight(.semibold))
+                .font(Theme.TypeScale.uiControlSemibold)
                 .foregroundStyle(.secondary)
             Spacer()
         }
@@ -321,7 +321,7 @@ private struct SeenTimelineView: View {
         return HStack(alignment: .top, spacing: 12) {
             VStack(spacing: 4) {
                 Text(entry.timeLabel)
-                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .font(Theme.TypeScale.toolbarActionMono)
                     .foregroundStyle(Theme.accentSecondary)
                 Circle()
                     .fill(Theme.accentSecondary.opacity(0.55))
@@ -335,7 +335,7 @@ private struct SeenTimelineView: View {
             VStack(alignment: .leading, spacing: 6) {
                 if !entry.source.isEmpty {
                     Text(entry.source)
-                        .font(.caption.weight(.semibold))
+                        .font(Theme.TypeScale.uiControlSemibold)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                 }
@@ -347,8 +347,8 @@ private struct SeenTimelineView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     Text(entry.preview)
-                        .font(.callout)
-                        .lineSpacing(3)
+                        .font(Theme.TypeScale.readingBody)
+                        .lineSpacing(3.5)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -363,7 +363,7 @@ private struct SeenTimelineView: View {
                     } label: {
                         Text(l.t(isExpanded
                                  ? "seen.collapse" : "seen.expand"))
-                            .font(.caption.weight(.semibold))
+                            .font(Theme.TypeScale.toolbarActionSemibold)
                             .foregroundStyle(Theme.accent)
                     }
                     .buttonStyle(.plain)
@@ -394,11 +394,11 @@ private extension SmartMinutesView {
         if !lines.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Text("\(lines.count) 条纪要匹配「\(query)」")
-                    .font(.caption.weight(.semibold))
+                    .font(Theme.TypeScale.toolbarActionSemibold)
                     .foregroundStyle(Theme.accent)
                 ForEach(Array(lines.prefix(8).enumerated()), id: \.offset) { _, line in
                     Text(highlightedAttributed(line, query: query))
-                        .font(.callout)
+                        .font(Theme.TypeScale.uiControl)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

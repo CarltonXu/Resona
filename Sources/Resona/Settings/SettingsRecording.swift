@@ -135,7 +135,7 @@ struct SettingsRecordingPage: View {
                             availableMicDevices = AudioDeviceCatalog.inputDevices()
                         } label: {
                             Image(systemName: "arrow.clockwise")
-                                .font(.caption)
+                                .font(Theme.TypeScale.toolbarActionRegular)
                         }
                         .buttonStyle(SoftButtonStyle())
                         .controlSize(.small)
@@ -189,7 +189,7 @@ struct SettingsRecordingPage: View {
                 .settingsAnchor("recording.compliancePrompt", highlightID: highlightID)
 
                 Text(l.t("settings.captureHint"))
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(.secondary)
             } header: {
                 SettingsSectionHeader(
@@ -254,7 +254,7 @@ struct SettingsRecordingPage: View {
                 .settingsAnchor("recording.memoAutoPolish", highlightID: highlightID)
 
                 Text(l.t("settings.memoHotKeyHint"))
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(.secondary)
             } header: {
                 SettingsSectionHeader(
@@ -280,7 +280,7 @@ struct SettingsRecordingPage: View {
                 if setup.setupRunning || setup.setupProgress > 0 {
                     ProgressView(value: setup.setupProgress)
                     Text(setup.setupStatus)
-                        .font(.callout)
+                        .font(Theme.TypeScale.uiControl)
                         .foregroundStyle(.secondary)
                 }
 
@@ -351,7 +351,7 @@ struct SettingsRecordingPage: View {
                             .buttonStyle(SoftButtonStyle(destructive: true))
                         } else if setup.isWhisperInstalled {
                             Label(l.t("settings.whisperInstalled"), systemImage: "checkmark.circle.fill")
-                                .font(.callout)
+                                .font(Theme.TypeScale.uiControl)
                                 .foregroundStyle(.green)
                         } else {
                             Button(l.t("settings.whisperDownload")) {
@@ -390,7 +390,7 @@ struct SettingsRecordingPage: View {
                 .settingsAnchor("recording.asrEngineMode", highlightID: highlightID)
 
                 Text(l.tf("settings.engineCurrent", setup.currentEngineLabel))
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(.secondary)
             } header: {
                 SettingsSectionHeader(
@@ -414,7 +414,7 @@ struct SettingsRecordingPage: View {
                 if settings.asrEngineMode == "python" {
                     Label(l.t("voiceprint.pythonUnsupported"),
                           systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.orange)
                 }
 
@@ -428,7 +428,7 @@ struct SettingsRecordingPage: View {
                         .buttonStyle(SoftButtonStyle(destructive: true))
                     } else if setup.isVoiceprintModelInstalled {
                         Label(l.t("voiceprint.installed"), systemImage: "checkmark.circle.fill")
-                            .font(.callout)
+                            .font(Theme.TypeScale.uiControl)
                             .foregroundStyle(.green)
                     } else {
                         Button(l.t("voiceprint.download")) {
@@ -452,9 +452,9 @@ struct SettingsRecordingPage: View {
                                     VStack(alignment: .leading, spacing: 2) {
                                         HStack(spacing: 6) {
                                             Text(profile.name)
-                                                .font(.callout.weight(.semibold))
+                                                .font(Theme.TypeScale.listTitleSemibold)
                                             Text(l.tf("voiceprint.sampleCount", profile.sampleCount))
-                                                .font(.caption2.monospacedDigit())
+                                                .font(Theme.TypeScale.metaMono)
                                                 .foregroundStyle(.secondary)
                                                 .padding(.horizontal, 5)
                                                 .padding(.vertical, 1)
@@ -464,7 +464,7 @@ struct SettingsRecordingPage: View {
                                             Text([profile.role, profile.relationship]
                                                 .filter { !$0.isEmpty }
                                                 .joined(separator: " · "))
-                                                .font(.caption)
+                                                .font(Theme.TypeScale.toolbarActionRegular)
                                                 .foregroundStyle(.secondary)
                                         }
                                     }
@@ -472,7 +472,7 @@ struct SettingsRecordingPage: View {
                                     Button {
                                         editingProfile = profile
                                     } label: {
-                                        Image(systemName: "pencil").font(.caption)
+                                        Image(systemName: "pencil").font(Theme.TypeScale.toolbarActionRegular)
                                     }
                                     .buttonStyle(.plain)
                                     .help(l.t("voiceprint.editProfile"))
@@ -489,7 +489,7 @@ struct SettingsRecordingPage: View {
                                                 }
                                             }
                                         } label: {
-                                            Image(systemName: "arrow.triangle.merge").font(.caption)
+                                            Image(systemName: "arrow.triangle.merge").font(Theme.TypeScale.toolbarActionRegular)
                                         }
                                         .menuStyle(.borderlessButton)
                                         .fixedSize()
@@ -499,7 +499,7 @@ struct SettingsRecordingPage: View {
                                     Button(role: .destructive) {
                                         confirmDeleteProfile = profile
                                     } label: {
-                                        Image(systemName: "trash").font(.caption)
+                                        Image(systemName: "trash").font(Theme.TypeScale.toolbarActionRegular)
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -529,7 +529,7 @@ struct SettingsRecordingPage: View {
                                 Text(l.tf("voiceprint.scanFound",
                                           scan.matchedRecordingCount,
                                           scan.matchedSegmentCount))
-                                    .font(.caption)
+                                    .font(Theme.TypeScale.toolbarActionRegular)
                                     .foregroundStyle(Theme.accent)
                                 Button(l.t("voiceprint.scanApply")) {
                                     appState.applyVoiceprintLibraryScan()
@@ -543,7 +543,7 @@ struct SettingsRecordingPage: View {
                                 .controlSize(.small)
                             } else {
                                 Text(l.t("voiceprint.scanNone"))
-                                    .font(.caption)
+                                    .font(Theme.TypeScale.toolbarActionRegular)
                                     .foregroundStyle(.secondary)
                             }
                         }
@@ -612,7 +612,7 @@ struct SettingsRecordingPage: View {
                     .padding(.top, 8)
                 } label: {
                     Text(l.t("settings.advancedPaths"))
-                        .font(.callout.weight(.medium))
+                        .font(Theme.TypeScale.uiControlMedium)
                 }
             } header: {
                 SettingsSectionHeader(
@@ -678,7 +678,7 @@ private struct VoiceprintProfileEditSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(l.t("voiceprint.editProfile"))
-                .font(.title3.weight(.bold))
+                .font(Theme.TypeScale.pageTitle)
             SettingsInputField(title: l.t("voiceprint.name"), text: $name, labelWidth: 96)
             SettingsInputField(title: l.t("voiceprint.role"), text: $role, labelWidth: 96)
             SettingsInputField(title: l.t("voiceprint.relationship"), text: $relationship, labelWidth: 96)

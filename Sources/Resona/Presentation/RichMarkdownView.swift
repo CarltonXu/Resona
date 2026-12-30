@@ -207,9 +207,9 @@ struct RichMarkdownView: View {
         if blocks.isEmpty,
            markdown.contains(where: { !$0.isWhitespace }) {
             Text(String(markdown.prefix(4_000)))
-                .font(.callout)
+                .font(bodyFont)
                 .foregroundStyle(style.primaryText)
-                .lineSpacing(style.isCompact ? 2 : 3)
+                .lineSpacing(style.isCompact ? 2.5 : 3.5)
                 .textSelection(.enabled)
         }
         ForEach(blocks) { block in
@@ -229,9 +229,9 @@ struct RichMarkdownView: View {
                         .fill(style.accent)
                         .frame(width: 3)
                     inlineMarkdown(text)
-                        .font(.callout)
+                        .font(bodyFont)
                         .foregroundStyle(style.primaryText)
-                        .lineSpacing(style.isCompact ? 2 : 3)
+                        .lineSpacing(style.isCompact ? 2.5 : 3.5)
                         .textSelection(.enabled)
                 }
                 .padding(style.isCompact ? 8 : 12)
@@ -243,14 +243,14 @@ struct RichMarkdownView: View {
             case .todo(_, let checked, let text):
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: checked ? "checkmark.square.fill" : "square")
-                        .font(.callout)
+                        .font(bodyFont)
                         .foregroundStyle(checked ? Theme.memoAccent : style.accent)
                         .padding(.top, 2)
                     inlineMarkdown(text)
-                        .font(.callout)
+                        .font(bodyFont)
                         .strikethrough(checked, color: style.secondaryText)
                         .foregroundStyle(checked ? style.secondaryText : style.primaryText)
-                        .lineSpacing(2)
+                        .lineSpacing(2.5)
                         .textSelection(.enabled)
                 }
 
@@ -259,11 +259,11 @@ struct RichMarkdownView: View {
                     Circle()
                         .fill(indent == 0 ? style.accent : style.secondaryText)
                         .frame(width: indent == 0 ? 5 : 4, height: indent == 0 ? 5 : 4)
-                        .padding(.top, 6)
+                        .padding(.top, 7)
                     inlineMarkdown(text)
-                        .font(.callout)
+                        .font(bodyFont)
                         .foregroundStyle(style.primaryText)
-                        .lineSpacing(2)
+                        .lineSpacing(2.5)
                         .textSelection(.enabled)
                 }
                 .padding(.leading, CGFloat(indent) * 14)
@@ -271,21 +271,21 @@ struct RichMarkdownView: View {
             case .ordered(_, let indent, let marker, let text):
                 HStack(alignment: .top, spacing: 6) {
                     Text(marker)
-                        .font(.callout.monospacedDigit().weight(.semibold))
+                        .font(bodyFont.monospacedDigit().weight(.semibold))
                         .foregroundStyle(style.accent)
                     inlineMarkdown(text)
-                        .font(.callout)
+                        .font(bodyFont)
                         .foregroundStyle(style.primaryText)
-                        .lineSpacing(2)
+                        .lineSpacing(2.5)
                         .textSelection(.enabled)
                 }
                 .padding(.leading, CGFloat(indent) * 14)
 
             case .paragraph(_, let text):
                 inlineMarkdown(text)
-                    .font(.callout)
+                    .font(bodyFont)
                     .foregroundStyle(style.primaryText)
-                    .lineSpacing(style.isCompact ? 2 : 3)
+                    .lineSpacing(style.isCompact ? 2.5 : 3.5)
                     .textSelection(.enabled)
 
             case .table(_, let headers, let rows):
@@ -298,11 +298,11 @@ struct RichMarkdownView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     if !lang.isEmpty {
                         Text(lang.uppercased())
-                            .font(.caption2.weight(.semibold))
+                            .font(Theme.TypeScale.metaCaptionSemibold)
                             .foregroundStyle(style.secondaryText)
                     }
                     Text(code)
-                        .font(.system(.caption, design: .monospaced))
+                        .font(Theme.TypeScale.codeBlock)
                         .foregroundStyle(style.primaryText)
                         .textSelection(.enabled)
                 }
@@ -318,14 +318,22 @@ struct RichMarkdownView: View {
         }
     }
 
+    private var bodyFont: Font {
+        style.isCompact ? Theme.TypeScale.compactReading : Theme.TypeScale.readingBody
+    }
+
     private func headingFont(level: Int) -> Font {
         if style.isCompact {
-            return level <= 2 ? .callout.weight(.bold) : .callout.weight(.semibold)
+            switch level {
+            case 1: return Theme.TypeScale.sectionTitle
+            case 2: return Theme.TypeScale.listTitleSemibold
+            default: return Theme.TypeScale.uiControlSemibold
+            }
         }
         switch level {
-        case 1: return .title3.bold()
-        case 2: return .headline
-        default: return .subheadline.weight(.semibold)
+        case 1: return Theme.TypeScale.docH1
+        case 2: return Theme.TypeScale.docH2
+        default: return Theme.TypeScale.sectionTitle
         }
     }
 
@@ -363,7 +371,7 @@ struct RichMarkdownView: View {
             HStack(spacing: 0) {
                 ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
                     inlineMarkdown(header)
-                        .font(.caption.weight(.semibold))
+                        .font(Theme.TypeScale.tableHeader)
                         .foregroundStyle(style.primaryText)
                         .padding(.horizontal, style.isCompact ? 8 : 10)
                         .padding(.vertical, style.isCompact ? 6 : 8)
@@ -378,7 +386,7 @@ struct RichMarkdownView: View {
                     ForEach(0..<headers.count, id: \.self) { cIdx in
                         let cell = cIdx < row.count ? row[cIdx] : ""
                         inlineMarkdown(cell)
-                            .font(.caption)
+                            .font(Theme.TypeScale.tableCell)
                             .foregroundStyle(style.secondaryText)
                             .padding(.horizontal, style.isCompact ? 8 : 10)
                             .padding(.vertical, style.isCompact ? 5 : 7)
@@ -407,10 +415,10 @@ struct RichMarkdownView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.triangle.branch")
-                    .font(.caption.weight(.semibold))
+                    .font(Theme.TypeScale.toolbarActionSemibold)
                     .foregroundStyle(Theme.accent)
                 Text("Flowchart")
-                    .font(.caption.weight(.semibold))
+                    .font(Theme.TypeScale.toolbarActionSemibold)
                     .foregroundStyle(Theme.accent)
             }
 
@@ -421,7 +429,7 @@ struct RichMarkdownView: View {
                             mermaidNodePill(label)
                             if idx < graph.linearSteps.count - 1 {
                                 Image(systemName: "arrow.right")
-                                    .font(.caption2.weight(.bold))
+                                    .font(Theme.TypeScale.metaCaptionSemibold)
                                     .foregroundStyle(Theme.accent)
                             }
                         }
@@ -435,14 +443,14 @@ struct RichMarkdownView: View {
                             mermaidNodePill(edge.from)
                             if let lbl = edge.label, !lbl.isEmpty {
                                 Text(lbl)
-                                    .font(.caption2.weight(.medium))
+                                    .font(Theme.TypeScale.metaCaptionMedium)
                                     .foregroundStyle(.secondary)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(Theme.subtleFill, in: Capsule())
                             }
                             Image(systemName: "arrow.right")
-                                .font(.caption2.weight(.bold))
+                                .font(Theme.TypeScale.metaCaptionSemibold)
                                 .foregroundStyle(Theme.accent)
                             mermaidNodePill(edge.to)
                         }
@@ -450,7 +458,7 @@ struct RichMarkdownView: View {
                 }
             } else {
                 Text(code)
-                    .font(.system(.caption, design: .monospaced))
+                    .font(Theme.TypeScale.codeBlock)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             }
@@ -467,7 +475,7 @@ struct RichMarkdownView: View {
 
     private func mermaidNodePill(_ label: String) -> some View {
         Text(label)
-            .font(.caption.weight(.medium))
+            .font(Theme.TypeScale.toolbarAction)
             .padding(.horizontal, 11)
             .padding(.vertical, 7)
             .background(Theme.surface,

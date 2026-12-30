@@ -23,14 +23,14 @@ struct HomeOverviewCard: View {
                         .fill(Theme.accentTint)
                         .frame(width: 30, height: 30)
                     Image(systemName: "sparkles")
-                        .font(.callout.weight(.semibold))
+                        .font(Theme.TypeScale.uiControlSemibold)
                         .foregroundStyle(Theme.accent)
                 }
                 Text(l.t("home.workspaceTitle"))
-                    .font(.headline)
+                    .font(Theme.TypeScale.pageSubtitleTitle)
                 if library.weeklyRecordingCount > 0 {
                     Text(l.tf("home.weeklyCount", library.weeklyRecordingCount))
-                        .font(.caption.monospacedDigit().weight(.medium))
+                        .font(Theme.TypeScale.toolbarActionMono)
                         .foregroundStyle(Theme.accent)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
@@ -39,11 +39,11 @@ struct HomeOverviewCard: View {
                 Spacer()
                 HStack(spacing: 4) {
                     Text(l.t("home.hotkeyLabel"))
-                        .font(.caption2)
+                        .font(Theme.TypeScale.metaCaption)
                         .foregroundStyle(.secondary)
                     ForEach(settings.memoHotKeyTokens, id: \.self) { token in
                         Text(token)
-                            .font(.caption2.monospaced().weight(.semibold))
+                            .font(Theme.TypeScale.microKeycap)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(Theme.subtleFill,
@@ -69,10 +69,10 @@ struct HomeOverviewCard: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "sparkles")
-                            .font(.caption.weight(.semibold))
+                            .font(Theme.TypeScale.toolbarActionSemibold)
                             .foregroundStyle(Theme.accent)
                         Text(l.t("home.setupAIHint"))
-                            .font(.caption.weight(.medium))
+                            .font(Theme.TypeScale.toolbarAction)
                             .foregroundStyle(Theme.accent)
                         Spacer()
                     }
@@ -98,12 +98,12 @@ struct HomeOverviewCard: View {
 
             HStack(spacing: 8) {
                 Image(systemName: "internaldrive")
-                    .font(.caption2)
+                    .font(Theme.TypeScale.metaCaption)
                     .foregroundStyle(.tertiary)
                 Text(l.tf("home.storageFootprint",
                           appState.currentDataDirectoryURL.lastPathComponent,
                           RecordingStore.formatBytes(library.storageBytes)))
-                    .font(.caption2)
+                    .font(Theme.TypeScale.metaCaption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer()
@@ -112,7 +112,7 @@ struct HomeOverviewCard: View {
                     openWindow(id: "settings")
                 } label: {
                     Text(l.t("home.manageStorage"))
-                        .font(.caption2.weight(.semibold))
+                        .font(Theme.TypeScale.metaCaptionSemibold)
                         .foregroundStyle(Theme.accent)
                 }
                 .buttonStyle(.plain)
@@ -140,21 +140,21 @@ struct HomeOverviewCard: View {
                         .fill(Theme.accent.opacity(isDropTargeted ? 0.22 : 0.12))
                         .frame(width: 34, height: 34)
                     Image(systemName: "square.and.arrow.down.fill")
-                        .font(.callout.weight(.semibold))
+                        .font(Theme.TypeScale.uiControlSemibold)
                         .foregroundStyle(Theme.accent)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(l.t("home.dropzoneTitle"))
-                        .font(.subheadline.weight(.semibold))
+                        .font(Theme.TypeScale.sectionTitle)
                         .foregroundStyle(.primary)
                     Text(l.t("home.dropzoneSubtitle"))
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
                 Spacer()
                 Text(l.t("home.dropzoneButton"))
-                    .font(.caption.weight(.semibold))
+                    .font(Theme.TypeScale.toolbarActionSemibold)
                     .foregroundStyle(Theme.accent)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
@@ -216,7 +216,7 @@ struct HomeOverviewCard: View {
     private var recentRecordingsPanel: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(l.t("home.recentTitle"))
-                .font(.subheadline.weight(.semibold))
+                .font(Theme.TypeScale.sectionTitle)
                 .foregroundStyle(.secondary)
             ForEach(library.recordings.prefix(4)) { rec in
                 let color = rec.kind.accentColor
@@ -225,30 +225,30 @@ struct HomeOverviewCard: View {
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: rec.kind.systemImage)
-                            .font(.caption.weight(.semibold))
+                            .font(Theme.TypeScale.toolbarActionSemibold)
                             .foregroundStyle(color)
                             .frame(width: 26, height: 26)
                             .background(color.opacity(0.12),
                                         in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        VStack(alignment: .leading, spacing: 1) {
+                        VStack(alignment: .leading, spacing: 2) {
                             Text(rec.title)
-                                .font(.callout.weight(.medium))
+                                .font(Theme.TypeScale.listTitle)
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
                             HStack(spacing: 6) {
                                 Text(MainView.rowDateFormatter.string(from: rec.startedAt))
-                                    .font(.caption2.monospacedDigit())
+                                    .font(Theme.TypeScale.metaMono)
                                     .foregroundStyle(.secondary)
                                 if let endedAt = rec.endedAt, endedAt > rec.startedAt {
                                     Text("· \(Self.durationText(endedAt.timeIntervalSince(rec.startedAt)))")
-                                        .font(.caption2.monospacedDigit())
+                                        .font(Theme.TypeScale.metaMono)
                                         .foregroundStyle(.secondary)
                                 }
                             }
                         }
                         Spacer()
                         Image(systemName: "chevron.right")
-                            .font(.caption2)
+                            .font(Theme.TypeScale.metaCaption)
                             .foregroundStyle(.tertiary)
                     }
                     .padding(.horizontal, 10)
@@ -266,7 +266,7 @@ struct HomeOverviewCard: View {
     private var recentSproutsPanel: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(l.t("home.sproutsTitle"))
-                .font(.subheadline.weight(.semibold))
+                .font(Theme.TypeScale.sectionTitle)
                 .foregroundStyle(.secondary)
             ForEach(Array(library.recentSprouts.enumerated()), id: \.offset) { _, sprout in
                 Button {
@@ -275,15 +275,15 @@ struct HomeOverviewCard: View {
                 } label: {
                     HStack(spacing: 9) {
                         Image(systemName: sprout.isTodo ? "checkmark.square" : "sparkle")
-                            .font(.caption.weight(.semibold))
+                            .font(Theme.TypeScale.toolbarActionSemibold)
                             .foregroundStyle(sprout.isTodo ? Theme.accent : .orange)
                         RichMarkdownView.inlineText(sprout.text)
-                            .font(.callout)
+                            .font(Theme.TypeScale.listRowRegular)
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                         Spacer()
                         Image(systemName: "arrow.up.right")
-                            .font(.caption2)
+                            .font(Theme.TypeScale.metaCaption)
                             .foregroundStyle(.tertiary)
                     }
                     .padding(.horizontal, 10)
@@ -301,7 +301,7 @@ struct HomeOverviewCard: View {
     private var emptyOnboardingGuide: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(l.t("home.tipsTitle"))
-                .font(.subheadline.weight(.semibold))
+                .font(Theme.TypeScale.sectionTitle)
                 .foregroundStyle(.secondary)
             HStack(alignment: .top, spacing: 12) {
                 guideStepTile(
@@ -331,17 +331,17 @@ struct HomeOverviewCard: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 7) {
                 Text(step)
-                    .font(.caption2.bold().monospacedDigit())
+                    .font(Theme.TypeScale.microBadgeBold.monospacedDigit())
                     .foregroundStyle(color)
-                    .frame(width: 18, height: 18)
+                    .frame(width: 20, height: 20)
                     .background(color.opacity(0.14), in: Circle())
                 Text(title)
-                    .font(.subheadline.weight(.semibold))
+                    .font(Theme.TypeScale.listTitleSemibold)
             }
             Text(detail)
-                .font(.callout)
+                .font(Theme.TypeScale.uiControl)
                 .foregroundStyle(.secondary)
-                .lineSpacing(2)
+                .lineSpacing(2.5)
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -369,10 +369,10 @@ struct HomeOverviewCard: View {
         if !micOK || !screenOK || !axOK {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.shield")
-                    .font(.caption.weight(.semibold))
+                    .font(Theme.TypeScale.toolbarActionSemibold)
                     .foregroundStyle(.orange)
                 Text(l.t("home.permTitle"))
-                    .font(.callout.weight(.semibold))
+                    .font(Theme.TypeScale.uiControlSemibold)
                 Spacer(minLength: 4)
                 if !micOK {
                     permissionBadgeButton(l.t("home.permMic"), pane: "Privacy_Microphone")
@@ -405,7 +405,7 @@ struct HomeOverviewCard: View {
                 Text(l.t("home.permGrant"))
                     .foregroundStyle(.orange)
             }
-            .font(.caption.weight(.semibold))
+            .font(Theme.TypeScale.toolbarActionSemibold)
             .padding(.horizontal, 8)
             .padding(.vertical, 3.5)
             .background(Theme.subtleFill, in: Capsule())
@@ -426,10 +426,10 @@ struct HomeOverviewCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: "checklist")
-                        .font(.caption.weight(.semibold))
+                        .font(Theme.TypeScale.toolbarActionSemibold)
                         .foregroundStyle(Theme.accent)
                     Text(l.t("home.actionItemsTitle"))
-                        .font(.callout.weight(.semibold))
+                        .font(Theme.TypeScale.uiControlSemibold)
                     Spacer()
                 }
                 ForEach(items) { item in
@@ -438,15 +438,15 @@ struct HomeOverviewCard: View {
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "square")
-                                .font(.caption)
+                                .font(Theme.TypeScale.toolbarActionRegular)
                                 .foregroundStyle(.secondary)
                             Text(item.text)
-                                .font(.callout)
+                                .font(Theme.TypeScale.uiControl)
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
                             Spacer(minLength: 6)
                             Text(item.recordingTitle)
-                                .font(.caption)
+                                .font(Theme.TypeScale.metaCaption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
@@ -499,7 +499,7 @@ struct StatusCard: View {
                     Image(systemName: "cpu.fill")
                         .foregroundStyle(.orange)
                     Text(l.t("status.noModelBanner"))
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button(l.t("status.chooseModelDir")) {
@@ -526,7 +526,7 @@ struct StatusCard: View {
                     Image(systemName: "mic.slash.fill")
                         .foregroundStyle(.orange)
                     Text(l.t("status.noMicBanner"))
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                     Spacer()
                 }
@@ -539,7 +539,7 @@ struct StatusCard: View {
                     Image(systemName: "lock.shield.fill")
                         .foregroundStyle(.orange)
                     Text(l.t("mic.deniedBanner"))
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button(l.t("mic.openSettings")) {
@@ -593,10 +593,10 @@ struct StatusCard: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: isOn ? iconOn : iconOff)
-                    .font(.caption2.weight(.semibold))
+                    .font(Theme.TypeScale.metaCaptionSemibold)
                     .foregroundStyle(isOn ? color : .secondary)
                 Text(title)
-                    .font(.caption.weight(.medium))
+                    .font(Theme.TypeScale.toolbarAction)
                     .foregroundStyle(isOn ? .primary : .secondary)
                     .lineLimit(1)
                 LiveLevelBars(meter: meter, isSystem: isSystem, isOn: isOn, color: color)
@@ -633,10 +633,10 @@ struct StatusCard: View {
                             .frame(width: 8, height: 8)
                     }
                     Text(statusTitle)
-                        .font(.title3.weight(.semibold))
+                        .font(Theme.TypeScale.liveStatusTitle)
                     if session.isActive || session.isFinalizing {
                         LiveElapsedText(meter: session.meter)
-                            .font(.callout.monospacedDigit().weight(.semibold))
+                            .font(Theme.TypeScale.uiControlMono)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2)
                             .background(Theme.subtleFill, in: Capsule())
@@ -681,7 +681,7 @@ struct StatusCard: View {
 
                 HStack(spacing: 8) {
                     Text(appState.translationStatus)
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                     if intelligence.isConfigured && (!session.isActive || session.currentKind == .meeting) {
                         Button {
@@ -690,9 +690,9 @@ struct StatusCard: View {
                             HStack(spacing: 4) {
                                 Image(systemName: session.sessionTranslateEnabled
                                       ? "character.bubble.fill" : "character.bubble")
-                                    .font(.system(size: 10, weight: .semibold))
+                                    .font(Theme.TypeScale.metaCaptionSemibold)
                                 Text(l.t("session.liveTranslate"))
-                                    .font(.caption2.weight(.semibold))
+                                    .font(Theme.TypeScale.metaCaptionSemibold)
                             }
                             .foregroundStyle(session.sessionTranslateEnabled ? Theme.accent : .secondary)
                             .padding(.horizontal, 7)
@@ -772,7 +772,7 @@ struct StatusCard: View {
                 ProgressView()
                     .controlSize(.small)
                 Text(l.t("session.finalizingHint"))
-                    .font(.callout.weight(.medium))
+                    .font(Theme.TypeScale.uiControlMedium)
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 12)
@@ -790,7 +790,7 @@ struct StatusCard: View {
                 session.toggle(kind: .meeting)
             } label: {
                 Label(l.t("session.startMeeting"), systemImage: "mic.fill")
-                    .font(.callout.weight(.semibold))
+                    .font(Theme.TypeScale.uiControlSemibold)
                     .foregroundStyle(.white)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
@@ -809,12 +809,12 @@ struct StatusCard: View {
                 let hotKeyText = settings.memoHotKeyTokens.joined()
                 HStack(spacing: 5) {
                     Image(systemName: "waveform.badge.mic")
-                        .font(.caption.weight(.semibold))
+                        .font(Theme.TypeScale.toolbarActionSemibold)
                     Text(l.t("session.memo"))
-                        .font(.callout.weight(.semibold))
+                        .font(Theme.TypeScale.uiControlSemibold)
                     if !hotKeyText.isEmpty {
                         Text(hotKeyText)
-                            .font(.caption2.monospaced().weight(.semibold))
+                            .font(Theme.TypeScale.microKeycap)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1.5)
                             .background(Theme.memoAccent.opacity(0.14),
@@ -841,7 +841,7 @@ struct StatusCard: View {
                 session.chooseAndImportMedia()
             } label: {
                 Label(l.t("import.button"), systemImage: "square.and.arrow.down")
-                    .font(.callout.weight(.medium))
+                    .font(Theme.TypeScale.toolbarAction)
             }
             .buttonStyle(SoftButtonStyle())
             .focusEffectDisabled()

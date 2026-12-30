@@ -223,7 +223,7 @@ struct PetChatContainerView: View {
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(perception.attached?.sourceLabel ?? l.tf("askPet.title", voice.petName))
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(Theme.TypeScale.uiControlSemibold)
                     .foregroundStyle(pal.primaryText)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -234,7 +234,7 @@ struct PetChatContainerView: View {
                               : pal.placeholder)
                         .frame(width: 6, height: 6)
                     Text(statusText)
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(Theme.TypeScale.metaCaptionMedium)
                         .foregroundStyle(pal.secondaryText)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -396,7 +396,7 @@ struct PetChatContainerView: View {
                             Text(desktopAutomation.statusLine
                                  ?? intelligence.agentHub.activeToolStatus
                                  ?? l.t("askPet.thinking"))
-                                .font(.caption.weight(.medium))
+                                .font(Theme.TypeScale.toolbarAction)
                                 .foregroundStyle(pal.secondaryText)
                             Spacer(minLength: 0)
                         }
@@ -447,7 +447,7 @@ struct PetChatContainerView: View {
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(l.t("askPet.emptyTitle"))
-                .font(.system(size: 13, weight: .semibold))
+                .font(Theme.TypeScale.listTitleSemibold)
                 .foregroundStyle(pal.primaryText)
                 .padding(.horizontal, 2)
             VStack(spacing: 6) {
@@ -484,17 +484,17 @@ struct PetChatContainerView: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: icon)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(Theme.TypeScale.toolbarAction)
                     .foregroundStyle(pal.accentText)
                     .frame(width: 18)
                 Text(text)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(Theme.TypeScale.uiControlMedium)
                     .foregroundStyle(pal.primaryText)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 4)
                 Image(systemName: sendImmediately ? "arrow.up.circle" : "pencil")
-                    .font(.system(size: 11.5))
+                    .font(Theme.TypeScale.metaCaption)
                     .foregroundStyle(pal.placeholder)
             }
             .padding(.horizontal, 11)
@@ -518,16 +518,16 @@ struct PetChatContainerView: View {
                     ProgressView()
                         .controlSize(.mini)
                     Text(l.t("askPet.traceRunning"))
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(Theme.TypeScale.toolbarActionSemibold)
                         .foregroundStyle(pal.primaryText)
                     Text("·")
                         .foregroundStyle(pal.placeholder)
                     Text(l.tf("askPet.traceStepsCount", steps.count))
-                        .font(.system(size: 11, weight: .medium))
+                        .font(Theme.TypeScale.metaCaptionMedium)
                         .foregroundStyle(pal.secondaryText)
                     Spacer(minLength: 4)
                     Text(String(format: "%.1fs", elapsed))
-                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .font(Theme.TypeScale.metaMono)
                         .foregroundStyle(pal.secondaryText)
                 }
             }
@@ -565,24 +565,24 @@ struct PetChatContainerView: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "point.3.connected.trianglepath.dotted")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(Theme.TypeScale.toolbarActionSemibold)
                         .foregroundStyle(pal.accentText)
                     Text(l.t("askPet.traceTitle"))
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(Theme.TypeScale.toolbarActionSemibold)
                         .foregroundStyle(pal.primaryText)
                     Text("·")
                         .foregroundStyle(pal.placeholder)
                     Text(l.tf("askPet.traceStepsCount", steps.count))
-                        .font(.system(size: 11, weight: .medium))
+                        .font(Theme.TypeScale.metaCaptionMedium)
                         .foregroundStyle(pal.secondaryText)
                     if !durationLabel.isEmpty {
                         Text("· \(durationLabel)")
-                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .font(Theme.TypeScale.metaMono)
                             .foregroundStyle(pal.placeholder)
                     }
                     Spacer(minLength: 4)
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(Theme.TypeScale.microBadge)
                         .foregroundStyle(pal.secondaryText)
                 }
                 .padding(.horizontal, 9)
@@ -618,18 +618,18 @@ struct PetChatContainerView: View {
                         }
                     }
                     Image(systemName: stepKindSymbol(step.kind))
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(Theme.TypeScale.metaCaptionMedium)
                         .foregroundStyle(pal.secondaryText)
                         .frame(width: 14, height: 14)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(step.title)
-                            .font(.system(size: 11, weight: .medium))
+                            .font(Theme.TypeScale.toolbarAction)
                             .foregroundStyle(step.status == .failed ? Color.orange : pal.primaryText)
                             .lineLimit(1)
                             .truncationMode(.tail)
                         if let detail = step.detail, !detail.isEmpty {
                             Text(detail)
-                                .font(.system(size: 10))
+                                .font(Theme.TypeScale.metaCaption)
                                 .foregroundStyle(pal.secondaryText)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
@@ -639,7 +639,7 @@ struct PetChatContainerView: View {
                     if let fin = step.finishedAt {
                         let ms = max(0, Int((fin.timeIntervalSince(step.startedAt) * 1000).rounded()))
                         Text(ms < 1000 ? "\(ms)ms" : String(format: "%.1fs", Double(ms) / 1000.0))
-                            .font(.system(size: 10).monospacedDigit())
+                            .font(Theme.TypeScale.metaCaption.monospacedDigit())
                             .foregroundStyle(pal.placeholder)
                     }
                 }
@@ -656,15 +656,15 @@ struct PetChatContainerView: View {
                 .scaleEffect(0.75)
         case .done:
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 10.5))
+                .font(Theme.TypeScale.metaCaption)
                 .foregroundStyle(Color(red: 0.05, green: 0.72, blue: 0.56))
         case .failed:
             Image(systemName: "xmark.circle.fill")
-                .font(.system(size: 10.5))
+                .font(Theme.TypeScale.metaCaption)
                 .foregroundStyle(Color.orange)
         case .cancelled:
             Image(systemName: "minus.circle.fill")
-                .font(.system(size: 10.5))
+                .font(Theme.TypeScale.metaCaption)
                 .foregroundStyle(pal.placeholder)
         }
     }
@@ -700,7 +700,7 @@ struct PetChatContainerView: View {
                     .fill(pal.accentText)
                     .frame(width: 5, height: 5)
                 Text(l.t("askPet.streamingLabel"))
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(Theme.TypeScale.metaCaptionMedium)
                     .foregroundStyle(pal.placeholder)
             }
         }
@@ -714,8 +714,8 @@ struct PetChatContainerView: View {
             HStack {
                 Spacer(minLength: 42)
                 Text(message.text)
-                    .font(.system(size: 13))
-                    .lineSpacing(2)
+                    .font(Theme.TypeScale.listRowRegular)
+                    .lineSpacing(2.5)
                     .foregroundStyle(pal.userText)
                     .textSelection(.enabled)
                     .padding(.horizontal, 12)
@@ -738,12 +738,12 @@ struct PetChatContainerView: View {
                 }
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(Theme.TypeScale.toolbarActionSemibold)
                         .foregroundStyle(.orange)
                         .padding(.top, 2)
                     Text(message.text)
-                        .font(.system(size: 13))
-                        .lineSpacing(2)
+                        .font(Theme.TypeScale.listRowRegular)
+                        .lineSpacing(2.5)
                         .foregroundStyle(pal.primaryText)
                         .textSelection(.enabled)
                     Spacer(minLength: 0)
@@ -783,7 +783,7 @@ struct PetChatContainerView: View {
                                 : l.t("reply.copy"),
                             systemImage: copiedID == message.id
                                 ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(Theme.TypeScale.toolbarAction)
                             .foregroundStyle(copiedID == message.id ? pal.accentText : pal.secondaryText)
                     }
                     .buttonStyle(.plain)
@@ -795,7 +795,7 @@ struct PetChatContainerView: View {
                             l.t(isReadingThis ? "askPet.stopReading" : "askPet.readAloud"),
                             systemImage: isReadingThis
                                 ? "stop.circle.fill" : "speaker.wave.2")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(Theme.TypeScale.toolbarAction)
                             .foregroundStyle(isReadingThis ? Color.orange : pal.secondaryText)
                     }
                     .buttonStyle(.plain)
@@ -816,7 +816,7 @@ struct PetChatContainerView: View {
                                     : l.t("reply.fillInput"),
                                 systemImage: filledID == message.id
                                     ? "checkmark" : "square.and.pencil")
-                                .font(.system(size: 11, weight: .medium))
+                                .font(Theme.TypeScale.toolbarAction)
                                 .foregroundStyle(filledID == message.id ? pal.accentText : pal.secondaryText)
                         }
                         .buttonStyle(.plain)
@@ -839,16 +839,16 @@ struct PetChatContainerView: View {
             Image(systemName: voice.isCommandListening
                   ? "waveform"
                   : (voice.isSpeaking ? "speaker.wave.2.fill" : "ellipsis.bubble.fill"))
-                .font(.caption.weight(.semibold))
+                .font(Theme.TypeScale.toolbarActionSemibold)
                 .foregroundStyle(voice.isCommandListening ? Color.red : pal.accentText)
             Text(continuousBannerLabel)
-                .font(.caption.weight(.medium))
+                .font(Theme.TypeScale.toolbarAction)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
             Spacer(minLength: 4)
             if voice.isCommandListening && !voice.partialText.isEmpty {
                 Text(voice.partialText)
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             } else {
@@ -860,7 +860,7 @@ struct PetChatContainerView: View {
                 } label: {
                     let isWakeOnly = VoiceBargeInMode.from(settings.voiceBargeInMode) == .wakeOnly
                     Text(l.t(isWakeOnly ? "voice.bargeInWakeOnly" : "voice.bargeInAuto"))
-                        .font(.caption2.weight(.medium))
+                        .font(Theme.TypeScale.metaCaptionMedium)
                         .foregroundStyle(isWakeOnly ? .orange : pal.secondaryText)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
@@ -873,7 +873,7 @@ struct PetChatContainerView: View {
                 voice.stopContinuousVoice(feedback: nil)
             }
             .buttonStyle(.plain)
-            .font(.caption.weight(.semibold))
+            .font(Theme.TypeScale.toolbarActionSemibold)
             .foregroundStyle(pal.accentText)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
@@ -904,10 +904,10 @@ struct PetChatContainerView: View {
         if let pending = desktopAutomation.pendingConfirmation {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.shield.fill")
-                    .font(.system(size: 12))
+                    .font(Theme.TypeScale.toolbarAction)
                     .foregroundStyle(.orange)
                 Text(pending.message)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(Theme.TypeScale.toolbarAction)
                     .foregroundStyle(pal.primaryText)
                     .lineLimit(2)
                 Spacer(minLength: 4)
@@ -915,7 +915,7 @@ struct PetChatContainerView: View {
                     desktopAutomation.resolveConfirmation(approved: false)
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .medium))
+                .font(Theme.TypeScale.metaCaptionMedium)
                 .foregroundStyle(pal.secondaryText)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
@@ -925,7 +925,7 @@ struct PetChatContainerView: View {
                     desktopAutomation.resolveConfirmation(approved: true)
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .semibold))
+                .font(Theme.TypeScale.metaCaptionSemibold)
                 .foregroundStyle(.white)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
@@ -940,12 +940,12 @@ struct PetChatContainerView: View {
                     .controlSize(.small)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(desktopAutomation.statusLine ?? l.t("desktop.running"))
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(Theme.TypeScale.toolbarActionSemibold)
                         .foregroundStyle(pal.primaryText)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Text(l.t("desktop.escHint"))
-                        .font(.system(size: 10))
+                        .font(Theme.TypeScale.metaCaption)
                         .foregroundStyle(pal.secondaryText)
                         .lineLimit(1)
                 }
@@ -957,7 +957,7 @@ struct PetChatContainerView: View {
                         Image(systemName: "stop.fill")
                             .font(.system(size: 9))
                         Text("Esc×2")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(Theme.TypeScale.microBadge)
                     }
                     .foregroundStyle(.white)
                     .padding(.horizontal, 8)
@@ -978,7 +978,7 @@ struct PetChatContainerView: View {
             ZStack(alignment: .topLeading) {
                 if draft.isEmpty {
                     Text(l.t("askPet.placeholder"))
-                        .font(.system(size: 13))
+                        .font(Theme.TypeScale.listRowRegular)
                         .foregroundStyle(pal.placeholder)
                         .lineLimit(2)
                         .padding(.leading, 5)
@@ -1090,16 +1090,16 @@ struct PetChatContainerView: View {
                     .frame(width: 7, height: 7)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(l.tf("videoWatch.watchingStatus", videoWatch.keyframesCount))
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(Theme.TypeScale.toolbarActionSemibold)
                         .foregroundStyle(pal.primaryText)
                         .lineLimit(1)
                     if let countdown = videoWatch.silenceCountdownSeconds {
                         Text(l.tf("videoWatch.countdown", countdown))
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(Theme.TypeScale.metaCaptionMedium)
                             .foregroundStyle(.orange)
                     } else if let note = videoWatch.latestVisualNote, !note.isEmpty {
                         Text(note)
-                            .font(.system(size: 10.5))
+                            .font(Theme.TypeScale.metaCaption)
                             .foregroundStyle(pal.secondaryText)
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -1111,7 +1111,7 @@ struct PetChatContainerView: View {
                         videoWatch.dismissCountdown()
                     }
                     .buttonStyle(.plain)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(Theme.TypeScale.metaCaptionMedium)
                     .foregroundStyle(pal.secondaryText)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
@@ -1121,7 +1121,7 @@ struct PetChatContainerView: View {
                     Task { await videoWatch.stopAndAnalyze() }
                 } label: {
                     Text(l.t("videoWatch.stopCTA"))
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(Theme.TypeScale.metaCaptionSemibold)
                         .foregroundStyle(.white)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
@@ -1133,17 +1133,17 @@ struct PetChatContainerView: View {
                 ProgressView()
                     .controlSize(.small)
                 Text(l.t("videoWatch.statusAnalyzing"))
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(Theme.TypeScale.toolbarAction)
                     .foregroundStyle(pal.secondaryText)
                     .lineLimit(1)
                 Spacer(minLength: 0)
 
             default:
                 Image(systemName: "play.rectangle.fill")
-                    .font(.system(size: 12))
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(pal.accentText)
                 Text(l.t("videoWatch.startCTA"))
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(Theme.TypeScale.toolbarAction)
                     .foregroundStyle(pal.primaryText)
                     .lineLimit(1)
                 Spacer(minLength: 4)
@@ -1222,7 +1222,7 @@ private struct PetChatInputView: NSViewRepresentable {
         scroll.hasHorizontalScroller = false
         let textView = NSTextView()
         textView.delegate = context.coordinator
-        textView.font = .systemFont(ofSize: 13)
+        textView.font = Theme.TypeScale.petInputNS
         textView.textColor = .labelColor
         textView.insertionPointColor =
             NSColor(red: 0.36, green: 0.32, blue: 0.95, alpha: 1)

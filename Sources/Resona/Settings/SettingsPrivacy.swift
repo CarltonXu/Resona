@@ -172,7 +172,7 @@ struct SettingsPrivacyPage: View {
 
                 SettingsCard {
                     Text(l.t("settings.privacyNote"))
-                        .font(.callout)
+                        .font(Theme.TypeScale.uiControl)
                         .foregroundStyle(.secondary)
 
                     SettingsRowDivider()
@@ -253,11 +253,11 @@ struct SettingsPrivacyPage: View {
 
                     Text(l.tf("settings.storageUsed",
                               RecordingStore.formatBytes(library.storageBytes)))
-                        .font(.callout)
+                        .font(Theme.TypeScale.uiControl)
                         .settingsAnchor("privacy.storageUsed", highlightID: highlightID)
 
                     Text(appState.currentDataDirectoryURL.path)
-                        .font(.caption.monospaced())
+                        .font(Theme.TypeScale.toolbarCode)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)

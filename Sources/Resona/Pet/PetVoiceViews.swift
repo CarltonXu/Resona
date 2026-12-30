@@ -38,7 +38,7 @@ struct PetVoiceSettingsSection: View {
             .settingsAnchor("pet.name", highlightID: highlightID)
 
             Text(l.tf("voice.nameHint", name, name))
-                .font(.caption)
+                .font(Theme.TypeScale.toolbarActionRegular)
                 .foregroundStyle(.secondary)
 
             SettingsRowDivider()
@@ -58,7 +58,7 @@ struct PetVoiceSettingsSection: View {
                 .settingsAnchor("pet.wakeTest", highlightID: highlightID)
 
             Text(l.t("voice.privacy"))
-                .font(.caption)
+                .font(Theme.TypeScale.toolbarActionRegular)
                 .foregroundStyle(.secondary)
 
             if voice.status == .downloadingModel || voice.status == .modelMissing {
@@ -66,7 +66,7 @@ struct PetVoiceSettingsSection: View {
                 if setup.setupRunning {
                     ProgressView(value: setup.setupProgress)
                     Text(setup.setupStatus)
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                 } else {
                     HStack(spacing: 10) {
@@ -180,7 +180,7 @@ struct PetVoiceSettingsSection: View {
                 if let ok = voice.ttsTestSuccess, !voice.ttsTestMessage.isEmpty {
                     Label(voice.ttsTestMessage,
                           systemImage: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(ok ? .green : Theme.recordRed)
                         .lineLimit(2)
                 }
@@ -188,7 +188,7 @@ struct PetVoiceSettingsSection: View {
             }
 
             Text(l.tf("voice.gestureHint", name, name))
-                .font(.caption)
+                .font(Theme.TypeScale.toolbarActionRegular)
                 .foregroundStyle(.secondary)
         } header: {
             SettingsSectionHeader(
@@ -215,7 +215,7 @@ struct PetVoiceSettingsSection: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Text(l.tf("voice.wakeTest", name, name))
-                    .font(.caption.weight(.medium))
+                    .font(Theme.TypeScale.toolbarAction)
                 PetWakeLevelMeter(meterState: voice.meterState)
                 Button(l.t("voice.wakeRecheck")) {
                     voice.recheckWake()
@@ -223,7 +223,7 @@ struct PetVoiceSettingsSection: View {
                 .controlSize(.small)
             }
             Text(wakeDiagText)
-                .font(.caption)
+                .font(Theme.TypeScale.toolbarActionRegular)
                 .foregroundStyle(.secondary)
         }
     }
@@ -335,7 +335,7 @@ struct PetVoiceSettingsSection: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         Text(l.t("voice.ttsPresetVoices"))
-                            .font(.caption2)
+                            .font(Theme.TypeScale.metaCaption)
                             .foregroundStyle(.secondary)
                         ForEach(activeProvider.presetVoices, id: \.self) { preset in
                             let selected = settings.ttsVoice == preset
@@ -343,7 +343,7 @@ struct PetVoiceSettingsSection: View {
                                 settings.ttsVoice = preset
                             }
                             .buttonStyle(.plain)
-                            .font(.caption2.weight(selected ? .semibold : .medium))
+                            .font(selected ? Theme.TypeScale.metaCaptionSemibold : Theme.TypeScale.metaCaptionMedium)
                             .foregroundStyle(selected ? .white : Theme.accent)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
@@ -366,18 +366,18 @@ struct PetVoiceSettingsSection: View {
                 .settingsAnchor("pet.ttsStyle", highlightID: highlightID)
             }
             Text(ttsProviderHint(for: activeProvider))
-                .font(.caption)
+                .font(Theme.TypeScale.toolbarActionRegular)
                 .foregroundStyle(.secondary)
         }
         if activeProvider == .openai || activeProvider == .elevenlabs || activeProvider == .minimax || activeProvider == .sherpa {
             SettingsRowDivider()
             HStack(spacing: 14) {
                 Text(l.t("voice.ttsSpeed"))
-                    .font(.callout)
+                    .font(Theme.TypeScale.listRowRegular)
                     .frame(width: 152, alignment: .leading)
                 Slider(value: $settings.ttsSpeed, in: 0.7...1.5, step: 0.05)
                 Text("\(settings.ttsSpeed, specifier: "%.2g")×")
-                    .font(.callout.monospacedDigit())
+                    .font(Theme.TypeScale.uiControlMono.weight(.regular))
                     .foregroundStyle(.secondary)
                     .frame(width: 44, alignment: .trailing)
             }
@@ -396,7 +396,7 @@ struct PetVoiceSettingsSection: View {
             ) {
                 HStack(spacing: 8) {
                     Text("#\(settings.ttsSherpaSpeakerID)")
-                        .font(.callout.monospacedDigit().weight(.medium))
+                        .font(Theme.TypeScale.uiControlMono)
                         .frame(minWidth: 36, alignment: .trailing)
                     Stepper(
                         "",
@@ -424,7 +424,7 @@ struct PetVoiceSettingsSection: View {
             .settingsAnchor("pet.ttsSherpaDir", highlightID: highlightID)
             sherpaModelStatusRow
             Text(l.t("voice.ttsSherpaSetupSteps"))
-                .font(.caption)
+                .font(Theme.TypeScale.toolbarActionRegular)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -434,11 +434,11 @@ struct PetVoiceSettingsSection: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Text(l.t("voice.ttsSherpaPresetsTitle"))
-                    .font(.callout.weight(.medium))
+                    .font(Theme.TypeScale.listTitleSemibold)
                 Spacer()
                 Toggle(l.t("setup.mirror"), isOn: $setup.setupUseMirror)
                     .toggleStyle(.checkbox)
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
             }
 
             ForEach(SherpaTTSPreset.allCases) { preset in
@@ -456,16 +456,16 @@ struct PetVoiceSettingsSection: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(l.t(preset.titleKey))
-                                .font(.callout.weight(.semibold))
+                                .font(Theme.TypeScale.listTitleSemibold)
                             Text(preset.sizeLabel)
-                                .font(.caption2.monospacedDigit())
+                                .font(Theme.TypeScale.metaMono)
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1)
                                 .background(Theme.subtleFill, in: Capsule())
                         }
                         Text(l.t(preset.descKey))
-                            .font(.caption)
+                            .font(Theme.TypeScale.toolbarActionRegular)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
                     }
@@ -480,7 +480,7 @@ struct PetVoiceSettingsSection: View {
                         .controlSize(.small)
                     } else if selected && installed {
                         Label(l.t("voice.ttsSherpaInUse"), systemImage: "checkmark.circle.fill")
-                            .font(.caption.weight(.semibold))
+                            .font(Theme.TypeScale.toolbarActionSemibold)
                             .foregroundStyle(.green)
                     } else if installed {
                         Button(l.t("voice.ttsSherpaUse")) {
@@ -511,11 +511,11 @@ struct PetVoiceSettingsSection: View {
 
             if case .running(.sherpaTTS) = setup.phase {
                 Text(setup.setupStatus + (setup.setupDetail.isEmpty ? "" : " · \(setup.setupDetail)"))
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(.secondary)
             } else if case .failed = setup.phase, !setup.setupStatus.isEmpty {
                 Text(setup.setupStatus)
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(Theme.recordRed)
             }
         }
@@ -538,10 +538,10 @@ struct PetVoiceSettingsSection: View {
                     : "\(modelName), tokens.txt, \(extras)"
                 HStack(alignment: .top, spacing: 6) {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.green)
                     Text(l.t("voice.ttsSherpaReadyPrefix") + summary)
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -549,10 +549,10 @@ struct PetVoiceSettingsSection: View {
                 let issue = SherpaTTSEngine.diagnoseMissingFiles(in: dir)
                 HStack(alignment: .top, spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.orange)
                     Text(l.tf("voice.ttsSherpaMissingFiles", issue))
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -575,7 +575,7 @@ struct PetVoiceSettingsSection: View {
             Image(systemName: statusIcon)
                 .foregroundStyle(statusColor)
             Text(statusText)
-                .font(.caption.weight(.medium))
+                .font(Theme.TypeScale.toolbarAction)
                 .foregroundStyle(.secondary)
         }
     }
@@ -661,12 +661,12 @@ struct PetVoiceBubbleView: View {
                         .background(Theme.accent, in: Circle())
                 }
                 Text(voice.isCommandListening ? l.t("voice.listeningTitle") : voice.petName)
-                    .font(.caption.weight(.semibold))
+                    .font(Theme.TypeScale.toolbarActionSemibold)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 if voice.continuousVoiceMode {
                     Text(voice.isSpeaking ? l.t("voice.bargeInTip") : l.t("voice.continuousToggle"))
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(Theme.TypeScale.microBadge)
                         .foregroundStyle(Theme.accent)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -709,8 +709,8 @@ struct PetVoiceBubbleView: View {
                         maxChars: 110
                     )
                     Text(transcript)
-                        .font(.callout)
-                        .lineSpacing(2)
+                        .font(Theme.TypeScale.uiControl)
+                        .lineSpacing(2.5)
                         .foregroundStyle(voice.partialText.isEmpty ? .secondary : .primary)
                         .lineLimit(4)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -718,13 +718,13 @@ struct PetVoiceBubbleView: View {
                 .frame(maxHeight: .infinity, alignment: .center)
 
                 Text(l.t("voice.listeningHint"))
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(Theme.TypeScale.metaCaptionMedium)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
             } else {
                 Text(voice.bubbleText ?? (voice.isSpeaking ? l.t("voice.speakingHint") : ""))
-                    .font(.callout)
-                    .lineSpacing(2)
+                    .font(Theme.TypeScale.uiControl)
+                    .lineSpacing(2.5)
                     .foregroundStyle(.primary)
                     .lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -11,6 +11,77 @@ enum Theme {
     static let recordRed = Color(red: 0.95, green: 0.25, blue: 0.33)
     static let cardRadius: CGFloat = 14
 
+    /// Global 9-tier typography scale anchored to macOS native legibility:
+    /// - Reading prose (minutes, transcripts): 14pt
+    /// - UI rows & navigation: 13pt–13.5pt
+    /// - Actions, pills & metadata: 11.5pt–12pt (micro badges >= 10.5pt)
+    enum TypeScale {
+        // 1. Display / Hero
+        static let heroLarge: Font = .system(size: 28, weight: .bold)
+        static let heroMedium: Font = .system(size: 24, weight: .bold)
+        static let heroTitle: Font = .system(size: 22, weight: .bold)
+        static let brandTitle: Font = .system(size: 16, weight: .bold)
+
+        // 2. Page / Modal Title
+        static let pageTitle: Font = .system(size: 19, weight: .bold)
+        static let pageSubtitleTitle: Font = .system(size: 16, weight: .semibold)
+
+        // 3. Document Headings & Section Headers
+        static let docH1: Font = .system(size: 17, weight: .bold)
+        static let liveStatusTitle: Font = .system(size: 17, weight: .semibold)
+        static let docH2: Font = .system(size: 15.5, weight: .semibold)
+        static let sectionTitle: Font = .system(size: 14.5, weight: .semibold)
+
+        // 4. Core Reading Body
+        static let readingBody: Font = .system(size: 14, weight: .regular)
+        static let readingBodyMedium: Font = .system(size: 14, weight: .medium)
+        static let readingBodySemibold: Font = .system(size: 14, weight: .semibold)
+        static let readingItalic: Font = .system(size: 14, weight: .regular).italic()
+        static let compactReading: Font = .system(size: 13.5, weight: .regular)
+        static let compactReadingSemibold: Font = .system(size: 13.5, weight: .semibold)
+
+        // 5. UI Controls, List Rows & Secondary Prose
+        static let listTitle: Font = .system(size: 13.5, weight: .medium)
+        static let listTitleSemibold: Font = .system(size: 13.5, weight: .semibold)
+        static let listRowRegular: Font = .system(size: 13.5, weight: .regular)
+        static let uiControl: Font = .system(size: 13, weight: .regular)
+        static let uiControlMedium: Font = .system(size: 13, weight: .medium)
+        static let uiControlSemibold: Font = .system(size: 13, weight: .semibold)
+        static let uiControlMono: Font = .system(size: 13, weight: .medium, design: .monospaced)
+        static let codeBlock: Font = .system(size: 12.5, weight: .regular, design: .monospaced)
+        static let tableHeader: Font = .system(size: 13, weight: .semibold)
+        static let tableCell: Font = .system(size: 13, weight: .regular)
+
+        // 6. Toolbar Actions, Tabs, Pills & Descriptions
+        static let toolbarAction: Font = .system(size: 12, weight: .medium)
+        static let toolbarActionRegular: Font = .system(size: 12, weight: .regular)
+        static let toolbarActionSemibold: Font = .system(size: 12, weight: .semibold)
+        static let toolbarActionBold: Font = .system(size: 12, weight: .bold)
+        static let toolbarActionMono: Font = .system(size: 12, weight: .semibold).monospacedDigit()
+        static let toolbarCode: Font = .system(size: 12, weight: .regular, design: .monospaced)
+
+        // 7. Metadata, Timestamps & Supporting Footnotes (11.5pt floor)
+        static let metaCaption: Font = .system(size: 11.5, weight: .regular)
+        static let metaCaptionMedium: Font = .system(size: 11.5, weight: .medium)
+        static let metaCaptionSemibold: Font = .system(size: 11.5, weight: .semibold)
+        static let metaMono: Font = .system(size: 11.5, weight: .medium).monospacedDigit()
+        static let metaCode: Font = .system(size: 11.5, weight: .regular, design: .monospaced)
+
+        // 8. Micro Badges & Keycaps (strictly for tiny badges / counts / key tokens)
+        static let microBadge: Font = .system(size: 10.5, weight: .semibold)
+        static let microBadgeRegular: Font = .system(size: 10.5, weight: .regular)
+        static let microBadgeBold: Font = .system(size: 10.5, weight: .bold)
+        static let microBadgeMono: Font = .system(size: 10.5, weight: .semibold).monospacedDigit()
+        static let microKeycap: Font = .system(size: 10.5, weight: .semibold, design: .monospaced)
+
+        // 9. AppKit NSFont Counterparts
+        static let readingBodyNS = NSFont.systemFont(ofSize: 14)
+        static let translationNS = NSFont.systemFont(ofSize: 13)
+        static let settingsFieldNS = NSFont.systemFont(ofSize: 13.5)
+        static let settingsMonoNS = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        static let petInputNS = NSFont.systemFont(ofSize: 13.5)
+    }
+
     /// Adaptive surfaces: semantic system colors so light/dark and
     /// follow-system work seamlessly.
     static let surface = Color(nsColor: .controlBackgroundColor)
@@ -132,7 +203,7 @@ struct PrimaryPillButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.callout.weight(.semibold))
+            .font(Theme.TypeScale.toolbarActionSemibold)
             .foregroundStyle(.white)
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
@@ -149,7 +220,7 @@ struct SoftButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.callout.weight(.medium))
+            .font(Theme.TypeScale.toolbarAction)
             .foregroundStyle(destructive ? Theme.recordRed : .primary)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
@@ -202,7 +273,7 @@ struct PillToggle: View {
             isOn.toggle()
         } label: {
             Label(title, systemImage: systemImage)
-                .font(.caption.weight(.medium))
+                .font(Theme.TypeScale.toolbarAction)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(
@@ -508,10 +579,10 @@ struct HoverExpandToolbarButton: View {
         Button(action: action) {
             HStack(spacing: 7) {
                 Image(systemName: systemImage)
-                    .font(.callout.weight(.semibold))
+                    .font(Theme.TypeScale.toolbarActionSemibold)
                     .scaleEffect(isHovered && !isDisabled ? 1.12 : 1.0)
                 Text(title)
-                    .font(.callout.weight(.semibold))
+                    .font(Theme.TypeScale.toolbarActionSemibold)
             }
             .foregroundStyle(isPrimary ? .white : (isHovered ? accentColor : .primary))
             .padding(.horizontal, 16)
@@ -615,10 +686,10 @@ struct DualOrbTrigger: View {
             .frame(width: 96, height: 88)
 
             Text(activeLabel)
-                .font(.caption2.weight(.semibold))
+                .font(Theme.TypeScale.metaCaptionSemibold)
                 .foregroundStyle(memoFocused ? Theme.memoAccent : Theme.accent)
                 .lineLimit(1)
-                .frame(width: 88)
+                .frame(width: 96)
         }
         .animation(.spring(response: 0.30, dampingFraction: 0.74), value: hovered)
     }
@@ -778,12 +849,12 @@ struct MemoTriggerButton: View {
                             .frame(width: 28, height: 28)
                             .scaleEffect(x: sx, y: sy)
                         Image(systemName: "waveform.badge.mic")
-                            .font(.callout.weight(.semibold))
+                            .font(Theme.TypeScale.toolbarActionSemibold)
                             .foregroundStyle(Theme.memoAccent)
                             .scaleEffect(animate ? 1.08 : 1.0)
                     }
                     Text(title)
-                        .font(.callout.weight(.semibold))
+                        .font(Theme.TypeScale.toolbarActionSemibold)
                         .foregroundStyle(animate ? Theme.memoAccent : .primary)
                 }
                 .padding(.horizontal, 12)

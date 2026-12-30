@@ -18,21 +18,21 @@ struct SettingsPageHeader: View {
                     .fill(tint.opacity(0.14))
                     .frame(width: 38, height: 38)
                 Image(systemName: icon)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(Theme.TypeScale.pageSubtitleTitle)
                     .foregroundStyle(tint)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.headline)
+                    .font(Theme.TypeScale.pageSubtitleTitle)
                 Text(subtitle)
-                    .font(.caption)
+                    .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
             Spacer(minLength: 8)
             if let statusText, !statusText.isEmpty {
                 Text(statusText)
-                    .font(.caption2.weight(.semibold))
+                    .font(Theme.TypeScale.metaCaptionSemibold)
                     .foregroundStyle(statusColor)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
@@ -149,11 +149,11 @@ struct SettingsControlRow<Control: View>: View {
         HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.callout)
+                    .font(Theme.TypeScale.listRowRegular)
                     .foregroundStyle(.primary)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -197,8 +197,8 @@ struct SettingsNativeTextField: NSViewRepresentable {
         field.cell?.usesSingleLineMode = true
         field.placeholderString = prompt
         field.font = monospaced
-            ? NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-            : NSFont.systemFont(ofSize: 13, weight: .regular)
+            ? Theme.TypeScale.settingsMonoNS
+            : Theme.TypeScale.settingsFieldNS
         field.textColor = .labelColor
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -217,8 +217,8 @@ struct SettingsNativeTextField: NSViewRepresentable {
             field.placeholderString = prompt
         }
         let targetFont: NSFont = monospaced
-            ? .monospacedSystemFont(ofSize: 13, weight: .regular)
-            : .systemFont(ofSize: 13, weight: .regular)
+            ? Theme.TypeScale.settingsMonoNS
+            : Theme.TypeScale.settingsFieldNS
         if field.font != targetFont {
             field.font = targetFont
         }
@@ -345,7 +345,7 @@ struct SettingsInputField: View {
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
             Text(title)
-                .font(.callout)
+                .font(Theme.TypeScale.listRowRegular)
                 .foregroundStyle(.primary)
                 .frame(width: labelWidth, alignment: .leading)
 
@@ -361,7 +361,7 @@ struct SettingsInputField: View {
                         text = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.caption)
+                            .font(Theme.TypeScale.toolbarActionRegular)
                             .foregroundStyle(.tertiary)
                     }
                     .buttonStyle(.plain)
@@ -388,7 +388,7 @@ struct SettingsSecretField: View {
         HStack(alignment: .center, spacing: 14) {
             HStack(spacing: 6) {
                 Text(title)
-                    .font(.callout)
+                    .font(Theme.TypeScale.listRowRegular)
                     .foregroundStyle(.primary)
                 Circle()
                     .fill(text.isEmpty ? Color.secondary.opacity(0.35) : Color.green)
@@ -407,7 +407,7 @@ struct SettingsSecretField: View {
                     revealed.toggle()
                 } label: {
                     Image(systemName: revealed ? "eye.slash" : "eye")
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                         .frame(width: 22, height: 22)
                 }
@@ -437,7 +437,7 @@ struct SettingsPathField: View {
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
             Text(title)
-                .font(.callout)
+                .font(Theme.TypeScale.listRowRegular)
                 .foregroundStyle(.primary)
                 .frame(width: labelWidth, alignment: .leading)
 
@@ -454,7 +454,7 @@ struct SettingsPathField: View {
                             path = ""
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .font(.caption)
+                                .font(Theme.TypeScale.toolbarActionRegular)
                                 .foregroundStyle(.tertiary)
                         }
                         .buttonStyle(.plain)
@@ -472,7 +472,7 @@ struct SettingsPathField: View {
                 if let resetTitle, let onReset, !path.isEmpty {
                     Button(resetTitle, action: onReset)
                         .buttonStyle(.plain)
-                        .font(.caption)
+                        .font(Theme.TypeScale.toolbarActionRegular)
                         .foregroundStyle(.secondary)
                         .fixedSize()
                 }
@@ -511,12 +511,12 @@ struct SettingsHotKeyRecorderRow: View {
     var body: some View {
         HStack(spacing: 10) {
             Text(title)
-                .font(.callout)
+                .font(Theme.TypeScale.listRowRegular)
             Spacer()
             HStack(spacing: 4) {
                 ForEach(tokens, id: \.self) { token in
                     Text(token)
-                        .font(.caption.monospaced().weight(.semibold))
+                        .font(Theme.TypeScale.toolbarCode.weight(.semibold))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(
