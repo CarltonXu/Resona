@@ -120,7 +120,8 @@ enum SpeakerTimeline {
         segments: inout [Segment],
         embeddings: [UUID: [Float]],
         profiles: [SpeakerProfile],
-        isChinese: Bool
+        isChinese: Bool,
+        fragmentThreshold: Float = 0.70
     ) {
         let enrolledIDs = Set(profiles.map(\.id))
         for index in segments.indices {
@@ -145,7 +146,11 @@ enum SpeakerTimeline {
                       embeddings[segment.id].map({ !VoiceprintVector.l2Normalize($0).isEmpty }) == true else { continue }
                 groups[speakerID, default: []].append(index)
             }
-            let ordered = groups.keys.sorted { (groups[$0]?.count ?? 0) > (groups[$1]?.count ?? 0) }
+            let ordered = groups.keys.sorted {
+                let leftCount = groups[$0]?.count ?? 0
+                let rightCount = groups[$1]?.count ?? 0
+                return leftCount == rightCount ? $0 < $1 : leftCount > rightCount
+            }
             var centroids: [String: [Float]] = [:]
             for id in ordered {
                 let samples = (groups[id] ?? []).compactMap { embeddings[segments[$0].id] }
@@ -156,7 +161,7 @@ enum SpeakerTimeline {
                 guard let sourceIndexes = groups[sourceID], sourceIndexes.count <= 2,
                       let sourceCentroid = centroids[sourceID] else { continue }
                 var targetID: String?
-                var bestScore: Float = max(VoiceprintPolicy.fragmentConsolidationThreshold, 0.70)
+                var bestScore: Float = fragmentThreshold
                 for target in ordered where target != sourceID {
                     guard let targetCentroid = centroids[target],
                           (groups[target]?.count ?? 0) > sourceIndexes.count else { continue }

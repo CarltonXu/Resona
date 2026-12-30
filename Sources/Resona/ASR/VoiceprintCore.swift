@@ -729,6 +729,20 @@ final class SessionSpeakerTracker {
 
     private var clusters: [Cluster] = []
     private let labels = ["A", "B", "C", "D", "E", "F", "G", "H"]
+    private let systemThreshold: Float
+    private let shortThreshold: Float
+
+    init(
+        systemThreshold: Float = VoiceprintPolicy.sessionClusterThreshold,
+        shortThreshold: Float = VoiceprintPolicy.shortUtteranceAttachThreshold
+    ) {
+        self.systemThreshold = systemThreshold
+        self.shortThreshold = shortThreshold
+    }
+
+    static func offlineSystemCalibration() -> SessionSpeakerTracker {
+        SessionSpeakerTracker(systemThreshold: 0.46, shortThreshold: 0.46)
+    }
 
     func reset() {
         clusters.removeAll()
@@ -772,11 +786,14 @@ final class SessionSpeakerTracker {
             : VoiceprintPolicy.maxAutoSystemClusters
         let baseThreshold = segment.track == .mic
             ? VoiceprintPolicy.micClusterThreshold
-            : VoiceprintPolicy.sessionClusterThreshold
+            : systemThreshold
 
         if let idx = bestIndex {
             let shouldJoinDirect = bestScore >= baseThreshold
-            let shouldAttachShort = isShortUtterance && bestScore >= VoiceprintPolicy.shortUtteranceAttachThreshold
+            let shortAttachThreshold = segment.track == .mic
+                ? VoiceprintPolicy.shortUtteranceAttachThreshold
+                : min(systemThreshold, shortThreshold)
+            let shouldAttachShort = isShortUtterance && bestScore >= shortAttachThreshold
 
             if shouldJoinDirect || shouldAttachShort {
                 // Only update centroid with confident, non-fragment utterances

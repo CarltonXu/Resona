@@ -127,4 +127,52 @@ func runSpeakerTimelineTests() {
     refineEmbeddings[fragmentID] = [0.99, 0.01]
     SpeakerTimeline.refine(segments: &refined, embeddings: refineEmbeddings, profiles: [], isChinese: true)
     check(refined[2].speakerID == "cluster-a", "timeline: global fragment refinement")
+
+    let defaultTracker = SessionSpeakerTracker()
+    var defaultFirst = Segment(track: .system, start: 0, end: 2, language: "zh", rawText: "长句", text: "长句",
+                               tempEmbedding: [1, 0])
+    var defaultSecond = Segment(track: .system, start: 2, end: 4, language: "zh", rawText: "相近", text: "相近",
+                                tempEmbedding: [0.55, 0.835])
+    defaultTracker.resolve(segment: &defaultFirst, profiles: [], isChinese: true)
+    defaultTracker.resolve(segment: &defaultSecond, profiles: [], isChinese: true)
+    check(defaultSecond.speakerID == "sys-1", "timeline: default system threshold preserved")
+
+    let calibratedTracker = SessionSpeakerTracker.offlineSystemCalibration()
+    var calibratedFirst = Segment(track: .system, start: 0, end: 2, language: "zh", rawText: "长句", text: "长句",
+                                 tempEmbedding: [1, 0])
+    var calibratedSecond = Segment(track: .system, start: 2, end: 4, language: "zh", rawText: "相近", text: "相近",
+                                   tempEmbedding: [0.48, 0.877])
+    calibratedTracker.resolve(segment: &calibratedFirst, profiles: [], isChinese: true)
+    calibratedTracker.resolve(segment: &calibratedSecond, profiles: [], isChinese: true)
+    check(calibratedSecond.speakerID == "sys-1", "timeline: offline factory lowers system threshold")
+
+    let defaultMicTracker = SessionSpeakerTracker()
+    let calibratedMicTracker = SessionSpeakerTracker.offlineSystemCalibration()
+    var defaultMicFirst = Segment(track: .mic, start: 0, end: 2, language: "zh", rawText: "麦克风长句", text: "麦克风长句",
+                                  tempEmbedding: [1, 0])
+    var defaultMicSecond = Segment(track: .mic, start: 2, end: 4, language: "zh", rawText: "麦克风相近", text: "麦克风相近",
+                                   tempEmbedding: [0.48, 0.877])
+    var calibratedMicFirst = defaultMicFirst
+    var calibratedMicSecond = defaultMicSecond
+    defaultMicTracker.resolve(segment: &defaultMicFirst, profiles: [], isChinese: true)
+    defaultMicTracker.resolve(segment: &defaultMicSecond, profiles: [], isChinese: true)
+    calibratedMicTracker.resolve(segment: &calibratedMicFirst, profiles: [], isChinese: true)
+    calibratedMicTracker.resolve(segment: &calibratedMicSecond, profiles: [], isChinese: true)
+    check(defaultMicSecond.speakerID == calibratedMicSecond.speakerID && calibratedMicSecond.speakerID == "mic-1",
+          "timeline: offline factory keeps microphone threshold unchanged")
+
+    var lockedRefinement = [
+        Segment(track: .system, start: 0, end: 2, language: "zh", rawText: "一", text: "一",
+                speakerID: "cluster-a", speakerName: "A"),
+        Segment(track: .system, start: 2, end: 4, language: "zh", rawText: "二", text: "二",
+                speakerID: "cluster-b", speakerName: "B", speakerLocked: true)
+    ]
+    let lockedRefinementEmbeddings: [UUID: [Float]] = [
+        lockedRefinement[0].id: [1, 0],
+        lockedRefinement[1].id: [0.99, 0.01]
+    ]
+    SpeakerTimeline.refine(segments: &lockedRefinement, embeddings: lockedRefinementEmbeddings,
+                           profiles: [], isChinese: true, fragmentThreshold: 0.50)
+    check(lockedRefinement[1].speakerID == "cluster-b" && lockedRefinement[1].speakerLocked,
+          "timeline: refine preserves manual lock")
 }

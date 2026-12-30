@@ -82,7 +82,7 @@ extension SessionStore {
 
             let isChinese = settings.l10n.isChinese
             let voiceprintOn = settings.voiceprintEnabled
-            let reTracker = SessionSpeakerTracker()
+            let reTracker = SessionSpeakerTracker.offlineSystemCalibration()
             var collectedSegments: [Segment] = []
             var collectedEmbeddings: [UUID: [Float]] = [:]
             let callbackGate = CallbackDrainGate()

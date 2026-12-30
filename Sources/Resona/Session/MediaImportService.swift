@@ -271,7 +271,7 @@ extension SessionStore {
             let asr = try ASREngineFactory.make(settings: settings, batchMode: true)
             engine = asr
 
-            let importTracker = SessionSpeakerTracker()
+            let importTracker = SessionSpeakerTracker.offlineSystemCalibration()
             // acceptsSegments closes once import saves/cancels: late
             // callbacks after a drain timeout must not mutate UI state
             // that no longer matches what was persisted.
