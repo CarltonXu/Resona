@@ -8,6 +8,22 @@ final class VoiceprintStore: ObservableObject {
     @Published private(set) var lastPersistenceError: String?
 
     private var fileURL: URL
+    private var recoveryError: Error?
+    private var archiveReadError: Error?
+
+    @MainActor var archiveURL: URL { fileURL }
+
+    private enum ArchiveError: LocalizedError {
+        case invalidArchive
+        case archiveChanged
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidArchive: "invalid voiceprint archive"
+            case .archiveChanged: "voiceprint archive changed on disk; reload before writing"
+            }
+        }
+    }
 
     init(baseRoot: URL? = nil) {
         let url = baseRoot.map { DataStoragePaths.voiceprintsURL(root: $0) }
@@ -30,24 +46,88 @@ final class VoiceprintStore: ObservableObject {
     }
 
     func load() {
-        guard let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode([SpeakerProfile].self, from: data)
-        else { return }
-        profiles = decoded
+        do {
+            try VoiceprintTransaction.recover(archiveURL: fileURL)
+            recoveryError = nil
+        } catch {
+            recoveryError = error
+            lastPersistenceError = error.localizedDescription
+            return
+        }
+        try? readIntoMemory()
     }
 
-    @discardableResult
-    private func save() -> Bool {
-        guard let data = try? JSONEncoder().encode(profiles) else {
-            lastPersistenceError = "voiceprint profile encoding failed"
-            return false
-        }
+    func refreshAfterRecovery() throws {
+        try readIntoMemory()
+    }
+
+    private func readIntoMemory() throws {
         do {
+            profiles = try readArchive()
+            archiveReadError = nil
+            lastPersistenceError = recoveryError?.localizedDescription
+        } catch {
+            archiveReadError = error
+            lastPersistenceError = error.localizedDescription
+            throw error
+        }
+    }
+
+    private func readArchive() throws -> [SpeakerProfile] {
+        let attributes: [FileAttributeKey: Any]
+        do {
+            attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            return []
+        }
+        guard attributes[.type] as? FileAttributeType == .typeRegular else {
+            throw ArchiveError.invalidArchive
+        }
+        let data = try Data(contentsOf: fileURL)
+        let decoded = try JSONDecoder().decode([SpeakerProfile].self, from: data)
+        try validateArchive(decoded)
+        return decoded
+    }
+
+    private func validateArchive(_ snapshot: [SpeakerProfile]) throws {
+        var ids = Set<String>()
+        for profile in snapshot {
+            guard !profile.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  ids.insert(profile.id).inserted,
+                  profile.sampleCount > 0,
+                  profile.createdAt.timeIntervalSinceReferenceDate.isFinite,
+                  profile.updatedAt.timeIntervalSinceReferenceDate.isFinite,
+                  !VoiceprintVector.l2Normalize(profile.centroid).isEmpty
+            else { throw ArchiveError.invalidArchive }
+            if let samples = profile.samples {
+                guard !samples.isEmpty, samples.count <= 8, samples.count <= profile.sampleCount,
+                      samples.allSatisfy({
+                          $0.count == profile.centroid.count && !VoiceprintVector.l2Normalize($0).isEmpty
+                      }) else { throw ArchiveError.invalidArchive }
+            }
+        }
+    }
+
+    func restoreProfiles(_ snapshot: [SpeakerProfile]) throws {
+        do {
+            if let blocked = recoveryError ?? archiveReadError { throw blocked }
+            guard try readArchive() == profiles else { throw ArchiveError.archiveChanged }
+            try validateArchive(snapshot)
+            let data = try JSONEncoder().encode(snapshot)
             try data.write(to: fileURL, options: .atomic)
+            profiles = snapshot
             lastPersistenceError = nil
-            return true
         } catch {
             lastPersistenceError = error.localizedDescription
+            throw error
+        }
+    }
+
+    private func save(_ snapshot: [SpeakerProfile]) -> Bool {
+        do {
+            try restoreProfiles(snapshot)
+            return true
+        } catch {
             return false
         }
     }
@@ -73,7 +153,6 @@ final class VoiceprintStore: ObservableObject {
         embeddings: [[Float]],
         replaceCentroid: Bool = false
     ) -> SpeakerProfile? {
-        let previousProfiles = profiles
         let dimensions = Set(embeddings.filter { !$0.isEmpty }.map(\.count))
         guard dimensions.count <= 1,
               embeddings.allSatisfy({ $0.allSatisfy(\.isFinite) })
@@ -81,79 +160,53 @@ final class VoiceprintStore: ObservableObject {
             lastPersistenceError = "invalid voiceprint embedding"
             return nil
         }
-        let normalizedList = deduplicatedEmbeddings(embeddings)
-        if replaceCentroid && normalizedList.isEmpty {
-            lastPersistenceError = "no valid voiceprint embeddings for rebuild"
+        let index = existingID.flatMap { id in profiles.firstIndex(where: { $0.id == id }) }
+        if index == nil && (existingID != nil || replaceCentroid) {
+            lastPersistenceError = "voiceprint profile not found"
             return nil
         }
-        if let existingID, let idx = profiles.firstIndex(where: { $0.id == existingID }) {
-            var p = profiles[idx]
-            if let dimension = dimensions.first,
-               !p.centroid.isEmpty,
-               p.centroid.count != dimension {
-                lastPersistenceError = "voiceprint embedding dimension mismatch"
-                return nil
-            }
-            p.name = name
-            p.role = role
-            p.relationship = relationship
-            if !notes.isEmpty { p.notes = notes }
-            if !normalizedList.isEmpty {
-                if replaceCentroid {
-                    let rebuiltCentroid = VoiceprintVector.mergeCentroid(
-                        existing: [],
-                        existingCount: 0,
-                        newSamples: normalizedList
-                    )
-                    guard !rebuiltCentroid.isEmpty else {
-                        lastPersistenceError = "voiceprint rebuild produced an empty centroid"
-                        return nil
-                    }
-                    p.centroid = rebuiltCentroid
-                    p.sampleCount = normalizedList.count
-                } else {
-                    let mergedCentroid = VoiceprintVector.mergeCentroid(
-                        existing: p.centroid,
-                        existingCount: p.sampleCount,
-                        newSamples: normalizedList
-                    )
-                    guard !mergedCentroid.isEmpty else {
-                        lastPersistenceError = "voiceprint merge produced an empty centroid"
-                        return nil
-                    }
-                    p.centroid = mergedCentroid
-                    p.sampleCount += normalizedList.count
-                }
-            }
-            p.updatedAt = Date()
-            profiles[idx] = p
-            guard save() else {
-                profiles = previousProfiles
-                return nil
-            }
-            return p
+        let existing = index.map { profiles[$0] }
+        if let existing, let dimension = dimensions.first, existing.centroid.count != dimension {
+            lastPersistenceError = "voiceprint embedding dimension mismatch"
+            return nil
         }
 
-        guard !normalizedList.isEmpty else { return nil }
-        let centroid = VoiceprintVector.mergeCentroid(existing: [], existingCount: 0, newSamples: normalizedList)
-        guard !centroid.isEmpty else {
-            lastPersistenceError = "voiceprint creation produced an empty centroid"
+        let prior = replaceCentroid ? nil : existing
+        let additions = VoiceprintPolicy.newSamples(existing: prior, incoming: embeddings)
+        if prior == nil && additions.isEmpty {
+            lastPersistenceError = "no valid voiceprint embeddings"
             return nil
         }
-        let profile = SpeakerProfile(
-            name: name,
-            role: role,
-            relationship: relationship,
-            notes: notes,
-            centroid: centroid,
-            sampleCount: normalizedList.count
+        var profile = existing ?? SpeakerProfile(
+            name: name, role: role, relationship: relationship, notes: notes,
+            centroid: [], sampleCount: 0
         )
-        profiles.insert(profile, at: 0)
-        guard save() else {
-            profiles = previousProfiles
-            return nil
+        if !additions.isEmpty {
+            let previousCount = prior?.sampleCount ?? 0
+            let (sampleCount, overflow) = previousCount.addingReportingOverflow(additions.count)
+            let centroid = VoiceprintVector.mergeCentroid(
+                existing: prior?.centroid ?? [], existingCount: previousCount, newSamples: additions
+            )
+            guard !overflow, !centroid.isEmpty else {
+                lastPersistenceError = "invalid voiceprint centroid or sample count"
+                return nil
+            }
+            profile.centroid = centroid
+            profile.sampleCount = sampleCount
+            profile.samples = VoiceprintPolicy.representativeSamples(existing: prior, incoming: embeddings)
         }
-        return profile
+        profile.name = name
+        profile.role = role
+        profile.relationship = relationship
+        if !notes.isEmpty { profile.notes = notes }
+        profile.updatedAt = Date()
+        var snapshot = profiles
+        if let index {
+            snapshot[index] = profile
+        } else {
+            snapshot.insert(profile, at: 0)
+        }
+        return save(snapshot) ? profile : nil
     }
 
     @discardableResult
@@ -164,43 +217,26 @@ final class VoiceprintStore: ObservableObject {
         relationship: String,
         notes: String
     ) -> SpeakerProfile? {
-        let previousProfiles = profiles
         guard let idx = profiles.firstIndex(where: { $0.id == id }) else { return nil }
-        profiles[idx].name = name
-        profiles[idx].role = role
-        profiles[idx].relationship = relationship
-        profiles[idx].notes = notes
-        profiles[idx].updatedAt = Date()
-        let updated = profiles[idx]
-        guard save() else {
-            profiles = previousProfiles
-            return nil
-        }
-        return updated
+        var snapshot = profiles
+        snapshot[idx].name = name
+        snapshot[idx].role = role
+        snapshot[idx].relationship = relationship
+        snapshot[idx].notes = notes
+        snapshot[idx].updatedAt = Date()
+        return save(snapshot) ? snapshot[idx] : nil
     }
 
     @discardableResult
     func mergeProfiles(sourceID: String, targetID: String) -> SpeakerProfile? {
-        let previousProfiles = profiles
         let result = VoiceprintPolicy.mergeProfiles(sourceID: sourceID, targetID: targetID, in: profiles)
         guard let merged = result.merged else { return nil }
-        profiles = result.profiles
-        guard save() else {
-            profiles = previousProfiles
-            return nil
-        }
-        return merged
+        return save(result.profiles) ? merged : nil
     }
 
     @discardableResult
     func deleteProfile(id: String) -> Bool {
-        let previousProfiles = profiles
-        profiles.removeAll { $0.id == id }
-        if !save() {
-            profiles = previousProfiles
-            return false
-        }
-        return true
+        save(profiles.filter { $0.id != id })
     }
 
     // MARK: - Per-recording embedding sidecar (`voiceprints.json` inside recording dir)
@@ -220,25 +256,6 @@ final class VoiceprintStore: ObservableObject {
         } catch {
             return false
         }
-    }
-
-    private func deduplicatedEmbeddings(_ embeddings: [[Float]]) -> [[Float]] {
-        var rawSeen = Set<[Float]>()
-        var normalizedSeen = Set<[Float]>()
-        var result: [[Float]] = []
-        for embedding in embeddings {
-            guard !embedding.isEmpty,
-                  embedding.allSatisfy(\.isFinite),
-                  rawSeen.insert(embedding).inserted
-            else { continue }
-            let normalized = VoiceprintVector.l2Normalize(embedding)
-            guard !normalized.isEmpty,
-                  normalized.allSatisfy(\.isFinite),
-                  normalizedSeen.insert(normalized).inserted
-            else { continue }
-            result.append(normalized)
-        }
-        return result
     }
 
     nonisolated func loadRecordingEmbeddings(in directory: URL) -> [UUID: [Float]] {

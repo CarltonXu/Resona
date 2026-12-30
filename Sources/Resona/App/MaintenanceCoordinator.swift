@@ -18,6 +18,7 @@ final class MaintenanceCoordinator {
 
     private var updateCheckTask: Task<Void, Never>?
     private var lastUpdateCheckAt: Date = .distantPast
+    private(set) var isRecovering = false
 
     private var setLastError: ((String?) -> Void)?
     private var setShowUpdateSheet: ((Bool) -> Void)?
@@ -33,6 +34,7 @@ final class MaintenanceCoordinator {
     private var setDiagnosticsExportNotice: ((String?) -> Void)?
     private var currentPetChatContextKey: (() -> String)?
     private var onTranscriptMutated: ((String, URL?) -> Void)?
+    private var onStorageWillChange: (() -> Void)?
 
     init(
         settings: AppSettings,
@@ -72,7 +74,8 @@ final class MaintenanceCoordinator {
         setBackupStatusMessage: @escaping (String?) -> Void,
         setDiagnosticsExportNotice: @escaping (String?) -> Void,
         currentPetChatContextKey: @escaping () -> String,
-        onTranscriptMutated: @escaping (String, URL?) -> Void
+        onTranscriptMutated: @escaping (String, URL?) -> Void,
+        onStorageWillChange: @escaping () -> Void
     ) {
         self.setLastError = setLastError
         self.setShowUpdateSheet = setShowUpdateSheet
@@ -88,11 +91,15 @@ final class MaintenanceCoordinator {
         self.setDiagnosticsExportNotice = setDiagnosticsExportNotice
         self.currentPetChatContextKey = currentPetChatContextKey
         self.onTranscriptMutated = onTranscriptMutated
+        self.onStorageWillChange = onStorageWillChange
     }
 
     func startRecoveryCheck() {
+        guard !isRecovering else { return }
+        isRecovering = true
         Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { self.isRecovering = false }
             let store = self.store
             await Task.detached(priority: .utility) {
                 store.pruneEmptyInterruptedRecordings()
@@ -383,7 +390,8 @@ final class MaintenanceCoordinator {
     }
 
     func importBackupArchive() {
-        guard !session.isActive, !session.isFinalizing, !session.isImportingMedia,
+        guard !isRecovering, !SessionPolicy.isSessionBusy(state: session.state, isImportingMedia: session.isImportingMedia),
+              !intelligence.state(for: .digest).isRunning,
               !(isMigratingStorage?() ?? false), !(isBackupBusy?() ?? false) else {
             setLastError?(settings.l10n.t("storage.busyError"))
             return
@@ -397,6 +405,7 @@ final class MaintenanceCoordinator {
 
         let targetRoot = currentDataDirectoryURL
         setIsBackupBusy?(true)
+        onStorageWillChange?()
         setBackupStatusMessage?(settings.l10n.t("storage.backupImporting"))
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -433,6 +442,7 @@ final class MaintenanceCoordinator {
                     return try DataStoragePaths.mergeBackupData(from: backupRoot, to: targetRoot)
                 }.value
 
+                self.onStorageWillChange?()
                 self.voiceprints.reload(fromBaseDirectory: targetRoot)
                 self.library.refresh()
                 self.intelligence.reloadForStorageSwitch(
@@ -517,8 +527,9 @@ final class MaintenanceCoordinator {
     }
 
     func applyDataDirectoryChange(to rawPath: String, mode: AppState.DataDirectoryChangeMode) {
-        guard !session.isActive, !session.isFinalizing, !session.isImportingMedia,
-              !(isMigratingStorage?() ?? false) else {
+        guard !isRecovering, !SessionPolicy.isSessionBusy(state: session.state, isImportingMedia: session.isImportingMedia),
+              !intelligence.state(for: .digest).isRunning,
+              !(isMigratingStorage?() ?? false), !(isBackupBusy?() ?? false) else {
             setLastError?(settings.l10n.t("storage.busyError"))
             return
         }
@@ -531,6 +542,7 @@ final class MaintenanceCoordinator {
         }
 
         setIsMigratingStorage?(true)
+        onStorageWillChange?()
         setLastError?(nil)
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -543,6 +555,7 @@ final class MaintenanceCoordinator {
                             at: targetRoot, withIntermediateDirectories: true)
                     }
                 }.value
+                self.onStorageWillChange?()
                 let defaultRoot = DataStoragePaths.defaultRootURL.standardizedFileURL
                 self.settings.dataDirectoryPath = targetRoot.standardizedFileURL == defaultRoot
                     ? "" : targetRoot.path

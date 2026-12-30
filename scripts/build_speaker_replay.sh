@@ -31,6 +31,7 @@ xcrun swiftc -O -parse-as-library \
     -I "$tmp" \
     -Xcc -fmodule-map-file="$tmp/module.modulemap" \
     "$root/Tests/SpeakerReplay/main.swift" \
+    "$root/Tests/SpeakerReplay/ReplayEnrollment.swift" \
     $swift_sources \
     "$tmp/resona_asr.o" \
     -framework AVFoundation \

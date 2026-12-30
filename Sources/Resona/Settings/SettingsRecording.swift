@@ -557,6 +557,13 @@ struct SettingsRecordingPage: View {
                         .buttonStyle(SoftButtonStyle())
                         .disabled(appState.isScanningVoiceprintLibrary)
 
+                        if appState.canUndoVoiceprintMerge {
+                            Button(l.t("voiceprint.undoMerge")) {
+                                appState.undoLastVoiceprintMerge()
+                            }
+                            .buttonStyle(SoftButtonStyle())
+                        }
+
                         if let scan = appState.voiceprintScanResult {
                             if scan.matchedSegmentCount > 0 {
                                 Text(l.tf("voiceprint.scanFound",
@@ -582,6 +589,11 @@ struct SettingsRecordingPage: View {
                         }
                         Spacer()
                     }
+                }
+                if let notice = appState.voiceprintLibraryNotice {
+                    Text(notice)
+                        .font(Theme.TypeScale.toolbarActionRegular)
+                        .foregroundStyle(.secondary)
                 }
             } header: {
                 SettingsSectionHeader(

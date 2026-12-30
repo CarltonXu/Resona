@@ -7296,6 +7296,7 @@ runSpeakerEditTests()
 runSpeakerMergeSuggestionTests()
 runSpeakerTimelineTests()
 runSpeakerDecisionTests()
+runVoiceprintSamplesTests()
 runReclusterTests()
 
 if failures.isEmpty {

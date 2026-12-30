@@ -365,3 +365,102 @@ python3 scripts/compare_speaker_decisions.py \
 20 场合计覆盖 100 分钟：加权 DER 为 `31.3960% → 30.4031%`，15 场改善、3 场退化、2 场持平；漏检为 `625.756s → 576.7145s`，误检为 `415.1315s → 425.452s`，混淆为 `351.513s → 346.202s`，碎片数为 `124 → 122`。
 
 回退场次为：`TS3006a` `+5.39` 个百分点（漏检增加 `13.728s`）、`IB4001` `+0.15` 个百分点、`IS1008a` `+0.12` 个百分点。以上仅是固定配置下的匿名说话人时间轴结果，不代表实名识别准确率。
+
+## v0.17.4 中文会议验收
+
+### 固定数据与复现
+
+使用真实中文会议语料 [AISHELL/AISHELL-4（Hugging Face 固定修订）](https://huggingface.co/datasets/AISHELL/AISHELL-4/tree/aada72727856313b19d4a030383c426364931dbf)，修订为 `aada72727856313b19d4a030383c426364931dbf`。只用 `test` 下的 `L_R003S01C02`、`L_R004S02C01`、`M_R003S04C01`、`S_R003S04C01`。输入音频是 `test/wav/ID.flac`，真值是 `test/TextGrid/ID.rttm`（大小写敏感）。每场取音频前 300 秒，只选原始第 0 声道，不做多声道混音；参考 RTTM 同样裁剪到 `[0, 300)`，保留与该场音频相同的时间原点。
+
+在仓库根目录运行下列命令。`DATA` 指向已按上述修订准备好的本地数据目录，`RUN` 使用仓库外全新的目录。回放需要本地已安装的 Resona native engine、SenseVoice、VAD 和 CAM++ 模型（默认路径见 `Tests/SpeakerReplay/main.swift`）；以下命令不下载数据或模型。
+
+```sh
+set -e
+DATA=/path/to/local/AISHELL-4
+RUN=$(mktemp -d /tmp/resona-v0174.XXXXXX)
+mkdir -p "$RUN/wav" "$RUN/truth" "$RUN/predictions"
+bash scripts/build_speaker_replay.sh "$RUN/speaker-replay"
+
+for id in L_R003S01C02 L_R004S02C01 M_R003S04C01 S_R003S04C01; do
+  ffmpeg -i "$DATA/test/wav/$id.flac" -af 'pan=mono|c0=c0' -t 300 -ar 16000 -c:a pcm_s16le \
+    "$RUN/wav/$id.wav"
+
+  python3 - "$DATA/test/TextGrid/$id.rttm" "$RUN/truth/$id.rttm" <<'PY'
+from decimal import Decimal
+from pathlib import Path
+import sys
+
+source, destination = map(Path, sys.argv[1:])
+clipped = []
+for line in source.read_text(encoding="utf-8").splitlines():
+    fields = line.split()
+    if fields[:1] != ["SPEAKER"]:
+        continue
+    start, duration = map(Decimal, fields[3:5])
+    left, right = max(Decimal(0), start), min(Decimal(300), start + duration)
+    if right > left:
+        fields[3:5] = [format(left, "f"), format(right - left, "f")]
+        clipped.append(" ".join(fields))
+if not clipped:
+    raise SystemExit(f"no SPEAKER intervals in [0, 300): {source}")
+destination.write_text("\n".join(clipped) + "\n", encoding="utf-8")
+PY
+
+  RESONA_OFFLINE_GAIN=1 RESONA_ENROLLMENT_SECONDS=120 \
+    RESONA_ENROLLMENT_RTTM="$RUN/truth/$id.rttm" \
+    "$RUN/speaker-replay" "$RUN/wav/$id.wav" "$RUN/predictions/$id"
+done
+```
+
+每场只使用回放实际产出的 `speakerWindows`。合格窗口须由同一真值说话人覆盖至少 70%，且与其他说话人零重叠。前 120 秒用于注册：按时间顺序为每人选最多 8 个互不重叠的窗口，至少 2 个有效样本才建档。后 180 秒逐个评测合格窗口；跨越 120 秒切分点的窗口既不注册也不评测。没有有效注册档案或没有合格评测窗口时，回放报错。
+
+同一次回放、同一批注册向量和评测窗口，使用同一个生产 `VoiceprintPolicy.matchProfile` 及默认阈值与分差门槛。基线模拟旧档案的**仅中心向量**表示；候选保留**同一个中心向量**，用同批注册向量经 `VoiceprintPolicy.representativeSamples(existing: nil, incoming: vectors)` 生成代表样本。**这不是用旧版二进制对跑**，也没有用不同模型重新提取向量。每场的 `$RUN/predictions/$id/enrollment.json` 只保存数值汇总，不含转写、说话人标签或向量。
+
+### 实测结果与边界
+
+四场合计 **7 个场内注册档案、49 个注册窗口样本**。以下是同批窗口上的计数：
+
+| 评测窗口 | 结果 | 仅中心 | 同中心 + 代表样本 |
+| --- | --- | ---: | ---: |
+| 已注册（397） | 正确 | 387 | 378 |
+| 已注册（397） | 错认 | 2 | 1 |
+| 已注册（397） | 拒绝 | 8 | 18 |
+| 未注册（183） | 误接 | 8 | 0 |
+| 未注册（183） | 拒绝 | 175 | 183 |
+
+本次未注册误接从 8 降到 0，同时已注册拒绝增加 10 个、正确减少 9 个。这是这批数据上的误接与拒绝权衡，不代表误接率在其他数据上为零，也不能称为整体实名识别改善。评测窗口之间可能重叠，且同一说话人、同一会议内的窗口相关，不能视为独立样本；注册和评测来自同一会议、同一录音和同一声道，不是跨会议或跨设备验证。结果只覆盖符合筛选规则的窗口，不代表重叠语音、整场、实时或实际用户的表现。
+
+### 独立的匿名时间轴指标
+
+同批四场另用裁剪后的完整 300 秒 RTTM 和固定 `s46_t46_f70.json` 评测匿名时间轴。记录的单次汇总 DER 为 **19.4407%**（按参考说话人轨道秒数加权）；它用匿名标签最佳映射计分，**不等于实名识别**，也不是以上两种注册表示的 DER 对比。下列命令汇总 `enrollment.json`，并另算该匿名 DER：
+
+```sh
+PYTHONPATH=scripts python3 - "$RUN" <<'PY'
+from collections import Counter
+import json
+from pathlib import Path
+import sys
+
+import evaluate_speakers
+from compare_speaker_decisions import evaluate_directory
+
+run = Path(sys.argv[1])
+counts = Counter()
+outcomes = {"baseline": Counter(), "candidate": Counter()}
+for truth in sorted((run / "truth").glob("*.rttm")):
+    report = json.loads((run / "predictions" / truth.stem / "enrollment.json").read_text(encoding="utf-8"))
+    for key in ("registeredSpeakers", "enrollmentSamples", "registeredEvaluationWindows", "unregisteredEvaluationWindows"):
+        counts[key] += report[key]
+    for mode, totals in outcomes.items():
+        totals.update(report[mode])
+print(json.dumps({**counts, **outcomes}, indent=2))
+_, anonymous = evaluate_directory(run / "predictions", run / "truth", evaluate_speakers)
+print(f"Anonymous DER: {anonymous['der']:.4%}")
+PY
+```
+
+### 无模型合成窗口回归
+
+```sh
+scripts/run_speaker_enrollment_tests.sh
+```

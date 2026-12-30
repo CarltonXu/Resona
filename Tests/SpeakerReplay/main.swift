@@ -101,6 +101,7 @@ struct SpeakerReplay {
         guard !fileManager.fileExists(atPath: outputURL.path) else {
             throw ReplayError.outputExists(outputURL.path)
         }
+        let enrollment = try ReplayEnrollment(environment: ProcessInfo.processInfo.environment)
         do {
             try fileManager.createDirectory(at: outputURL, withIntermediateDirectories: false)
         } catch {
@@ -267,6 +268,12 @@ struct SpeakerReplay {
                 tempEmbedding: embedding,
                 speakerWindows: windows
             ))
+        }
+        if let enrollment {
+            try enrollment.writeReport(
+                windows: decoded.flatMap(\.speakerWindows),
+                to: outputURL.appendingPathComponent("enrollment.json")
+            )
         }
         let allowEmpty = ProcessInfo.processInfo.environment["RESONA_ALLOW_EMPTY_REPLAY"] == "1"
         let fallbackCount = decoded.reduce(into: 0) { count, segment in

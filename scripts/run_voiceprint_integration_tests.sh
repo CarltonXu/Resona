@@ -46,6 +46,8 @@ swiftc -Onone -parse-as-library \
   "$ROOT/Sources/Resona/Session/RecordingRecoveryService.swift" \
   "$ROOT/Sources/Resona/Session/RecordingStore.swift" \
   "$ROOT/Sources/Resona/ASR/VoiceprintService.swift" \
+  "$ROOT/Sources/Resona/ASR/VoiceprintTransaction.swift" \
+  "$ROOT/Tests/VoiceprintIntegrationTests/VoiceprintTransactionTests.swift" \
   "$ROOT/Tests/VoiceprintIntegrationTests/main.swift" \
   -o "$OUT"
 

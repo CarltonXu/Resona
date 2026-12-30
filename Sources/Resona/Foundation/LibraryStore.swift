@@ -782,6 +782,14 @@ final class LibraryStore: ObservableObject {
         return Array(scored.prefix(limit).map(\.0))
     }
 
+    func refreshAfterSpeakerChanges(recordingIDs: Set<String>) {
+        for id in recordingIDs where id != selectedRecordingID {
+            artifactCache.removeValue(forKey: id)
+        }
+        artifactCacheOrder.removeAll { $0 != selectedRecordingID && recordingIDs.contains($0) }
+        refresh()
+    }
+
     func invalidateAfterAudioCleanup() {
         artifactCache.removeAll()
         artifactCacheOrder.removeAll()

@@ -1271,18 +1271,16 @@ final class SessionStore: ObservableObject {
         name: String,
         role: String?
     ) -> Bool {
+        var updated = segments
         var matched = false
-        for i in segments.indices where segmentIDs.contains(segments[i].id) {
-            if let profileID {
-                segments[i].speakerID = profileID
-            }
-            segments[i].speakerName = name
-            segments[i].speakerRole = role
-            segments[i].speakerLocked = true
+        for index in updated.indices where segmentIDs.contains(updated[index].id) {
+            updated[index].speakerID = profileID ?? updated[index].speakerID
+            updated[index].speakerName = name
+            updated[index].speakerRole = role
+            updated[index].speakerLocked = true
             matched = true
         }
-        if matched { schedulePersist() }
-        return matched
+        return matched && persistSpeakerSegments(updated)
     }
 
     @discardableResult
@@ -1295,42 +1293,66 @@ final class SessionStore: ObservableObject {
               currentDirectory?.standardizedFileURL == directory.standardizedFileURL,
               !edits.isEmpty else { return false }
         guard let updated = VoiceprintEditPolicy.applying(edits, to: segments) else { return false }
+        return persistSpeakerSegments(updated)
+    }
+
+    func publishPersistedSpeakerSegments(_ updated: [Segment]) {
+        persistTask?.cancel()
+        persistTask = nil
         segments = updated
-        schedulePersist()
-        return true
+    }
+
+    @discardableResult
+    private func persistSpeakerSegments(_ updated: [Segment]) -> Bool {
+        guard isActive, !isImportingMedia, let directory = currentDirectory else { return false }
+        do {
+            try VoiceprintTransaction.perform(store: voiceprints, directories: [directory]) {
+                try store.saveSegmentsOnly(updated, in: directory)
+            }
+            publishPersistedSpeakerSegments(updated)
+            return true
+        } catch {
+            let message = settings.l10n.tf("voiceprint.transactionFailed", error.localizedDescription)
+            persistenceNotice = message
+            onError?(message)
+            return false
+        }
     }
 
     /// Sync updated profile metadata onto matching live segments.
     func syncSpeakerProfile(id: String, name: String, role: String?) {
+        var updated = segments
         var matched = false
-        for i in segments.indices where segments[i].speakerID == id {
-            segments[i].speakerName = name
-            segments[i].speakerRole = role
+        for index in updated.indices where updated[index].speakerID == id {
+            updated[index].speakerName = name
+            updated[index].speakerRole = role
             matched = true
         }
-        if matched { schedulePersist() }
+        if matched { persistSpeakerSegments(updated) }
     }
 
     /// Reassign segments when two voiceprint profiles are merged.
     func replaceSpeakerProfile(fromID: String, toID: String, name: String, role: String?) {
+        var updated = segments
         var matched = false
-        for i in segments.indices where segments[i].speakerID == fromID {
-            segments[i].speakerID = toID
-            segments[i].speakerName = name
-            segments[i].speakerRole = role
+        for index in updated.indices where updated[index].speakerID == fromID {
+            updated[index].speakerID = toID
+            updated[index].speakerName = name
+            updated[index].speakerRole = role
             matched = true
         }
-        if matched { schedulePersist() }
+        if matched { persistSpeakerSegments(updated) }
     }
 
     /// Unbind deleted voiceprint profile ID on live segments while preserving speaker display labels.
     func clearSpeakerProfile(id: String) {
+        var updated = segments
         var matched = false
-        for i in segments.indices where segments[i].speakerID == id {
-            segments[i].speakerID = nil
+        for index in updated.indices where updated[index].speakerID == id {
+            updated[index].speakerID = nil
             matched = true
         }
-        if matched { schedulePersist() }
+        if matched { persistSpeakerSegments(updated) }
     }
 
     /// Update a live segment's text inline (user typo/term correction).

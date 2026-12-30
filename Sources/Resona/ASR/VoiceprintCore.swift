@@ -75,6 +75,69 @@ enum VoiceprintPolicy {
     static let maxAutoMicClusters: Int = 2
     static let fragmentConsolidationThreshold: Float = 0.46
     static let similarClusterPropagationThreshold: Float = 0.56
+    private static let maxRepresentativeSamples = 8
+    private static let duplicateSampleSimilarity: Float = 0.9995
+
+    static func representativeSamples(existing: SpeakerProfile?, incoming: [[Float]]) -> [[Float]] {
+        guard let retained = retainedSamples(existing) else { return [] }
+        return cappedSamples(retained + uniqueSamples(incoming, excluding: retained))
+    }
+
+    static func newSamples(existing: SpeakerProfile?, incoming: [[Float]]) -> [[Float]] {
+        guard let retained = retainedSamples(existing) else { return [] }
+        return uniqueSamples(incoming, excluding: retained)
+    }
+
+    private static func retainedSamples(_ profile: SpeakerProfile?) -> [[Float]]? {
+        guard let profile else { return [] }
+        let centroid = VoiceprintVector.l2Normalize(profile.centroid)
+        guard !centroid.isEmpty else { return nil }
+        let stored = uniqueSamples(profile.samples ?? [], dimension: centroid.count)
+        return stored.isEmpty ? [centroid] : cappedSamples(stored)
+    }
+
+    private static func cappedSamples(_ samples: [[Float]]) -> [[Float]] {
+        guard samples.count > maxRepresentativeSamples, let anchor = samples.first else { return samples }
+        return [anchor] + samples.suffix(maxRepresentativeSamples - 1)
+    }
+
+    private static func uniqueSamples(
+        _ vectors: [[Float]], excluding retained: [[Float]] = [], dimension: Int? = nil,
+        limit: Int? = nil
+    ) -> [[Float]] {
+        var selected = retained
+        for vector in vectors {
+            if let expected = dimension ?? selected.first?.count, vector.count != expected { continue }
+            let normalized = VoiceprintVector.l2Normalize(vector)
+            guard !normalized.isEmpty,
+                  !selected.contains(where: {
+                      VoiceprintVector.cosineSimilarity($0, normalized) >= duplicateSampleSimilarity
+                  }) else { continue }
+            selected.append(normalized)
+            if let limit, selected.count == limit { break }
+        }
+        return Array(selected.dropFirst(retained.count))
+    }
+
+    private static func profileScore(_ profile: SpeakerProfile, embedding: [Float]) -> Float? {
+        guard profile.centroid.count == embedding.count else { return nil }
+        let centroid = VoiceprintVector.l2Normalize(profile.centroid)
+        guard !centroid.isEmpty else { return nil }
+        let centroidScore = VoiceprintVector.cosineSimilarity(embedding, centroid)
+        let samples = (profile.samples ?? []).prefix(maxRepresentativeSamples).compactMap { vector -> (vector: [Float], score: Float)? in
+            guard vector.count == embedding.count else { return nil }
+            let normalized = VoiceprintVector.l2Normalize(vector)
+            guard !normalized.isEmpty else { return nil }
+            return (vector: normalized, score: VoiceprintVector.cosineSimilarity(embedding, normalized))
+        }
+        guard let best = samples.max(by: { $0.score < $1.score }) else { return centroidScore }
+        return samples.reduce(min(centroidScore, best.score)) { score, sample in
+            guard sample.score > score,
+                  VoiceprintVector.cosineSimilarity(sample.vector, best.vector) < duplicateSampleSimilarity
+            else { return score }
+            return sample.score
+        }
+    }
 
     static func profileThreshold(for segment: Segment) -> Float {
         if segment.track == .system && max(0, segment.end - segment.start) < 1.0 {
@@ -110,22 +173,7 @@ enum VoiceprintPolicy {
         threshold: Float = profileMatchThreshold,
         margin: Float = profileMatchMargin
     ) -> MatchDecision {
-        let finite = embedding.allSatisfy(\.isFinite)
-        let sumSq = embedding.reduce(Float(0)) { $0 + $1 * $1 }
-        let validDimension = finite && sumSq.isFinite && sumSq > 1e-12 ? embedding.count : 0
-        if profiles.isEmpty {
-            return MatchDecision(acceptedProfile: nil, top1Profile: nil, top1Score: nil,
-                                 top2Profile: nil, top2Score: nil, margin: nil,
-                                 validDimension: validDimension, isAnomalousVector: validDimension == 0,
-                                 rejectionReason: validDimension == 0 ? .invalidEmbedding : .noUsableProfiles)
-        }
-        let normalized: [Float]
-        if validDimension > 0 {
-            let norm = sqrt(sumSq)
-            normalized = norm.isFinite && norm > 1e-6 ? embedding.map { $0 / norm } : []
-        } else {
-            normalized = []
-        }
+        let normalized = VoiceprintVector.l2Normalize(embedding)
         guard !normalized.isEmpty else {
             return MatchDecision(acceptedProfile: nil, top1Profile: nil, top1Score: nil,
                                  top2Profile: nil, top2Score: nil, margin: nil,
@@ -134,10 +182,8 @@ enum VoiceprintPolicy {
         }
 
         let candidates = profiles.compactMap { profile -> (SpeakerProfile, Float)? in
-            let centroid = VoiceprintVector.l2Normalize(profile.centroid)
-            guard centroid.count == normalized.count else { return nil }
-            let score = VoiceprintVector.cosineSimilarity(normalized, centroid)
-            return score.isFinite ? (profile, score) : nil
+            guard let score = profileScore(profile, embedding: normalized) else { return nil }
+            return (profile, score)
         }.sorted { $0.1 > $1.1 }
         guard let top1 = candidates.first else {
             return MatchDecision(acceptedProfile: nil, top1Profile: nil, top1Score: nil,
@@ -192,17 +238,36 @@ enum VoiceprintPolicy {
 
         let source = profiles[srcIdx]
         var target = profiles[dstIdx]
-        let combinedCount = max(0, target.sampleCount) + max(0, source.sampleCount)
-        let mergedCentroid = VoiceprintVector.mergeWeightedCentroids(
-            first: target.centroid,
-            firstCount: max(target.sampleCount, target.centroid.isEmpty ? 0 : 1),
-            second: source.centroid,
-            secondCount: max(source.sampleCount, source.centroid.isEmpty ? 0 : 1)
-        )
-        if !mergedCentroid.isEmpty {
-            target.centroid = mergedCentroid
-            target.sampleCount = combinedCount
+        let targetCentroid = VoiceprintVector.l2Normalize(target.centroid)
+        let sourceCentroid = VoiceprintVector.l2Normalize(source.centroid)
+        guard !targetCentroid.isEmpty, targetCentroid.count == sourceCentroid.count else {
+            return (profiles, nil)
         }
+        let (combinedCount, overflow) = max(0, target.sampleCount)
+            .addingReportingOverflow(max(0, source.sampleCount))
+        guard !overflow else { return (profiles, nil) }
+        let mergedCentroid = VoiceprintVector.mergeWeightedCentroids(
+            first: targetCentroid,
+            firstCount: max(target.sampleCount, 1),
+            second: sourceCentroid,
+            secondCount: max(source.sampleCount, 1)
+        )
+        guard !mergedCentroid.isEmpty else { return (profiles, nil) }
+
+        let targetSamples = representativeSamples(existing: target, incoming: [])
+        let sourceSamples = representativeSamples(existing: source, incoming: [])
+        let anchors = uniqueSamples(Array(targetSamples.prefix(1)) + sourceSamples.prefix(1))
+        let targetRecent = Array(targetSamples.dropFirst().reversed())
+        let sourceRecent = Array(sourceSamples.dropFirst().reversed())
+        var interleaved: [[Float]] = []
+        for index in 0..<max(targetRecent.count, sourceRecent.count) {
+            if index < targetRecent.count { interleaved.append(targetRecent[index]) }
+            if index < sourceRecent.count { interleaved.append(sourceRecent[index]) }
+        }
+        let recent = uniqueSamples(interleaved, excluding: anchors, limit: maxRepresentativeSamples)
+        target.samples = anchors + recent.reversed()
+        target.centroid = mergedCentroid
+        target.sampleCount = combinedCount
         if target.role.isEmpty && !source.role.isEmpty {
             target.role = source.role
         }

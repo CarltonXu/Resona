@@ -112,6 +112,7 @@ struct SpeakerProfile: Identifiable, Codable, Equatable {
     var notes: String
     var centroid: [Float]
     var sampleCount: Int
+    var samples: [[Float]]? = nil
     var createdAt: Date = Date()
     var updatedAt: Date = Date()
 }

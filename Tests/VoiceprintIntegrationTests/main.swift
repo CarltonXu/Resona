@@ -11,7 +11,10 @@ struct VoiceprintIntegrationTests {
 
         do {
             try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
-            try runStoreChecks(root: root)
+            try runStoreChecks(root: root.appendingPathComponent("store-checks", isDirectory: true))
+            runFullSampleChecks(root: root)
+            try runArchiveChecks(root: root)
+            try runVoiceprintTransactionTests(root: root)
             try runSpeakerTimelineStoreChecks(root: root)
             runMeetingIsolationChecks()
             print("All voiceprint integration checks passed.")
@@ -36,6 +39,7 @@ struct VoiceprintIntegrationTests {
         )
         check(profile != nil, "upsert creates a profile from valid samples")
         check(profile?.sampleCount == 2, "upsert deduplicates equivalent normalized samples")
+        check(profile?.samples == [first, second], "upsert stores the representative samples")
         check(profile?.centroid.count == 4, "upsert stores a normalized centroid")
         check(abs((profile?.centroid[0] ?? 0) - 0.70710677) < 0.0001, "centroid uses both unique samples")
 
@@ -45,6 +49,13 @@ struct VoiceprintIntegrationTests {
 
         let reloaded = VoiceprintStore(baseRoot: root)
         check(reloaded.profiles == store.profiles, "a new store reloads persisted profiles")
+        let repeated = reloaded.upsertProfile(
+            existingID: profile?.id, name: "Alice", role: "Host", relationship: "Team",
+            embeddings: [duplicate, second]
+        )
+        check(repeated != nil && repeated?.samples == profile?.samples &&
+              repeated?.sampleCount == profile?.sampleCount && repeated?.centroid == profile?.centroid,
+              "samples repeated after reload do not increase centroid weight")
 
         let recordingDirectory = root.appendingPathComponent("recordings/meeting-1", isDirectory: true)
         try FileManager.default.createDirectory(at: recordingDirectory, withIntermediateDirectories: true)
@@ -78,13 +89,159 @@ struct VoiceprintIntegrationTests {
         check(blockedProfile == nil, "profile upsert reports archive write failure")
         check(blockedStore.profiles.isEmpty, "profile upsert rolls back in-memory archive on write failure")
 
-        let stable = reloaded.profiles.first
+        let stable = reloaded.profiles
         let failedRebuild = reloaded.upsertProfile(
-            existingID: stable?.id, name: "Changed", role: "", relationship: "",
+            existingID: stable.first?.id, name: "Changed", role: "", relationship: "",
             embeddings: [[1, 0, 0, 0], [-1, 0, 0, 0]], replaceCentroid: true
         )
         check(failedRebuild == nil, "opposite rebuild samples are rejected")
-        check(reloaded.profiles.first == stable, "rejected rebuild preserves the existing archive")
+        check(reloaded.profiles == stable, "rejected rebuild preserves the existing archive")
+        for invalidID in [nil, "missing-profile"] as [String?] {
+            let wrongID = reloaded.upsertProfile(
+                existingID: invalidID, name: "Wrong ID", role: "", relationship: "",
+                embeddings: [first], replaceCentroid: true
+            )
+            check(wrongID == nil && reloaded.profiles == stable,
+                  "rebuild requires an existing profile ID")
+        }
+        let rebuilt = reloaded.upsertProfile(
+            existingID: stable.first?.id, name: "Alice", role: "", relationship: "",
+            embeddings: [second], replaceCentroid: true
+        )
+        check(rebuilt?.id == stable.first?.id && rebuilt?.samples == [second] &&
+              rebuilt?.centroid == second && rebuilt?.sampleCount == 1,
+              "rebuild replaces the old samples and their weight")
+        check(VoiceprintStore(baseRoot: root).profiles == reloaded.profiles,
+              "rebuilt samples survive a second reload")
+    }
+
+    @MainActor
+    private static func runFullSampleChecks(root: URL) {
+        let sampleRoot = root.appendingPathComponent("full-sample-checks", isDirectory: true)
+        let store = VoiceprintStore(baseRoot: sampleRoot)
+        let basis: [[Float]] = (0..<10).map { index in
+            (0..<10).map { coordinate in coordinate == index ? 1 : 0 }
+        }
+        let created = store.upsertProfile(
+            name: "Full", role: "", relationship: "", embeddings: Array(basis.prefix(9))
+        )
+        check(created?.sampleCount == 9 && created?.samples?.count == 8 && (created?.centroid[8] ?? 0) > 0,
+              "enrollment counts and weights the full batch while persisting only eight representatives")
+        let reloaded = VoiceprintStore(baseRoot: sampleRoot)
+        let updated = reloaded.upsertProfile(
+            existingID: created?.id, name: "Full", role: "", relationship: "", embeddings: [basis[9]]
+        )
+        check(updated?.sampleCount == 10 && updated?.samples?.count == 8 &&
+              updated?.samples?.contains(basis[9]) == true && (updated?.centroid[9] ?? 0) > 0,
+              "a later batch still contributes a new representative and centroid weight at capacity")
+        let reopened = VoiceprintStore(baseRoot: sampleRoot)
+        let repeated = reopened.upsertProfile(
+            existingID: created?.id, name: "Full", role: "", relationship: "", embeddings: [basis[9]]
+        )
+        check(repeated?.sampleCount == 10 && repeated?.samples == updated?.samples &&
+              repeated?.centroid == updated?.centroid,
+              "repeating a retained sample across batches does not count it again at capacity")
+    }
+
+    @MainActor
+    private static func runArchiveChecks(root: URL) throws {
+        let archiveRoot = root.appendingPathComponent("archive-checks", isDirectory: true)
+        let store = VoiceprintStore(baseRoot: archiveRoot)
+        let url = store.archiveURL
+        try store.restoreProfiles([])
+        let emptyArchive = try Data(contentsOf: url)
+        check(emptyArchive == Data("[]".utf8), "a new archive can be restored to an empty snapshot")
+
+        let legacy = Data("""
+        [{"id":"legacy","name":"Legacy","role":"","relationship":"","notes":"",
+          "centroid":[1,0],"sampleCount":4,"createdAt":0,"updatedAt":0}]
+        """.utf8)
+        try legacy.write(to: url, options: .atomic)
+        store.reload(fromBaseDirectory: archiveRoot)
+        check(store.profiles.count == 1 && store.profiles[0].samples == nil &&
+              store.profiles[0].sampleCount == 4, "legacy archives load without a samples field")
+        let updated = store.updateMetadata(id: "legacy", name: "Renamed", role: "", relationship: "", notes: "")
+        let metadataData = try Data(contentsOf: url)
+        let metadataJSON = try JSONSerialization.jsonObject(with: metadataData) as? [[String: Any]]
+        check(updated != nil && metadataJSON?.first?["samples"] == nil,
+              "metadata-only writes preserve the legacy format")
+        let trained = store.upsertProfile(
+            existingID: "legacy", name: "Renamed", role: "", relationship: "", embeddings: [[0, 1]]
+        )
+        check(trained?.samples == [[1, 0], [0, 1]] && trained?.sampleCount == 5,
+              "training a legacy profile retains its centroid as a representative and preserves its weight")
+        let snapshot = store.profiles
+        let snapshotData = try Data(contentsOf: url)
+        var abnormal = snapshot[0]
+        abnormal.samples = [[1, 0, 0]]
+        do {
+            try store.restoreProfiles([abnormal])
+            check(false, "restore rejects representative samples of the wrong dimension")
+        } catch {
+            let unchangedData = try Data(contentsOf: url)
+            check(store.profiles == snapshot && unchangedData == snapshotData,
+                  "rejected restore leaves memory and disk unchanged")
+        }
+
+        if getuid() != 0 {
+            let fileManager = FileManager.default
+            try fileManager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: archiveRoot.path)
+            defer { try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: archiveRoot.path) }
+            let failed = store.updateMetadata(id: "legacy", name: "Not saved", role: "", relationship: "", notes: "")
+            let unchangedData = try Data(contentsOf: url)
+            check(failed == nil && store.lastPersistenceError != nil &&
+                  store.profiles == snapshot && unchangedData == snapshotData,
+                  "atomic write failure preserves the previous in-memory and on-disk profiles")
+        }
+
+        var oversized = snapshot[0]
+        oversized.sampleCount = 9
+        oversized.samples = Array(repeating: [1, 0], count: 9)
+        let invalidArchives = [Data("{broken".utf8), try JSONEncoder().encode([abnormal]),
+                               try JSONEncoder().encode([oversized]),
+                               try JSONEncoder().encode(snapshot + snapshot)]
+        for invalidArchive in invalidArchives {
+            try invalidArchive.write(to: url, options: .atomic)
+            let failed = store.deleteProfile(id: "legacy")
+            check(!failed && store.profiles == snapshot, "a live store refuses to overwrite an invalid archive")
+            do {
+                try store.refreshAfterRecovery()
+                check(false, "strict refresh rejects an invalid archive")
+            } catch {
+                check(store.profiles == snapshot, "failed refresh keeps the previous in-memory profiles")
+            }
+            let blocked = VoiceprintStore(baseRoot: archiveRoot)
+            check(blocked.profiles.isEmpty && blocked.lastPersistenceError != nil &&
+                  blocked.upsertProfile(name: "Blocked", role: "", relationship: "", embeddings: [[1, 0]]) == nil,
+                  "a new store surfaces archive corruption and refuses enrollment")
+            let unchangedData = try Data(contentsOf: url)
+            check(unchangedData == invalidArchive, "an invalid archive remains byte-for-byte intact")
+        }
+
+        try snapshotData.write(to: url, options: .atomic)
+        try store.refreshAfterRecovery()
+        check(store.profiles == snapshot && store.lastPersistenceError == nil,
+              "strict refresh reads a repaired archive and clears the load error")
+        let otherStore = VoiceprintStore(baseRoot: archiveRoot)
+        let newer = otherStore.updateMetadata(id: "legacy", name: "Newer", role: "", relationship: "", notes: "")
+        let newerData = try Data(contentsOf: url)
+        do {
+            try store.restoreProfiles(snapshot)
+            check(false, "restore refuses to overwrite a newer on-disk archive")
+        } catch {
+            let unchangedData = try Data(contentsOf: url)
+            check(newer != nil && store.profiles == snapshot && unchangedData == newerData,
+                  "rejected stale rollback leaves the newer archive intact")
+        }
+        try store.refreshAfterRecovery()
+        try store.restoreProfiles([])
+        check(store.profiles.isEmpty && VoiceprintStore(baseRoot: archiveRoot).profiles.isEmpty,
+              "restoring an empty snapshot clears both memory and disk")
+        try store.restoreProfiles(snapshot)
+        try FileManager.default.removeItem(at: url)
+        try store.refreshAfterRecovery()
+        check(store.profiles.isEmpty && store.lastPersistenceError == nil && !fileManagerExists(url),
+              "recovery to a previously absent archive refreshes memory to empty without creating a file")
     }
 
     private static func runMeetingIsolationChecks() {

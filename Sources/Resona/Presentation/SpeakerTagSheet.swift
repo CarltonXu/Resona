@@ -17,6 +17,7 @@ struct SpeakerTagSheet: View {
     @State private var applyToWholeCluster: Bool = false
     @State private var propagateSimilar: Bool = false
     @State private var rebuildVoiceprint: Bool = false
+    @State private var appendVoiceprint: Bool = false
     @State private var enrollSingleLine: Bool = false
     @State private var showAdvanced = false
     @State private var showRebuildConfirmation = false
@@ -24,7 +25,6 @@ struct SpeakerTagSheet: View {
     @State private var previewPlan: VoiceprintTagPlan?
     @State private var targetSegments: [Segment] = []
     @State private var embeddingsBySegmentID: [UUID: [Float]] = [:]
-    @State private var similarProfileIDs: [String] = []
 
     private var l: L10n { settings.l10n }
 
@@ -33,14 +33,19 @@ struct SpeakerTagSheet: View {
             .sorted { $0.updatedAt > $1.updatedAt }
             .filter { profileQuery.isEmpty || $0.name.localizedCaseInsensitiveContains(profileQuery) }
         let visibleProfiles = profileQuery.isEmpty ? Array(matchingProfiles.prefix(5)) : matchingProfiles
-        return visibleProfiles.filter { !similarProfileIDs.contains($0.id) }
+        let suggestedIDs = Set(similarProfiles.map(\.id))
+        return visibleProfiles.filter { !suggestedIDs.contains($0.id) }
     }
 
     private var similarProfiles: [SpeakerProfile] {
-        similarProfileIDs.compactMap { id in
-            voiceprints.profiles.first { $0.id == id }
-        }
-        .filter { profileQuery.isEmpty || $0.name.localizedCaseInsensitiveContains(profileQuery) }
+        guard let embedding = embeddingsBySegmentID[segment.id] else { return [] }
+        let decision = VoiceprintPolicy.explainProfileMatch(
+            embedding: embedding, profiles: voiceprints.profiles,
+            threshold: VoiceprintPolicy.profileThreshold(for: segment)
+        )
+        guard let profile = decision.acceptedProfile, profile.id != selectedProfileID,
+              profileQuery.isEmpty || profile.name.localizedCaseInsensitiveContains(profileQuery) else { return [] }
+        return [profile]
     }
 
     private var matchedCount: Int {
@@ -101,6 +106,7 @@ struct SpeakerTagSheet: View {
                     .onChange(of: applyToWholeCluster) { _, _ in
                         enrollSingleLine = false
                         rebuildVoiceprint = false
+                        appendVoiceprint = false
                         refreshPreview()
                     }
 
@@ -140,7 +146,20 @@ struct SpeakerTagSheet: View {
                             }
 
                             if !selectedProfileID.isEmpty && hasEmbeddings {
-                                Toggle(l.t("voiceprint.rebuildExisting"), isOn: $rebuildVoiceprint)
+                                Toggle(l.t("voiceprint.appendExisting"), isOn: Binding(
+                                    get: { appendVoiceprint },
+                                    set: { value in
+                                        appendVoiceprint = value
+                                        if value { rebuildVoiceprint = false }
+                                    }
+                                ))
+                                Toggle(l.t("voiceprint.rebuildExisting"), isOn: Binding(
+                                    get: { rebuildVoiceprint },
+                                    set: { value in
+                                        rebuildVoiceprint = value
+                                        if value { appendVoiceprint = false }
+                                    }
+                                ))
                             }
 
                             if !hasEmbeddings {
@@ -157,7 +176,7 @@ struct SpeakerTagSheet: View {
 
             HStack {
                 Spacer()
-                Text(l.t(rebuildVoiceprint || enrollSingleLine ? "voiceprint.saveScopeProfile" : "voiceprint.saveScopeRecording"))
+                Text(l.t(rebuildVoiceprint || appendVoiceprint || enrollSingleLine ? "voiceprint.saveScopeProfile" : "voiceprint.saveScopeRecording"))
                     .font(Theme.TypeScale.metaCaption)
                     .foregroundStyle(.secondary)
                 Button(l.t("action.cancel")) { dismiss() }
@@ -197,7 +216,12 @@ struct SpeakerTagSheet: View {
                 }
             }
             refreshPreview()
-            refreshSimilarProfiles()
+        }
+        .onChange(of: hasEmbeddings) { _, available in
+            guard !available else { return }
+            appendVoiceprint = false
+            rebuildVoiceprint = false
+            enrollSingleLine = false
         }
     }
 
@@ -231,6 +255,7 @@ struct SpeakerTagSheet: View {
         notes = profile.notes
         enrollSingleLine = false
         rebuildVoiceprint = false
+        appendVoiceprint = false
     }
 
     private func clearSelectedProfile() {
@@ -242,30 +267,7 @@ struct SpeakerTagSheet: View {
         notes = ""
         enrollSingleLine = false
         rebuildVoiceprint = false
-    }
-
-    private func refreshSimilarProfiles() {
-        guard let embedding = embeddingsBySegmentID[segment.id] else {
-            similarProfileIDs = []
-            return
-        }
-        let normalized = VoiceprintVector.l2Normalize(embedding)
-        guard !normalized.isEmpty else {
-            similarProfileIDs = []
-            return
-        }
-        similarProfileIDs = voiceprints.profiles
-            .compactMap { profile -> (String, Float)? in
-                guard profile.id != selectedProfileID,
-                      !profile.centroid.isEmpty,
-                      profile.centroid.count == normalized.count
-                else { return nil }
-                let score = VoiceprintVector.cosineSimilarity(normalized, profile.centroid)
-                return score >= VoiceprintPolicy.profileMatchThreshold ? (profile.id, score) : nil
-            }
-            .sorted { $0.1 > $1.1 }
-            .prefix(3)
-            .map(\.0)
+        appendVoiceprint = false
     }
 
     private func saveTag() {
@@ -287,7 +289,8 @@ struct SpeakerTagSheet: View {
             applyToCluster: applyToWholeCluster,
             propagateSimilar: propagateSimilar,
             replaceExistingVoiceprint: rebuildVoiceprint && hasEmbeddings,
-            enrollSingleSegment: enrollSingleLine && hasEmbeddings
+            enrollSingleSegment: enrollSingleLine && hasEmbeddings,
+            appendExistingVoiceprint: appendVoiceprint && hasEmbeddings
         )
     }
 
