@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import SwiftUI
 
 /// Composition-root wiring for the pet voice domain.
 ///
@@ -12,6 +13,37 @@ import Foundation
 /// `bindVoice()` — voice logic does not accumulate there.
 extension AppState {
     func bindVoice() {
+        var cursorHost: NSHostingView<PetVoiceCursorBadge>?
+        Publishers.CombineLatest4(voice.$continuousVoiceMode, voice.$isCommandListening,
+                                  voice.$micIsRunning, voice.$isSpeaking)
+            .combineLatest(voice.$awaitingContinuousAnswer, voice.$partialText)
+            .map { flags, awaiting, partial in
+                VoiceCursorState.resolve(continuous: flags.0, listening: flags.1,
+                                         micRunning: flags.2, speaking: flags.3,
+                                         awaitingAnswer: awaiting, partial: partial)
+            }
+            .removeDuplicates()
+            .sink { [weak self] state in
+                guard let self else { return }
+                guard state != .hidden else {
+                    DesktopActionHUD.setVoiceBadge(nil)
+                    cursorHost = nil
+                    return
+                }
+                let badge = PetVoiceCursorBadge(state: state, meterState: voice.meterState,
+                                                language: settings.l10n)
+                if let cursorHost {
+                    cursorHost.rootView = badge
+                } else {
+                    cursorHost = NSHostingView(rootView: badge)
+                }
+                if case .transcript = state {
+                    DesktopActionHUD.dismissFinishedResult()
+                }
+                DesktopActionHUD.setVoiceBadge(cursorHost)
+            }
+            .store(in: &voiceCancellables)
+
         voice.bind(actions: PetVoiceActions(
             execute: { [weak self] route in
                 self?.executeVoiceCommand(route)

@@ -531,6 +531,22 @@ enum CommandRouter {
 
 // MARK: - Listening state machine
 
+enum VoiceCursorState: Equatable {
+    case hidden, preparing, micUnavailable, listening, processing, speaking
+    case transcript(String)
+
+    static func resolve(continuous: Bool, listening: Bool, micRunning: Bool,
+                        speaking: Bool, awaitingAnswer: Bool, partial: String) -> Self {
+        guard continuous else { return .hidden }
+        if speaking { return .speaking }
+        if listening {
+            guard micRunning else { return .micUnavailable }
+            return partial.isEmpty ? .listening : .transcript(String(partial.suffix(100)))
+        }
+        return awaitingAnswer ? .processing : .preparing
+    }
+}
+
 /// Wake/command listening lifecycle. Pure transitions with an
 /// injected clock; PetVoiceStore executes the side effects
 /// (microphone, ASR, bubble, TTS) each transition implies.

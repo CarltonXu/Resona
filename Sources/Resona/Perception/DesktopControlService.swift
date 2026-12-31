@@ -1590,6 +1590,7 @@ enum DesktopActionHUD {
     }
 
     private static var panel: HUDPanel?
+    private static var voicePanel: HUDPanel?
     private static var contentView: HUDContentView?
     private static var clockTimer: Timer?
     private static var followTimer: Timer?
@@ -1603,6 +1604,45 @@ enum DesktopActionHUD {
     private static var currentIsChinese = true
     private static var isFinishedState = false
     private static var displayGeneration: UInt64 = 0
+
+    private static func makeCursorPanel(size: NSSize) -> HUDPanel {
+        let created = HUDPanel(
+            contentRect: NSRect(origin: cursorHUDOrigin(for: size), size: size),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered, defer: false
+        )
+        created.isOpaque = false
+        created.backgroundColor = .clear
+        created.hasShadow = true
+        created.hidesOnDeactivate = false
+        created.canHide = false
+        created.ignoresMouseEvents = true
+        created.level = .floating
+        created.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle, .fullScreenAuxiliary]
+        return created
+    }
+
+    static func setVoiceBadge(_ badge: NSView?) {
+        guard let badge else {
+            voicePanel?.orderOut(nil)
+            voicePanel = nil
+            if panel?.isVisible != true { stopFollowing() }
+            return
+        }
+        let size = badge.fittingSize
+        let overlay = voicePanel ?? makeCursorPanel(size: size)
+        voicePanel = overlay
+        if overlay.contentView !== badge { overlay.contentView = badge }
+        if overlay.frame.size != size { overlay.setContentSize(size) }
+        showVoiceBadgeIfIdle()
+    }
+
+    private static func showVoiceBadgeIfIdle() {
+        guard let overlay = voicePanel, panel?.isVisible != true else { return }
+        overlay.setFrameOrigin(cursorHUDOrigin(for: overlay.frame.size))
+        if !overlay.isVisible { overlay.orderFrontRegardless() }
+        startFollowing()
+    }
 
     static func beginRun(isChinese: Bool = true) {
         dismissWork?.cancel()
@@ -1691,21 +1731,7 @@ enum DesktopActionHUD {
             view = existingView
         } else {
             let initialSize = NSSize(width: 308, height: 64)
-            let initialFrame = NSRect(origin: cursorHUDOrigin(for: initialSize), size: initialSize)
-            let created = HUDPanel(
-                contentRect: initialFrame,
-                styleMask: [.borderless, .nonactivatingPanel],
-                backing: .buffered,
-                defer: false
-            )
-            created.isOpaque = false
-            created.backgroundColor = .clear
-            created.hasShadow = true
-            created.hidesOnDeactivate = false
-            created.canHide = false
-            created.ignoresMouseEvents = true
-            created.level = .floating
-            created.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle, .fullScreenAuxiliary]
+            let created = makeCursorPanel(size: initialSize)
             let v = HUDContentView(frame: NSRect(origin: .zero, size: initialSize))
             created.contentView = v
             panel = created
@@ -1738,6 +1764,7 @@ enum DesktopActionHUD {
         updateElapsedLabel(in: view)
 
         let wasHidden = !hudPanel.isVisible
+        voicePanel?.orderOut(nil)
         relayout(panel: hudPanel, view: view, showKillHint: true, snap: wasHidden)
         hudPanel.alphaValue = 1.0
         hudPanel.orderFrontRegardless()
@@ -1753,7 +1780,6 @@ enum DesktopActionHUD {
         isChinese: Bool = true
     ) {
         _ = targetCGFrame
-        isFinishedState = true
         DesktopCursorAura.finish(isError: isError)
 
         let cleanSummary = DesktopHUDFormatter.cleanResultPreview(summary, maxChars: 130)
@@ -1762,6 +1788,7 @@ enum DesktopActionHUD {
         }
         guard let hudPanel = panel, let view = contentView else { return }
 
+        isFinishedState = true
         clockTimer?.invalidate()
         clockTimer = nil
         view.isFinished = true
@@ -1790,6 +1817,8 @@ enum DesktopActionHUD {
         }
         updateElapsedLabel(in: view)
         relayout(panel: hudPanel, view: view, showKillHint: false, snap: false)
+        voicePanel?.orderOut(nil)
+        startFollowing()
         hudPanel.alphaValue = 1.0
         hudPanel.orderFrontRegardless()
 
@@ -1812,17 +1841,21 @@ enum DesktopActionHUD {
         DispatchQueue.main.asyncAfter(deadline: .now() + (isError ? 2.4 : 2.9), execute: work)
     }
 
+    static func dismissFinishedResult() {
+        if isFinishedState { hide() }
+    }
+
     static func hide() {
         displayGeneration &+= 1
         dismissWork?.cancel()
         dismissWork = nil
         clockTimer?.invalidate()
         clockTimer = nil
-        followTimer?.invalidate()
-        followTimer = nil
+        stopFollowing()
         isFinishedState = false
         panel?.orderOut(nil)
         DesktopCursorAura.hide()
+        showVoiceBadgeIfIdle()
     }
 
     private static func ensureTimers() {
@@ -1836,6 +1869,15 @@ enum DesktopActionHUD {
             RunLoop.main.add(ct, forMode: .common)
             clockTimer = ct
         }
+        startFollowing()
+    }
+
+    private static func stopFollowing() {
+        followTimer?.invalidate()
+        followTimer = nil
+    }
+
+    private static func startFollowing() {
         if followTimer == nil {
             let ft = Timer(timeInterval: 1.0 / 60.0, repeats: true) { _ in
                 Task { @MainActor in
@@ -1864,7 +1906,8 @@ enum DesktopActionHUD {
     }
 
     private static func followCursorPosition() {
-        guard let hudPanel = panel, hudPanel.isVisible else { return }
+        guard let hudPanel = panel?.isVisible == true ? panel : voicePanel,
+              hudPanel.isVisible else { return }
         let target = cursorHUDOrigin(for: hudPanel.frame.size)
         let smoothed = smoothedOrigin(from: hudPanel.frame.origin, target: target, factor: 0.42)
         if abs(smoothed.x - hudPanel.frame.origin.x) >= 0.5 || abs(smoothed.y - hudPanel.frame.origin.y) >= 0.5 {

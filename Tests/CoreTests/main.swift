@@ -4632,6 +4632,24 @@ do {
         "echoGuard: preserves real unrelated user query"
     )
 
+    func cursorState(continuous: Bool = true, listening: Bool = false,
+                     mic: Bool = true, speaking: Bool = false,
+                     awaiting: Bool = false, partial: String = "") -> VoiceCursorState {
+        VoiceCursorState.resolve(continuous: continuous, listening: listening, micRunning: mic,
+                                 speaking: speaking, awaitingAnswer: awaiting, partial: partial)
+    }
+    checkEqual(cursorState(continuous: false, listening: true, partial: "打开"), .hidden,
+               "voice cursor: never displays one-shot input or a cancelled turn")
+    checkEqual(cursorState(listening: true), .listening, "voice cursor: ready for next command")
+    checkEqual(cursorState(listening: true, partial: "打开日历"), .transcript("打开日历"),
+               "voice cursor: shows live transcription")
+    checkEqual(cursorState(listening: true, mic: false), .micUnavailable,
+               "voice cursor: does not imply capture with no mic")
+    checkEqual(cursorState(awaiting: true, partial: "打开日历"), .processing,
+               "voice cursor: drops previous transcript while processing")
+    checkEqual(cursorState(speaking: true), .speaking, "voice cursor: identifies speech output")
+    checkEqual(cursorState(), .preparing, "voice cursor: does not imply listening during resume delay")
+
     var contMachine = VoiceInteractionMachine()
     check(contMachine.beginCommand(now: 10.0, timeout: WakeTuning.continuousTimeoutSeconds),
           "voice: continuous turn starts with extended timeout")

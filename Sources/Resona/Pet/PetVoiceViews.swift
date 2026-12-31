@@ -768,6 +768,55 @@ private struct PetWakeLevelMeter: View {
     }
 }
 
+struct PetVoiceCursorBadge: View {
+    let state: VoiceCursorState
+    let meterState: PetVoiceMeterState
+    let language: L10n
+
+    var body: some View {
+        HStack(spacing: 7) {
+            switch state {
+            case .listening, .transcript:
+                PetVoiceBarsWaveform(meterState: meterState)
+                    .scaleEffect(0.58)
+                    .frame(width: 20, height: 18)
+            case .speaking:
+                Image(systemName: "speaker.wave.2.fill").foregroundStyle(.cyan)
+            case .micUnavailable:
+                Image(systemName: "mic.slash.fill").foregroundStyle(.orange)
+            case .processing, .preparing:
+                ProgressView().controlSize(.small)
+            case .hidden:
+                EmptyView()
+            }
+            Text(label)
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
+                .truncationMode(.head)
+                .frame(maxWidth: 220, alignment: .leading)
+        }
+        .fixedSize()
+        .padding(.horizontal, 11)
+        .frame(height: 32)
+        .foregroundStyle(.white)
+        .background(Color.black.opacity(0.84), in: Capsule())
+        .overlay(Capsule().strokeBorder(.cyan.opacity(0.45)))
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var label: String {
+        switch state {
+        case .hidden: return ""
+        case .listening: return language.t("voice.cursorListening")
+        case .transcript(let text): return text
+        case .speaking: return language.t("voice.cursorSpeaking")
+        case .processing: return language.t("askPet.thinking")
+        case .preparing: return language.t("voice.cursorPreparing")
+        case .micUnavailable: return language.t("voice.cursorMicUnavailable")
+        }
+    }
+}
+
 /// Adaptive 5-bar waveform driven by isolated `PetVoiceMeterState`.
 private struct PetVoiceBarsWaveform: View {
     @ObservedObject var meterState: PetVoiceMeterState

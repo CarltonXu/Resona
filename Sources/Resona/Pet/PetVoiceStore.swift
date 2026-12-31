@@ -93,7 +93,7 @@ final class PetVoiceStore: ObservableObject {
     private var machine = VoiceInteractionMachine()
     private var bargeInDetector = BargeInDetector()
     private var voiceMeter = PetVoiceMeter()
-    private var awaitingContinuousAnswer = false
+    @Published private(set) var awaitingContinuousAnswer = false
     private var continuousAutoResumeTask: Task<Void, Never>?
     private var wakeStartTask: Task<Void, Never>?
 
@@ -605,8 +605,8 @@ final class PetVoiceStore: ObservableObject {
             }
             return
         }
+        awaitingContinuousAnswer = continuousVoiceMode
         if actions?.ask(question) == true {
-            awaitingContinuousAnswer = continuousVoiceMode
             showFeedback(settings.l10n.t("voice.questionSent"),
                          speak: false)
         } else {
@@ -694,7 +694,7 @@ final class PetVoiceStore: ObservableObject {
     }
 
     func noteContinuousTurnFailed() {
-        guard awaitingContinuousAnswer || continuousVoiceMode else { return }
+        guard awaitingContinuousAnswer else { return }
         awaitingContinuousAnswer = false
         if continuousVoiceMode && !isSpeaking && !machine.isCommandListening {
             scheduleContinuousResume(after: 0.65)

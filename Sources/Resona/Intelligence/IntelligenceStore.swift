@@ -1203,7 +1203,6 @@ final class IntelligenceStore: ObservableObject {
                            contextKey: contextKey,
                            runID: runID
                        )
-                       self.onPetChatFailed?(message)
                    })
         return true
     }
@@ -1306,6 +1305,7 @@ final class IntelligenceStore: ObservableObject {
         if petChatContextKey == contextKey {
             petChatMessages = updated
         }
+        onPetChatFailed?(trimmed)
     }
 
     func reloadForStorageSwitch(currentPetChatContextKey: String) {
