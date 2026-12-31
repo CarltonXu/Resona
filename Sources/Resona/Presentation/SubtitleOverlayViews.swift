@@ -723,7 +723,7 @@ private struct SplitResizeDivider: View {
                 .contentShape(Rectangle())
         }
         .frame(width: 8)
-        .overlay(SplitCursorRectView())
+        .overlay(SplitCursorRectView().allowsHitTesting(false))
         .gesture(
             DragGesture(minimumDistance: 1)
                 .onChanged { value in

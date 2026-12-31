@@ -583,51 +583,40 @@ struct HoverExpandToolbarButton: View {
     let isDisabled: Bool
     let action: () -> Void
 
-    @State private var isHovered = false
-
     var body: some View {
         Button(action: action) {
             HStack(spacing: 7) {
                 Image(systemName: systemImage)
                     .font(Theme.TypeScale.toolbarActionSemibold)
-                    .scaleEffect(isHovered && !isDisabled ? 1.12 : 1.0)
                 Text(title)
                     .font(Theme.TypeScale.toolbarActionSemibold)
             }
-            .foregroundStyle(isPrimary ? .white : (isHovered ? accentColor : .primary))
+            .foregroundStyle(isPrimary ? .white : .primary)
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             .background(
                 isPrimary
                     ? AnyShapeStyle(Theme.accentGradient)
-                    : AnyShapeStyle(isHovered ? accentColor.opacity(0.14) : Theme.surface),
+                    : AnyShapeStyle(Theme.surface),
                 in: Capsule()
             )
             .overlay(
                 Capsule().stroke(
-                    isPrimary ? Color.white.opacity(isHovered ? 0.35 : 0.12)
-                              : (isHovered ? accentColor.opacity(0.45) : Theme.hairline),
+                    isPrimary ? Color.white.opacity(0.12) : Theme.hairline,
                     lineWidth: 1.2
                 )
             )
             .shadow(
-                color: isPrimary
-                    ? Theme.accent.opacity(isHovered && !isDisabled ? 0.45 : 0.22)
-                    : .black.opacity(isHovered ? 0.08 : 0.04),
-                radius: isHovered ? 10 : 5,
-                y: isHovered ? 3 : 2
+                color: isPrimary ? Theme.accent.opacity(0.22) : .black.opacity(0.04),
+                radius: 5,
+                y: 2
             )
-            .scaleEffect(isHovered && !isDisabled ? 1.04 : 1.0)
             .opacity(isDisabled ? 0.45 : 1.0)
             .contentShape(Capsule())
-            .animation(.spring(response: 0.22, dampingFraction: 0.72), value: isHovered)
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
         .disabled(isDisabled)
-        .onHover { hovering in
-            isHovered = hovering
-        }
     }
 }
 
@@ -664,9 +653,7 @@ struct DualOrbTrigger: View {
                     isDisabled: false,
                     helpText: meetingHelp,
                     action: onMeeting
-                ) { over in
-                    hovered = over ? .meeting : (hovered == .meeting ? .none : hovered)
-                }
+                ) { _ in }
                 .offset(x: memoFocused ? -15 : -6, y: memoFocused ? -15 : -6)
                 .zIndex(memoFocused ? 1 : 2)
 
@@ -687,9 +674,7 @@ struct DualOrbTrigger: View {
                     isDisabled: memoDisabled,
                     helpText: memoHelp,
                     action: onMemo
-                ) { over in
-                    hovered = over ? .memo : (hovered == .memo ? .none : hovered)
-                }
+                ) { _ in }
                 .offset(x: memoFocused ? 10 : 18, y: memoFocused ? 10 : 18)
                 .zIndex(3)
             }
@@ -764,12 +749,11 @@ struct DualOrbTrigger: View {
         .focusEffectDisabled()
         .disabled(isDisabled)
         .help(helpText)
-        .onHover(perform: onHoverChange)
     }
 }
 
 /// Big circular record button with an organic, gently undulating
-/// multi-ring aura on hover (and while actively recording).
+/// multi-ring aura while actively recording.
 struct RecordTriggerButton: View {
     let isActive: Bool
     let isRecording: Bool
@@ -779,10 +763,8 @@ struct RecordTriggerButton: View {
     let helpText: String
     let action: () -> Void
 
-    @State private var isHovered = false
-
     var body: some View {
-        let animate = isHovered || isRecording
+        let animate = isRecording
         let activeColor = isActive ? Theme.recordRed : baseColor
         Button(action: action) {
             TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !animate)) { context in
@@ -801,7 +783,7 @@ struct RecordTriggerButton: View {
                         .rotationEffect(-rot)
 
                     Circle()
-                        .fill(activeColor.opacity(isHovered || isActive ? 0.18 : 0.11))
+                        .fill(activeColor.opacity(isActive ? 0.18 : 0.11))
                         .frame(width: 74, height: 74)
                         .scaleEffect(x: w1, y: h1)
                         .rotationEffect(rot)
@@ -811,86 +793,56 @@ struct RecordTriggerButton: View {
                               ? AnyShapeStyle(Theme.recordRed)
                               : AnyShapeStyle(gradient))
                         .frame(width: 60, height: 60)
-                        .scaleEffect(isHovered ? 1.04 : 1.0)
                         .shadow(
-                            color: activeColor.opacity(isHovered || isActive ? 0.42 : 0.28),
-                            radius: isHovered ? 14 : 10,
+                            color: activeColor.opacity(isActive ? 0.42 : 0.28),
+                            radius: 10,
                             y: 4
                         )
 
                     Image(systemName: isActive ? "stop.fill" : iconName)
                         .font(.system(size: 22, weight: .semibold))
                         .foregroundStyle(.white)
-                        .scaleEffect(isHovered ? 1.06 : 1.0)
                 }
-                .animation(.easeInOut(duration: 0.25), value: isHovered)
                 .animation(.spring(response: 0.3, dampingFraction: 0.8), value: iconName)
             }
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
         .help(helpText)
-        .onHover { hovering in
-            isHovered = hovering
-        }
     }
 }
 
-/// Quick-memo button with the same natural, gently breathing aura on hover.
+/// Quick-memo button styled with the same brand language.
 struct MemoTriggerButton: View {
     let title: String
     let isDisabled: Bool
     let action: () -> Void
 
-    @State private var isHovered = false
-
     var body: some View {
-        let animate = isHovered && !isDisabled
         Button(action: action) {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !animate)) { context in
-                let t = animate ? context.date.timeIntervalSinceReferenceDate : 0
-                let sx = animate ? 1.0 + 0.06 * sin(t * 2.5) : 1.0
-                let sy = animate ? 1.0 + 0.06 * cos(t * 2.0 + 0.6) : 1.0
-
-                HStack(spacing: 8) {
-                    ZStack {
-                        Circle()
-                            .fill(Theme.memoAccent.opacity(animate ? 0.22 : 0.12))
-                            .frame(width: 28, height: 28)
-                            .scaleEffect(x: sx, y: sy)
-                        Image(systemName: "waveform.badge.mic")
-                            .font(Theme.TypeScale.toolbarActionSemibold)
-                            .foregroundStyle(Theme.memoAccent)
-                            .scaleEffect(animate ? 1.08 : 1.0)
-                    }
-                    Text(title)
+            HStack(spacing: 8) {
+                ZStack {
+                    Circle()
+                        .fill(Theme.memoAccent.opacity(0.12))
+                        .frame(width: 28, height: 28)
+                    Image(systemName: "waveform.badge.mic")
                         .font(Theme.TypeScale.toolbarActionSemibold)
-                        .foregroundStyle(animate ? Theme.memoAccent : .primary)
+                        .foregroundStyle(Theme.memoAccent)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(
-                    animate ? Theme.memoAccent.opacity(0.10) : Theme.subtleFill,
-                    in: Capsule()
-                )
-                .overlay(
-                    Capsule().stroke(
-                        animate ? Theme.memoAccent.opacity(0.35) : Theme.hairline,
-                        lineWidth: 1
-                    )
-                )
-                .scaleEffect(animate ? 1.02 : 1.0)
-                .opacity(isDisabled ? 0.45 : 1.0)
-                .contentShape(Capsule())
-                .animation(.easeInOut(duration: 0.22), value: isHovered)
+                Text(title)
+                    .font(Theme.TypeScale.toolbarActionSemibold)
+                    .foregroundStyle(.primary)
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Theme.subtleFill, in: Capsule())
+            .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
+            .opacity(isDisabled ? 0.45 : 1.0)
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
         .disabled(isDisabled)
-        .onHover { hovering in
-            isHovered = hovering
-        }
     }
 }
 

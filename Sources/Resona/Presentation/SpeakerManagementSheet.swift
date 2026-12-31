@@ -94,14 +94,14 @@ struct SpeakerManagementSheet: View {
 
             HStack(alignment: .top, spacing: 14) {
                 leftMasterPane
-                    .frame(width: 280)
+                    .frame(width: 300)
                     .frame(maxHeight: .infinity)
                 rightDetailPane
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .padding(16)
         }
-        .frame(width: 840, height: 580)
+        .frame(width: 860, height: 590)
         .background(Theme.window)
         .onAppear {
             if selectedSpeakerID == nil { selectedSpeakerID = speakers.first?.id }
@@ -154,7 +154,7 @@ struct SpeakerManagementSheet: View {
                 Text(l.t("speaker.manageTitle"))
                     .font(Theme.TypeScale.pageTitle)
                 Text(l.tf("speaker.manageSummary", speakers.count, segments.count))
-                    .font(Theme.TypeScale.metaCaption)
+                    .font(Theme.TypeScale.uiControl)
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -180,8 +180,8 @@ struct SpeakerManagementSheet: View {
                 .buttonStyle(PrimaryPillButtonStyle())
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 14)
-        .background(Theme.surface)
+        .padding(.vertical, 16)
+        .background(Theme.window)
     }
 
     // MARK: - Left Master Pane
@@ -280,7 +280,7 @@ struct SpeakerManagementSheet: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 5) {
                             Text(speaker.displayName)
-                                .font(Theme.TypeScale.listTitleSemibold)
+                                .font(Theme.TypeScale.listTitle)
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
                             Text(l.t(speaker.isEnrolledProfile ? "speaker.enrolledBadge" : "speaker.localBadge"))
@@ -519,7 +519,11 @@ struct SpeakerManagementSheet: View {
                         }
                     } label: {
                         Label(l.t("speaker.linkProfilePrompt"), systemImage: "person.crop.circle.badge.checkmark")
-                            .font(Theme.TypeScale.metaCaptionMedium)
+                            .font(Theme.TypeScale.toolbarAction)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Theme.hairline, lineWidth: 1))
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
@@ -554,7 +558,11 @@ struct SpeakerManagementSheet: View {
                         }
                     } label: {
                         Label(l.t("speaker.mergeIntoShort"), systemImage: "arrow.triangle.merge")
-                            .font(Theme.TypeScale.metaCaptionMedium)
+                            .font(Theme.TypeScale.toolbarAction)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Theme.hairline, lineWidth: 1))
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
@@ -626,7 +634,8 @@ struct SpeakerManagementSheet: View {
                             .padding(.top, 2)
 
                         Text(segment.text)
-                            .font(Theme.TypeScale.uiControl)
+                            .font(Theme.TypeScale.compactReading)
+                            .lineSpacing(2.5)
                             .lineLimit(3)
                             .frame(maxWidth: .infinity, alignment: .leading)
 

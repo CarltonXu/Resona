@@ -35,6 +35,7 @@ final class LibraryStore: ObservableObject {
     @Published var weeklyRecordingCount: Int = 0
     @Published var recentSprouts: [(recordingID: String, text: String, isTodo: Bool)] = []
     @Published var homeActionItems: [WorkspaceActionItem] = []
+    @Published var homeCompletedActionItems: [WorkspaceActionItem] = []
     // Rename / delete confirmation state (no State wrapper available).
     @Published var renamingRecordingID: String?
     @Published var renameDraft: String = ""
@@ -230,7 +231,7 @@ final class LibraryStore: ObservableObject {
             self.recomputeDerivedCounts()
 
             self.indexTask = Task { [weak self] in
-                let (bytes, index, history, sprouts, actionItems) = await Task.detached(priority: .utility) {
+                let (bytes, index, history, sprouts, actionItems, completedItems) = await Task.detached(priority: .utility) {
                     var built: [String: LibrarySearch.IndexEntry] = [:]
                     var builtHistory: [String: HistoryIndexEntry] = [:]
                     var collectedSprouts: [(recordingID: String, text: String, isTodo: Bool)] = []
@@ -294,7 +295,8 @@ final class LibraryStore: ObservableObject {
                         }
                     }
                     let extractedItems = ActionItemsExtractor.extract(from: actionSources, limit: 8)
-                    return (store.totalBytes(), built, builtHistory, sprouts: collectedSprouts, actionItems: extractedItems)
+                    let completedItems = ActionItemsExtractor.extractCompleted(from: actionSources, limit: 8)
+                    return (store.totalBytes(), built, builtHistory, sprouts: collectedSprouts, actionItems: extractedItems, completedItems: completedItems)
                 }.value
                 guard !Task.isCancelled, let self, self.refreshGeneration == generation else { return }
                 self.storageBytes = bytes
@@ -302,6 +304,7 @@ final class LibraryStore: ObservableObject {
                 self.historyIndex = history
                 self.recentSprouts = sprouts
                 self.homeActionItems = actionItems
+                self.homeCompletedActionItems = completedItems
             }
         }
     }
@@ -733,6 +736,7 @@ final class LibraryStore: ObservableObject {
         onRecordingDeleted?(recording.id)
         removeRecord(id: recording.id)
         homeActionItems.removeAll { $0.recordingID == recording.id }
+        homeCompletedActionItems.removeAll { $0.recordingID == recording.id }
         if wasSelected {
             playback.load(directory: nil, segments: [])
         }
@@ -743,7 +747,7 @@ final class LibraryStore: ObservableObject {
         let listed = recordings.filter { $0.kind != .screenWatch }
         let store = self.store
         Task { [weak self] in
-            let items = await Task.detached(priority: .utility) {
+            let result = await Task.detached(priority: .utility) {
                 let sources = listed.map { rec in
                     let dir = store.directory(for: rec)
                     return (
@@ -753,10 +757,14 @@ final class LibraryStore: ObservableObject {
                         insightTodos: store.loadInsight(in: dir)?.todos ?? []
                     )
                 }
-                return ActionItemsExtractor.extract(from: sources, limit: 8)
+                return (
+                    pending: ActionItemsExtractor.extract(from: sources, limit: 8),
+                    completed: ActionItemsExtractor.extractCompleted(from: sources, limit: 8)
+                )
             }.value
             guard let self else { return }
-            self.homeActionItems = items
+            self.homeActionItems = result.pending
+            self.homeCompletedActionItems = result.completed
         }
     }
 

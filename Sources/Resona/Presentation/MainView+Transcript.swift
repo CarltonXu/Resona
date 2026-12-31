@@ -474,7 +474,6 @@ extension MainView {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
-            .allowsHitTesting(!library.isLoadingSelection)
 
             Divider().opacity(0.6)
 

@@ -89,7 +89,7 @@ final class RecordingWorkflowCoordinator {
                 recording: recording, segments: segments, directory: directory))
             if !self.session.suppressAutoPostProcessingOnStop {
                 self.intelligence.autoTitleAndSummarizeIfNeeded(
-                    recording: recording, segments: segments, directory: directory)
+                    recording: recording, segments: segments, directory: directory, live: false)
             }
             self.handleMemoAutoPasteIfNeeded(
                 recording: recording, segments: segments, directory: directory)

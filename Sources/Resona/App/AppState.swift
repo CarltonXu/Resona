@@ -327,6 +327,7 @@ final class AppState: ObservableObject {
         .store(in: &cancellables)
         NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)
             .merge(with: NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification))
+            .debounce(for: .milliseconds(400), scheduler: RunLoop.main)
             .merge(with: NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
             .sink { [weak self] _ in
                 Task { @MainActor in
@@ -772,13 +773,14 @@ final class AppState: ObservableObject {
     func saveEditedMinutes(
         _ markdown: String,
         recordingID: String? = nil,
-        directory: URL? = nil
+        directory: URL? = nil,
+        recordHistory: Bool = true
     ) {
         let isEditingLive = (session.isActive && session.viewingLiveSession && directory == nil)
             || (session.isActive && directory != nil && session.currentDirectory?.path == directory?.path)
         if isEditingLive, let dir = session.currentDirectory {
             let previous = store.loadMinutesMarkdown(in: dir)
-            if previous != markdown {
+            if recordHistory && previous != markdown {
                 let rec = session.currentRecording
                 store.appendMinutesRevision(
                     previous,
@@ -805,7 +807,7 @@ final class AppState: ObservableObject {
         guard let dir = directory ?? targetRec.map({ store.directory(for: $0) }) else { return }
 
         let previous = store.loadMinutesMarkdown(in: dir)
-        if previous != markdown {
+        if recordHistory && previous != markdown {
             store.appendMinutesRevision(
                 previous,
                 templateID: targetRec?.minutesTemplate ?? settings.minutesTemplate,
@@ -932,10 +934,30 @@ final class AppState: ObservableObject {
 
     func restoreMinutesRevision(_ revision: MinutesRevision) {
         let isLive = session.isActive && session.viewingLiveSession
-        let targetID = isLive ? session.currentRecording?.id : library.selectedRecordingID
-        let targetDir = isLive ? session.currentDirectory : library.selectedRecording.map { store.directory(for: $0) }
+        let targetRec = isLive ? session.currentRecording : library.selectedRecording
+        let targetID = targetRec?.id ?? library.selectedRecordingID
+        let targetDir = isLive ? session.currentDirectory : targetRec.map { store.directory(for: $0) }
         guard let dir = targetDir else { return }
-        saveEditedMinutes(revision.markdown, recordingID: targetID, directory: dir)
+
+        let current = isLive
+            ? (intelligence.liveMinutesMarkdown.isEmpty ? store.loadMinutesMarkdown(in: dir) : intelligence.liveMinutesMarkdown)
+            : store.loadMinutesMarkdown(in: dir)
+        let currentTrimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        let history = store.loadMinutesHistory(in: dir)
+        let alreadyArchived = history.contains {
+            $0.markdown.trimmingCharacters(in: .whitespacesAndNewlines) == currentTrimmed
+        }
+        if !currentTrimmed.isEmpty && !alreadyArchived
+            && currentTrimmed != revision.markdown.trimmingCharacters(in: .whitespacesAndNewlines) {
+            store.appendMinutesRevision(
+                current,
+                templateID: targetRec?.minutesTemplate ?? settings.minutesTemplate,
+                language: targetRec?.summaryLanguage ?? settings.summaryLanguage,
+                note: "snapshot",
+                in: dir
+            )
+        }
+        saveEditedMinutes(revision.markdown, recordingID: targetID, directory: dir, recordHistory: false)
         showTranscriptNotice(settings.l10n.t("minutes.revisionRestored"))
     }
 

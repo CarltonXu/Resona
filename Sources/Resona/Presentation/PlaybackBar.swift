@@ -15,12 +15,10 @@ struct PlaybackBar: View {
     @State private var isEditingTitle = false
     @State private var titleDraft = ""
     @FocusState private var titleFocused: Bool
-    @State private var isHoveringTitle = false
 
     @State private var isEditingSummary = false
     @State private var summaryDraft = ""
     @FocusState private var summaryFocused: Bool
-    @State private var isHoveringSummary = false
 
     private var l: L10n { settings.l10n }
     private var kindColor: Color {
@@ -84,20 +82,14 @@ struct PlaybackBar: View {
                                 Text(recording.title)
                                     .font(Theme.TypeScale.pageTitle)
                                     .lineLimit(1)
-                                if isHoveringTitle {
-                                    Image(systemName: "pencil")
-                                        .font(Theme.TypeScale.metaCaption)
-                                        .foregroundStyle(.tertiary)
-                                }
+                                Image(systemName: "pencil")
+                                    .font(Theme.TypeScale.metaCaption)
+                                    .foregroundStyle(.tertiary)
+                                    .opacity(0.65)
                             }
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
-                            .background(
-                                isHoveringTitle ? Theme.subtleFill : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            )
                             .contentShape(Rectangle())
-                            .onHover { isHoveringTitle = $0 }
                             .onTapGesture(count: 2) { beginTitleEdit() }
                             .help(l.t("playback.doubleClickEditTitle"))
                         }
@@ -166,20 +158,14 @@ struct PlaybackBar: View {
                                 .font(Theme.TypeScale.toolbarActionRegular)
                                 .foregroundStyle(hasSummary ? .secondary : .tertiary)
                                 .lineLimit(2)
-                            if isHoveringSummary {
-                                Image(systemName: "pencil")
-                                    .font(Theme.TypeScale.metaCaption)
-                                    .foregroundStyle(.tertiary)
-                            }
+                            Image(systemName: "pencil")
+                                .font(Theme.TypeScale.metaCaption)
+                                .foregroundStyle(.tertiary)
+                                .opacity(0.55)
                         }
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
-                        .background(
-                            isHoveringSummary ? Theme.subtleFill : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        )
                         .contentShape(Rectangle())
-                        .onHover { isHoveringSummary = $0 }
                         .onTapGesture(count: 2) { beginSummaryEdit() }
                         .help(l.t("playback.doubleClickEditDescription"))
                     }

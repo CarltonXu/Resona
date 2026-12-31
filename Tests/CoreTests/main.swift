@@ -6369,6 +6369,20 @@ do {
         "飞书",
         "meetingAlert: active CoreAudio input process detects Feishu call"
     )
+    checkEqual(
+        MeetingAlertPolicy.detectActiveMeetingApp(
+            processes: [
+                .init(bundleID: "com.electron.lark", isRunningInput: false),
+                .init(bundleID: "com.google.Chrome.helper", isRunningInput: true)
+            ],
+            runningBundleIDs: ["com.electron.lark", "com.google.Chrome"],
+            ownMicOnly: false,
+            defaultInputRunning: true,
+            isChinese: false
+        ),
+        nil,
+        "meetingAlert: idle Lark in background with non-meeting mic input does not false-trigger"
+    )
 
     let pinnedContext = MicTrackContext(
         state: .recording,

@@ -392,7 +392,7 @@ enum MeetingAlertPolicy {
                 return isChinese ? app.displayNameZH : app.displayNameEN
             }
         }
-        guard !ownMicOnly && defaultInputRunning else { return nil }
+        guard processes.isEmpty && !ownMicOnly && defaultInputRunning else { return nil }
         return matchApp(bundleIDs: runningBundleIDs, isChinese: isChinese)
     }
 

@@ -171,11 +171,11 @@ struct SpeakerTagSheet: View {
             .frame(width: 32, height: 32)
             .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(l.t("voiceprint.whoIsThis"))
                     .font(Theme.TypeScale.pageTitle)
                 Text(segment.speakerName ?? segment.track.displayName(l))
-                    .font(Theme.TypeScale.metaCaption)
+                    .font(Theme.TypeScale.uiControl)
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -216,7 +216,8 @@ struct SpeakerTagSheet: View {
                 }
             }
             Text("“\(activeQuoteSegment.text)”")
-                .font(Theme.TypeScale.uiControl)
+                .font(Theme.TypeScale.compactReading)
+                .lineSpacing(2.5)
                 .foregroundStyle(.secondary)
                 .lineLimit(3)
         }
@@ -368,7 +369,7 @@ struct SpeakerTagSheet: View {
                 .background(Theme.accentTint, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
 
                 Text(profile.name)
-                    .font(Theme.TypeScale.uiControlMedium)
+                    .font(Theme.TypeScale.listTitle)
                     .foregroundStyle(.primary)
                 if !profile.role.isEmpty {
                     Text("· \(profile.role)")
@@ -523,9 +524,9 @@ struct SpeakerTagSheet: View {
                 .buttonStyle(PrimaryPillButtonStyle())
                 .disabled(trimmedInput.isEmpty && selectedProfileID.isEmpty)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
-        .background(.bar)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+        .background(Theme.window)
     }
 
     // MARK: - Actions

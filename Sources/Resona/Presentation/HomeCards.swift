@@ -11,7 +11,8 @@ struct HomeOverviewCard: View {
     @ObservedObject var setup: SetupStore
     @Environment(\.openWindow) private var openWindow
     @State private var isDropTargeted = false
-    @State private var isHoveringDropzone = false
+    @State private var showCompletedTodos = false
+    @State private var copiedTodos = false
 
     private var l: L10n { settings.l10n }
 
@@ -168,8 +169,7 @@ struct HomeOverviewCard: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
             .background(
-                (isDropTargeted ? Theme.accent.opacity(0.11)
-                 : (isHoveringDropzone ? Theme.accent.opacity(0.065) : Theme.accent.opacity(0.035))),
+                (isDropTargeted ? Theme.accent.opacity(0.11) : Theme.accent.opacity(0.035)),
                 in: RoundedRectangle(cornerRadius: 12, style: .continuous)
             )
             .overlay(
@@ -185,7 +185,6 @@ struct HomeOverviewCard: View {
         .focusEffectDisabled()
         .disabled(!canImport)
         .opacity(canImport ? 1.0 : 0.5)
-        .onHover { isHoveringDropzone = $0 }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             guard canImport else { return false }
             return session.handleDroppedMediaProviders(providers)
@@ -391,67 +390,130 @@ struct HomeOverviewCard: View {
 
     @ViewBuilder
     private var globalActionItemsStrip: some View {
-        let items = library.homeActionItems
-        if !items.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
+        let pending = library.homeActionItems
+        let completed = library.homeCompletedActionItems
+        if !pending.isEmpty || !completed.isEmpty {
+            let shown = showCompletedTodos ? completed : pending
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
                     Image(systemName: "checklist")
-                        .font(Theme.TypeScale.toolbarActionSemibold)
+                        .font(Theme.TypeScale.sectionTitle)
                         .foregroundStyle(Theme.accent)
                     Text(l.t("home.actionItemsTitle"))
-                        .font(Theme.TypeScale.uiControlSemibold)
-                    Spacer()
-                }
-                ForEach(items) { item in
-                    HStack(spacing: 6) {
-                        if item.lineIndex != nil {
-                            Button {
-                                appState.toggleTodoInMinutes(
-                                    recordingID: item.recordingID,
-                                    lineIndex: item.lineIndex,
-                                    itemText: item.text
-                                )
-                            } label: {
-                                Image(systemName: "square")
-                                    .font(Theme.TypeScale.toolbarActionRegular)
-                                    .foregroundStyle(Theme.accent)
-                            }
-                            .buttonStyle(.plain)
-                        } else {
-                            Image(systemName: "square")
-                                .font(Theme.TypeScale.toolbarActionRegular)
-                                .foregroundStyle(.secondary)
+                        .font(Theme.TypeScale.sectionTitle)
+                        .foregroundStyle(.secondary)
+
+                    HStack(spacing: 3) {
+                        todoTabPill(title: l.tf("home.todoPending", pending.count), active: !showCompletedTodos) {
+                            showCompletedTodos = false
                         }
+                        todoTabPill(title: l.tf("home.todoCompleted", completed.count), active: showCompletedTodos) {
+                            showCompletedTodos = true
+                        }
+                    }
+                    .padding(2)
+                    .background(Theme.subtleFill, in: Capsule())
+
+                    Spacer()
+
+                    if !pending.isEmpty {
                         Button {
-                            appState.openRecordingAtMinutes(item.recordingID)
+                            let md = pending.map { "- [ ] \($0.text)（\($0.recordingTitle)）" }.joined(separator: "\n")
+                            appState.copyText(md)
+                            copiedTodos = true
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .seconds(1.5))
+                                copiedTodos = false
+                            }
                         } label: {
-                            HStack(spacing: 6) {
+                            Label(
+                                l.t(copiedTodos ? "home.todosCopied" : "home.copyTodos"),
+                                systemImage: copiedTodos ? "checkmark" : "doc.on.doc"
+                            )
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .controlSize(.small)
+                    }
+                }
+
+                if shown.isEmpty {
+                    Text(l.t("home.todoEmptyCompleted"))
+                        .font(Theme.TypeScale.uiControl)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 6)
+                } else {
+                    ForEach(shown) { item in
+                        HStack(alignment: .top, spacing: 10) {
+                            if item.lineIndex != nil {
+                                Button {
+                                    appState.toggleTodoInMinutes(
+                                        recordingID: item.recordingID,
+                                        lineIndex: item.lineIndex,
+                                        itemText: item.text
+                                    )
+                                } label: {
+                                    Image(systemName: item.isCompleted ? "checkmark.square.fill" : "square")
+                                        .font(Theme.TypeScale.uiControlSemibold)
+                                        .foregroundStyle(item.isCompleted ? .secondary : Theme.accent)
+                                        .padding(.top, 2)
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                Image(systemName: "sparkle")
+                                    .font(Theme.TypeScale.toolbarActionSemibold)
+                                    .foregroundStyle(.orange)
+                                    .padding(.top, 3)
+                            }
+
+                            VStack(alignment: .leading, spacing: 3) {
                                 Text(item.text)
                                     .font(Theme.TypeScale.uiControl)
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 6)
+                                    .foregroundStyle(item.isCompleted ? .secondary : .primary)
+                                    .strikethrough(item.isCompleted)
+                                    .lineLimit(2)
                                 Text(item.recordingTitle)
                                     .font(Theme.TypeScale.metaCaption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
-                            .contentShape(Rectangle())
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            Button {
+                                appState.openRecordingAtMinutes(item.recordingID)
+                            } label: {
+                                Label(l.t("home.openMinutes"), systemImage: "arrow.up.right")
+                                    .font(Theme.TypeScale.metaCaptionMedium)
+                            }
+                            .buttonStyle(SoftButtonStyle())
+                            .controlSize(.small)
+                            .fixedSize()
                         }
-                        .buttonStyle(.plain)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
             }
-            .padding(10)
-            .background(Theme.subtleFill.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(14)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(Theme.hairline, lineWidth: 1)
             )
         }
+    }
+
+    private func todoTabPill(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(active ? Theme.TypeScale.metaCaptionSemibold : Theme.TypeScale.metaCaption)
+                .foregroundStyle(active ? Theme.accent : .secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(active ? Theme.surface : Color.clear, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
     }
 }
 

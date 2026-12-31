@@ -415,11 +415,12 @@ enum AudioRetentionPolicy {
 // MARK: - Global action-items extractor
 
 struct WorkspaceActionItem: Identifiable, Equatable {
-    var id: String { "\(recordingID)|\(lineIndex ?? -1)|\(text)" }
+    var id: String { "\(recordingID)|\(lineIndex ?? -1)|\(isCompleted)|\(text)" }
     let recordingID: String
     let recordingTitle: String
     let lineIndex: Int?
     let text: String
+    var isCompleted: Bool = false
 }
 
 enum MinutesTodoToggler {
@@ -514,6 +515,37 @@ enum ActionItemsExtractor {
                         recordingTitle: src.title,
                         lineIndex: nil,
                         text: body
+                    ))
+                    if out.count >= limit { return out }
+                }
+            }
+        }
+        return out
+    }
+
+    static func extractCompleted(
+        from sources: [(id: String, title: String, minutesMarkdown: String, insightTodos: [String])],
+        limit: Int = 8
+    ) -> [WorkspaceActionItem] {
+        var out: [WorkspaceActionItem] = []
+        var seen: Set<String> = []
+        for src in sources {
+            let lines = src.minutesMarkdown.split(separator: "\n", omittingEmptySubsequences: false)
+            for (idx, raw) in lines.enumerated() {
+                let trimmed = raw.trimmingCharacters(in: .whitespaces)
+                guard trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ")
+                        || trimmed.hasPrefix("* [x] ") || trimmed.hasPrefix("* [X] ")
+                else { continue }
+                let body = String(trimmed.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+                guard !body.isEmpty else { continue }
+                let dedup = "\(src.id)|\(body)"
+                if seen.insert(dedup).inserted {
+                    out.append(WorkspaceActionItem(
+                        recordingID: src.id,
+                        recordingTitle: src.title,
+                        lineIndex: idx,
+                        text: body,
+                        isCompleted: true
                     ))
                     if out.count >= limit { return out }
                 }

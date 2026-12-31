@@ -389,6 +389,7 @@ extension MainView {
     }
 
     private func recordingRow(_ recording: Recording, in group: LibraryGroup) -> some View {
+        let isSelected = library.selectedRecordingID == recording.id
         let iconColor = recording.kind.accentColor
         let timeLabel = Self.rowTimeLabel(recording, in: group)
         let matchSnippet = library.searchSnippet(for: recording.id)
@@ -398,13 +399,13 @@ extension MainView {
         return HStack(spacing: 10) {
             if isProcessing {
                 SidebarProcessingIcon(
-                    color: iconColor,
+                    color: isSelected ? .white : iconColor,
                     systemImage: isFinalizingAudio ? recording.kind.systemImage : "sparkles"
                 )
             } else {
                 ZStack {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(iconColor.opacity(0.13))
+                        .fill(isSelected ? Color.white.opacity(0.92) : iconColor.opacity(0.13))
                         .frame(width: 28, height: 28)
                     Image(systemName: recording.kind.systemImage)
                         .font(Theme.TypeScale.toolbarActionSemibold)
@@ -418,24 +419,24 @@ extension MainView {
                 HStack(spacing: 5) {
                     Text(timeLabel)
                         .font(Theme.TypeScale.metaMono)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(isSelected ? AnyShapeStyle(Color.white.opacity(0.85)) : AnyShapeStyle(.secondary))
                         .lineLimit(1)
                     if isFinalizingAudio {
                         Text("· \(l.t("sidebar.finalizing"))")
                             .font(Theme.TypeScale.metaCaptionSemibold)
-                            .foregroundStyle(iconColor)
+                            .foregroundStyle(isSelected ? Color.white : iconColor)
                             .lineLimit(1)
                     } else if isGeneratingAI {
                         Text("· \(l.t("sidebar.generating"))")
                             .font(Theme.TypeScale.metaCaptionSemibold)
-                            .foregroundStyle(Theme.accent)
+                            .foregroundStyle(isSelected ? Color.white : Theme.accent)
                             .lineLimit(1)
                     }
                 }
                 if let matchSnippet {
                     Text(matchSnippet)
                         .font(Theme.TypeScale.metaCaption)
-                        .foregroundStyle(Theme.accent.opacity(0.9))
+                        .foregroundStyle(isSelected ? Color.white.opacity(0.9) : Theme.accent.opacity(0.9))
                         .lineLimit(2)
                         .truncationMode(.tail)
                 }
@@ -444,7 +445,7 @@ extension MainView {
             if recording.isFavorite {
                 Image(systemName: "star.fill")
                     .font(Theme.TypeScale.metaCaption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(isSelected ? .white : .orange)
             }
         }
         .padding(.vertical, 3)
@@ -521,7 +522,6 @@ private struct SidebarPetStatusPill: View {
     let l: L10n
 
     @State private var anchorView: NSView?
-    @State private var hovered = false
 
     private var statusInfo: (dot: Color, title: String, actionLabel: String) {
         if !settings.showOctopusPet {
@@ -567,21 +567,17 @@ private struct SidebarPetStatusPill: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 5.5)
             .background(
-                hovered ? Theme.subtleFill.opacity(1.4) : Theme.subtleFill,
+                Theme.subtleFill,
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(
-                        hovered ? info.dot.opacity(0.42) : Theme.hairline,
-                        lineWidth: 1
-                    )
+                    .stroke(Theme.hairline, lineWidth: 1)
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
-        .onHover { hovered = $0 }
         .help(l.tf("pet.sidebarHelp", settings.petSummonHotKeyTokens.joined()))
         .background(
             SidebarMenuAnchorRepresentable(anchorView: $anchorView)

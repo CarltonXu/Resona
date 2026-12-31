@@ -83,6 +83,9 @@ extension IntelligenceStore {
         if trackGenerating {
             beginGenerating(recordingID: recording.id)
         }
+        if isFinal || manual {
+            activeTaskHandles[AITaskDescriptor.minutes.id]?.cancel()
+        }
         let previous = minutesChain
         taskTargetRecordingID[AITaskDescriptor.minutes.id] = recording.id
         let task = Task { @MainActor [weak self] in
@@ -173,8 +176,15 @@ extension IntelligenceStore {
         }
         let byID = Dictionary(uniqueKeysWithValues: segments.map { ($0.id, $0) })
         let delta = plan.segmentIDs.compactMap { byID[$0] }
+        var startedRunning = false
         if generation == sessionGeneration {
             transition(.minutes, .start)
+            startedRunning = true
+        }
+        defer {
+            if startedRunning && state(for: .minutes).isRunning && generation == sessionGeneration {
+                transition(.minutes, .reset)
+            }
         }
 
         let throttle = PartialStreamThrottle(interval: 0.1)
@@ -183,19 +193,27 @@ extension IntelligenceStore {
         let existingArg = plan.mode == .incremental
             ? existingBody
             : ""
-        // Only stream character-by-character when generating onto a blank page!
-        // When minutes already exist on screen (incremental delta append, post-stop
-        // consolidation, or manual regenerate), keep the readable draft intact in place
-        // and swap/append atomically once ready — zero screen wipe or jump.
-        let allowLivePartialStream = existingBody.isEmpty && (shouldStreamToLive || shouldStreamToSelected)
+        let allowLivePartialStream = shouldStreamToLive || shouldStreamToSelected
         let onPartialHandler: (@Sendable (String) -> Void)?
         if allowLivePartialStream {
+            let isIncremental = plan.mode == .incremental
             onPartialHandler = { [weak self] partial in
+                let trimmedPartial = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmedPartial.isEmpty else { return }
+                if isIncremental && MinutesIncrementalComposer.isNoOpDelta(trimmedPartial) {
+                    return
+                }
                 guard throttle.shouldEmit(partial) else { return }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
+                    let bodyToShow = isIncremental
+                        ? MinutesIncrementalComposer.mergeDelta(
+                            existingBody: existingArg,
+                            deltaMarkdown: partial,
+                            isChinese: isChinese)
+                        : partial
                     let composed = MinutesSourceComposer.applyingPrepared(
-                        source: source, cleanedScreenTexts: cleanedTexts, to: partial,
+                        source: source, cleanedScreenTexts: cleanedTexts, to: bodyToShow,
                         isChinese: isChinese)
                     if shouldStreamToLive,
                        self.sessionGeneration == generation,

@@ -162,16 +162,19 @@ struct SmartMinutesView: View {
                     HStack(spacing: 8) {
                         Spacer()
                         if !isEditingMinutes && !minutesHistory.isEmpty {
+                            let currentTrimmed = md.trimmingCharacters(in: .whitespacesAndNewlines)
                             Menu {
                                 ForEach(minutesHistory) { rev in
+                                    let isCurrent = rev.markdown.trimmingCharacters(in: .whitespacesAndNewlines) == currentTrimmed
                                     Button {
                                         appState.restoreMinutesRevision(rev)
                                         refreshMinutesHistory()
                                     } label: {
                                         let ts = rev.createdAt.formatted(date: .abbreviated, time: .shortened)
                                         let tag = rev.note.map { " · \($0)" } ?? ""
-                                        Text("\(ts)\(tag)")
+                                        Text("\(isCurrent ? "✓ " : "")\(ts)\(tag)")
                                     }
+                                    .disabled(isCurrent)
                                 }
                             } label: {
                                 Label(
