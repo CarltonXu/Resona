@@ -24,7 +24,11 @@ extension OctopusPetController {
         guard let chatPanel, let panel else { return }
 
         let contextKey = Self.chatContextKey(appState: appState)
-        appState.intelligence.syncPetChatContext(contextKey)
+        if appState.desktopAutomation.isRunning {
+            appState.intelligence.migrateActivePetChatContext(to: contextKey)
+        } else {
+            appState.intelligence.syncPetChatContext(contextKey)
+        }
 
         chatOpen = true
         appState.intelligence.petChatOpen = true
@@ -313,7 +317,11 @@ extension OctopusPetController {
         }
         guard let chatPanel, let panel else { return }
         let contextKey = Self.chatContextKey(appState: appState)
-        appState.intelligence.syncPetChatContext(contextKey)
+        if appState.desktopAutomation.isRunning {
+            appState.intelligence.migrateActivePetChatContext(to: contextKey)
+        } else {
+            appState.intelligence.syncPetChatContext(contextKey)
+        }
         chatUserOffset = nil
         needsMakeRoomResettle = false
         lastMakeRoomAt = Date()

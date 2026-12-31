@@ -65,4 +65,44 @@ swiftc -Onone \
   "$ROOT/Tests/CoreTests/main.swift" \
   -o "$OUT"
 
+set +e
 "$OUT"
+STATUS=$?
+set -e
+
+if [ "$STATUS" -ne 0 ]; then
+  echo "Core tests failed or crashed with exit code $STATUS" >&2
+  sw_vers >&2 || true
+  swiftc --version >&2 || true
+  sleep 1
+  python3 - "$HOME/Library/Logs/DiagnosticReports" "/Library/Logs/DiagnosticReports" <<'PY' >&2 || true
+import glob, json, os, sys
+candidates = []
+for directory in sys.argv[1:]:
+    if os.path.isdir(directory):
+        candidates.extend(glob.glob(os.path.join(directory, "*resona-core-tests*")))
+if not candidates:
+    print("No DiagnosticReports crash log found for resona-core-tests.")
+    sys.exit(0)
+latest = max(candidates, key=os.path.getmtime)
+print(f"=== Crash report: {latest} ===")
+raw = open(latest, "r", errors="replace").read().splitlines()
+if latest.endswith(".ips") and len(raw) >= 2:
+    try:
+        payload = json.loads("\n".join(raw[1:]))
+        print("termination:", json.dumps(payload.get("termination"), ensure_ascii=False))
+        print("exception:", json.dumps(payload.get("exception"), ensure_ascii=False))
+        images = payload.get("usedImages", [])
+        idx = payload.get("faultingThread", 0)
+        threads = payload.get("threads", [])
+        if 0 <= idx < len(threads):
+            for frame in threads[idx].get("frames", [])[:25]:
+                img = images[frame["imageIndex"]]["name"] if "imageIndex" in frame and frame["imageIndex"] < len(images) else "?"
+                print(f"  {img} {frame.get('symbol', '')} +{frame.get('symbolLocation', frame.get('imageOffset', 0))}")
+        sys.exit(0)
+    except Exception:
+        pass
+print("\n".join(raw[:80]))
+PY
+  exit "$STATUS"
+fi

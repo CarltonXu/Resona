@@ -5710,14 +5710,38 @@ do {
           "desktopRouter: routes CJK video search + watch intent to Bilibili")
     checkEqual(bilibiliPlan?.query, "SwiftUI 并发",
                "desktopRouter: extracts clean video topic query")
+    checkEqual(bilibiliPlan?.followUpPrompt, nil,
+               "desktopRouter: pure watch-and-summarize keeps followUpPrompt nil")
     check(bilibiliPlan?.searchURL.hasPrefix("https://search.bilibili.com/all?keyword=") == true,
           "desktopRouter: constructs Bilibili search URL")
+
+    let compoundPlan = InstantDesktopRouter.routeVideoSearchAndWatch(
+        "帮我找一个 关于神经网络的学习视频，然后汇总下神经网络的技术部分，应该如何学习。"
+    )
+    checkEqual(compoundPlan?.platform, .bilibili,
+               "desktopRouter: compound CJK video + learning request picks Bilibili")
+    checkEqual(compoundPlan?.query, "神经网络",
+               "desktopRouter: compound request strips follow-up clause from search keyword")
+    checkEqual(compoundPlan?.wantsWatchAndSummarize, false,
+               "desktopRouter: compound learning question answers immediately instead of waiting for video finish")
+    checkEqual(compoundPlan?.followUpPrompt, "汇总下神经网络的技术部分，应该如何学习",
+               "desktopRouter: preserves follow-up knowledge question")
+
+    let explicitWatchCompound = InstantDesktopRouter.routeVideoSearchAndWatch(
+        "帮我去B站找一个 Transformer 原理视频，看完并整理公式推导"
+    )
+    checkEqual(explicitWatchCompound?.query, "Transformer 原理",
+               "desktopRouter: explicit watch compound keeps clean query")
+    checkEqual(explicitWatchCompound?.wantsWatchAndSummarize, true,
+               "desktopRouter: explicit 看完 enables Video Watch even on compound request")
 
     let ytPlan = InstantDesktopRouter.routeVideoSearchAndWatch("search youtube for Rust async video and summarize")
     check(ytPlan?.platform == .youtube && ytPlan?.wantsWatchAndSummarize == true,
           "desktopRouter: routes YouTube search + watch intent")
     checkEqual(ytPlan?.query, "Rust async",
                "desktopRouter: cleans English YouTube search query")
+    checkEqual(ytPlan?.followUpPrompt, nil,
+               "desktopRouter: English watch-and-summarize keeps followUpPrompt nil")
 
     checkEqual(InstantDesktopRouter.routeInstantCommand("打开 B站"),
                [.openURL("https://www.bilibili.com"), .wait(ms: 1000), .attachBrowser, .done("已打开 b站")],
@@ -7364,8 +7388,20 @@ do {
     let recovered = try store.create(kind: .memo, title: "Same title").recording
     let failed = try store.create(kind: .memo, title: "Same title")
     try store.updateManifest(in: failed.directory, lifecycle: .recoverable, failureMessage: "Checkpoint failed")
-    let service = FileRecordingRecoveryService(repository: store)
-    let report = await service.recoverAll { _ in [recovered.id] }
+    final class RecoveryReportBox: @unchecked Sendable {
+        var report = RecordingRecoveryReport(results: [])
+    }
+    let reportBox = RecoveryReportBox()
+    let recoveredID = recovered.id
+    let done = DispatchSemaphore(value: 0)
+    Task.detached {
+        let asyncStore = RecordingStore(rootURL: root, legacyRootURL: root.appendingPathComponent("legacy"))
+        let service = FileRecordingRecoveryService(repository: asyncStore)
+        reportBox.report = await service.recoverAll { _ in [recoveredID] }
+        done.signal()
+    }
+    done.wait()
+    let report = reportBox.report
     checkEqual(report.results.first { $0.recordingID == recovered.id }?.outcome,
                .recovered, "recovery: successful ID is reported as recovered")
     checkEqual(report.results.first { $0.recordingID == failed.recording.id }?.outcome,

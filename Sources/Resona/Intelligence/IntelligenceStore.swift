@@ -1002,6 +1002,50 @@ final class IntelligenceStore: ObservableObject {
         }
     }
 
+    /// Migrates an in-flight desktop-automation Pet Chat run across attached windows
+    /// (for example when a task launched from WeChat opens and auto-attaches to Chrome)
+    /// without cancelling the task or dropping its live steps / final reply.
+    func migrateActivePetChatContext(to newContextKey: String) {
+        loadPetChatHistoriesIfNeeded()
+        guard let runID = activePetChatRunID else {
+            syncPetChatContext(newContextKey)
+            return
+        }
+        guard petChatContextKey != newContextKey else { return }
+
+        let oldKey = petChatContextKey
+        var carriedUserMessage: PetChatMessage?
+        if let oldKey {
+            var oldMessages = petChatHistories[oldKey] ?? petChatMessages
+            if oldMessages.last?.role == .user {
+                carriedUserMessage = oldMessages.removeLast()
+                savePetChatHistory(for: oldKey, messages: oldMessages)
+            }
+        } else if petChatMessages.last?.role == .user {
+            carriedUserMessage = petChatMessages.removeLast()
+        }
+
+        var nextMessages = petChatHistories[newContextKey] ?? []
+        if let carried = carriedUserMessage,
+           !(nextMessages.last?.role == .user && nextMessages.last?.text == carried.text) {
+            nextMessages = PetChatPolicy.capped(nextMessages + [carried])
+            savePetChatHistory(for: newContextKey, messages: nextMessages)
+        }
+
+        petChatContextKey = newContextKey
+        petChatMessages = nextMessages
+        activePetChatRunIdentity = beginTaskRun(
+            .petChat,
+            recordingID: activePetChatRunIdentity?.recordingID,
+            inputRevision: newContextKey,
+            generation: sessionGeneration,
+            runID: runID
+        )
+        if streamingPetChatAnswer == nil {
+            streamingPetChatAnswer = ""
+        }
+    }
+
     /// Starts a token-scoped streaming run for Pet Chat. Stale background updates
     /// from earlier/cancelled runs carry an outdated `runID` and are discarded cleanly.
     @discardableResult
@@ -1086,7 +1130,10 @@ final class IntelligenceStore: ObservableObject {
         }
     }
 
-    func clearActivePetChatRun(preserveSteps: Bool = false) {
+    func clearActivePetChatRun(preserveSteps: Bool = false, expectedRunID: UUID? = nil) {
+        if let expectedRunID, activePetChatRunID != expectedRunID {
+            return
+        }
         activePetChatRunID = nil
         activePetChatRunIdentity = nil
         streamingPetChatAnswer = nil

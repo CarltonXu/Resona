@@ -151,26 +151,34 @@ extension GooPetView {
         let squashY = state.squash * (mood.isPuddle ? 0.55 : 1)
         let tall = mood.isYawning ? 1.0 : 0.0
         let mode = outfitHeadphoneMode
-        // Band: thick arc over the dome, hidden cleanly whenever
-        // a hat or fur hood covers the crown so it never cuts
-        // across outfits.
+
+        // Headband: crisp layered metallic/matte band, hidden cleanly whenever
+        // a hat or fur hood covers the crown.
         if mode == .bareCrown {
             let bandCenter = PetPoint(x: c.x + turn * r * 0.35,
                                       y: c.y - (1 - squashY) * r * 0.5)
+            let arcRadius = r * 1.04 * (0.72 + 0.28 * squashY) * (1 + tall * 0.1)
             let band = CGMutablePath()
             band.addArc(center: pt(bandCenter),
-                        radius: r * 1.04 * (0.72 + 0.28 * squashY)
-                            * (1 + tall * 0.1),
+                        radius: arcRadius,
                         startAngle: .pi * 0.08, endAngle: .pi * 0.92,
                         clockwise: false)
             bandLayer.path = band
-            bandLayer.lineWidth = r * 0.20
+            bandLayer.lineWidth = max(2.5, r * 0.14)
+
+            let highlight = CGMutablePath()
+            highlight.addArc(center: pt(bandCenter),
+                             radius: arcRadius + r * 0.025,
+                             startAngle: .pi * 0.18, endAngle: .pi * 0.82,
+                             clockwise: false)
+            bandHighlightLayer.path = highlight
+            bandHighlightLayer.lineWidth = max(1.0, r * 0.035)
         } else {
             bandLayer.path = nil
+            bandHighlightLayer.path = nil
         }
-        // Ear cups stay visible as the cyan status glow, slimmed
-        // and tucked slightly lower under hats/hoods so they merge
-        // cleanly instead of colliding with brim or cheeks.
+
+        // Over-ear headphone cups: plush earpad cushion + metallic housing + center cap.
         let cupY: Double
         let cupScaleX: Double
         let cupScaleY: Double
@@ -178,41 +186,96 @@ extension GooPetView {
         case .fullHood:
             cupY = c.y - r * 0.08 * squashY
             cupScaleX = 0.14
-            cupScaleY = 0.20
+            cupScaleY = 0.22
         case .crownHat:
             cupY = c.y - r * 0.02 * squashY
-            cupScaleX = 0.18
-            cupScaleY = 0.26
+            cupScaleX = 0.17
+            cupScaleY = 0.27
         case .bareCrown:
             cupY = c.y + r * 0.10 * squashY
-            cupScaleX = 0.24
-            cupScaleY = 0.34
+            cupScaleX = 0.21
+            cupScaleY = 0.33
         }
-        let squeezeL = PetFaceTurn.turned(x: -0.95, y: 0, turn: turn).squeeze
-        let squeezeR = PetFaceTurn.turned(x: 0.95, y: 0, turn: turn).squeeze
-        let cupOffsetX = mode == .bareCrown ? r * 1.02 : r * 0.94
-        cupL.path = ellipse(PetPoint(x: c.x - cupOffsetX + turn * r * 0.3,
-                                     y: cupY),
-                            r * cupScaleX * squeezeL, r * cupScaleY)
-        cupR.path = ellipse(PetPoint(x: c.x + cupOffsetX + turn * r * 0.3,
-                                     y: cupY),
-                            r * cupScaleX * squeezeR, r * cupScaleY)
-        // Glow = state: recording pulses with the voice, whisper
-        // steady-bright, watching soft, thinking breathing, idle faint.
-        let glow: Double
-        if state.isRecording && !state.isPaused {
-            glow = 5 + 9 * min(1, state.level * 1.6)
-        } else if state.isWhispering {
-            glow = 10
-        } else if state.isThinking {
-            glow = 6 + 3 * sin(clock * 4)
-        } else if state.isWatching {
-            glow = 6
+
+        let squeezeL = max(0.35, PetFaceTurn.turned(x: -0.95, y: 0, turn: turn).squeeze)
+        let squeezeR = max(0.35, PetFaceTurn.turned(x: 0.95, y: 0, turn: turn).squeeze)
+        let cupOffsetX = mode == .bareCrown ? r * 1.00 : r * 0.93
+        let cupCenterL = PetPoint(x: c.x - cupOffsetX + turn * r * 0.3, y: cupY)
+        let cupCenterR = PetPoint(x: c.x + cupOffsetX + turn * r * 0.3, y: cupY)
+
+        let isHearing = (state.isRecording && !state.isPaused) || state.isWhispering || state.isWatching
+        let activeLevel = isHearing ? min(1.0, state.level * 1.8) : 0.0
+        let ringOpacity: Float = {
+            if (state.isRecording && !state.isPaused) || state.isWhispering { return 0.96 }
+            if state.isWatching { return 0.68 }
+            return 0
+        }()
+        let spinSpeed = 2.6 + activeLevel * 3.8
+        let spinAngle = clock * spinSpeed
+
+        let sides: [(
+            center: PetPoint,
+            squeeze: Double,
+            sideSign: Double,
+            cushion: CAShapeLayer,
+            cup: CAShapeLayer,
+            core: CAShapeLayer,
+            persp: CALayer,
+            grad: CAGradientLayer,
+            mask: CAShapeLayer
+        )] = [
+            (cupCenterL, squeezeL, -1.0, cupCushionL, cupL, cupCoreL, ringPerspectiveL, ringGradientL, ringMaskL),
+            (cupCenterR, squeezeR, 1.0, cupCushionR, cupR, cupCoreR, ringPerspectiveR, ringGradientR, ringMaskR),
+        ]
+
+        for s in sides {
+            let rx = r * cupScaleX * s.squeeze
+            let ry = r * cupScaleY
+            let innerShift = -s.sideSign * rx * 0.16
+            s.cushion.path = ellipse(PetPoint(x: s.center.x + innerShift, y: s.center.y), rx * 1.06, ry * 1.05)
+            s.cup.path = ellipse(s.center, rx * 0.94, ry * 0.94)
+            s.core.path = ellipse(s.center, rx * 0.46, ry * 0.48)
+
+            // 3D colorful rotating halo ring on both earcups when hearing/listening
+            if ringOpacity > 0 {
+                let ringDiameter = ry * 1.82 * (1.0 + 0.07 * activeLevel)
+                let ringBounds = CGRect(x: 0, y: 0, width: ringDiameter, height: ringDiameter)
+                s.persp.opacity = ringOpacity
+                s.persp.bounds = ringBounds
+                s.persp.position = pt(s.center)
+
+                var t = CATransform3DIdentity
+                t.m34 = -1.0 / 220.0
+                let yawAngle = s.sideSign * (0.98 - (1.0 - s.squeeze) * 0.25)
+                t = CATransform3DRotate(t, CGFloat(yawAngle), 0, 1, 0)
+                s.persp.transform = t
+
+                s.grad.bounds = ringBounds
+                s.grad.position = CGPoint(x: ringDiameter / 2, y: ringDiameter / 2)
+                s.grad.transform = CATransform3DMakeRotation(CGFloat(spinAngle * s.sideSign), 0, 0, 1)
+                let lineW = max(2.2, ry * 0.22)
+                let inset = lineW * 0.65
+                s.mask.bounds = ringBounds
+                s.mask.position = CGPoint(x: ringDiameter / 2, y: ringDiameter / 2)
+                s.mask.path = CGPath(ellipseIn: ringBounds.insetBy(dx: inset, dy: inset), transform: nil)
+                s.mask.lineWidth = lineW
+            } else {
+                s.persp.opacity = 0
+            }
+        }
+
+        // Subtle ambient rim glow (fixed, no jittering filter blur)
+        if (state.isRecording && !state.isPaused) || state.isWhispering {
+            cyanLiquid.shadowColor = NSColor(srgbRed: 0.36, green: 0.32, blue: 0.95, alpha: 1).cgColor
+            cyanLiquid.shadowRadius = 4.5 + 4.5 * activeLevel
+            cyanLiquid.shadowOpacity = 0.72
+        } else if state.isThinking || state.isWatching {
+            cyanLiquid.shadowColor = NSColor(srgbRed: 0.30, green: 0.92, blue: 1.0, alpha: 1).cgColor
+            cyanLiquid.shadowRadius = 3.5
+            cyanLiquid.shadowOpacity = 0.45
         } else {
-            glow = 2.5
+            cyanLiquid.shadowRadius = 1.5
+            cyanLiquid.shadowOpacity = 0.22
         }
-        cyanLiquid.shadowRadius = glow
-        cyanLiquid.shadowOpacity = (state.isRecording && !state.isPaused)
-            || state.isWhispering ? 0.95 : 0.55
     }
 }

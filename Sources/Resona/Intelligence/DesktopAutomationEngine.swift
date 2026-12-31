@@ -32,6 +32,8 @@ final class DesktopAutomationEngine: ObservableObject {
     private var activeTask: Task<Void, Never>?
     private var activeToolTask: Task<String, Error>?
     private var activeStreamRunID: UUID?
+    private var currentRunStartedAt: Date?
+    private var hudStepCounter = 0
     private var onToolStatus: (@MainActor (String) -> Void)?
     private var killSwitch = DesktopKillSwitch()
     private var localEscMonitor: Any?
@@ -49,10 +51,28 @@ final class DesktopAutomationEngine: ObservableObject {
         self.videoWatch = videoWatch
     }
 
-    private func updateStatus(_ line: String?) {
+    private func activeTargetCGFrame() -> CGRect? {
+        guard let wf = perception.attachedWindowFrame else { return nil }
+        let primaryH = AXWindowHelper.primaryScreenHeight
+        let cgY = primaryH > 0 ? (primaryH - wf.origin.y - wf.size.height) : wf.origin.y
+        return CGRect(x: wf.origin.x, y: cgY, width: wf.size.width, height: wf.size.height)
+    }
+
+    private func updateStatus(_ line: String?, detail: String? = nil) {
         statusLine = line
         if let line, !line.isEmpty {
             onToolStatus?(line)
+            DesktopActionHUD.show(
+                stepNumber: max(1, hudStepCounter),
+                title: line,
+                detail: detail,
+                startedAt: currentRunStartedAt,
+                targetCGFrame: activeTargetCGFrame(),
+                isChinese: settings.l10n.isChinese,
+                onStop: { [weak self] in
+                    self?.cancelActiveTask(announce: true)
+                }
+            )
         }
     }
 
@@ -62,7 +82,8 @@ final class DesktopAutomationEngine: ObservableObject {
 
     @discardableResult
     private func startStep(kind: PetChatStep.Kind, title: String, detail: String? = nil) -> UUID? {
-        updateStatus(title)
+        hudStepCounter += 1
+        updateStatus(title, detail: detail)
         return intelligence.startPetChatStep(
             kind: kind,
             title: title,
@@ -80,6 +101,18 @@ final class DesktopAutomationEngine: ObservableObject {
         )
     }
 
+    private static func goalNeedsCrispReading(_ goal: String) -> Bool {
+        let lower = goal.lowercased()
+        let readingMarkers = [
+            "总结", "汇总", "梳理", "总结下", "什么", "讲什么", "写了什么", "报错", "错误",
+            "为什么", "如何", "怎么", "解释", "翻译", "提取", "分析", "对比", "区别", "列表",
+            "读一下", "看一下屏幕", "截图", "画面", "对话", "消息", "内容", "文章", "代码",
+            "summarize", "summary", "explain", "translate", "read", "what", "why", "how",
+            "error", "screen", "analyze", "compare",
+        ]
+        return readingMarkers.contains { lower.contains($0) }
+    }
+
     func runAsTool(
         goal: String,
         onStatus: (@MainActor (String) -> Void)? = nil
@@ -91,6 +124,8 @@ final class DesktopAutomationEngine: ObservableObject {
         killSwitch.reset()
         isRunning = true
         onToolStatus = onStatus
+        currentRunStartedAt = Date()
+        hudStepCounter = 0
         let isChinese = settings.l10n.isChinese
         updateStatus(isChinese ? "⚡ 正在解析并执行界面操作…" : "⚡ Dispatching UI action…")
         installEscapeMonitors()
@@ -111,6 +146,7 @@ final class DesktopAutomationEngine: ObservableObject {
             pendingConfirmation = nil
             onToolStatus = nil
             activeToolTask = nil
+            DesktopActionHUD.hide()
         }
         return try await withTaskCancellationHandler {
             try await task.value
@@ -188,6 +224,8 @@ final class DesktopAutomationEngine: ObservableObject {
         cancelActiveTask(announce: false)
         killSwitch.reset()
         isRunning = true
+        currentRunStartedAt = Date()
+        hudStepCounter = 0
         let isChinese = settings.l10n.isChinese
         updateStatus(isChinese ? "⚡ 正在直连解析…" : "⚡ Streaming action…")
 
@@ -204,12 +242,11 @@ final class DesktopAutomationEngine: ObservableObject {
                 self.isRunning = false
                 self.statusLine = nil
                 self.pendingConfirmation = nil
-                self.activeStreamRunID = nil
+                if self.activeStreamRunID == runID {
+                    self.activeStreamRunID = nil
+                }
                 if !handedOff {
-                    // Only clean up if the run wasn't already committed by appendPetChatAssistantMessage / Error.
-                    if self.intelligence.activePetChatRunID == runID {
-                        self.intelligence.clearActivePetChatRun()
-                    }
+                    self.intelligence.clearActivePetChatRun(expectedRunID: runID)
                 }
             }
             do {
@@ -236,7 +273,8 @@ final class DesktopAutomationEngine: ObservableObject {
                         guard throttle.shouldEmit(partial) else { return }
                         Task { @MainActor [weak self] in
                             guard let self else { return }
-                            self.intelligence.updatePetChatStreaming(partial, runID: runID, contextKey: contextKey)
+                            let targetKey = self.effectiveReplyContextKey(fallback: contextKey)
+                            self.intelligence.updatePetChatStreaming(partial, runID: runID, contextKey: targetKey)
                         }
                     }
                 )
@@ -249,28 +287,35 @@ final class DesktopAutomationEngine: ObservableObject {
                         title: isChinese ? "转交智能体工具引擎" : "Handing off to Agent tools",
                         detail: externalCapabilitiesHint.isEmpty ? nil : String(externalCapabilitiesHint.prefix(60))
                     )
+                    self.finishStep(id: handoffID, status: .done)
+                    DesktopActionHUD.hide()
                     self.statusLine = nil
                     self.removeEscapeMonitors()
-                    let accepted = onHandoffToAgent()
-                    self.finishStep(id: handoffID, status: accepted ? .done : .failed)
-                    self.intelligence.clearActivePetChatRun(preserveSteps: accepted)
                     self.activeStreamRunID = nil
                     self.isRunning = false
+                    let accepted = onHandoffToAgent()
                     if !accepted {
                         handedOff = false
+                        self.intelligence.clearActivePetChatRun(expectedRunID: runID)
+                        let targetKey = self.effectiveReplyContextKey(fallback: contextKey)
                         self.intelligence.appendPetChatAssistantMessage(
                             isChinese ? "当前智能体忙或未配置完成，无法转交执行，请稍后再试。" : "Agent tools are busy or unconfigured right now.",
-                            contextKey: self.effectiveReplyContextKey(fallback: contextKey)
+                            contextKey: targetKey
                         )
                     }
                 case .completed(let reply):
-                    let msg = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let raw = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let msg = raw.isEmpty
+                        ? (isChinese ? "已完成相关桌面操作。" : "Desktop task completed.")
+                        : raw
                     let targetKey = self.effectiveReplyContextKey(fallback: contextKey)
-                    if !msg.isEmpty {
-                        self.intelligence.appendPetChatAssistantMessage(msg, contextKey: targetKey, runID: runID)
-                    } else {
-                        self.intelligence.clearActivePetChatRun()
-                    }
+                    self.intelligence.appendPetChatAssistantMessage(msg, contextKey: targetKey, runID: runID)
+                    DesktopActionHUD.finish(
+                        summary: isChinese ? "指令已执行完成" : "Action completed",
+                        isError: false,
+                        targetCGFrame: self.activeTargetCGFrame(),
+                        isChinese: isChinese
+                    )
                 }
             } catch is CancellationError {
                 self.intelligence.finishRemainingRunningPetChatSteps(status: .cancelled, runID: runID)
@@ -279,12 +324,24 @@ final class DesktopAutomationEngine: ObservableObject {
                     contextKey: self.effectiveReplyContextKey(fallback: contextKey),
                     runID: runID
                 )
+                DesktopActionHUD.finish(
+                    summary: isChinese ? "已急停取消" : "Action aborted",
+                    isError: true,
+                    targetCGFrame: self.activeTargetCGFrame(),
+                    isChinese: isChinese
+                )
             } catch {
                 self.intelligence.finishRemainingRunningPetChatSteps(status: .failed, runID: runID)
                 self.intelligence.appendPetChatErrorMessage(
                     isChinese ? "操作未完成：\(error.localizedDescription)" : "Action failed: \(error.localizedDescription)",
                     contextKey: self.effectiveReplyContextKey(fallback: contextKey),
                     runID: runID
+                )
+                DesktopActionHUD.finish(
+                    summary: isChinese ? "执行遇到错误" : "Action failed",
+                    isError: true,
+                    targetCGFrame: self.activeTargetCGFrame(),
+                    isChinese: isChinese
                 )
             }
         }
@@ -298,6 +355,8 @@ final class DesktopAutomationEngine: ObservableObject {
         cancelActiveTask(announce: false)
         killSwitch.reset()
         isRunning = true
+        currentRunStartedAt = Date()
+        hudStepCounter = 0
         let isChinese = settings.l10n.isChinese
         updateStatus(isChinese ? "正在高速解析指令…" : "Dispatching action…")
 
@@ -313,10 +372,10 @@ final class DesktopAutomationEngine: ObservableObject {
                 self.isRunning = false
                 self.statusLine = nil
                 self.pendingConfirmation = nil
-                self.activeStreamRunID = nil
-                if self.intelligence.activePetChatRunID == runID {
-                    self.intelligence.clearActivePetChatRun()
+                if self.activeStreamRunID == runID {
+                    self.activeStreamRunID = nil
                 }
+                self.intelligence.clearActivePetChatRun(expectedRunID: runID)
             }
             do {
                 let finalSummary = try await self.runPipeline(
@@ -325,13 +384,18 @@ final class DesktopAutomationEngine: ObservableObject {
                     includePostSnapshot: false
                 )
                 try Task.checkCancellation()
-                let msg = finalSummary.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !msg.isEmpty {
-                    let targetKey = self.effectiveReplyContextKey(fallback: contextKey)
-                    self.intelligence.appendPetChatAssistantMessage(msg, contextKey: targetKey, runID: runID)
-                } else {
-                    self.intelligence.clearActivePetChatRun()
-                }
+                let raw = finalSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+                let msg = raw.isEmpty
+                    ? (isChinese ? "已完成相关桌面操作。" : "Desktop action completed.")
+                    : raw
+                let targetKey = self.effectiveReplyContextKey(fallback: contextKey)
+                self.intelligence.appendPetChatAssistantMessage(msg, contextKey: targetKey, runID: runID)
+                DesktopActionHUD.finish(
+                    summary: isChinese ? "指令已执行完成" : "Action completed",
+                    isError: false,
+                    targetCGFrame: self.activeTargetCGFrame(),
+                    isChinese: isChinese
+                )
             } catch is CancellationError {
                 self.intelligence.finishRemainingRunningPetChatSteps(status: .cancelled, runID: runID)
                 self.intelligence.appendPetChatAssistantMessage(
@@ -339,12 +403,24 @@ final class DesktopAutomationEngine: ObservableObject {
                     contextKey: self.effectiveReplyContextKey(fallback: contextKey),
                     runID: runID
                 )
+                DesktopActionHUD.finish(
+                    summary: isChinese ? "已急停取消" : "Action aborted",
+                    isError: true,
+                    targetCGFrame: self.activeTargetCGFrame(),
+                    isChinese: isChinese
+                )
             } catch {
                 self.intelligence.finishRemainingRunningPetChatSteps(status: .failed, runID: runID)
                 self.intelligence.appendPetChatErrorMessage(
                     isChinese ? "操作未完成：\(error.localizedDescription)" : "Action failed: \(error.localizedDescription)",
                     contextKey: self.effectiveReplyContextKey(fallback: contextKey),
                     runID: runID
+                )
+                DesktopActionHUD.finish(
+                    summary: isChinese ? "执行遇到错误" : "Action failed",
+                    isError: true,
+                    targetCGFrame: self.activeTargetCGFrame(),
+                    isChinese: isChinese
                 )
             }
         }
@@ -370,8 +446,17 @@ final class DesktopAutomationEngine: ObservableObject {
                 contextKey: currentContextKey(),
                 runID: cancelledRunID
             )
-        } else if let cancelledRunID, intelligence.activePetChatRunID == cancelledRunID {
-            intelligence.clearActivePetChatRun()
+            DesktopActionHUD.finish(
+                summary: isChinese ? "已急停取消" : "Action cancelled",
+                isError: true,
+                targetCGFrame: activeTargetCGFrame(),
+                isChinese: isChinese
+            )
+        } else {
+            if let cancelledRunID {
+                intelligence.clearActivePetChatRun(expectedRunID: cancelledRunID)
+            }
+            DesktopActionHUD.hide()
         }
         isRunning = false
         statusLine = nil
@@ -399,9 +484,14 @@ final class DesktopAutomationEngine: ObservableObject {
             _ = perception.service.requestAccessibility(prompt: true)
         }
 
-        // Tier 1: 0-ms Instant Video Search + Watch Fast Path
+        // Tier 1: 0-ms Instant Video Search + Watch / Compound Summary Fast Path
         if let plan = InstantDesktopRouter.routeVideoSearchAndWatch(goal) {
-            return try await runFastVideoSearchAndWatch(plan: plan, startedAt: startedAt, isChinese: isChinese)
+            return try await runFastVideoSearchAndWatch(
+                plan: plan,
+                startedAt: startedAt,
+                contextKey: contextKey,
+                isChinese: isChinese
+            )
         }
 
         // Tier 2: 0-ms Instant Command Grammar (open app/site, scroll, tab, refresh, watch)
@@ -436,26 +526,140 @@ final class DesktopAutomationEngine: ObservableObject {
         )
     }
 
-    // MARK: - Tier 1: Search Video -> Pick Best Video -> Attach & Start VideoWatch (< 4s)
+    // MARK: - Tier 1: Search Video -> Pick Best Video -> Watch or Stream Compound Answer
+
+    private func waitForBrowserSearchSnapshot(
+        timeoutMs: Int
+    ) async throws -> (browser: WindowCandidate?, snapshot: DesktopWindowSnapshot) {
+        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
+        var browser: WindowCandidate?
+        var snap = DesktopWindowSnapshot(
+            pid: 0, windowID: nil, appName: "", windowTitle: "",
+            cgFrame: nil, elements: [], elementRefs: [:], secureRects: [], isSensitiveApp: false
+        )
+        // Initial short yield for LaunchServices to spawn/focus tab.
+        try await Task.sleep(for: .milliseconds(350))
+        while true {
+            try Task.checkCancellation()
+            browser = DesktopControlService.attachToActiveBrowser(perception: perception, focusApp: true)
+            snap = captureCurrentSnapshot(preferred: browser)
+            let interactiveCount = snap.elements.filter { $0.isInteractive || $0.role == "AXLink" }.count
+            if browser != nil && (interactiveCount >= 4 || Date() >= deadline) {
+                break
+            }
+            if Date() >= deadline { break }
+            try await Task.sleep(for: .milliseconds(160))
+        }
+        return (browser, snap)
+    }
+
+    private func waitForVideoNavigation(
+        previousTitle: String,
+        timeoutMs: Int
+    ) async throws -> (appName: String, windowTitle: String, pageURL: String?) {
+        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
+        try await Task.sleep(for: .milliseconds(350))
+        while true {
+            try Task.checkCancellation()
+            let browser = DesktopControlService.attachToActiveBrowser(perception: perception, focusApp: true)
+            let title = browser?.title ?? perception.attached?.windowTitle ?? ""
+            let appName = browser?.appName ?? perception.attached?.appName ?? ""
+            let tab = await BrowserWatchService.readActiveTabInfo(bundleID: browser?.bundleID, appName: appName)
+            let tabTitle = tab?.title ?? title
+            let tabURL = tab?.url
+            let navigated = (!tabTitle.isEmpty && tabTitle != previousTitle)
+                || (tabURL?.contains("/video/") == true)
+                || (tabURL?.contains("watch?v=") == true)
+            if navigated || Date() >= deadline {
+                return (appName, tabTitle, tabURL)
+            }
+            try await Task.sleep(for: .milliseconds(150))
+        }
+    }
 
     private func runFastVideoSearchAndWatch(
         plan: VideoSearchPlan,
         startedAt: Date,
+        contextKey: String,
         isChinese: Bool
     ) async throws -> String {
         let siteLabel = plan.platform == .bilibili ? (isChinese ? "B站" : "Bilibili") : "YouTube"
-        statusLine = isChinese ? "正在打开\(siteLabel)搜索「\(plan.query)」…" : "Opening \(siteLabel) search…"
-        _ = DesktopControlService.openURL(plan.searchURL)
+        let openStepID = startStep(
+            kind: .action,
+            title: isChinese ? "打开\(siteLabel)搜索「\(plan.query)」" : "Opening \(siteLabel) search",
+            detail: plan.query
+        )
+        let opened = DesktopControlService.openURL(plan.searchURL)
+        var (_, snap) = try await waitForBrowserSearchSnapshot(timeoutMs: 1800)
+        finishStep(id: openStepID, status: opened ? .done : .failed, detail: snap.appName.isEmpty ? nil : snap.appName)
 
-        // Adaptive wait for browser window + attach pet cleanly.
-        try await Task.sleep(for: .milliseconds(1600))
-        try Task.checkCancellation()
-
-        let browser = DesktopControlService.attachToActiveBrowser(perception: perception, focusApp: true)
-        guard plan.wantsWatchAndSummarize else {
+        guard plan.wantsWatchAndSummarize || plan.followUpPrompt != nil else {
             return isChinese
                 ? "已在\(siteLabel)为您打开「\(plan.query)」的搜索结果。"
                 : "Opened \(siteLabel) search results for \"\(plan.query)\"."
+        }
+
+        var picked = false
+        var openedTitle = snap.windowTitle
+        var openedURL: String?
+
+        if AXIsProcessTrusted() && settings.translationConfigured {
+            let pickStepID = startStep(
+                kind: .action,
+                title: isChinese ? "智能挑选并打开匹配视频" : "Selecting matching video",
+                detail: plan.query
+            )
+            picked = (try? await pickAndClickSearchResultVideo(
+                query: plan.query,
+                platform: plan.platform,
+                snapshot: &snap,
+                isChinese: isChinese
+            )) ?? false
+            if picked {
+                let nav = try await waitForVideoNavigation(previousTitle: snap.windowTitle, timeoutMs: 1200)
+                if !nav.windowTitle.isEmpty { openedTitle = nav.windowTitle }
+                openedURL = nav.pageURL
+                finishStep(id: pickStepID, status: .done, detail: openedTitle.isEmpty ? nil : String(openedTitle.prefix(40)))
+            } else {
+                finishStep(id: pickStepID, status: .failed, detail: isChinese ? "停留在搜索结果页" : "Stayed on search results")
+            }
+        }
+
+        if let followUp = plan.followUpPrompt, !plan.wantsWatchAndSummarize {
+            guard settings.translationConfigured else {
+                return isChinese
+                    ? "已在\(siteLabel)打开「\(plan.query)」\(picked ? "对应学习视频" : "搜索页")，但尚未配置大模型，无法生成知识汇总。"
+                    : "Opened \(siteLabel) results for \"\(plan.query)\", but no LLM is configured to answer the follow-up."
+            }
+            let answerStepID = startStep(
+                kind: .plan,
+                title: isChinese ? "流式整理要点与学习建议" : "Streaming summary & study guide",
+                detail: String(followUp.prefix(36))
+            )
+            let answer = try await streamVideoFollowUpAnswer(
+                followUp: followUp,
+                query: plan.query,
+                siteLabel: siteLabel,
+                openedTitle: openedTitle,
+                openedURL: openedURL,
+                pickedVideo: picked,
+                contextKey: contextKey,
+                isChinese: isChinese
+            )
+            finishStep(id: answerStepID, status: .done)
+            let headerNote: String
+            if picked {
+                let videoTag = openedTitle.isEmpty ? "「\(plan.query)」学习视频" : "「\(openedTitle)」"
+                headerNote = isChinese
+                    ? "🎬 **已在\(siteLabel)为你找到并打开**：\(videoTag)\(openedURL.map { "（\($0)）" } ?? "")\n> 如需让我完整观看该视频并逐段提炼视频内容，点击面板上方 **看视频** 即可。"
+                    : "🎬 **Opened on \(siteLabel)**: \(videoTag)\n> Click **Watch** above anytime if you also want real-time audio+visual notes from the video."
+            } else {
+                headerNote = isChinese
+                    ? "🔎 **已在\(siteLabel)为你打开「\(plan.query)」搜索结果**（可点击列表中的任一课程视频播放）。"
+                    : "🔎 **Opened \(siteLabel) search results for \"\(plan.query)\"**."
+            }
+            let trimmedAnswer = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmedAnswer.isEmpty ? headerNote : "\(headerNote)\n\n---\n\n\(trimmedAnswer)"
         }
 
         guard AXIsProcessTrusted() else {
@@ -463,52 +667,72 @@ final class DesktopAutomationEngine: ObservableObject {
                 ? "已打开\(siteLabel)搜索页面，请先在系统设置允许「辅助功能」权限，以便自动点击视频并开始观看总结。"
                 : "Opened search results. Grant Accessibility permission in System Settings to auto-click and watch."
         }
-
-        statusLine = isChinese ? "正在定位最匹配的视频…" : "Locating matching video…"
-        var snap = captureCurrentSnapshot(preferred: browser)
-        // Wait briefly once more if page controls are still hydrating.
-        if snap.elements.filter({ $0.isInteractive || $0.role == "AXLink" }).count < 4 {
-            try await Task.sleep(for: .milliseconds(900))
-            try Task.checkCancellation()
-            snap = captureCurrentSnapshot(preferred: browser)
-        }
-
         guard settings.translationConfigured else {
             return isChinese
                 ? "已在\(siteLabel)打开「\(plan.query)」搜索页。请先配置大模型，或直接手动点开目标视频后让我观看总结。"
                 : "Opened search results. Configure an LLM in Settings to auto-pick the video, or click a video and trigger Watch."
         }
-
-        // Ask Fast Decider model in 1 terse streaming turn to pick the right video link + press it!
-        let picked = try await pickAndClickSearchResultVideo(
-            query: plan.query,
-            platform: plan.platform,
-            snapshot: &snap,
-            isChinese: isChinese
-        )
         guard picked else {
             return isChinese
                 ? "已在\(siteLabel)打开「\(plan.query)」搜索页，暂未自动定位到可点击视频条目，请点开任一视频后说「看这个视频」即可自动分析总结。"
                 : "Opened \(siteLabel) search results. Click a video and say 'watch this video' to start automatic analysis."
         }
 
-        // Wait briefly for navigation onto the selected video page, then attach & launch VideoWatch!
-        statusLine = isChinese ? "正在进入视频并启动观看分析…" : "Opening video & starting analysis…"
-        try await Task.sleep(for: .milliseconds(1400))
-        try Task.checkCancellation()
-
+        let watchStepID = startStep(
+            kind: .video,
+            title: isChinese ? "启动看视频自动录制分析" : "Starting Video Watch"
+        )
         _ = DesktopControlService.attachToActiveBrowser(perception: perception, focusApp: true)
         guard videoWatch.startVideoWatch(autoPlayIfSilent: true) else {
+            finishStep(id: watchStepID, status: .failed)
             return isChinese
                 ? "已在\(siteLabel)打开对应视频，但当前已有录音或导入任务在进行中，无法同时开启看视频分析。"
                 : "Opened the video on \(siteLabel), but Video Watch cannot start while another recording or import is active."
         }
+        finishStep(id: watchStepID, status: .done)
 
         let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
         Self.logger.info("Fast search+watch launched in \(ms)ms")
         return isChinese
             ? "🎬 已在\(siteLabel)为你打开相关视频并启动【看视频分析】（系统音录制 + 关键画面提取，耗时 \(String(format: "%.1f", Double(ms) / 1000.0)) 秒）。看完静音倒计时结束或点「停止并分析」后，我会自动把完整总结发到这里！"
             : "🎬 Opened matching video on \(siteLabel) and started Video Watch Mode (\(String(format: "%.1f", Double(ms) / 1000.0))s). Summary will appear here once finished!"
+    }
+
+    private func streamVideoFollowUpAnswer(
+        followUp: String,
+        query: String,
+        siteLabel: String,
+        openedTitle: String,
+        openedURL: String?,
+        pickedVideo: Bool,
+        contextKey: String,
+        isChinese: Bool
+    ) async throws -> String {
+        let client = LLMClient(settings: settings)
+        let system = isChinese
+            ? "你是专业的技术学习导师与桌面助手。浏览器已经同步为用户在\(siteLabel)搜寻并打开了「\(query)」相关学习视频，请直接、结构清晰地回答用户的技术汇总与学习路线需求，使用 Markdown 小标题与要点，给出扎实可执行的技术体系与学习步骤，不要空泛客套。"
+            : "You are a crisp technical mentor. The browser has already opened the \(siteLabel) search/video for \"\(query)\". Directly answer the user's technical synthesis and learning roadmap request in clear Markdown."
+        var userParts: [String] = []
+        userParts.append("主题：\(query)")
+        if pickedVideo && !openedTitle.isEmpty {
+            userParts.append("已点开视频窗口：\(openedTitle)\(openedURL.map { " (\($0))" } ?? "")")
+        }
+        userParts.append("用户具体问题：\(followUp)")
+
+        let runID = currentRunIDForSteps()
+        let throttle = PartialStreamThrottle(interval: 0.05)
+        return try await client.chatStream(
+            system: system,
+            user: userParts.joined(separator: "\n"),
+            temperature: 0.35
+        ) { [weak self] partial in
+            guard throttle.shouldEmit(partial) else { return }
+            Task { @MainActor [weak self] in
+                guard let self, let runID else { return }
+                let targetKey = self.effectiveReplyContextKey(fallback: contextKey)
+                self.intelligence.updatePetChatStreaming(partial, runID: runID, contextKey: targetKey)
+            }
+        }
     }
 
     private func pickAndClickSearchResultVideo(
@@ -849,22 +1073,14 @@ final class DesktopAutomationEngine: ObservableObject {
                 return CGRect(x: cand.frame.origin.x, y: cgY, width: cand.frame.size.width, height: cand.frame.size.height)
             }
 
-            let needsCrispScreen = allowConversationalOnly
+            let goalRequestsReading = Self.goalNeedsCrispReading(goal)
+            let needsCrispScreen = allowConversationalOnly && turn == 0 && goalRequestsReading
             let cachedTurnZeroFrame: CGImage? = (!needsCrispScreen && turn == 0 && captureWinID != nil)
-                ? perception.recentCachedWindowFrame(for: captureWinID!, maxAge: 1.5)
+                ? perception.recentCachedWindowFrame(for: captureWinID!, maxAge: 1.8)
                 : nil
 
             async let axTask = Task.detached(priority: .userInitiated) { () -> DesktopWindowSnapshot in
-                if !AXIsProcessTrusted() || targetPID == 0 {
-                    return DesktopControlService.snapshotTargetWindow(
-                        preferredPID: preferred?.pid,
-                        preferredWindowFrameCG: targetCGFrame,
-                        windowID: preferred?.windowID,
-                        appNameHint: targetAppName,
-                        windowTitleHint: targetTitle
-                    )
-                }
-                return DesktopControlService.snapshotTargetWindow(
+                DesktopControlService.snapshotTargetWindow(
                     preferredPID: preferred?.pid,
                     preferredWindowFrameCG: targetCGFrame,
                     windowID: preferred?.windowID,
@@ -872,8 +1088,7 @@ final class DesktopAutomationEngine: ObservableObject {
                     windowTitleHint: targetTitle
                 )
             }.value
-            let shouldReadLiveAXText = turn == 0
-                && allowConversationalOnly
+            let shouldReadLiveAXText = needsCrispScreen
                 && settings.screenTextToLLMEnabled
                 && !perception.watchingPaused
                 && AXIsProcessTrusted()
@@ -893,7 +1108,7 @@ final class DesktopAutomationEngine: ObservableObject {
             }()
             async let tabTask = BrowserWatchService.readActiveTabInfo(bundleID: nil, appName: targetAppName)
             let perceptionService = perception.service
-            let captureMaxDim: CGFloat = needsCrispScreen ? 1600 : 1280
+            let captureMaxDim: CGFloat = needsCrispScreen ? 1500 : 1152
             async let frameTask: CGImage? = {
                 if let cachedTurnZeroFrame { return cachedTurnZeroFrame }
                 guard let captureWinID else { return nil }
@@ -915,7 +1130,7 @@ final class DesktopAutomationEngine: ObservableObject {
                 let masked = DesktopControlService.maskSensitiveRegions(
                     in: frame, windowCGFrame: snap.cgFrame, secureRects: snap.secureRects
                 )
-                let jpegQuality: CGFloat = needsCrispScreen ? 0.78 : 0.68
+                let jpegQuality: CGFloat = needsCrispScreen ? 0.74 : 0.60
                 if let encoded = BrowserWatchService.encodeJPEGWithDimensions(
                     from: masked, maxDimension: captureMaxDim, quality: jpegQuality
                 ) {
@@ -945,7 +1160,7 @@ final class DesktopAutomationEngine: ObservableObject {
             }()
             finishStep(id: observeStepID, status: .done, detail: observeSummary.isEmpty ? nil : observeSummary)
 
-            let visionDetail = (needsCrispScreen || snap.elements.count < 8) ? "high" : "low"
+            let visionDetail = (needsCrispScreen || snap.elements.count < 6) ? "high" : "low"
             let planStepID = startStep(
                 kind: .plan,
                 title: isChinese
@@ -1110,7 +1325,7 @@ final class DesktopAutomationEngine: ObservableObject {
                 throw lineStreamError
             }
 
-            if allowConversationalOnly && latestSummary.isEmpty && spokenUpdates.isEmpty {
+            if allowConversationalOnly && latestSummary.isEmpty {
                 let rawTrim = rawStreamOutput.trimmingCharacters(in: .whitespacesAndNewlines)
                 if rawTrim.lowercased().contains("need_agent") && allowAgentHandoff {
                     return .handoffToAgent
@@ -1126,7 +1341,7 @@ final class DesktopAutomationEngine: ObservableObject {
             turnHistory.append(contentsOf: executedThisTurn)
             if finishedDone { break }
             if executedThisTurn.isEmpty { break }
-            try await Task.sleep(for: .milliseconds(240))
+            try await Task.sleep(for: .milliseconds(160))
         }
 
         let elapsed = Date().timeIntervalSince(startedAt)
@@ -1152,7 +1367,10 @@ final class DesktopAutomationEngine: ObservableObject {
                     ? "未能在当前窗口定位到匹配的操作目标，建议检查辅助功能/录屏权限或更具体地描述要点击的按钮文字。"
                     : "Could not locate a matching control in the target window. Try describing the button label more specifically.")
         } else {
-            result = isChinese ? "已完成相关桌面操作。" : "Desktop actions completed."
+            let formattedActions = turnHistory.prefix(6).map { "• `\($0)`" }.joined(separator: "\n")
+            result = isChinese
+                ? "已完成以下桌面操作：\n\(formattedActions)"
+                : "Completed desktop actions:\n\(formattedActions)"
         }
 
         if includePostSnapshot && !turnHistory.isEmpty {
@@ -1308,16 +1526,31 @@ final class DesktopAutomationEngine: ObservableObject {
             let stepID = startStep(kind: .action, title: isChinese ? "打开网页" : "Opening URL", detail: host)
             let ok = DesktopControlService.openURL(urlStr)
             finishStep(id: stepID, status: ok ? .done : .failed)
-            try await Task.sleep(for: .milliseconds(700))
-            snapshot = captureCurrentSnapshot(preferred: DesktopControlService.pickBrowserCandidate(perception: perception))
+            let deadline = Date().addingTimeInterval(0.70)
+            try await Task.sleep(for: .milliseconds(260))
+            while Date() < deadline {
+                try Task.checkCancellation()
+                let candidate = DesktopControlService.pickBrowserCandidate(perception: perception)
+                snapshot = captureCurrentSnapshot(preferred: candidate)
+                if candidate != nil && !snapshot.elements.isEmpty { break }
+                try await Task.sleep(for: .milliseconds(120))
+            }
             return ActionOutcome(acted: ok, doneSummary: nil)
 
         case .openApp(let appName):
             let stepID = startStep(kind: .action, title: isChinese ? "打开或聚焦应用" : "Opening app", detail: appName)
             let ok = DesktopControlService.openApp(appName)
             finishStep(id: stepID, status: ok ? .done : .failed)
-            try await Task.sleep(for: .milliseconds(550))
-            snapshot = DesktopControlService.snapshotTargetWindow()
+            let deadline = Date().addingTimeInterval(0.55)
+            try await Task.sleep(for: .milliseconds(200))
+            while Date() < deadline {
+                try Task.checkCancellation()
+                snapshot = DesktopControlService.snapshotTargetWindow()
+                if snapshot.appName.localizedCaseInsensitiveContains(appName) && !snapshot.elements.isEmpty {
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(120))
+            }
             return ActionOutcome(acted: ok, doneSummary: nil)
 
         case .attachBrowser:

@@ -586,6 +586,21 @@ struct VideoSearchPlan: Equatable {
     let query: String
     let searchURL: String
     let wantsWatchAndSummarize: Bool
+    let followUpPrompt: String?
+
+    init(
+        platform: DesktopVideoPlatform,
+        query: String,
+        searchURL: String,
+        wantsWatchAndSummarize: Bool,
+        followUpPrompt: String? = nil
+    ) {
+        self.platform = platform
+        self.query = query
+        self.searchURL = searchURL
+        self.wantsWatchAndSummarize = wantsWatchAndSummarize
+        self.followUpPrompt = followUpPrompt
+    }
 }
 
 enum InstantDesktopRouter {
@@ -654,9 +669,11 @@ enum InstantDesktopRouter {
     /// Matches requests like:
     /// - "帮我搜索一个关于 Rust 异步的视频，自己观看并帮我总结"
     /// - "去B站搜一下 SwiftUI 教程看完告诉我重点"
+    /// - "帮我找一个 关于神经网络的学习视频，然后汇总下神经网络的技术部分，应该如何学习。"
     /// - "search youtube for Swift concurrency video and summarize"
     static func routeVideoSearchAndWatch(_ raw: String) -> VideoSearchPlan? {
-        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
         guard !lower.isEmpty else { return nil }
 
         let mentionsVideo = lower.contains("视频") || lower.contains("b站")
@@ -672,14 +689,29 @@ enum InstantDesktopRouter {
         } else if lower.contains("b站") || lower.contains("bilibili") || lower.contains("哔哩") {
             platform = .bilibili
         } else {
-            let hasCJK = raw.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+            let hasCJK = trimmed.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
             platform = hasCJK ? .bilibili : .youtube
         }
 
-        let wantsWatch = lower.contains("看") || lower.contains("总结") || lower.contains("分析")
-            || lower.contains("归纳") || lower.contains("watch") || lower.contains("summarize")
+        let (videoHead, rawTail) = splitVideoRequestAndTail(trimmed)
+        let followUpPrompt = extractSubstantiveFollowUp(from: rawTail)
 
-        var query = cleanVideoSearchQuery(raw)
+        let explicitWatchVerb = lower.contains("看完") || lower.contains("自己看")
+            || lower.contains("看一遍") || lower.contains("看这个视频")
+            || lower.contains("watch")
+        let wantsWatch: Bool
+        if followUpPrompt != nil {
+            wantsWatch = explicitWatchVerb
+        } else {
+            wantsWatch = lower.contains("看") || lower.contains("总结") || lower.contains("分析")
+                || lower.contains("归纳") || lower.contains("汇总") || lower.contains("梳理")
+                || lower.contains("watch") || lower.contains("summarize")
+        }
+
+        var query = cleanVideoSearchQuery(videoHead)
+        if query.isEmpty {
+            query = cleanVideoSearchQuery(trimmed)
+        }
         guard !query.isEmpty else { return nil }
         if query.count > 80 {
             query = String(query.prefix(80))
@@ -694,8 +726,45 @@ enum InstantDesktopRouter {
             platform: platform,
             query: query,
             searchURL: searchURL,
-            wantsWatchAndSummarize: wantsWatch
+            wantsWatchAndSummarize: wantsWatch,
+            followUpPrompt: followUpPrompt
         )
+    }
+
+    private static func splitVideoRequestAndTail(_ raw: String) -> (head: String, tail: String) {
+        if let range = raw.range(of: #"(?:教学|学习|讲解)?(?:视频|\bvideos?\b)"#, options: [.regularExpression, .caseInsensitive]) {
+            return (String(raw[..<range.upperBound]), String(raw[range.upperBound...]))
+        }
+        if let range = raw.range(
+            of: #"(?:[,，。;；]|\s*(?:然后|并|并且|再|接着|顺便|另外|看完|\band\b|\bthen\b))"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) {
+            return (String(raw[..<range.lowerBound]), String(raw[range.lowerBound...]))
+        }
+        return (raw, "")
+    }
+
+    private static func extractSubstantiveFollowUp(from rawTail: String) -> String? {
+        var cleaned = rawTail
+            .trimmingCharacters(in: CharacterSet(charactersIn: ",，。;；:： \t\n"))
+        guard !cleaned.isEmpty else { return nil }
+
+        let leadingConnectors = #"^(?:然后|并|并且|再|接着|顺便|另外|而且|\band\b|\bthen\b)\s*"#
+        if let regex = try? NSRegularExpression(pattern: leadingConnectors, options: [.caseInsensitive]) {
+            let range = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
+            cleaned = regex.stringByReplacingMatches(in: cleaned, range: range, withTemplate: "")
+                .trimmingCharacters(in: CharacterSet(charactersIn: ",，。;；:： \t\n"))
+        }
+        guard !cleaned.isEmpty else { return nil }
+
+        var probe = cleaned
+        let watchOnlyPattern = #"(?:请|麻烦|帮我|给我|为我|自己|自动|点开|打开|点击|播放|选一个|选|一个|第一个|这个|它|看完|看一遍|看看|看一下|看|完之后|完了|之后|结束后|并且|然后|并|再|做个|做|生成|输出|告诉我|总结|摘要|纪要|分析|归纳|重点|内容|一下|下|吧|\bfor me\b|\bopen\b|\bplay\b|\bwatch\b|\band\b|\bthen\b|\bit\b|\bsummarize\b|\bsummary\b|[,，。;；\s])"#
+        if let regex = try? NSRegularExpression(pattern: watchOnlyPattern, options: [.caseInsensitive]) {
+            let range = NSRange(probe.startIndex..<probe.endIndex, in: probe)
+            probe = regex.stringByReplacingMatches(in: probe, range: range, withTemplate: "")
+        }
+        guard probe.count >= 3 else { return nil }
+        return cleaned
     }
 
     /// 0-ms deterministic router for common UI/browser/watch commands.
@@ -778,8 +847,8 @@ enum InstantDesktopRouter {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let regexRemovals = [
             #"^(?:请|麻烦|请帮我|麻烦帮我|帮我|你能|能不能|你可以|给我)?\s*(?:去|到|上|在)?\s*(?:b站|bilibili|哔哩哔哩|youtube|油管)?\s*(?:上|里)?\s*(?:帮我)?(?:搜索|搜一下|搜|找一个|找个|找一下|找|search)(?:\s+(?:on\s+)?(?:youtube|bilibili))?(?:\s+for)?\s*(?:一个|一下|个|有关|关于)?"#,
-            #"(?:[,，。]?\s*(?:的)?\s*(?:教学|教程|讲解)?\s*(?:视频|\bvideos?\b))?(?:[,，。]?\s*(?:然后|并|并且|再|接着|\band\b|\bthen\b))?\s*(?:自己|自动)?\s*(?:点击|点开|打开|播放|\bopen\b|\bplay\b)?\s*(?:一个|第一个|这个|它|\bit\b)?\s*(?:自己|自动)?\s*(?:观看|看完|看一遍|看看|看一下|看|\bwatch\b)?\s*(?:[,，]?\s*(?:并|然后|完之后|完了|之后|结束后|\band\b|\bthen\b))?\s*(?:帮我|给我|为我|for\s+me)?\s*(?:做个|做|生成|输出|告诉我)?\s*(?:总结|摘要|纪要|分析|归纳|重点|\bsummarize\b).*$"#,
-            #"(?:的)?\s*(?:教学|教程|讲解)?\s*(?:视频|\bvideos?\b)$"#,
+            #"(?:[,，。]?\s*(?:的)?\s*(?:学习|教学|教程|讲解|入门|实战)?\s*(?:视频|\bvideos?\b))?(?:[,，。]?\s*(?:然后|并|并且|再|接着|顺便|另外|\band\b|\bthen\b))?\s*(?:自己|自动)?\s*(?:点击|点开|打开|播放|\bopen\b|\bplay\b)?\s*(?:一个|第一个|这个|它|\bit\b)?\s*(?:自己|自动)?\s*(?:观看|看完|看一遍|看看|看一下|看|\bwatch\b)?\s*(?:[,，]?\s*(?:并|然后|完之后|完了|之后|结束后|\band\b|\bthen\b))?\s*(?:帮我|给我|为我|for\s+me)?\s*(?:做个|做|生成|输出|告诉我)?\s*(?:总结|汇总|梳理|摘要|纪要|分析|归纳|重点|\bsummarize\b).*$"#,
+            #"(?:的)?\s*(?:学习|教学|教程|讲解)?\s*(?:视频|\bvideos?\b)$"#,
         ]
         for pattern in regexRemovals {
             if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
@@ -787,14 +856,14 @@ enum InstantDesktopRouter {
                 text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: " ")
             }
         }
-        // Strip leading "关于" / trailing "的视频" leftover phrases cleanly.
+        // Strip leading "关于" / trailing "的学习视频" leftover phrases cleanly.
         text = text.trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
         for prefix in ["关于", "一个", "个", "有关"] {
             if text.hasPrefix(prefix) {
                 text = String(text.dropFirst(prefix.count))
             }
         }
-        for suffix in ["的视频", "视频", "的教程"] {
+        for suffix in ["的学习视频", "的教学视频", "的视频", "视频", "的教程", "的学习", "的讲解"] {
             if text.hasSuffix(suffix) {
                 text = String(text.dropLast(suffix.count))
             }

@@ -124,9 +124,15 @@ final class GooPetView: NSView {
     let legsLayer = CAShapeLayer()
     let armsLayer = CAShapeLayer()
     let strandLayers = (0..<3).map { _ in CAShapeLayer() }
-    let cyanLiquid = CALayer()      // headphone, fused the same way
+    let cyanLiquid = CALayer()      // crisp over-ear headphone layer
     let bandLayer = CAShapeLayer()
+    let bandHighlightLayer = CAShapeLayer()
+    let cupCushionL = CAShapeLayer(), cupCushionR = CAShapeLayer()
     let cupL = CAShapeLayer(), cupR = CAShapeLayer()
+    let cupCoreL = CAShapeLayer(), cupCoreR = CAShapeLayer()
+    let ringPerspectiveL = CALayer(), ringPerspectiveR = CALayer()
+    let ringGradientL = CAGradientLayer(), ringGradientR = CAGradientLayer()
+    let ringMaskL = CAShapeLayer(), ringMaskR = CAShapeLayer()
     let shade = CAGradientLayer()
     let shadeMask = CALayer()
     let shadeBody = CAShapeLayer(), shadeLimbs = CAShapeLayer()
@@ -372,18 +378,62 @@ final class GooPetView: NSView {
         bodyLayer.fillColor = Self.goo
         liquid.addSublayer(bodyLayer)
 
-        cyanLiquid.filters = gooFilters(blur: 2.2)
         cyanLiquid.shadowColor = Self.cyan
         cyanLiquid.shadowOffset = .zero
         root.addSublayer(cyanLiquid)
+
         bandLayer.fillColor = nil
-        bandLayer.strokeColor = Self.cyan
+        bandLayer.strokeColor = NSColor(srgbRed: 0.17, green: 0.18, blue: 0.25, alpha: 1).cgColor
         bandLayer.lineCap = .round
         cyanLiquid.addSublayer(bandLayer)
-        cupL.fillColor = Self.cyan
-        cupR.fillColor = Self.cyan
-        cyanLiquid.addSublayer(cupL)
-        cyanLiquid.addSublayer(cupR)
+
+        bandHighlightLayer.fillColor = nil
+        bandHighlightLayer.strokeColor = NSColor(srgbRed: 0.45, green: 0.48, blue: 0.62, alpha: 0.65).cgColor
+        bandHighlightLayer.lineCap = .round
+        cyanLiquid.addSublayer(bandHighlightLayer)
+
+        let cushionFill = NSColor(srgbRed: 0.10, green: 0.11, blue: 0.15, alpha: 1).cgColor
+        let cushionStroke = NSColor(srgbRed: 0.24, green: 0.26, blue: 0.35, alpha: 1).cgColor
+        let shellFill = NSColor(srgbRed: 0.19, green: 0.21, blue: 0.30, alpha: 1).cgColor
+        let shellStroke = NSColor(srgbRed: 0.48, green: 0.52, blue: 0.68, alpha: 0.90).cgColor
+        let coreFill = NSColor(srgbRed: 0.10, green: 0.11, blue: 0.16, alpha: 1).cgColor
+        let ringSpectrum: [CGColor] = [
+            NSColor(srgbRed: 0.36, green: 0.32, blue: 0.95, alpha: 1).cgColor,
+            NSColor(srgbRed: 0.18, green: 0.90, blue: 0.84, alpha: 1).cgColor,
+            NSColor(srgbRed: 0.62, green: 0.36, blue: 0.98, alpha: 1).cgColor,
+            NSColor(srgbRed: 0.98, green: 0.40, blue: 0.66, alpha: 1).cgColor,
+            NSColor(srgbRed: 0.18, green: 0.90, blue: 0.84, alpha: 1).cgColor,
+            NSColor(srgbRed: 0.36, green: 0.32, blue: 0.95, alpha: 1).cgColor,
+        ]
+
+        for (cushion, cup, core, persp, grad, mask) in [
+            (cupCushionL, cupL, cupCoreL, ringPerspectiveL, ringGradientL, ringMaskL),
+            (cupCushionR, cupR, cupCoreR, ringPerspectiveR, ringGradientR, ringMaskR),
+        ] {
+            cushion.fillColor = cushionFill
+            cushion.strokeColor = cushionStroke
+            cushion.lineWidth = 1.0
+            cyanLiquid.addSublayer(cushion)
+
+            cup.fillColor = shellFill
+            cup.strokeColor = shellStroke
+            cup.lineWidth = 1.2
+            cyanLiquid.addSublayer(cup)
+
+            core.fillColor = coreFill
+            cyanLiquid.addSublayer(core)
+
+            grad.type = .conic
+            grad.colors = ringSpectrum
+            grad.startPoint = CGPoint(x: 0.5, y: 0.5)
+            grad.endPoint = CGPoint(x: 0.5, y: 0.0)
+            mask.fillColor = nil
+            mask.strokeColor = NSColor.white.cgColor
+            grad.mask = mask
+            persp.addSublayer(grad)
+            persp.opacity = 0
+            cyanLiquid.addSublayer(persp)
+        }
 
         // Wardrobe (Tako-style outfits, Resona's drawing):
         // pieces above the headphone band, below the face;

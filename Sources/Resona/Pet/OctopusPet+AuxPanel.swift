@@ -266,7 +266,9 @@ extension OctopusPetController {
             perception.watchingPaused
                 || !perception.screenCaptureAuthorized ? .paused
             : perception.isOCRRunning
-                || appState.session.isRecording ? .active
+                || appState.session.isRecording
+                || appState.desktopAutomation.isRunning
+                || appState.videoWatch.isActive ? .active
             : .watching)
         // 16 pt margin: ink band swell/drips live outside
         // the window edge (Tako Enchant margin). When welded

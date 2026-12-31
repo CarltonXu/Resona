@@ -335,6 +335,23 @@ private final class IntegrationRunner {
             encoding: .utf8
         ) ?? ""
         check(currentHistory.contains("当前 Pet assistant"), "Pet Chat current assistant writes history disk")
+
+        // Active desktop-automation stream migration across attached windows (e.g. WeChat -> Chrome)
+        // must preserve the active runID, carry the prompt, and commit the final reply cleanly.
+        let migratedRunID = intelligence.beginPetChatStream(contextKey: "WeChat#101")
+        intelligence.appendPetChatUserMessage("帮我找神经网络视频并汇总", contextKey: "WeChat#101")
+        let stepID = intelligence.startPetChatStep(kind: .action, title: "打开B站搜索", runID: migratedRunID)
+        intelligence.migrateActivePetChatContext(to: "Google Chrome#202")
+        check(intelligence.activePetChatRunID == migratedRunID, "Pet Chat migration preserves active runID")
+        check(intelligence.petChatMessages.contains { $0.role == .user && $0.text == "帮我找神经网络视频并汇总" },
+              "Pet Chat migration carries active prompt to target window drawer")
+        intelligence.updatePetChatStreaming("神经网络核心要点...", runID: migratedRunID, contextKey: "Google Chrome#202")
+        check(intelligence.streamingPetChatAnswer == "神经网络核心要点...",
+              "Pet Chat migration keeps streaming updates active under target window context")
+        intelligence.completePetChatStep(id: stepID, status: .done, runID: migratedRunID)
+        intelligence.appendPetChatAssistantMessage("已完成B站打开与技术汇总", contextKey: "Google Chrome#202", runID: migratedRunID)
+        check(intelligence.petChatMessages.contains { $0.role == .assistant && $0.text == "已完成B站打开与技术汇总" },
+              "Pet Chat migration commits final assistant answer in target window drawer")
     }
 }
 

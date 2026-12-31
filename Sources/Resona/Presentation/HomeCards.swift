@@ -700,6 +700,16 @@ struct StatusCard: View {
                     )
                     .frame(minWidth: 68, maxWidth: 112, minHeight: 24, maxHeight: 24)
 
+                    let isLiveOrStopping = session.isActive || session.isFinalizing
+                    let liveTracks = CaptureTrackPlan.plan(
+                        kind: session.currentKind,
+                        captureSystem: settings.captureSystem,
+                        captureMic: settings.captureMic,
+                        hasMicrophoneDevice: setup.hasMicrophoneDevice
+                    )
+                    let systemOn = isLiveOrStopping ? liveTracks.system : settings.captureSystem
+                    let micOn = isLiveOrStopping ? liveTracks.mic : (settings.captureMic && setup.hasMicrophoneDevice)
+
                     HStack(spacing: 8) {
                         sourcePill(
                             title: l.t("session.meetingSound"),
@@ -708,8 +718,8 @@ struct StatusCard: View {
                             color: Theme.accent,
                             meter: session.meter,
                             isSystem: true,
-                            isOn: settings.captureSystem,
-                            disabled: session.isActive || session.isFinalizing
+                            isOn: systemOn,
+                            disabled: isLiveOrStopping
                         ) {
                             settings.captureSystem.toggle()
                         }
@@ -721,8 +731,8 @@ struct StatusCard: View {
                             color: Theme.memoAccent,
                             meter: session.meter,
                             isSystem: false,
-                            isOn: settings.captureMic && setup.hasMicrophoneDevice,
-                            disabled: session.isActive || session.isFinalizing || !setup.hasMicrophoneDevice
+                            isOn: micOn,
+                            disabled: isLiveOrStopping || !setup.hasMicrophoneDevice
                         ) {
                             settings.captureMic.toggle()
                         }

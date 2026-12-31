@@ -1155,12 +1155,13 @@ final class AppState: ObservableObject {
                 history: history
             ) { [weak self] in
                 guard let self else { return false }
+                let handoffKey = self.currentPetChatContextKey
                 return self.intelligence.askPetChat(
                     question: question,
                     contextSegments: targetSegments,
                     recordingID: targetRecordingID,
                     attachedScreenEntry: entry,
-                    contextKey: contextKey,
+                    contextKey: handoffKey,
                     skipAppendingUserMessage: true,
                     preserveSteps: true
                 )

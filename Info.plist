@@ -15,9 +15,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.18.4</string>
+	<string>0.18.5</string>
 	<key>CFBundleVersion</key>
-	<string>1804</string>
+	<string>1805</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.4</string>
 	<key>NSAudioCaptureUsageDescription</key>

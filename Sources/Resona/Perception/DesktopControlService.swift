@@ -245,10 +245,10 @@ enum DesktopControlService {
         var secureRects: [CGRect] = []
         var nextID = 1
         var visited = 0
-        let maxNodes = 950
+        let maxNodes = 650
         let maxElements = 85
-        let maxDepth = 42
-        let deadline = Date().addingTimeInterval(0.35)
+        let maxDepth = 38
+        let deadline = Date().addingTimeInterval(0.24)
 
         func readBatch(_ el: AXUIElement, _ attrs: [String]) -> [CFTypeRef?] {
             var out: CFArray?
@@ -310,8 +310,8 @@ enum DesktopControlService {
             var queue: [(el: AXUIElement, depth: Int)] = [(root, 0)]
             var idx = 0
             var probeCount = 0
-            let probeDeadline = Date().addingTimeInterval(0.18)
-            while idx < queue.count, probeCount < 320, Date() < probeDeadline {
+            let probeDeadline = Date().addingTimeInterval(0.12)
+            while idx < queue.count, probeCount < 240, Date() < probeDeadline {
                 let item = queue[idx]
                 idx += 1
                 probeCount += 1
@@ -419,7 +419,7 @@ enum DesktopControlService {
         let isBrowser = isBrowserBundleOrName(bundleID: bundleLower, appName: resolvedAppName)
         var webAreas = findWebAreas(from: rootWindow)
         if webAreas.isEmpty && isBrowser {
-            Thread.sleep(forTimeInterval: 0.05)
+            Thread.sleep(forTimeInterval: 0.025)
             webAreas = findWebAreas(from: rootWindow)
         }
         if !webAreas.isEmpty {
@@ -537,7 +537,7 @@ enum DesktopControlService {
         guard let pid, pid > 0, let app = NSRunningApplication(processIdentifier: pid) else { return }
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
             app.activate(options: [])
-            Thread.sleep(forTimeInterval: 0.055)
+            Thread.sleep(forTimeInterval: 0.035)
         }
     }
 
@@ -555,19 +555,19 @@ enum DesktopControlService {
         let isBrowser = isBrowserBundleOrName(bundleID: bundleID, appName: snapshot.appName)
         let role = entry?.role ?? ""
         let preferCoordinateClick = isBrowser || webClickPreferredRoles.contains(role)
+        let tag = entry.map { $0.name.isEmpty ? "#\(id)" : String($0.name.prefix(16)) } ?? "#\(id)"
+        let entryRect = entry.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
 
         if preferCoordinateClick, let entry,
-           clickPoint(x: entry.centerX, y: entry.centerY, pid: snapshot.pid) {
+           clickPoint(x: entry.centerX, y: entry.centerY, pid: snapshot.pid, label: "🎯 \(tag)", targetCGRect: entryRect) {
             return true
         }
         if let el, supportsAXPress(el) {
             activateIfNeeded(pid: snapshot.pid > 0 ? snapshot.pid : nil)
             if let entry {
                 let pt = CGPoint(x: entry.centerX, y: entry.centerY)
-                let rect = CGRect(x: entry.x, y: entry.y, width: entry.width, height: entry.height)
-                let tag = entry.name.isEmpty ? "#\(id)" : String(entry.name.prefix(14))
                 Task { @MainActor in
-                    DesktopInkFlash.flashRipple(atCGPoint: pt, targetCGRect: rect, label: tag)
+                    DesktopInkFlash.flashRipple(atCGPoint: pt, targetCGRect: entryRect, label: "🎯 \(tag)")
                 }
             }
             if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
@@ -575,13 +575,12 @@ enum DesktopControlService {
             }
         }
         guard let entry else { return false }
-        let tag = entry.name.isEmpty ? "#\(id)" : String(entry.name.prefix(14))
         return clickPoint(
             x: entry.centerX,
             y: entry.centerY,
             pid: snapshot.pid,
-            label: tag,
-            targetCGRect: CGRect(x: entry.x, y: entry.y, width: entry.width, height: entry.height)
+            label: "🎯 \(tag)",
+            targetCGRect: entryRect
         )
     }
 
@@ -605,7 +604,7 @@ enum DesktopControlService {
         else { return false }
         move.setIntegerValueField(.eventSourceUserData, value: eventTag)
         move.post(tap: .cghidEventTap)
-        Thread.sleep(forTimeInterval: 0.014)
+        Thread.sleep(forTimeInterval: 0.010)
 
         for clickState in 1...tapCount {
             guard let down = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left),
@@ -616,10 +615,10 @@ enum DesktopControlService {
             down.setIntegerValueField(.eventSourceUserData, value: eventTag)
             up.setIntegerValueField(.eventSourceUserData, value: eventTag)
             down.post(tap: .cghidEventTap)
-            Thread.sleep(forTimeInterval: 0.018)
+            Thread.sleep(forTimeInterval: 0.012)
             up.post(tap: .cghidEventTap)
             if clickState < tapCount {
-                Thread.sleep(forTimeInterval: 0.025)
+                Thread.sleep(forTimeInterval: 0.020)
             }
         }
         return true
@@ -758,13 +757,16 @@ enum DesktopControlService {
 }
 
 /// Lightweight click-through visual overlay (Freefall / InkFlash style) shown at
-/// CGEvent target coordinates so automated clicks, typing, and element highlights
-/// stay visibly transparent on screen without intercepting events or stealing focus.
+/// CGEvent target coordinates so automated clicks, typing, trails, and element
+/// highlights stay visibly transparent on screen without stealing focus.
 @MainActor
-private enum DesktopInkFlash {
+enum DesktopInkFlash {
     private static var ripplePanel: NSPanel?
     private static var boxPanel: NSPanel?
+    private static var trailPanel: NSPanel?
     private static var hideWork: DispatchWorkItem?
+    private static var lastCGPoint: CGPoint?
+    private static var lastFlashAt: Date?
 
     private static func makeOverlayPanel(frame: NSRect) -> NSPanel {
         let created = NSPanel(
@@ -791,10 +793,76 @@ private enum DesktopInkFlash {
         label: String? = nil
     ) {
         let primaryH = AXWindowHelper.primaryScreenHeight
-        let appKitY = primaryH > 0 ? (primaryH - cgPoint.y) : cgPoint.y
+        let toAppKitY: (CGFloat) -> CGFloat = { y in
+            primaryH > 0 ? (primaryH - y) : y
+        }
+        let appKitY = toAppKitY(cgPoint.y)
+        let now = Date()
+
+        // Freefall trajectory beam from previous automated point to current target.
+        if let prev = lastCGPoint,
+           let prevAt = lastFlashAt,
+           now.timeIntervalSince(prevAt) <= 8.0 {
+            let prevAppKit = CGPoint(x: prev.x, y: toAppKitY(prev.y))
+            let curAppKit = CGPoint(x: cgPoint.x, y: appKitY)
+            let dist = hypot(curAppKit.x - prevAppKit.x, curAppKit.y - prevAppKit.y)
+            if dist >= 24 && dist <= 3200 {
+                let minX = min(prevAppKit.x, curAppKit.x) - 18
+                let minY = min(prevAppKit.y, curAppKit.y) - 18
+                let maxX = max(prevAppKit.x, curAppKit.x) + 18
+                let maxY = max(prevAppKit.y, curAppKit.y) + 18
+                let trailFrame = NSRect(x: minX.rounded(), y: minY.rounded(), width: (maxX - minX).rounded(), height: (maxY - minY).rounded())
+                let tp = trailPanel ?? makeOverlayPanel(frame: trailFrame)
+                trailPanel = tp
+                tp.setFrame(trailFrame, display: true)
+                tp.contentView?.frame = NSRect(origin: .zero, size: trailFrame.size)
+                if let root = tp.contentView?.layer {
+                    root.sublayers?.forEach { $0.removeFromSuperlayer() }
+                    let startLocal = CGPoint(x: prevAppKit.x - trailFrame.minX, y: prevAppKit.y - trailFrame.minY)
+                    let endLocal = CGPoint(x: curAppKit.x - trailFrame.minX, y: curAppKit.y - trailFrame.minY)
+                    let path = CGMutablePath()
+                    path.move(to: startLocal)
+                    let ctrl = CGPoint(
+                        x: (startLocal.x + endLocal.x) / 2,
+                        y: (startLocal.y + endLocal.y) / 2 + min(48, dist * 0.12)
+                    )
+                    path.addQuadCurve(to: endLocal, control: ctrl)
+
+                    let line = CAShapeLayer()
+                    line.frame = root.bounds
+                    line.path = path
+                    line.fillColor = nil
+                    line.strokeColor = NSColor.systemCyan.withAlphaComponent(0.75).cgColor
+                    line.lineWidth = 2.4
+                    line.lineCap = .round
+                    line.lineDashPattern = [6, 5]
+                    root.addSublayer(line)
+
+                    let draw = CABasicAnimation(keyPath: "strokeEnd")
+                    draw.fromValue = 0.0
+                    draw.toValue = 1.0
+                    draw.duration = 0.18
+                    draw.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    line.add(draw, forKey: "drawTrail")
+
+                    let fade = CABasicAnimation(keyPath: "opacity")
+                    fade.fromValue = 0.9
+                    fade.toValue = 0.0
+                    fade.beginTime = CACurrentMediaTime() + 0.18
+                    fade.duration = 0.42
+                    fade.fillMode = .forwards
+                    fade.isRemovedOnCompletion = false
+                    line.add(fade, forKey: "fadeTrail")
+                }
+                tp.orderFrontRegardless()
+            }
+        }
+        lastCGPoint = cgPoint
+        lastFlashAt = now
+
         let hasLabel = label.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
-        let width: CGFloat = hasLabel ? 148 : 56
-        let height: CGFloat = hasLabel ? 72 : 56
+        let width: CGFloat = hasLabel ? 196 : 64
+        let height: CGFloat = hasLabel ? 84 : 64
         let frame = NSRect(
             x: (cgPoint.x - width / 2).rounded(),
             y: (appKitY - height / 2).rounded(),
@@ -817,30 +885,30 @@ private enum DesktopInkFlash {
             root.sublayers?.forEach { $0.removeFromSuperlayer() }
             let center = CGPoint(x: frame.width / 2, y: frame.height / 2)
 
-            let outerRect = CGRect(x: center.x - 20, y: center.y - 20, width: 40, height: 40)
+            let outerRect = CGRect(x: center.x - 22, y: center.y - 22, width: 44, height: 44)
             let ring = CAShapeLayer()
             ring.frame = outerRect
             ring.path = CGPath(ellipseIn: CGRect(origin: .zero, size: outerRect.size), transform: nil)
-            ring.fillColor = NSColor.systemCyan.withAlphaComponent(0.16).cgColor
+            ring.fillColor = NSColor.systemCyan.withAlphaComponent(0.18).cgColor
             ring.strokeColor = NSColor.systemCyan.withAlphaComponent(0.95).cgColor
-            ring.lineWidth = 2.4
+            ring.lineWidth = 2.6
             root.addSublayer(ring)
 
             let dot = CAShapeLayer()
-            dot.frame = CGRect(x: center.x - 4, y: center.y - 4, width: 8, height: 8)
-            dot.path = CGPath(ellipseIn: CGRect(x: 0, y: 0, width: 8, height: 8), transform: nil)
+            dot.frame = CGRect(x: center.x - 4.5, y: center.y - 4.5, width: 9, height: 9)
+            dot.path = CGPath(ellipseIn: CGRect(x: 0, y: 0, width: 9, height: 9), transform: nil)
             dot.fillColor = NSColor.systemCyan.cgColor
             root.addSublayer(dot)
 
             let scale = CABasicAnimation(keyPath: "transform.scale")
             scale.fromValue = 0.45
-            scale.toValue = 1.35
+            scale.toValue = 1.45
             let opacity = CABasicAnimation(keyPath: "opacity")
             opacity.fromValue = 1.0
             opacity.toValue = 0.0
             let group = CAAnimationGroup()
             group.animations = [scale, opacity]
-            group.duration = 0.42
+            group.duration = 0.65
             group.timingFunction = CAMediaTimingFunction(name: .easeOut)
             group.fillMode = .forwards
             group.isRemovedOnCompletion = false
@@ -848,9 +916,9 @@ private enum DesktopInkFlash {
 
             if let label, !label.isEmpty {
                 let text = CATextLayer()
-                let clipped = String(label.prefix(14))
-                let pillW: CGFloat = min(132, max(44, CGFloat(clipped.count) * 10 + 18))
-                let pillH: CGFloat = 20
+                let clipped = String(label.prefix(20))
+                let pillW: CGFloat = min(184, max(54, CGFloat(clipped.count) * 10 + 22))
+                let pillH: CGFloat = 22
                 let pillFrame = CGRect(
                     x: (frame.width - pillW) / 2,
                     y: center.y + 18,
@@ -859,15 +927,15 @@ private enum DesktopInkFlash {
                 )
                 let pillBg = CALayer()
                 pillBg.frame = pillFrame
-                pillBg.cornerRadius = 10
-                pillBg.backgroundColor = NSColor.black.withAlphaComponent(0.76).cgColor
-                pillBg.borderWidth = 0.75
-                pillBg.borderColor = NSColor.systemCyan.withAlphaComponent(0.8).cgColor
+                pillBg.cornerRadius = 11
+                pillBg.backgroundColor = NSColor(srgbRed: 0.07, green: 0.08, blue: 0.11, alpha: 0.86).cgColor
+                pillBg.borderWidth = 1.0
+                pillBg.borderColor = NSColor.systemCyan.withAlphaComponent(0.85).cgColor
                 root.addSublayer(pillBg)
 
-                text.frame = CGRect(x: 6, y: 2.5, width: pillW - 12, height: 15)
+                text.frame = CGRect(x: 7, y: 3, width: pillW - 14, height: 16)
                 text.string = clipped
-                text.fontSize = 11
+                text.fontSize = 11.5
                 text.alignmentMode = .center
                 text.truncationMode = .end
                 text.contentsScale = p.backingScaleFactor
@@ -877,8 +945,8 @@ private enum DesktopInkFlash {
                 let pillFade = CABasicAnimation(keyPath: "opacity")
                 pillFade.fromValue = 1.0
                 pillFade.toValue = 0.0
-                pillFade.beginTime = CACurrentMediaTime() + 0.18
-                pillFade.duration = 0.28
+                pillFade.beginTime = CACurrentMediaTime() + 0.42
+                pillFade.duration = 0.34
                 pillFade.fillMode = .forwards
                 pillFade.isRemovedOnCompletion = false
                 pillBg.add(pillFade, forKey: "fade")
@@ -888,7 +956,7 @@ private enum DesktopInkFlash {
 
         if let cgBox = targetCGRect, cgBox.width > 4, cgBox.height > 4, cgBox.width < 1600, cgBox.height < 1200 {
             let boxAppKitY = primaryH > 0 ? (primaryH - cgBox.origin.y - cgBox.height) : cgBox.origin.y
-            let pad: CGFloat = 4
+            let pad: CGFloat = 5
             let boxFrame = NSRect(
                 x: (cgBox.origin.x - pad).rounded(),
                 y: (boxAppKitY - pad).rounded(),
@@ -910,17 +978,17 @@ private enum DesktopInkFlash {
                 let outline = CAShapeLayer()
                 outline.frame = root.bounds
                 let inset = root.bounds.insetBy(dx: 2, dy: 2)
-                outline.path = CGPath(roundedRect: inset, cornerWidth: 6, cornerHeight: 6, transform: nil)
-                outline.fillColor = NSColor.systemCyan.withAlphaComponent(0.08).cgColor
-                outline.strokeColor = NSColor.systemCyan.withAlphaComponent(0.85).cgColor
-                outline.lineWidth = 2.0
+                outline.path = CGPath(roundedRect: inset, cornerWidth: 7, cornerHeight: 7, transform: nil)
+                outline.fillColor = NSColor.systemCyan.withAlphaComponent(0.11).cgColor
+                outline.strokeColor = NSColor.systemCyan.withAlphaComponent(0.92).cgColor
+                outline.lineWidth = 2.4
                 root.addSublayer(outline)
 
                 let fade = CABasicAnimation(keyPath: "opacity")
                 fade.fromValue = 1.0
                 fade.toValue = 0.0
-                fade.beginTime = CACurrentMediaTime() + 0.14
-                fade.duration = 0.34
+                fade.beginTime = CACurrentMediaTime() + 0.38
+                fade.duration = 0.38
                 fade.fillMode = .forwards
                 fade.isRemovedOnCompletion = false
                 outline.add(fade, forKey: "fadeBox")
@@ -934,8 +1002,328 @@ private enum DesktopInkFlash {
         let work = DispatchWorkItem { [weak p] in
             p?.orderOut(nil)
             boxPanel?.orderOut(nil)
+            trailPanel?.orderOut(nil)
         }
         hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.50, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.78, execute: work)
+    }
+}
+
+/// Freefall-style floating desktop action HUD pill anchored above the target window
+/// (or screen top when unattached). Non-activating and click-through everywhere except
+/// its instant Stop button so users can clearly see step progress & timing in real time.
+@MainActor
+enum DesktopActionHUD {
+    private final class HUDPanel: NSPanel {
+        override var canBecomeKey: Bool { false }
+        override var canBecomeMain: Bool { false }
+        override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+            frameRect
+        }
+    }
+
+    private final class HUDStopButton: NSButton {
+        var onTap: (() -> Void)?
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            onTap?()
+        }
+    }
+
+    private final class HUDContentView: NSView {
+        let blur = NSVisualEffectView()
+        let pulseDot = CALayer()
+        let stepBadge = NSTextField(labelWithString: "")
+        let titleLabel = NSTextField(labelWithString: "")
+        let detailLabel = NSTextField(labelWithString: "")
+        let timerLabel = NSTextField(labelWithString: "")
+        let stopButton = HUDStopButton()
+        var startedAt = Date()
+        var isFinished = false
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            wantsLayer = true
+
+            blur.material = .hudWindow
+            blur.state = .active
+            blur.blendingMode = .behindWindow
+            blur.wantsLayer = true
+            blur.layer?.cornerRadius = 15
+            blur.layer?.masksToBounds = true
+            blur.layer?.borderWidth = 1.0
+            blur.layer?.borderColor = NSColor.systemCyan.withAlphaComponent(0.45).cgColor
+            blur.autoresizingMask = [.width, .height]
+            blur.frame = bounds
+            addSubview(blur)
+
+            let dotSize: CGFloat = 8
+            pulseDot.frame = CGRect(x: 13, y: (frameRect.height - dotSize) / 2, width: dotSize, height: dotSize)
+            pulseDot.cornerRadius = dotSize / 2
+            pulseDot.backgroundColor = NSColor.systemCyan.cgColor
+            blur.layer?.addSublayer(pulseDot)
+
+            stepBadge.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+            stepBadge.textColor = NSColor.systemCyan
+            stepBadge.alignment = .center
+            stepBadge.wantsLayer = true
+            stepBadge.layer?.backgroundColor = NSColor.systemCyan.withAlphaComponent(0.16).cgColor
+            stepBadge.layer?.cornerRadius = 6
+            stepBadge.lineBreakMode = .byTruncatingTail
+            blur.addSubview(stepBadge)
+
+            titleLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
+            titleLabel.textColor = .labelColor
+            titleLabel.lineBreakMode = .byTruncatingTail
+            blur.addSubview(titleLabel)
+
+            detailLabel.font = .systemFont(ofSize: 11, weight: .regular)
+            detailLabel.textColor = .secondaryLabelColor
+            detailLabel.lineBreakMode = .byTruncatingMiddle
+            blur.addSubview(detailLabel)
+
+            timerLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+            timerLabel.textColor = .secondaryLabelColor
+            timerLabel.alignment = .right
+            blur.addSubview(timerLabel)
+
+            stopButton.title = "停止"
+            stopButton.bezelStyle = .rounded
+            stopButton.isBordered = false
+            stopButton.wantsLayer = true
+            stopButton.layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.85).cgColor
+            stopButton.layer?.cornerRadius = 10
+            stopButton.contentTintColor = .white
+            stopButton.font = .systemFont(ofSize: 11, weight: .semibold)
+            stopButton.attributedTitle = NSAttributedString(
+                string: "■ 停止",
+                attributes: [
+                    .foregroundColor: NSColor.white,
+                    .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+                ]
+            )
+            blur.addSubview(stopButton)
+            layoutSubviews(hasDetail: false, showStop: true)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("unused") }
+
+        func layoutSubviews(hasDetail: Bool, showStop: Bool) {
+            let w = bounds.width
+            let h = bounds.height
+            blur.frame = bounds
+            pulseDot.frame = CGRect(x: 13, y: (h - 8) / 2, width: 8, height: 8)
+            stepBadge.frame = CGRect(x: 28, y: (h - 20) / 2, width: 52, height: 20)
+
+            let stopW: CGFloat = showStop ? 62 : 0
+            let stopMargin: CGFloat = showStop ? 10 : 0
+            if showStop {
+                stopButton.isHidden = false
+                stopButton.frame = CGRect(x: w - stopW - 10, y: (h - 24) / 2, width: stopW, height: 24)
+            } else {
+                stopButton.isHidden = true
+            }
+
+            let timerW: CGFloat = 44
+            let timerX = w - stopW - stopMargin - timerW - 10
+            timerLabel.frame = CGRect(x: timerX, y: (h - 16) / 2, width: timerW, height: 16)
+
+            let textX: CGFloat = 88
+            let textW = max(80, timerX - textX - 8)
+            if hasDetail {
+                titleLabel.frame = CGRect(x: textX, y: h - 22, width: textW, height: 16)
+                detailLabel.isHidden = false
+                detailLabel.frame = CGRect(x: textX, y: 5, width: textW, height: 14)
+            } else {
+                titleLabel.frame = CGRect(x: textX, y: (h - 18) / 2, width: textW, height: 18)
+                detailLabel.isHidden = true
+            }
+        }
+    }
+
+    private static var panel: HUDPanel?
+    private static var contentView: HUDContentView?
+    private static var timer: Timer?
+    private static var dismissWork: DispatchWorkItem?
+    private static var activeStartedAt = Date()
+
+    static func show(
+        stepNumber: Int,
+        title: String,
+        detail: String? = nil,
+        startedAt: Date? = nil,
+        targetCGFrame: CGRect? = nil,
+        isChinese: Bool = true,
+        onStop: (@MainActor () -> Void)? = nil
+    ) {
+        dismissWork?.cancel()
+        dismissWork = nil
+
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDetail = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hasDetail = !cleanDetail.isEmpty
+        if let startedAt {
+            activeStartedAt = startedAt
+        }
+
+        let width: CGFloat = hasDetail ? 400 : 340
+        let height: CGFloat = hasDetail ? 44 : 38
+        let frame = resolvedHUDFrame(width: width, height: height, targetCGFrame: targetCGFrame)
+
+        let hudPanel: HUDPanel
+        let view: HUDContentView
+        if let existing = panel, let existingView = contentView {
+            hudPanel = existing
+            view = existingView
+        } else {
+            let created = HUDPanel(
+                contentRect: frame,
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            created.isOpaque = false
+            created.backgroundColor = .clear
+            created.hasShadow = true
+            created.hidesOnDeactivate = false
+            created.canHide = false
+            created.level = .floating
+            created.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle, .fullScreenAuxiliary]
+            let v = HUDContentView(frame: NSRect(origin: .zero, size: frame.size))
+            created.contentView = v
+            panel = created
+            contentView = v
+            hudPanel = created
+            view = v
+        }
+
+        hudPanel.setFrame(frame, display: true)
+        view.frame = NSRect(origin: .zero, size: frame.size)
+        view.startedAt = activeStartedAt
+        view.isFinished = false
+        view.blur.layer?.borderColor = NSColor.systemCyan.withAlphaComponent(0.50).cgColor
+        view.pulseDot.backgroundColor = NSColor.systemCyan.cgColor
+        if view.pulseDot.animation(forKey: "pulse") == nil {
+            let anim = CABasicAnimation(keyPath: "opacity")
+            anim.fromValue = 1.0
+            anim.toValue = 0.25
+            anim.duration = 0.65
+            anim.autoreverses = true
+            anim.repeatCount = .infinity
+            view.pulseDot.add(anim, forKey: "pulse")
+        }
+
+        view.stepBadge.stringValue = isChinese ? "第 \(max(1, stepNumber)) 步" : "Step \(max(1, stepNumber))"
+        view.stepBadge.textColor = NSColor.systemCyan
+        view.stepBadge.layer?.backgroundColor = NSColor.systemCyan.withAlphaComponent(0.16).cgColor
+        view.titleLabel.stringValue = cleanTitle
+        view.detailLabel.stringValue = cleanDetail
+        let stopLabel = isChinese ? "■ 急停" : "■ Stop"
+        view.stopButton.attributedTitle = NSAttributedString(
+            string: stopLabel,
+            attributes: [
+                .foregroundColor: NSColor.white,
+                .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+            ]
+        )
+        view.stopButton.onTap = {
+            onStop?()
+        }
+        view.layoutSubviews(hasDetail: hasDetail, showStop: onStop != nil)
+        updateElapsedLabel(in: view)
+        hudPanel.alphaValue = 1.0
+        hudPanel.orderFrontRegardless()
+
+        if timer == nil {
+            timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { _ in
+                Task { @MainActor in
+                    guard let v = contentView, !v.isFinished else { return }
+                    updateElapsedLabel(in: v)
+                }
+            }
+        }
+    }
+
+    static func finish(
+        summary: String,
+        isError: Bool = false,
+        targetCGFrame: CGRect? = nil,
+        isChinese: Bool = true
+    ) {
+        guard let hudPanel = panel, let view = contentView, hudPanel.isVisible else { return }
+        timer?.invalidate()
+        timer = nil
+        view.isFinished = true
+        view.pulseDot.removeAnimation(forKey: "pulse")
+        let tint = isError ? NSColor.systemOrange : NSColor.systemGreen
+        view.pulseDot.backgroundColor = tint.cgColor
+        view.blur.layer?.borderColor = tint.withAlphaComponent(0.55).cgColor
+        view.stepBadge.stringValue = isError
+            ? (isChinese ? "已中断" : "Stopped")
+            : (isChinese ? "已完成" : "Done")
+        view.stepBadge.textColor = tint
+        view.stepBadge.layer?.backgroundColor = tint.withAlphaComponent(0.16).cgColor
+        view.titleLabel.stringValue = summary
+        updateElapsedLabel(in: view)
+
+        let frame = resolvedHUDFrame(width: 320, height: 38, targetCGFrame: targetCGFrame)
+        hudPanel.setFrame(frame, display: true)
+        view.frame = NSRect(origin: .zero, size: frame.size)
+        view.layoutSubviews(hasDetail: false, showStop: false)
+
+        dismissWork?.cancel()
+        let work = DispatchWorkItem {
+            hide()
+        }
+        dismissWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.35, execute: work)
+    }
+
+    static func hide() {
+        dismissWork?.cancel()
+        dismissWork = nil
+        timer?.invalidate()
+        timer = nil
+        panel?.orderOut(nil)
+    }
+
+    private static func updateElapsedLabel(in view: HUDContentView) {
+        let elapsed = max(0, Date().timeIntervalSince(view.startedAt))
+        view.timerLabel.stringValue = String(format: "%.1fs", elapsed)
+    }
+
+    private static func resolvedHUDFrame(
+        width: CGFloat,
+        height: CGFloat,
+        targetCGFrame: CGRect?
+    ) -> NSRect {
+        let primaryH = AXWindowHelper.primaryScreenHeight
+        let targetAppKitRect: CGRect? = targetCGFrame.map { cg in
+            let appKitY = primaryH > 0 ? (primaryH - cg.origin.y - cg.height) : cg.origin.y
+            return CGRect(x: cg.origin.x, y: appKitY, width: cg.width, height: cg.height)
+        }
+        let hostScreen: NSScreen? = {
+            if let r = targetAppKitRect {
+                return NSScreen.screens.max {
+                    $0.visibleFrame.intersection(r).width * $0.visibleFrame.intersection(r).height
+                        < $1.visibleFrame.intersection(r).width * $1.visibleFrame.intersection(r).height
+                } ?? NSScreen.main
+            }
+            return NSScreen.main ?? NSScreen.screens.first
+        }()
+        let visible = hostScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let desiredX: CGFloat
+        let desiredY: CGFloat
+        if let r = targetAppKitRect, r.width > 120, r.height > 80 {
+            desiredX = r.midX - width / 2
+            desiredY = r.maxY - height - 10
+        } else {
+            desiredX = visible.midX - width / 2
+            desiredY = visible.maxY - height - 12
+        }
+        let clampedX = min(max(visible.minX + 12, desiredX), visible.maxX - width - 12)
+        let clampedY = min(max(visible.minY + 12, desiredY), visible.maxY - height - 8)
+        return NSRect(x: clampedX.rounded(), y: clampedY.rounded(), width: width, height: height)
     }
 }
