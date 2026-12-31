@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import QuartzCore
 
 /// Captured Accessibility snapshot for fast zero-shot / single-turn grounding.
 struct DesktopWindowSnapshot {
@@ -566,7 +567,11 @@ enum DesktopControlService {
             activateIfNeeded(pid: snapshot.pid > 0 ? snapshot.pid : nil)
             if let entry {
                 let pt = CGPoint(x: entry.centerX, y: entry.centerY)
+                if let src = CGEventSource(stateID: .hidSystemState) {
+                    movePointerSmoothly(to: pt, src: src)
+                }
                 Task { @MainActor in
+                    DesktopCursorAura.pulseAction(atCGPoint: pt)
                     DesktopInkFlash.flashRipple(atCGPoint: pt, targetCGRect: entryRect, label: "🎯 \(tag)")
                 }
             }
@@ -584,6 +589,41 @@ enum DesktopControlService {
         )
     }
 
+    private static func movePointerSmoothly(to pt: CGPoint, src: CGEventSource) {
+        let current = CGEvent(source: nil)?.location ?? pt
+        let dist = hypot(pt.x - current.x, pt.y - current.y)
+        let steps = dist > 48 && dist < 3200 ? 5 : 1
+        if steps > 1 {
+            for i in 1..<steps {
+                let rawT = Double(i) / Double(steps)
+                let t = 1.0 - pow(1.0 - rawT, 2.2)
+                let p = CGPoint(
+                    x: current.x + (pt.x - current.x) * t,
+                    y: current.y + (pt.y - current.y) * t
+                )
+                if let stepMove = CGEvent(
+                    mouseEventSource: src,
+                    mouseType: .mouseMoved,
+                    mouseCursorPosition: p,
+                    mouseButton: .left
+                ) {
+                    stepMove.setIntegerValueField(.eventSourceUserData, value: eventTag)
+                    stepMove.post(tap: .cghidEventTap)
+                }
+                Thread.sleep(forTimeInterval: 0.007)
+            }
+        }
+        if let move = CGEvent(
+            mouseEventSource: src,
+            mouseType: .mouseMoved,
+            mouseCursorPosition: pt,
+            mouseButton: .left
+        ) {
+            move.setIntegerValueField(.eventSourceUserData, value: eventTag)
+            move.post(tap: .cghidEventTap)
+        }
+    }
+
     static func clickPoint(
         x: Double,
         y: Double,
@@ -595,17 +635,15 @@ enum DesktopControlService {
         guard AXIsProcessTrusted() else { return false }
         activateIfNeeded(pid: pid)
         let pt = CGPoint(x: x, y: y)
+        guard let src = CGEventSource(stateID: .hidSystemState) else { return false }
+        movePointerSmoothly(to: pt, src: src)
         Task { @MainActor in
+            DesktopCursorAura.pulseAction(atCGPoint: pt)
             DesktopInkFlash.flashRipple(atCGPoint: pt, targetCGRect: targetCGRect, label: label)
         }
-        let tapCount = max(1, min(2, clicks))
-        guard let src = CGEventSource(stateID: .hidSystemState),
-              let move = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)
-        else { return false }
-        move.setIntegerValueField(.eventSourceUserData, value: eventTag)
-        move.post(tap: .cghidEventTap)
-        Thread.sleep(forTimeInterval: 0.010)
+        Thread.sleep(forTimeInterval: 0.008)
 
+        let tapCount = max(1, min(2, clicks))
         for clickState in 1...tapCount {
             guard let down = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left),
                   let up = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left)
@@ -615,10 +653,10 @@ enum DesktopControlService {
             down.setIntegerValueField(.eventSourceUserData, value: eventTag)
             up.setIntegerValueField(.eventSourceUserData, value: eventTag)
             down.post(tap: .cghidEventTap)
-            Thread.sleep(forTimeInterval: 0.012)
+            Thread.sleep(forTimeInterval: 0.010)
             up.post(tap: .cghidEventTap)
             if clickState < tapCount {
-                Thread.sleep(forTimeInterval: 0.020)
+                Thread.sleep(forTimeInterval: 0.018)
             }
         }
         return true
@@ -631,7 +669,11 @@ enum DesktopControlService {
             if let entry = snapshot.elements.first(where: { $0.id == elementID }) {
                 let pt = CGPoint(x: entry.centerX, y: entry.centerY)
                 let rect = CGRect(x: entry.x, y: entry.y, width: entry.width, height: entry.height)
+                if let src = CGEventSource(stateID: .hidSystemState) {
+                    movePointerSmoothly(to: pt, src: src)
+                }
                 Task { @MainActor in
+                    DesktopCursorAura.pulseAction(atCGPoint: pt)
                     DesktopInkFlash.flashRipple(atCGPoint: pt, targetCGRect: rect, label: "⌨︎")
                 }
             }
@@ -643,17 +685,17 @@ enum DesktopControlService {
             }
             if let entry = snapshot.elements.first(where: { $0.id == elementID }) {
                 _ = clickPoint(x: entry.centerX, y: entry.centerY, pid: snapshot.pid)
-                Thread.sleep(forTimeInterval: 0.08)
+                Thread.sleep(forTimeInterval: 0.06)
             }
         }
         activateIfNeeded(pid: snapshot.pid > 0 ? snapshot.pid : nil)
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(cleanText, forType: .string)
-        Thread.sleep(forTimeInterval: 0.05)
+        Thread.sleep(forTimeInterval: 0.04)
         let pasted = pressKey("cmd+v", pid: nil)
         if wantsEnter {
-            Thread.sleep(forTimeInterval: 0.06)
+            Thread.sleep(forTimeInterval: 0.05)
             _ = pressKey("return", pid: nil)
         }
         return pasted
@@ -668,19 +710,19 @@ enum DesktopControlService {
         guard AXIsProcessTrusted() else { return false }
         activateIfNeeded(pid: pid)
         if let frame = targetFrameCG, frame.width > 10, frame.height > 10,
-           let src = CGEventSource(stateID: .hidSystemState),
-           let move = CGEvent(
-               mouseEventSource: src,
-               mouseType: .mouseMoved,
-               mouseCursorPosition: CGPoint(x: frame.midX, y: frame.midY),
-               mouseButton: .left
-           ) {
+           let src = CGEventSource(stateID: .hidSystemState) {
             let pt = CGPoint(x: frame.midX, y: frame.midY)
             let arrow = direction == "up" ? "↑" : "↓"
-            Task { @MainActor in DesktopInkFlash.flashRipple(atCGPoint: pt, label: arrow) }
-            move.setIntegerValueField(.eventSourceUserData, value: eventTag)
-            move.post(tap: .cghidEventTap)
-            Thread.sleep(forTimeInterval: 0.015)
+            movePointerSmoothly(to: pt, src: src)
+            Task { @MainActor in
+                DesktopCursorAura.pulseAction(atCGPoint: pt)
+                DesktopInkFlash.flashRipple(atCGPoint: pt, label: arrow)
+            }
+            Thread.sleep(forTimeInterval: 0.012)
+        } else {
+            Task { @MainActor in
+                DesktopCursorAura.pulseAction()
+            }
         }
         let delta: Int32 = direction == "up" ? Int32(lines) : -Int32(lines)
         guard let ev = CGEvent(
@@ -721,6 +763,9 @@ enum DesktopControlService {
         up.setIntegerValueField(.eventSourceUserData, value: eventTag)
         down.post(tap: .cghidEventTap)
         up.post(tap: .cghidEventTap)
+        Task { @MainActor in
+            DesktopCursorAura.pulseAction()
+        }
         return true
     }
 
@@ -1009,11 +1054,338 @@ enum DesktopInkFlash {
     }
 }
 
-/// Freefall-style floating desktop action HUD pill anchored above the target window
-/// (or screen top when unattached). Non-activating and click-through everywhere except
-/// its instant Stop button so users can clearly see step progress & timing in real time.
+/// Persistent click-through cursor halo tracking the live pointer while Freefall
+/// automates desktop UI: spins an orbital arc when thinking/observing and emits
+/// expanding cyan/emerald sonar rings on clicks, typing, scrolling, and shortcuts.
+@MainActor
+enum DesktopCursorAura {
+    enum Phase {
+        case observing
+        case planning
+        case acting
+        case confirming
+        case completed
+        case failed
+
+        var color: NSColor {
+            switch self {
+            case .observing: return NSColor.systemCyan
+            case .planning: return NSColor.systemTeal
+            case .acting: return NSColor.systemCyan
+            case .confirming: return NSColor.systemOrange
+            case .completed: return NSColor.systemGreen
+            case .failed: return NSColor.systemRed
+            }
+        }
+    }
+
+    private final class AuraPanel: NSPanel {
+        override var canBecomeKey: Bool { false }
+        override var canBecomeMain: Bool { false }
+        override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+            frameRect
+        }
+    }
+
+    private final class AuraView: NSView {
+        let glowRing = CAShapeLayer()
+        let baseRing = CAShapeLayer()
+        let orbitArc = CAShapeLayer()
+        let pulseRing = CAShapeLayer()
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            wantsLayer = true
+            guard let root = layer else { return }
+
+            let center = CGPoint(x: frameRect.width / 2, y: frameRect.height / 2)
+
+            let glowDiameter: CGFloat = 34
+            glowRing.frame = CGRect(
+                x: center.x - glowDiameter / 2,
+                y: center.y - glowDiameter / 2,
+                width: glowDiameter,
+                height: glowDiameter
+            )
+            glowRing.path = CGPath(ellipseIn: CGRect(origin: .zero, size: glowRing.frame.size), transform: nil)
+            glowRing.fillColor = NSColor.systemCyan.withAlphaComponent(0.10).cgColor
+            glowRing.strokeColor = NSColor.systemCyan.withAlphaComponent(0.28).cgColor
+            glowRing.lineWidth = 4.0
+            root.addSublayer(glowRing)
+
+            let baseDiameter: CGFloat = 24
+            baseRing.frame = CGRect(
+                x: center.x - baseDiameter / 2,
+                y: center.y - baseDiameter / 2,
+                width: baseDiameter,
+                height: baseDiameter
+            )
+            baseRing.path = CGPath(ellipseIn: CGRect(origin: .zero, size: baseRing.frame.size), transform: nil)
+            baseRing.fillColor = nil
+            baseRing.strokeColor = NSColor.systemCyan.withAlphaComponent(0.70).cgColor
+            baseRing.lineWidth = 1.8
+            root.addSublayer(baseRing)
+
+            let orbitDiameter: CGFloat = 32
+            orbitArc.frame = CGRect(
+                x: center.x - orbitDiameter / 2,
+                y: center.y - orbitDiameter / 2,
+                width: orbitDiameter,
+                height: orbitDiameter
+            )
+            orbitArc.path = CGPath(ellipseIn: CGRect(origin: .zero, size: orbitArc.frame.size), transform: nil)
+            orbitArc.fillColor = nil
+            orbitArc.strokeColor = NSColor.systemCyan.cgColor
+            orbitArc.lineWidth = 2.6
+            orbitArc.lineCap = .round
+            orbitArc.strokeStart = 0.0
+            orbitArc.strokeEnd = 0.36
+            root.addSublayer(orbitArc)
+
+            let pulseDiameter: CGFloat = 46
+            pulseRing.frame = CGRect(
+                x: center.x - pulseDiameter / 2,
+                y: center.y - pulseDiameter / 2,
+                width: pulseDiameter,
+                height: pulseDiameter
+            )
+            pulseRing.path = CGPath(ellipseIn: CGRect(origin: .zero, size: pulseRing.frame.size), transform: nil)
+            pulseRing.fillColor = nil
+            pulseRing.strokeColor = NSColor.systemCyan.cgColor
+            pulseRing.lineWidth = 2.4
+            pulseRing.opacity = 0
+            root.addSublayer(pulseRing)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("unused") }
+    }
+
+    private static let auraSize: CGFloat = 78
+    private static var panel: AuraPanel?
+    private static var auraView: AuraView?
+    private static var followTimer: Timer?
+    private static var dismissWork: DispatchWorkItem?
+    private static var currentPhase: Phase = .observing
+    private static var displayGeneration: UInt64 = 0
+
+    static func start(phase: Phase = .observing) {
+        dismissWork?.cancel()
+        dismissWork = nil
+        displayGeneration &+= 1
+        currentPhase = phase
+
+        let mouse = NSEvent.mouseLocation
+        let frame = NSRect(
+            x: (mouse.x - auraSize / 2).rounded(),
+            y: (mouse.y - auraSize / 2).rounded(),
+            width: auraSize,
+            height: auraSize
+        )
+        let p: AuraPanel
+        let v: AuraView
+        if let existing = panel, let existingView = auraView {
+            p = existing
+            v = existingView
+        } else {
+            let created = AuraPanel(
+                contentRect: frame,
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            created.isOpaque = false
+            created.backgroundColor = .clear
+            created.hasShadow = false
+            created.hidesOnDeactivate = false
+            created.canHide = false
+            created.ignoresMouseEvents = true
+            created.level = .floating
+            created.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle, .fullScreenAuxiliary]
+            let view = AuraView(frame: NSRect(origin: .zero, size: frame.size))
+            created.contentView = view
+            panel = created
+            auraView = view
+            p = created
+            v = view
+        }
+
+        p.setFrame(frame, display: false)
+        p.alphaValue = 1.0
+        applyPhaseAppearance(phase, in: v)
+        startOrbitAnimation(in: v)
+        p.orderFrontRegardless()
+
+        if followTimer == nil {
+            let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { _ in
+                Task { @MainActor in
+                    updateCursorPosition()
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            followTimer = timer
+        }
+    }
+
+    static func setPhase(_ phase: Phase) {
+        currentPhase = phase
+        if panel == nil || panel?.isVisible == false {
+            start(phase: phase)
+            return
+        }
+        guard let v = auraView else { return }
+        applyPhaseAppearance(phase, in: v)
+    }
+
+    static func pulseAction(atCGPoint cgPoint: CGPoint? = nil) {
+        if panel == nil || panel?.isVisible == false {
+            start(phase: .acting)
+        }
+        if let cgPoint {
+            let primaryH = AXWindowHelper.primaryScreenHeight
+            let appKitY = primaryH > 0 ? (primaryH - cgPoint.y) : cgPoint.y
+            let frame = NSRect(
+                x: (cgPoint.x - auraSize / 2).rounded(),
+                y: (appKitY - auraSize / 2).rounded(),
+                width: auraSize,
+                height: auraSize
+            )
+            panel?.setFrame(frame, display: true)
+        }
+        currentPhase = .acting
+        guard let v = auraView else { return }
+        applyPhaseAppearance(.acting, in: v)
+        triggerImpactPulse(color: Phase.acting.color, in: v)
+    }
+
+    static func finish(isError: Bool) {
+        guard let p = panel, let v = auraView, p.isVisible else { return }
+        let phase: Phase = isError ? .failed : .completed
+        currentPhase = phase
+        v.orbitArc.removeAnimation(forKey: "spinOrbit")
+        v.orbitArc.isHidden = true
+        applyPhaseAppearance(phase, in: v)
+        triggerImpactPulse(color: phase.color, in: v)
+
+        dismissWork?.cancel()
+        let generation = displayGeneration
+        let work = DispatchWorkItem {
+            guard generation == displayGeneration,
+                  let activePanel = panel, activePanel.isVisible else { return }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.28
+                activePanel.animator().alphaValue = 0.0
+            }, completionHandler: {
+                Task { @MainActor in
+                    guard generation == displayGeneration else { return }
+                    hide()
+                }
+            })
+        }
+        dismissWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.15, execute: work)
+    }
+
+    static func hide() {
+        displayGeneration &+= 1
+        dismissWork?.cancel()
+        dismissWork = nil
+        followTimer?.invalidate()
+        followTimer = nil
+        if let v = auraView {
+            v.orbitArc.removeAnimation(forKey: "spinOrbit")
+            v.pulseRing.removeAllAnimations()
+        }
+        panel?.orderOut(nil)
+    }
+
+    private static func updateCursorPosition() {
+        guard let p = panel, p.isVisible else { return }
+        let mouse = NSEvent.mouseLocation
+        let targetOrigin = NSPoint(
+            x: (mouse.x - auraSize / 2).rounded(),
+            y: (mouse.y - auraSize / 2).rounded()
+        )
+        if abs(targetOrigin.x - p.frame.origin.x) >= 0.5 || abs(targetOrigin.y - p.frame.origin.y) >= 0.5 {
+            p.setFrameOrigin(targetOrigin)
+        }
+    }
+
+    private static func applyPhaseAppearance(_ phase: Phase, in v: AuraView) {
+        let c = phase.color
+        v.glowRing.fillColor = c.withAlphaComponent(0.12).cgColor
+        v.glowRing.strokeColor = c.withAlphaComponent(0.32).cgColor
+        v.baseRing.strokeColor = c.withAlphaComponent(0.76).cgColor
+        v.orbitArc.strokeColor = c.cgColor
+        if phase != .completed && phase != .failed {
+            v.orbitArc.isHidden = false
+            startOrbitAnimation(in: v)
+        }
+    }
+
+    private static func startOrbitAnimation(in v: AuraView) {
+        guard v.orbitArc.animation(forKey: "spinOrbit") == nil else { return }
+        let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+        spin.fromValue = 0.0
+        spin.toValue = Double.pi * 2.0
+        spin.duration = 0.95
+        spin.repeatCount = .infinity
+        spin.isRemovedOnCompletion = false
+        v.orbitArc.add(spin, forKey: "spinOrbit")
+    }
+
+    private static func triggerImpactPulse(color: NSColor, in v: AuraView) {
+        v.pulseRing.removeAllAnimations()
+        v.pulseRing.strokeColor = color.cgColor
+        let scale = CABasicAnimation(keyPath: "transform.scale")
+        scale.fromValue = 0.52
+        scale.toValue = 1.48
+        let opacity = CABasicAnimation(keyPath: "opacity")
+        opacity.fromValue = 0.95
+        opacity.toValue = 0.0
+        let group = CAAnimationGroup()
+        group.animations = [scale, opacity]
+        group.duration = 0.48
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        group.fillMode = .forwards
+        group.isRemovedOnCompletion = false
+        v.pulseRing.add(group, forKey: "impact")
+    }
+}
+
+/// Freefall-style floating desktop action HUD pill anchored smoothly beside the
+/// live mouse cursor (`ignoresMouseEvents = true` so `CGEvent` targets never collide).
+/// Displays live step progress, rolling execution trace, and streaming/final result preview.
 @MainActor
 enum DesktopActionHUD {
+    struct TraceEntry {
+        enum Kind {
+            case running
+            case done
+            case failed
+
+            var symbol: String {
+                switch self {
+                case .running: return "⚡"
+                case .done: return "✓"
+                case .failed: return "✕"
+                }
+            }
+
+            var color: NSColor {
+                switch self {
+                case .running: return NSColor.systemCyan
+                case .done: return NSColor.systemGreen
+                case .failed: return NSColor.systemOrange
+                }
+            }
+        }
+
+        let id: UUID
+        var kind: Kind
+        var text: String
+    }
+
     private final class HUDPanel: NSPanel {
         override var canBecomeKey: Bool { false }
         override var canBecomeMain: Bool { false }
@@ -1022,24 +1394,22 @@ enum DesktopActionHUD {
         }
     }
 
-    private final class HUDStopButton: NSButton {
-        var onTap: (() -> Void)?
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        override func mouseDown(with event: NSEvent) {
-            onTap?()
-        }
-    }
-
     private final class HUDContentView: NSView {
         let blur = NSVisualEffectView()
         let pulseDot = CALayer()
         let stepBadge = NSTextField(labelWithString: "")
         let titleLabel = NSTextField(labelWithString: "")
-        let detailLabel = NSTextField(labelWithString: "")
         let timerLabel = NSTextField(labelWithString: "")
-        let stopButton = HUDStopButton()
+        let killHintLabel = NSTextField(labelWithString: "")
+        let progressTrack = CALayer()
+        let progressFill = CALayer()
+        let traceLabels: [NSTextField] = (0..<3).map { _ in NSTextField(labelWithString: "") }
+        let previewBox = CALayer()
+        let previewLabel = NSTextField(wrappingLabelWithString: "")
+
         var startedAt = Date()
         var isFinished = false
+        var progressFraction: CGFloat = 0.14
 
         override init(frame frameRect: NSRect) {
             super.init(frame: frameRect)
@@ -1049,104 +1419,243 @@ enum DesktopActionHUD {
             blur.state = .active
             blur.blendingMode = .behindWindow
             blur.wantsLayer = true
-            blur.layer?.cornerRadius = 15
+            blur.layer?.cornerRadius = 14
             blur.layer?.masksToBounds = true
             blur.layer?.borderWidth = 1.0
-            blur.layer?.borderColor = NSColor.systemCyan.withAlphaComponent(0.45).cgColor
+            blur.layer?.borderColor = NSColor.systemCyan.withAlphaComponent(0.50).cgColor
             blur.autoresizingMask = [.width, .height]
             blur.frame = bounds
             addSubview(blur)
 
-            let dotSize: CGFloat = 8
-            pulseDot.frame = CGRect(x: 13, y: (frameRect.height - dotSize) / 2, width: dotSize, height: dotSize)
-            pulseDot.cornerRadius = dotSize / 2
+            pulseDot.cornerRadius = 4
             pulseDot.backgroundColor = NSColor.systemCyan.cgColor
             blur.layer?.addSublayer(pulseDot)
 
-            stepBadge.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+            stepBadge.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
             stepBadge.textColor = NSColor.systemCyan
             stepBadge.alignment = .center
             stepBadge.wantsLayer = true
             stepBadge.layer?.backgroundColor = NSColor.systemCyan.withAlphaComponent(0.16).cgColor
-            stepBadge.layer?.cornerRadius = 6
+            stepBadge.layer?.cornerRadius = 5
             stepBadge.lineBreakMode = .byTruncatingTail
             blur.addSubview(stepBadge)
 
-            titleLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
-            titleLabel.textColor = .labelColor
-            titleLabel.lineBreakMode = .byTruncatingTail
-            blur.addSubview(titleLabel)
-
-            detailLabel.font = .systemFont(ofSize: 11, weight: .regular)
-            detailLabel.textColor = .secondaryLabelColor
-            detailLabel.lineBreakMode = .byTruncatingMiddle
-            blur.addSubview(detailLabel)
-
-            timerLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+            timerLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
             timerLabel.textColor = .secondaryLabelColor
             timerLabel.alignment = .right
             blur.addSubview(timerLabel)
 
-            stopButton.title = "停止"
-            stopButton.bezelStyle = .rounded
-            stopButton.isBordered = false
-            stopButton.wantsLayer = true
-            stopButton.layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.85).cgColor
-            stopButton.layer?.cornerRadius = 10
-            stopButton.contentTintColor = .white
-            stopButton.font = .systemFont(ofSize: 11, weight: .semibold)
-            stopButton.attributedTitle = NSAttributedString(
-                string: "■ 停止",
-                attributes: [
-                    .foregroundColor: NSColor.white,
-                    .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-                ]
-            )
-            blur.addSubview(stopButton)
-            layoutSubviews(hasDetail: false, showStop: true)
+            killHintLabel.font = .systemFont(ofSize: 10, weight: .semibold)
+            killHintLabel.textColor = .secondaryLabelColor
+            killHintLabel.alignment = .center
+            killHintLabel.wantsLayer = true
+            killHintLabel.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.07).cgColor
+            killHintLabel.layer?.cornerRadius = 5
+            blur.addSubview(killHintLabel)
+
+            progressTrack.cornerRadius = 1.5
+            progressTrack.backgroundColor = NSColor.labelColor.withAlphaComponent(0.10).cgColor
+            blur.layer?.addSublayer(progressTrack)
+
+            progressFill.cornerRadius = 1.5
+            progressFill.backgroundColor = NSColor.systemCyan.cgColor
+            progressTrack.addSublayer(progressFill)
+
+            titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+            titleLabel.textColor = .labelColor
+            titleLabel.lineBreakMode = .byTruncatingTail
+            blur.addSubview(titleLabel)
+
+            for lbl in traceLabels {
+                lbl.font = .systemFont(ofSize: 10.5, weight: .regular)
+                lbl.textColor = .secondaryLabelColor
+                lbl.lineBreakMode = .byTruncatingMiddle
+                lbl.isHidden = true
+                blur.addSubview(lbl)
+            }
+
+            previewBox.cornerRadius = 8
+            previewBox.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
+            blur.layer?.addSublayer(previewBox)
+
+            previewLabel.font = .systemFont(ofSize: 11, weight: .regular)
+            previewLabel.textColor = .labelColor
+            previewLabel.maximumNumberOfLines = 3
+            previewLabel.lineBreakMode = .byTruncatingTail
+            previewLabel.isHidden = true
+            blur.addSubview(previewLabel)
         }
 
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError("unused") }
 
-        func layoutSubviews(hasDetail: Bool, showStop: Bool) {
+        func requiredSize(traceCount: Int, previewText: String) -> NSSize {
+            let cleanPreview = previewText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasPreview = !cleanPreview.isEmpty
+            let width: CGFloat = hasPreview ? 332 : 308
+            var height: CGFloat = 58 // top row + progress bar + active title + paddings
+            if traceCount > 0 {
+                height += 4 + CGFloat(min(3, traceCount)) * 16
+            }
+            if hasPreview {
+                let measured = (cleanPreview as NSString).boundingRect(
+                    with: NSSize(width: width - 38, height: 60),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading],
+                    attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .regular)]
+                )
+                let boxH = min(58, max(26, ceil(measured.height) + 12))
+                height += 6 + boxH
+            }
+            return NSSize(width: width, height: ceil(height))
+        }
+
+        func layoutContents(traces: [TraceEntry], previewText: String, showKillHint: Bool) {
             let w = bounds.width
             let h = bounds.height
             blur.frame = bounds
-            pulseDot.frame = CGRect(x: 13, y: (h - 8) / 2, width: 8, height: 8)
-            stepBadge.frame = CGRect(x: 28, y: (h - 20) / 2, width: 52, height: 20)
 
-            let stopW: CGFloat = showStop ? 62 : 0
-            let stopMargin: CGFloat = showStop ? 10 : 0
-            if showStop {
-                stopButton.isHidden = false
-                stopButton.frame = CGRect(x: w - stopW - 10, y: (h - 24) / 2, width: stopW, height: 24)
+            var y = h - 24
+            pulseDot.frame = CGRect(x: 12, y: y + 4, width: 8, height: 8)
+            stepBadge.frame = CGRect(x: 26, y: y - 1, width: 68, height: 18)
+
+            let hintW: CGFloat = showKillHint ? 62 : 0
+            if showKillHint {
+                killHintLabel.isHidden = false
+                killHintLabel.frame = CGRect(x: w - hintW - 10, y: y - 1, width: hintW, height: 18)
             } else {
-                stopButton.isHidden = true
+                killHintLabel.isHidden = true
             }
 
-            let timerW: CGFloat = 44
-            let timerX = w - stopW - stopMargin - timerW - 10
-            timerLabel.frame = CGRect(x: timerX, y: (h - 16) / 2, width: timerW, height: 16)
+            let timerW: CGFloat = 42
+            let timerX = w - (showKillHint ? hintW + 16 : 12) - timerW
+            timerLabel.frame = CGRect(x: timerX, y: y, width: timerW, height: 16)
 
-            let textX: CGFloat = 88
-            let textW = max(80, timerX - textX - 8)
-            if hasDetail {
-                titleLabel.frame = CGRect(x: textX, y: h - 22, width: textW, height: 16)
-                detailLabel.isHidden = false
-                detailLabel.frame = CGRect(x: textX, y: 5, width: textW, height: 14)
+            y -= 8
+            let trackW = max(80, w - 24)
+            progressTrack.frame = CGRect(x: 12, y: y, width: trackW, height: 3)
+            let clampedProg = min(1.0, max(0.06, progressFraction))
+            progressFill.frame = CGRect(x: 0, y: 0, width: (trackW * clampedProg).rounded(), height: 3)
+
+            y -= 20
+            titleLabel.frame = CGRect(x: 12, y: y, width: w - 24, height: 16)
+
+            let shownTraces = Array(traces.suffix(3))
+            if !shownTraces.isEmpty {
+                y -= 4
+                for idx in traceLabels.indices {
+                    if idx < shownTraces.count {
+                        let entry = shownTraces[idx]
+                        y -= 16
+                        let lbl = traceLabels[idx]
+                        lbl.isHidden = false
+                        let attr = NSMutableAttributedString(
+                            string: "\(entry.kind.symbol) ",
+                            attributes: [
+                                .foregroundColor: entry.kind.color,
+                                .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
+                            ]
+                        )
+                        attr.append(NSAttributedString(
+                            string: entry.text,
+                            attributes: [
+                                .foregroundColor: entry.kind == .running
+                                    ? NSColor.labelColor
+                                    : NSColor.secondaryLabelColor,
+                                .font: NSFont.systemFont(ofSize: 10.5, weight: .regular),
+                            ]
+                        ))
+                        lbl.attributedStringValue = attr
+                        lbl.frame = CGRect(x: 12, y: y, width: w - 24, height: 15)
+                    } else {
+                        traceLabels[idx].isHidden = true
+                    }
+                }
             } else {
-                titleLabel.frame = CGRect(x: textX, y: (h - 18) / 2, width: textW, height: 18)
-                detailLabel.isHidden = true
+                for lbl in traceLabels { lbl.isHidden = true }
+            }
+
+            let cleanPreview = previewText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanPreview.isEmpty {
+                let boxH = max(24, y - 16)
+                previewBox.isHidden = false
+                previewBox.frame = CGRect(x: 12, y: 10, width: w - 24, height: boxH)
+                previewLabel.isHidden = false
+                previewLabel.stringValue = cleanPreview
+                previewLabel.frame = CGRect(x: 19, y: 14, width: w - 38, height: max(14, boxH - 8))
+            } else {
+                previewBox.isHidden = true
+                previewLabel.isHidden = true
             }
         }
     }
 
     private static var panel: HUDPanel?
     private static var contentView: HUDContentView?
-    private static var timer: Timer?
+    private static var clockTimer: Timer?
+    private static var followTimer: Timer?
     private static var dismissWork: DispatchWorkItem?
     private static var activeStartedAt = Date()
+    private static var traces: [TraceEntry] = []
+    private static var livePreviewText = ""
+    private static var currentStepNumber = 1
+    private static var currentTotalBudget = 8
+    private static var currentTitle = ""
+    private static var currentIsChinese = true
+    private static var isFinishedState = false
+    private static var displayGeneration: UInt64 = 0
+
+    static func beginRun(isChinese: Bool = true) {
+        dismissWork?.cancel()
+        dismissWork = nil
+        displayGeneration &+= 1
+        traces = []
+        livePreviewText = ""
+        currentStepNumber = 1
+        currentTotalBudget = 8
+        currentIsChinese = isChinese
+        isFinishedState = false
+        activeStartedAt = Date()
+        DesktopCursorAura.start(phase: .observing)
+    }
+
+    static func recordStep(
+        id: UUID = UUID(),
+        kind: TraceEntry.Kind = .running,
+        text: String
+    ) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        if let idx = traces.firstIndex(where: { $0.id == id }) {
+            traces[idx].kind = kind
+            traces[idx].text = clean
+        } else {
+            if traces.count >= 12 { traces.removeFirst() }
+            traces.append(TraceEntry(id: id, kind: kind, text: clean))
+        }
+        if let view = contentView, let p = panel, p.isVisible, !isFinishedState {
+            relayout(panel: p, view: view, showKillHint: true)
+        }
+    }
+
+    static func completeStep(id: UUID, success: Bool, detail: String? = nil) {
+        guard let idx = traces.firstIndex(where: { $0.id == id }) else { return }
+        traces[idx].kind = success ? .done : .failed
+        if let detail, !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            traces[idx].text = "\(traces[idx].text) · \(detail.trimmingCharacters(in: .whitespacesAndNewlines))"
+        }
+        if let view = contentView, let p = panel, p.isVisible, !isFinishedState {
+            relayout(panel: p, view: view, showKillHint: true)
+        }
+    }
+
+    static func updatePreview(_ text: String) {
+        let clean = DesktopHUDFormatter.cleanResultPreview(text, maxChars: 130)
+        guard clean != livePreviewText else { return }
+        livePreviewText = clean
+        if let view = contentView, let p = panel, p.isVisible {
+            relayout(panel: p, view: view, showKillHint: !isFinishedState)
+        }
+    }
 
     static func show(
         stepNumber: Int,
@@ -1155,21 +1664,25 @@ enum DesktopActionHUD {
         startedAt: Date? = nil,
         targetCGFrame: CGRect? = nil,
         isChinese: Bool = true,
+        phase: DesktopCursorAura.Phase = .planning,
         onStop: (@MainActor () -> Void)? = nil
     ) {
+        _ = targetCGFrame
+        _ = onStop
         dismissWork?.cancel()
         dismissWork = nil
+        displayGeneration &+= 1
 
-        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanDetail = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let hasDetail = !cleanDetail.isEmpty
         if let startedAt {
             activeStartedAt = startedAt
         }
+        currentStepNumber = max(1, stepNumber)
+        currentIsChinese = isChinese
+        isFinishedState = false
 
-        let width: CGFloat = hasDetail ? 400 : 340
-        let height: CGFloat = hasDetail ? 44 : 38
-        let frame = resolvedHUDFrame(width: width, height: height, targetCGFrame: targetCGFrame)
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDetail = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        currentTitle = cleanDetail.isEmpty ? cleanTitle : "\(cleanTitle) · \(cleanDetail)"
 
         let hudPanel: HUDPanel
         let view: HUDContentView
@@ -1177,8 +1690,10 @@ enum DesktopActionHUD {
             hudPanel = existing
             view = existingView
         } else {
+            let initialSize = NSSize(width: 308, height: 64)
+            let initialFrame = NSRect(origin: cursorHUDOrigin(for: initialSize), size: initialSize)
             let created = HUDPanel(
-                contentRect: frame,
+                contentRect: initialFrame,
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false
@@ -1188,9 +1703,10 @@ enum DesktopActionHUD {
             created.hasShadow = true
             created.hidesOnDeactivate = false
             created.canHide = false
+            created.ignoresMouseEvents = true
             created.level = .floating
             created.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle, .fullScreenAuxiliary]
-            let v = HUDContentView(frame: NSRect(origin: .zero, size: frame.size))
+            let v = HUDContentView(frame: NSRect(origin: .zero, size: initialSize))
             created.contentView = v
             panel = created
             contentView = v
@@ -1198,51 +1714,36 @@ enum DesktopActionHUD {
             view = v
         }
 
-        hudPanel.setFrame(frame, display: true)
-        view.frame = NSRect(origin: .zero, size: frame.size)
         view.startedAt = activeStartedAt
         view.isFinished = false
+        view.progressFraction = min(0.92, max(0.14, CGFloat(currentStepNumber) / CGFloat(max(currentTotalBudget, currentStepNumber + 1))))
         view.blur.layer?.borderColor = NSColor.systemCyan.withAlphaComponent(0.50).cgColor
         view.pulseDot.backgroundColor = NSColor.systemCyan.cgColor
+        view.progressFill.backgroundColor = NSColor.systemCyan.cgColor
         if view.pulseDot.animation(forKey: "pulse") == nil {
             let anim = CABasicAnimation(keyPath: "opacity")
             anim.fromValue = 1.0
             anim.toValue = 0.25
-            anim.duration = 0.65
+            anim.duration = 0.6
             anim.autoreverses = true
             anim.repeatCount = .infinity
             view.pulseDot.add(anim, forKey: "pulse")
         }
 
-        view.stepBadge.stringValue = isChinese ? "第 \(max(1, stepNumber)) 步" : "Step \(max(1, stepNumber))"
+        view.stepBadge.stringValue = isChinese ? "第 \(currentStepNumber) 步" : "Step \(currentStepNumber)"
         view.stepBadge.textColor = NSColor.systemCyan
         view.stepBadge.layer?.backgroundColor = NSColor.systemCyan.withAlphaComponent(0.16).cgColor
-        view.titleLabel.stringValue = cleanTitle
-        view.detailLabel.stringValue = cleanDetail
-        let stopLabel = isChinese ? "■ 急停" : "■ Stop"
-        view.stopButton.attributedTitle = NSAttributedString(
-            string: stopLabel,
-            attributes: [
-                .foregroundColor: NSColor.white,
-                .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-            ]
-        )
-        view.stopButton.onTap = {
-            onStop?()
-        }
-        view.layoutSubviews(hasDetail: hasDetail, showStop: onStop != nil)
+        view.titleLabel.stringValue = currentTitle
+        view.killHintLabel.stringValue = isChinese ? "Esc×2 急停" : "Esc×2 Stop"
         updateElapsedLabel(in: view)
+
+        let wasHidden = !hudPanel.isVisible
+        relayout(panel: hudPanel, view: view, showKillHint: true, snap: wasHidden)
         hudPanel.alphaValue = 1.0
         hudPanel.orderFrontRegardless()
 
-        if timer == nil {
-            timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { _ in
-                Task { @MainActor in
-                    guard let v = contentView, !v.isFinished else { return }
-                    updateElapsedLabel(in: v)
-                }
-            }
-        }
+        ensureTimers()
+        DesktopCursorAura.setPhase(phase)
     }
 
     static func finish(
@@ -1251,79 +1752,157 @@ enum DesktopActionHUD {
         targetCGFrame: CGRect? = nil,
         isChinese: Bool = true
     ) {
-        guard let hudPanel = panel, let view = contentView, hudPanel.isVisible else { return }
-        timer?.invalidate()
-        timer = nil
+        _ = targetCGFrame
+        isFinishedState = true
+        DesktopCursorAura.finish(isError: isError)
+
+        let cleanSummary = DesktopHUDFormatter.cleanResultPreview(summary, maxChars: 130)
+        if panel == nil {
+            show(stepNumber: max(1, currentStepNumber), title: cleanSummary, isChinese: isChinese)
+        }
+        guard let hudPanel = panel, let view = contentView else { return }
+
+        clockTimer?.invalidate()
+        clockTimer = nil
         view.isFinished = true
         view.pulseDot.removeAnimation(forKey: "pulse")
+
         let tint = isError ? NSColor.systemOrange : NSColor.systemGreen
         view.pulseDot.backgroundColor = tint.cgColor
         view.blur.layer?.borderColor = tint.withAlphaComponent(0.55).cgColor
+        view.progressFill.backgroundColor = tint.cgColor
+        view.progressFraction = 1.0
         view.stepBadge.stringValue = isError
             ? (isChinese ? "已中断" : "Stopped")
             : (isChinese ? "已完成" : "Done")
         view.stepBadge.textColor = tint
         view.stepBadge.layer?.backgroundColor = tint.withAlphaComponent(0.16).cgColor
-        view.titleLabel.stringValue = summary
-        updateElapsedLabel(in: view)
 
-        let frame = resolvedHUDFrame(width: 320, height: 38, targetCGFrame: targetCGFrame)
-        hudPanel.setFrame(frame, display: true)
-        view.frame = NSRect(origin: .zero, size: frame.size)
-        view.layoutSubviews(hasDetail: false, showStop: false)
+        let completedCount = traces.filter { $0.kind == .done }.count
+        currentTitle = isError
+            ? (isChinese ? "操作已终止" : "Action interrupted")
+            : (completedCount > 0
+                ? (isChinese ? "已完成 · 共 \(completedCount) 项动作" : "Completed · \(completedCount) actions")
+                : (isChinese ? "处理完成" : "Completed"))
+        view.titleLabel.stringValue = currentTitle
+        if !cleanSummary.isEmpty {
+            livePreviewText = cleanSummary
+        }
+        updateElapsedLabel(in: view)
+        relayout(panel: hudPanel, view: view, showKillHint: false, snap: false)
+        hudPanel.alphaValue = 1.0
+        hudPanel.orderFrontRegardless()
 
         dismissWork?.cancel()
+        let generation = displayGeneration
         let work = DispatchWorkItem {
-            hide()
+            guard generation == displayGeneration,
+                  let active = panel, active.isVisible else { return }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.25
+                active.animator().alphaValue = 0.0
+            }, completionHandler: {
+                Task { @MainActor in
+                    guard generation == displayGeneration else { return }
+                    hide()
+                }
+            })
         }
         dismissWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.35, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (isError ? 2.4 : 2.9), execute: work)
     }
 
     static func hide() {
+        displayGeneration &+= 1
         dismissWork?.cancel()
         dismissWork = nil
-        timer?.invalidate()
-        timer = nil
+        clockTimer?.invalidate()
+        clockTimer = nil
+        followTimer?.invalidate()
+        followTimer = nil
+        isFinishedState = false
         panel?.orderOut(nil)
+        DesktopCursorAura.hide()
+    }
+
+    private static func ensureTimers() {
+        if clockTimer == nil {
+            let ct = Timer(timeInterval: 0.1, repeats: true) { _ in
+                Task { @MainActor in
+                    guard let v = contentView, !v.isFinished else { return }
+                    updateElapsedLabel(in: v)
+                }
+            }
+            RunLoop.main.add(ct, forMode: .common)
+            clockTimer = ct
+        }
+        if followTimer == nil {
+            let ft = Timer(timeInterval: 1.0 / 60.0, repeats: true) { _ in
+                Task { @MainActor in
+                    followCursorPosition()
+                }
+            }
+            RunLoop.main.add(ft, forMode: .common)
+            followTimer = ft
+        }
+    }
+
+    private static func relayout(
+        panel hudPanel: HUDPanel,
+        view: HUDContentView,
+        showKillHint: Bool,
+        snap: Bool = false
+    ) {
+        let size = view.requiredSize(traceCount: traces.count, previewText: livePreviewText)
+        let origin = snap
+            ? cursorHUDOrigin(for: size)
+            : smoothedOrigin(from: hudPanel.frame.origin, target: cursorHUDOrigin(for: size), factor: 0.55)
+        let frame = NSRect(origin: origin, size: size)
+        hudPanel.setFrame(frame, display: true)
+        view.frame = NSRect(origin: .zero, size: size)
+        view.layoutContents(traces: traces, previewText: livePreviewText, showKillHint: showKillHint)
+    }
+
+    private static func followCursorPosition() {
+        guard let hudPanel = panel, hudPanel.isVisible else { return }
+        let target = cursorHUDOrigin(for: hudPanel.frame.size)
+        let smoothed = smoothedOrigin(from: hudPanel.frame.origin, target: target, factor: 0.42)
+        if abs(smoothed.x - hudPanel.frame.origin.x) >= 0.5 || abs(smoothed.y - hudPanel.frame.origin.y) >= 0.5 {
+            hudPanel.setFrameOrigin(smoothed)
+        }
+    }
+
+    private static func smoothedOrigin(from current: NSPoint, target: NSPoint, factor: CGFloat) -> NSPoint {
+        let dx = target.x - current.x
+        let dy = target.y - current.y
+        if hypot(dx, dy) > 220 {
+            return target
+        }
+        if hypot(dx, dy) < 1.2 {
+            return target
+        }
+        return NSPoint(x: (current.x + dx * factor).rounded(), y: (current.y + dy * factor).rounded())
+    }
+
+    private static func cursorHUDOrigin(for size: NSSize) -> NSPoint {
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(mouse) }
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let origin = DesktopCursorGeometryPolicy.hudOrigin(
+            cursorAppKitPoint: PetPoint(x: Double(mouse.x), y: Double(mouse.y)),
+            panelSize: PetSize(width: Double(size.width), height: Double(size.height)),
+            visibleFrame: PetRect(
+                origin: PetPoint(x: Double(visible.origin.x), y: Double(visible.origin.y)),
+                size: PetSize(width: Double(visible.size.width), height: Double(visible.size.height))
+            )
+        )
+        return NSPoint(x: origin.x, y: origin.y)
     }
 
     private static func updateElapsedLabel(in view: HUDContentView) {
         let elapsed = max(0, Date().timeIntervalSince(view.startedAt))
         view.timerLabel.stringValue = String(format: "%.1fs", elapsed)
-    }
-
-    private static func resolvedHUDFrame(
-        width: CGFloat,
-        height: CGFloat,
-        targetCGFrame: CGRect?
-    ) -> NSRect {
-        let primaryH = AXWindowHelper.primaryScreenHeight
-        let targetAppKitRect: CGRect? = targetCGFrame.map { cg in
-            let appKitY = primaryH > 0 ? (primaryH - cg.origin.y - cg.height) : cg.origin.y
-            return CGRect(x: cg.origin.x, y: appKitY, width: cg.width, height: cg.height)
-        }
-        let hostScreen: NSScreen? = {
-            if let r = targetAppKitRect {
-                return NSScreen.screens.max {
-                    $0.visibleFrame.intersection(r).width * $0.visibleFrame.intersection(r).height
-                        < $1.visibleFrame.intersection(r).width * $1.visibleFrame.intersection(r).height
-                } ?? NSScreen.main
-            }
-            return NSScreen.main ?? NSScreen.screens.first
-        }()
-        let visible = hostScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
-        let desiredX: CGFloat
-        let desiredY: CGFloat
-        if let r = targetAppKitRect, r.width > 120, r.height > 80 {
-            desiredX = r.midX - width / 2
-            desiredY = r.maxY - height - 10
-        } else {
-            desiredX = visible.midX - width / 2
-            desiredY = visible.maxY - height - 12
-        }
-        let clampedX = min(max(visible.minX + 12, desiredX), visible.maxX - width - 12)
-        let clampedY = min(max(visible.minY + 12, desiredY), visible.maxY - height - 8)
-        return NSRect(x: clampedX.rounded(), y: clampedY.rounded(), width: width, height: height)
     }
 }

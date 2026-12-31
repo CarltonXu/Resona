@@ -480,31 +480,95 @@ enum MinutesTodoToggler {
     }
 }
 
+struct WorkspaceActionItemGroup: Identifiable, Equatable {
+    var id: String { recordingID }
+    let recordingID: String
+    let recordingTitle: String
+    let items: [WorkspaceActionItem]
+}
+
+enum HomeActionItemsDisplayPolicy {
+    static let collapsedLimit = 6
+
+    static func visibleItems(
+        from items: [WorkspaceActionItem],
+        expanded: Bool,
+        collapsedLimit: Int = collapsedLimit
+    ) -> [WorkspaceActionItem] {
+        guard !expanded, items.count > collapsedLimit else { return items }
+        return Array(items.prefix(max(0, collapsedLimit)))
+    }
+
+    static func overflowCount(
+        totalCount: Int,
+        collapsedLimit: Int = collapsedLimit
+    ) -> Int {
+        max(0, totalCount - max(0, collapsedLimit))
+    }
+
+    /// Groups items by source recording while preserving the input's recording order.
+    static func grouped(_ items: [WorkspaceActionItem]) -> [WorkspaceActionItemGroup] {
+        var order: [String] = []
+        var titles: [String: String] = [:]
+        var buckets: [String: [WorkspaceActionItem]] = [:]
+        for item in items {
+            if buckets[item.recordingID] == nil {
+                order.append(item.recordingID)
+                titles[item.recordingID] = item.recordingTitle
+                buckets[item.recordingID] = []
+            }
+            buckets[item.recordingID]?.append(item)
+        }
+        return order.compactMap { recID in
+            guard let list = buckets[recID], let title = titles[recID] else { return nil }
+            return WorkspaceActionItemGroup(recordingID: recID, recordingTitle: title, items: list)
+        }
+    }
+}
+
 enum ActionItemsExtractor {
+    private static func checklistBody(from trimmedLine: String, prefixes: [String]) -> String? {
+        for prefix in prefixes {
+            if trimmedLine.hasPrefix(prefix) {
+                let body = String(trimmedLine.dropFirst(prefix.count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return body.isEmpty ? nil : body
+            }
+        }
+        return nil
+    }
+
     static func extract(
         from sources: [(id: String, title: String, minutesMarkdown: String, insightTodos: [String])],
-        limit: Int = 8
+        limit: Int? = nil
     ) -> [WorkspaceActionItem] {
+        if let limit, limit <= 0 { return [] }
         var out: [WorkspaceActionItem] = []
         var seen: Set<String> = []
         for src in sources {
             let lines = src.minutesMarkdown.split(separator: "\n", omittingEmptySubsequences: false)
+            var hasMinutesChecklist = false
             for (idx, raw) in lines.enumerated() {
                 let trimmed = raw.trimmingCharacters(in: .whitespaces)
-                guard trimmed.hasPrefix("- [ ] ") || trimmed.hasPrefix("* [ ] ") else { continue }
-                let body = String(trimmed.dropFirst(6)).trimmingCharacters(in: .whitespaces)
-                guard !body.isEmpty else { continue }
-                let dedup = "\(src.id)|\(body)"
-                if seen.insert(dedup).inserted {
-                    out.append(WorkspaceActionItem(
-                        recordingID: src.id,
-                        recordingTitle: src.title,
-                        lineIndex: idx,
-                        text: body
-                    ))
-                    if out.count >= limit { return out }
+                if let body = checklistBody(from: trimmed, prefixes: ["- [ ] ", "* [ ] "]) {
+                    hasMinutesChecklist = true
+                    let dedup = "\(src.id)|\(body)"
+                    if seen.insert(dedup).inserted {
+                        out.append(WorkspaceActionItem(
+                            recordingID: src.id,
+                            recordingTitle: src.title,
+                            lineIndex: idx,
+                            text: body
+                        ))
+                        if let limit, out.count >= limit { return out }
+                    }
+                } else if checklistBody(from: trimmed, prefixes: ["- [x] ", "- [X] ", "* [x] ", "* [X] "]) != nil {
+                    // Track recordings whose minutes already manage checklist tasks
+                    // so completed tasks do not reappear as uncheckable insight todos.
+                    hasMinutesChecklist = true
                 }
             }
+            guard !hasMinutesChecklist else { continue }
             for todo in src.insightTodos {
                 let body = todo.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !body.isEmpty else { continue }
@@ -516,7 +580,7 @@ enum ActionItemsExtractor {
                         lineIndex: nil,
                         text: body
                     ))
-                    if out.count >= limit { return out }
+                    if let limit, out.count >= limit { return out }
                 }
             }
         }
@@ -525,19 +589,19 @@ enum ActionItemsExtractor {
 
     static func extractCompleted(
         from sources: [(id: String, title: String, minutesMarkdown: String, insightTodos: [String])],
-        limit: Int = 8
+        limit: Int? = nil
     ) -> [WorkspaceActionItem] {
+        if let limit, limit <= 0 { return [] }
         var out: [WorkspaceActionItem] = []
         var seen: Set<String> = []
         for src in sources {
             let lines = src.minutesMarkdown.split(separator: "\n", omittingEmptySubsequences: false)
             for (idx, raw) in lines.enumerated() {
                 let trimmed = raw.trimmingCharacters(in: .whitespaces)
-                guard trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ")
-                        || trimmed.hasPrefix("* [x] ") || trimmed.hasPrefix("* [X] ")
-                else { continue }
-                let body = String(trimmed.dropFirst(6)).trimmingCharacters(in: .whitespaces)
-                guard !body.isEmpty else { continue }
+                guard let body = checklistBody(
+                    from: trimmed,
+                    prefixes: ["- [x] ", "- [X] ", "* [x] ", "* [X] "]
+                ) else { continue }
                 let dedup = "\(src.id)|\(body)"
                 if seen.insert(dedup).inserted {
                     out.append(WorkspaceActionItem(
@@ -547,7 +611,7 @@ enum ActionItemsExtractor {
                         text: body,
                         isCompleted: true
                     ))
-                    if out.count >= limit { return out }
+                    if let limit, out.count >= limit { return out }
                 }
             }
         }
@@ -556,7 +620,7 @@ enum ActionItemsExtractor {
 
     static func extract(
         from sources: [(id: String, title: String, minutesMarkdown: String)],
-        limit: Int = 8
+        limit: Int? = nil
     ) -> [WorkspaceActionItem] {
         extract(
             from: sources.map { ($0.id, $0.title, $0.minutesMarkdown, []) },

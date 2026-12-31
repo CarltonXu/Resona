@@ -12,6 +12,7 @@ struct HomeOverviewCard: View {
     @Environment(\.openWindow) private var openWindow
     @State private var isDropTargeted = false
     @State private var showCompletedTodos = false
+    @State private var showAllTodos = false
     @State private var copiedTodos = false
 
     private var l: L10n { settings.l10n }
@@ -394,6 +395,13 @@ struct HomeOverviewCard: View {
         let completed = library.homeCompletedActionItems
         if !pending.isEmpty || !completed.isEmpty {
             let shown = showCompletedTodos ? completed : pending
+            let collapsedLimit = HomeActionItemsDisplayPolicy.collapsedLimit
+            let overflow = HomeActionItemsDisplayPolicy.overflowCount(
+                totalCount: shown.count, collapsedLimit: collapsedLimit)
+            let isExpanded = showAllTodos && overflow > 0
+            let displayed = HomeActionItemsDisplayPolicy.visibleItems(
+                from: shown, expanded: isExpanded, collapsedLimit: collapsedLimit)
+            let groups = HomeActionItemsDisplayPolicy.grouped(displayed)
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     Image(systemName: "checklist")
@@ -406,9 +414,11 @@ struct HomeOverviewCard: View {
                     HStack(spacing: 3) {
                         todoTabPill(title: l.tf("home.todoPending", pending.count), active: !showCompletedTodos) {
                             showCompletedTodos = false
+                            showAllTodos = false
                         }
                         todoTabPill(title: l.tf("home.todoCompleted", completed.count), active: showCompletedTodos) {
                             showCompletedTodos = true
+                            showAllTodos = false
                         }
                     }
                     .padding(2)
@@ -442,55 +452,39 @@ struct HomeOverviewCard: View {
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 6)
                 } else {
-                    ForEach(shown) { item in
-                        HStack(alignment: .top, spacing: 10) {
-                            if item.lineIndex != nil {
-                                Button {
-                                    appState.toggleTodoInMinutes(
-                                        recordingID: item.recordingID,
-                                        lineIndex: item.lineIndex,
-                                        itemText: item.text
-                                    )
-                                } label: {
-                                    Image(systemName: item.isCompleted ? "checkmark.square.fill" : "square")
-                                        .font(Theme.TypeScale.uiControlSemibold)
-                                        .foregroundStyle(item.isCompleted ? .secondary : Theme.accent)
-                                        .padding(.top, 2)
-                                }
-                                .buttonStyle(.plain)
-                            } else {
-                                Image(systemName: "sparkle")
-                                    .font(Theme.TypeScale.toolbarActionSemibold)
-                                    .foregroundStyle(.orange)
-                                    .padding(.top, 3)
-                            }
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(item.text)
-                                    .font(Theme.TypeScale.uiControl)
-                                    .foregroundStyle(item.isCompleted ? .secondary : .primary)
-                                    .strikethrough(item.isCompleted)
-                                    .lineLimit(2)
-                                Text(item.recordingTitle)
-                                    .font(Theme.TypeScale.metaCaption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                            Button {
-                                appState.openRecordingAtMinutes(item.recordingID)
-                            } label: {
-                                Label(l.t("home.openMinutes"), systemImage: "arrow.up.right")
-                                    .font(Theme.TypeScale.metaCaptionMedium)
-                            }
-                            .buttonStyle(SoftButtonStyle())
-                            .controlSize(.small)
-                            .fixedSize()
+                    if isExpanded {
+                        ScrollView {
+                            actionItemsGroupList(groups, expanded: true)
+                                .padding(.trailing, 4)
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .frame(maxHeight: 360)
+                    } else {
+                        actionItemsGroupList(groups, expanded: false)
+                    }
+
+                    if overflow > 0 {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                showAllTodos.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(isExpanded
+                                     ? l.t("home.todosCollapse")
+                                     : l.tf("home.todosExpandMore", overflow))
+                                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                    .font(Theme.TypeScale.metaCaption)
+                            }
+                            .font(Theme.TypeScale.metaCaptionSemibold)
+                            .foregroundStyle(Theme.accent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(Theme.accentTint,
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
                     }
                 }
             }
@@ -501,6 +495,74 @@ struct HomeOverviewCard: View {
                     .stroke(Theme.hairline, lineWidth: 1)
             )
         }
+    }
+
+    private func actionItemsGroupList(_ groups: [WorkspaceActionItemGroup], expanded: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(groups) { group in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc.text")
+                            .font(Theme.TypeScale.metaCaption)
+                            .foregroundStyle(.secondary)
+                        Text(group.recordingTitle)
+                            .font(Theme.TypeScale.metaCaptionSemibold)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer()
+                        Button {
+                            appState.openRecordingAtMinutes(group.recordingID)
+                        } label: {
+                            Label(l.t("home.openMinutes"), systemImage: "arrow.up.right")
+                                .font(Theme.TypeScale.metaCaptionMedium)
+                                .foregroundStyle(Theme.accent)
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                    }
+
+                    ForEach(group.items) { item in
+                        actionItemRow(item, expanded: expanded)
+                    }
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 9)
+                .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
+    }
+
+    private func actionItemRow(_ item: WorkspaceActionItem, expanded: Bool) -> some View {
+        HStack(alignment: .top, spacing: 9) {
+            if item.lineIndex != nil {
+                Button {
+                    appState.toggleTodoInMinutes(
+                        recordingID: item.recordingID,
+                        lineIndex: item.lineIndex,
+                        itemText: item.text
+                    )
+                } label: {
+                    Image(systemName: item.isCompleted ? "checkmark.square.fill" : "square")
+                        .font(Theme.TypeScale.uiControlSemibold)
+                        .foregroundStyle(item.isCompleted ? .secondary : Theme.accent)
+                        .padding(.top, 2)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Image(systemName: "sparkle")
+                    .font(Theme.TypeScale.toolbarActionSemibold)
+                    .foregroundStyle(.orange)
+                    .padding(.top, 3)
+            }
+
+            Text(item.text)
+                .font(Theme.TypeScale.uiControl)
+                .foregroundStyle(item.isCompleted ? .secondary : .primary)
+                .strikethrough(item.isCompleted)
+                .lineLimit(expanded ? 4 : 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 2)
     }
 
     private func todoTabPill(title: String, active: Bool, action: @escaping () -> Void) -> some View {

@@ -775,7 +775,8 @@ enum AgentRuntime {
             if hasDesktopTools {
                 lines.append("""
                 桌面控制自主决策原则（Freefall 技术架构）：
-                - 只要用户的语义意图是希望点击、勾选、切换、输入、填写、滚动、关闭/开启某个开关、跳转网页、操作当前吸附软件或切换电脑设置（无论表达多口语化，无需特定词汇），请主动调用 `desktop_operate(goal)` 执行真实界面操作，而不是只在文字里教用户怎么点。
+                - 只要用户的语义意图是希望点击、勾选、切换、输入、填写、滚动、关闭/开启某个开关、跳转网页、打开或控制软件、整理画面、完成界面流程（无论表达多口语化，无需特定词汇），请果断主动调用 `desktop_operate(goal)` 连续执行真实界面操作，而不是只在文字里教用户怎么点。
+                - 如果执行完一轮界面操作后，任务仍需进一步页面跳转、输入或确认，可继续追加调用 `desktop_operate` 完成端到端闭环。
                 - 如果用户希望自动观看并总结当前浏览器里的视频，请调用 `watch_browser_video`。
                 - 如果问题结合了「查信息 + 动手操作」（例如先查飞书/微信里的链接或代办，再去浏览器打开并点击），请先后串联对应工具完成。
                 - 如果只是问答、总结页面内容、解释报错或起草回复，直接回答或检索数据源即可，不要误触桌面操作。
@@ -796,7 +797,8 @@ enum AgentRuntime {
             if hasDesktopTools {
                 lines.append("""
                 Desktop Action Autonomy (Freefall Architecture):
-                - Whenever the user's intent involves clicking, toggling, selecting, typing, scrolling, navigating, opening/closing apps or controls on screen (regardless of phrasing), invoke `desktop_operate(goal)` directly instead of giving manual click instructions.
+                - Whenever the user's intent involves clicking, toggling, selecting, typing, scrolling, navigating, opening/closing apps or completing UI workflows on screen (regardless of phrasing), proactively invoke `desktop_operate(goal)` to execute real desktop actions end-to-end instead of giving manual click instructions.
+                - If post-action feedback shows another UI step is needed to finish the user's workflow, invoke `desktop_operate` again aggressively until done.
                 - Invoke `watch_browser_video` when the user wants to watch and summarize the active browser video.
                 - For pure Q&A, summarization, or reply drafting, answer directly or query data tools without clicking the UI.
                 - Keep confirmations concise once `desktop_operate` completes a straightforward UI task.

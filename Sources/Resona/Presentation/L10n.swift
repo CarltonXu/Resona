@@ -1226,6 +1226,8 @@ struct L10n {
         "home.todoPending": "待办 (%d)",
         "home.todoCompleted": "已完成 (%d)",
         "home.todoEmptyCompleted": "暂无已完成的待办事项",
+        "home.todosExpandMore": "展开全部（其余 %d 条）",
+        "home.todosCollapse": "收起",
         "home.openMinutes": "查看纪要",
         "storage.backupEmpty": "当前数据目录暂无可备份内容",
         "storage.backupExporting": "正在打包备份档案…",
@@ -2448,6 +2450,8 @@ struct L10n {
         "home.todoPending": "Open (%d)",
         "home.todoCompleted": "Done (%d)",
         "home.todoEmptyCompleted": "No completed action items yet",
+        "home.todosExpandMore": "Show all (%d more)",
+        "home.todosCollapse": "Show less",
         "home.openMinutes": "Open minutes",
     ]
 }

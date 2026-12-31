@@ -976,3 +976,88 @@ enum DesktopSafetyGate {
         return nil
     }
 }
+
+// MARK: - Freefall Aggressive Intent & Cursor HUD Geometry Policies
+
+enum DesktopIntentPolicy {
+    private static let uiActionOrScreenMarkers = [
+        "点击", "点一下", "点开", "按下", "勾选", "取消勾选", "选择", "打开", "关闭",
+        "输入", "填写", "写入", "填一下", "搜索", "搜一下", "查找", "滚动", "滑动", "翻页",
+        "切换", "设置", "弹窗", "窗口", "页面", "屏幕", "截图", "画面", "上面", "这里",
+        "按钮", "菜单", "开关", "标签页", "输入框", "发送框", "播放", "暂停", "关闭它",
+        "click", "tap", "press", "open", "close", "type", "fill", "enter", "search",
+        "scroll", "switch", "toggle", "button", "menu", "tab", "window", "screen", "popup",
+    ]
+
+    /// True when an unattached request expresses GUI/screen intent so Turn 0 immediately
+    /// inspects the frontmost/browser window instead of burning an extra empty turn.
+    static func shouldCaptureScreenOnTurnZero(goal: String) -> Bool {
+        let lower = goal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        return uiActionOrScreenMarkers.contains { lower.contains($0) }
+    }
+}
+
+enum DesktopCursorGeometryPolicy {
+    static let margin: Double = 10
+    static let horizontalOffset: Double = 24
+    static let verticalOffset: Double = 20
+
+    /// Places the floating progress/result card right beside the cursor (`+24, -20` default),
+    /// flipping cleanly left/above near screen edges so the cursor tip & aura remain visible.
+    static func hudOrigin(
+        cursorAppKitPoint: PetPoint,
+        panelSize: PetSize,
+        visibleFrame: PetRect
+    ) -> PetPoint {
+        let minX = visibleFrame.origin.x + margin
+        let maxX = max(minX, visibleFrame.origin.x + visibleFrame.size.width - panelSize.width - margin)
+        let minY = visibleFrame.origin.y + margin
+        let maxY = max(minY, visibleFrame.origin.y + visibleFrame.size.height - panelSize.height - margin)
+
+        let rightX = cursorAppKitPoint.x + horizontalOffset
+        let leftX = cursorAppKitPoint.x - horizontalOffset - panelSize.width
+        let candidateX: Double = (rightX <= maxX || leftX < minX) ? rightX : leftX
+
+        let belowY = cursorAppKitPoint.y - verticalOffset - panelSize.height
+        let aboveY = cursorAppKitPoint.y + verticalOffset
+        let candidateY: Double = (belowY >= minY || aboveY > maxY) ? belowY : aboveY
+
+        let clampedX = min(max(minX, candidateX), maxX).rounded()
+        let clampedY = min(max(minY, candidateY), maxY).rounded()
+        return PetPoint(x: clampedX, y: clampedY)
+    }
+}
+
+enum DesktopHUDFormatter {
+    static func cleanResultPreview(_ raw: String, maxChars: Int = 120) -> String {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return "" }
+        let lines = cleaned
+            .components(separatedBy: .newlines)
+            .map { line -> String in
+                var s = line.trimmingCharacters(in: .whitespaces)
+                while s.hasPrefix("#") {
+                    s.removeFirst()
+                }
+                for prefix in ["- [ ] ", "- [x] ", "- [X] ", "- ", "* ", "> ", "• "] {
+                    if s.hasPrefix(prefix) {
+                        s = String(s.dropFirst(prefix.count))
+                        break
+                    }
+                }
+                return s.trimmingCharacters(in: .whitespaces)
+            }
+            .filter { !$0.isEmpty && !$0.hasPrefix("---") }
+        cleaned = lines.joined(separator: " · ")
+        for token in ["**", "__", "`"] {
+            cleaned = cleaned.replacingOccurrences(of: token, with: "")
+        }
+        cleaned = cleaned
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleaned.count > maxChars else { return cleaned }
+        return String(cleaned.prefix(maxChars - 1)) + "…"
+    }
+}

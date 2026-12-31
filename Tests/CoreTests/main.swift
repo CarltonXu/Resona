@@ -5843,6 +5843,46 @@ do {
     check(mappedTbl.contains("@(300,200)"),
           "desktopElements: renders element coords in screenshot pixel space when mapping active")
 
+    check(DesktopIntentPolicy.shouldCaptureScreenOnTurnZero(goal: "帮我点击右上角的登录按钮"),
+          "intentPolicy: inspects screen immediately on unattached click command")
+    check(!DesktopIntentPolicy.shouldCaptureScreenOnTurnZero(goal: "解释一下什么是梯度下降"),
+          "intentPolicy: skips unattached screen capture for pure conceptual chat")
+
+    let hudScreen = PetRect(origin: PetPoint(x: 0, y: 25), size: PetSize(width: 1440, height: 875))
+    let hudSize = PetSize(width: 310, height: 96)
+    let normalHudOrigin = DesktopCursorGeometryPolicy.hudOrigin(
+        cursorAppKitPoint: PetPoint(x: 500, y: 500),
+        panelSize: hudSize,
+        visibleFrame: hudScreen
+    )
+    checkEqual(normalHudOrigin, PetPoint(x: 524, y: 384),
+               "cursorHUD: places bubble bottom-right of cursor with clear hotspot offset")
+    let rightEdgeHudOrigin = DesktopCursorGeometryPolicy.hudOrigin(
+        cursorAppKitPoint: PetPoint(x: 1390, y: 500),
+        panelSize: hudSize,
+        visibleFrame: hudScreen
+    )
+    check(rightEdgeHudOrigin.x < 1390 - hudSize.width,
+          "cursorHUD: flips bubble left of cursor near right screen edge")
+    let bottomEdgeHudOrigin = DesktopCursorGeometryPolicy.hudOrigin(
+        cursorAppKitPoint: PetPoint(x: 500, y: 40),
+        panelSize: hudSize,
+        visibleFrame: hudScreen
+    )
+    check(bottomEdgeHudOrigin.y >= 40 + DesktopCursorGeometryPolicy.verticalOffset,
+          "cursorHUD: flips bubble above cursor near bottom screen edge")
+
+    checkEqual(
+        DesktopHUDFormatter.cleanResultPreview("## 总结\n- **完成点击**，正在继续"),
+        "总结 · 完成点击，正在继续",
+        "hudFormatter: strips markdown decorations cleanly for cursor card"
+    )
+    checkEqual(
+        DesktopHUDFormatter.cleanResultPreview("ABCDEFGHIJ", maxChars: 6),
+        "ABCDE…",
+        "hudFormatter: truncates long cursor preview with ellipsis"
+    )
+
     let resettleScreen = PetRect(origin: PetPoint(x: 0, y: 0), size: PetSize(width: 1440, height: 875))
     let widenedWindow = PetRect(origin: PetPoint(x: 0, y: 40), size: PetSize(width: 1120, height: 800))
     let resizeResettle = PetMakeRoomPlanner.plan(targetFrame: widenedWindow, visibleScreen: resettleScreen, preferredChatWidth: 420)
@@ -6052,6 +6092,59 @@ do {
                "actionItems: extracts unchecked markdown tasks across recordings")
     checkEqual(extractedItems.first?.recordingID, "r1",
                "actionItems: preserves source recordingID for jump")
+
+    let manyPendingSources = [
+        (
+            id: "long-meeting",
+            title: "季度规划",
+            minutesMarkdown: (1...10).map { "- [ ] 事项 \($0)" }.joined(separator: "\n"),
+            insightTodos: ["重复且不可勾选的洞察待办"]
+        ),
+        (
+            id: "older-meeting",
+            title: "上周复盘",
+            minutesMarkdown: "- [x] 已勾选旧任务\n- [ ] 跟进测试结果",
+            insightTodos: ["已勾选旧任务", "跟进测试结果", "多余洞察"]
+        ),
+        (
+            id: "insight-only",
+            title: "口述速记",
+            minutesMarkdown: "## 摘要\n纯正文没有任务列表",
+            insightTodos: ["整理灵感笔记"]
+        )
+    ]
+    let allExtracted = ActionItemsExtractor.extract(from: manyPendingSources)
+    checkEqual(allExtracted.count, 12,
+               "actionItems: uncapped extraction keeps items beyond 8 across older meetings and insight-only fallback")
+    check(allExtracted.contains { $0.recordingID == "older-meeting" && $0.text == "跟进测试结果" },
+          "actionItems: older meeting tasks remain visible past 8 items")
+    check(!allExtracted.contains { $0.text == "重复且不可勾选的洞察待办" }
+          && !allExtracted.contains { $0.text == "已勾选旧任务" }
+          && !allExtracted.contains { $0.text == "多余洞察" },
+          "actionItems: recordings with minutes checklists do not leak duplicate or completed insight todos")
+    check(allExtracted.contains { $0.recordingID == "insight-only" && $0.lineIndex == nil && $0.text == "整理灵感笔记" },
+          "actionItems: falls back to insight todos when minutes have no checklist items")
+    checkEqual(ActionItemsExtractor.extract(from: manyPendingSources, limit: 8).count, 8,
+               "actionItems: explicit limit still caps when requested")
+
+    let manyCompletedSources = (1...10).map { i in
+        (id: "c\(i)", title: "会议 \(i)", minutesMarkdown: "- [x] 完成项 \(i)", insightTodos: [String]())
+    }
+    checkEqual(ActionItemsExtractor.extractCompleted(from: manyCompletedSources).count, 10,
+               "actionItems: uncapped completed extraction keeps more than 8 items")
+
+    let collapsed = HomeActionItemsDisplayPolicy.visibleItems(from: allExtracted, expanded: false)
+    checkEqual(collapsed.count, HomeActionItemsDisplayPolicy.collapsedLimit,
+               "actionItems UI policy: collapsed view caps at 6 items")
+    checkEqual(HomeActionItemsDisplayPolicy.overflowCount(totalCount: allExtracted.count), 6,
+               "actionItems UI policy: reports remaining overflow count accurately")
+    checkEqual(HomeActionItemsDisplayPolicy.visibleItems(from: allExtracted, expanded: true).count, 12,
+               "actionItems UI policy: expanded view returns all items")
+    let grouped = HomeActionItemsDisplayPolicy.grouped(allExtracted)
+    checkEqual(grouped.map(\.recordingID), ["long-meeting", "older-meeting", "insight-only"],
+               "actionItems UI policy: groups preserve recording order")
+    checkEqual(grouped.map(\.items.count), [10, 1, 1],
+               "actionItems UI policy: groups collect items per recording")
 
     // 17. LiveTranscriptPurifier + TranscriptCoalescer + PartialCommitTracker anti-loss + TranscriptParagraphComposer.
     checkEqual(LiveTranscriptPurifier.purify("，我们继续"), "我们继续",

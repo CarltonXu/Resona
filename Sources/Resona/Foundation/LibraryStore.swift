@@ -61,6 +61,7 @@ final class LibraryStore: ObservableObject {
     private let settings: AppSettings
     private var refreshTask: Task<Void, Never>?
     private var refreshGeneration = 0
+    private var actionItemsGeneration = 0
     private var indexTask: Task<Void, Never>?
     /// Normalized title + transcript per recording id, for search.
     /// Rebuilt off-main on every refresh — the invalidation point.
@@ -295,11 +296,12 @@ final class LibraryStore: ObservableObject {
                             }
                         }
                     }
-                    let extractedItems = ActionItemsExtractor.extract(from: actionSources, limit: 8)
-                    let completedItems = ActionItemsExtractor.extractCompleted(from: actionSources, limit: 8)
+                    let extractedItems = ActionItemsExtractor.extract(from: actionSources)
+                    let completedItems = ActionItemsExtractor.extractCompleted(from: actionSources)
                     return (store.totalBytes(), built, builtHistory, sprouts: collectedSprouts, actionItems: extractedItems, completedItems: completedItems)
                 }.value
                 guard !Task.isCancelled, let self, self.refreshGeneration == generation else { return }
+                self.actionItemsGeneration += 1
                 self.storageBytes = bytes
                 self.searchIndex = index
                 self.historyIndex = history
@@ -750,6 +752,8 @@ final class LibraryStore: ObservableObject {
     }
 
     func refreshActionItemsSnapshot() {
+        actionItemsGeneration += 1
+        let generation = actionItemsGeneration
         let listed = recordings.filter { $0.kind != .screenWatch }
         let store = self.store
         Task { [weak self] in
@@ -764,11 +768,11 @@ final class LibraryStore: ObservableObject {
                     )
                 }
                 return (
-                    pending: ActionItemsExtractor.extract(from: sources, limit: 8),
-                    completed: ActionItemsExtractor.extractCompleted(from: sources, limit: 8)
+                    pending: ActionItemsExtractor.extract(from: sources),
+                    completed: ActionItemsExtractor.extractCompleted(from: sources)
                 )
             }.value
-            guard let self else { return }
+            guard let self, self.actionItemsGeneration == generation else { return }
             self.homeActionItems = result.pending
             self.homeCompletedActionItems = result.completed
         }
