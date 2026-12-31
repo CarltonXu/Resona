@@ -264,7 +264,14 @@ final class UpdateService: ObservableObject {
             pendingRestartMarker = marker
             restartDidNotFinish = false
             state = .installing(info)
-            NSApplication.shared.terminate(nil)
+            for window in NSApplication.shared.windows {
+                window.preventsApplicationTerminationWhenModal = false
+                window.attachedSheet?.preventsApplicationTerminationWhenModal = false
+            }
+            NSApplication.shared.modalWindow?.preventsApplicationTerminationWhenModal = false
+            DispatchQueue.main.async {
+                NSApplication.shared.terminate(nil)
+            }
         } catch {
             restartDidNotFinish = true
         }
