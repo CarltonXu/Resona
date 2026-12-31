@@ -20,6 +20,7 @@ struct SettingsRecordingPage: View {
     @State private var localHighlightID: String?
     @State private var availableMicDevices: [AudioInputDeviceInfo] = []
     @State private var showGlossaryEditor = false
+    @State private var voiceprintQuery = ""
 
     private var l: L10n { settings.l10n }
     private var activeHighlightID: String? { highlightID ?? localHighlightID }
@@ -479,14 +480,38 @@ struct SettingsRecordingPage: View {
                     DisclosureGroup(
                         l.tf("voiceprint.profiles", voiceprints.profiles.count)
                     ) {
+                        let query = voiceprintQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let filteredProfiles = query.isEmpty
+                            ? voiceprints.profiles
+                            : voiceprints.profiles.filter {
+                                $0.name.localizedCaseInsensitiveContains(query)
+                                    || $0.role.localizedCaseInsensitiveContains(query)
+                                    || $0.relationship.localizedCaseInsensitiveContains(query)
+                            }
                         VStack(alignment: .leading, spacing: 8) {
-                            ForEach(voiceprints.profiles) { profile in
-                                HStack(spacing: 8) {
+                            if voiceprints.profiles.count > 4 {
+                                TextField(l.t("voiceprint.profileSearchPlaceholder"), text: $voiceprintQuery)
+                                    .textFieldStyle(.roundedBorder)
+                                    .controlSize(.small)
+                            }
+                            ForEach(filteredProfiles) { profile in
+                                HStack(spacing: 10) {
+                                    Text(SpeakerAvatarFormatter.badgeText(
+                                        speakerName: profile.name,
+                                        speakerID: profile.id,
+                                        track: .system,
+                                        isChinese: l.isChinese
+                                    ))
+                                    .font(Theme.TypeScale.microBadgeBold)
+                                    .foregroundStyle(Theme.accent)
+                                    .frame(width: 26, height: 26)
+                                    .background(Theme.accentTint, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+
                                     VStack(alignment: .leading, spacing: 2) {
                                         HStack(spacing: 6) {
                                             Text(profile.name)
                                                 .font(Theme.TypeScale.listTitleSemibold)
-                                            Text(l.tf("voiceprint.sampleCount", profile.sampleCount))
+                                            Text(l.tf("voiceprint.sampleCount", max(profile.sampleCount, profile.samples?.count ?? 0)))
                                                 .font(Theme.TypeScale.metaMono)
                                                 .foregroundStyle(.secondary)
                                                 .padding(.horizontal, 5)
@@ -843,6 +868,21 @@ private struct VoiceprintProfileEditSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(l.t("voiceprint.editProfile"))
                 .font(Theme.TypeScale.pageTitle)
+            Label(
+                l.tf(
+                    "voiceprint.profileSamplesInfo",
+                    max(profile.sampleCount, profile.samples?.count ?? 0),
+                    profile.updatedAt.formatted(date: .abbreviated, time: .shortened)
+                ),
+                systemImage: "waveform.badge.magnifyingglass"
+            )
+            .font(Theme.TypeScale.metaCaption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
             SettingsInputField(title: l.t("voiceprint.name"), text: $name, labelWidth: 96)
             SettingsInputField(title: l.t("voiceprint.role"), text: $role, labelWidth: 96)
             SettingsInputField(title: l.t("voiceprint.relationship"), text: $relationship, labelWidth: 96)

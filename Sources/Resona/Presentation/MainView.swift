@@ -198,6 +198,9 @@ struct MainView: View {
                 HStack(spacing: 14) {
                     VStack(spacing: 14) {
                         StatusCard(settings: settings, setup: setup)
+                        if let error = appState.lastError {
+                            errorBanner(error)
+                        }
                         if session.isRecording && session.currentKind == .meeting
                             && settings.recordingCompliancePromptEnabled
                             && !appState.complianceNoticeDismissedThisSession {
@@ -212,9 +215,6 @@ struct MainView: View {
                         }
                         if let notice = session.silenceNotice {
                             silenceNoticeBanner(notice)
-                        }
-                        if let error = appState.lastError {
-                            errorBanner(error)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -251,6 +251,9 @@ struct MainView: View {
                 HStack(spacing: 14) {
                     VStack(spacing: 14) {
                         topActionHeader
+                        if let error = appState.lastError {
+                            errorBanner(error)
+                        }
                         if let recovery = appState.recoveredSessionsNotice {
                             recoveredSessionsBanner(recovery)
                         }
@@ -260,11 +263,13 @@ struct MainView: View {
                         if session.isImportingMedia {
                             importProgressBanner
                         }
-                        PlaybackBar(recording: recording, player: library.playback)
+                        PlaybackBar(
+                            recording: recording,
+                            player: library.playback,
+                            filteredSpeakerName: activeSpeakerFilterName,
+                            onClearSpeakerFilter: { speakerFilterKey = nil }
+                        )
                         transcriptCard
-                        if let error = appState.lastError {
-                            errorBanner(error)
-                        }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
@@ -514,6 +519,17 @@ struct MainView: View {
                 }
             }
         }
+    }
+
+    private var activeSpeakerFilterName: String? {
+        guard let key = speakerFilterKey else { return nil }
+        return transcriptDetailCache.historySnapshot(segments: library.selectedSegments)
+            .speakers(
+                embeddings: library.selectedEmbeddings,
+                profiles: transcriptSpeakerProfiles,
+                isChinese: l.isChinese
+            )
+            .first { $0.id == key }?.displayName
     }
 
     private var detailTitle: String {

@@ -94,18 +94,18 @@ struct SpeakerMergeSuggestions: View {
             HStack(spacing: 8) {
                 Image(systemName: "person.2.wave.2")
                     .foregroundStyle(Theme.accent)
-                Text(l.isChinese ? "疑似同一人" : "Possibly the same person")
+                Text(l.t("speaker.possibleSame"))
                     .font(Theme.TypeScale.uiControlMedium)
                 Text("\(first.displayName) · \(second.displayName)")
                     .font(Theme.TypeScale.toolbarActionRegular)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Button(l.isChinese ? "查看" : "Review") {
+                Button(l.t("speaker.reviewMerge")) {
                     onReview([first.id, second.id])
                 }
                 .buttonStyle(.borderless)
-                Button(l.isChinese ? "不是同一人" : "Not the same") {
+                Button(l.t("speaker.notSame")) {
                     exclude(suggestion)
                 }
                 .buttonStyle(.borderless)

@@ -300,7 +300,7 @@ struct SpeakerTagSheet: View {
                 }
 
                 if !localSpeakers.isEmpty {
-                    candidateHeader(l.isChinese ? "本场其他人物" : "Other speakers in this recording")
+                    candidateHeader(l.t("voiceprint.otherLocalSpeakers"))
                     ForEach(localSpeakers) { speaker in
                         Button {
                             let targetSummary = SpeakerSummary(
@@ -378,7 +378,7 @@ struct SpeakerTagSheet: View {
                 }
                 Spacer()
                 if isRecommended {
-                    Text(l.isChinese ? "声纹匹配" : "Voice match")
+                    Text(l.t("voiceprint.voiceMatchBadge"))
                         .font(Theme.TypeScale.microBadge)
                         .foregroundStyle(Theme.accent)
                         .padding(.horizontal, 6)

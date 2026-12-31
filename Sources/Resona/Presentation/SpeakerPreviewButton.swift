@@ -202,17 +202,15 @@ struct SpeakerPreviewButton: View {
             && hasTrackAudio
     }
 
-    private var isChinese: Bool { settings.l10n.isChinese }
-
     private var playLabel: String {
-        isChinese ? "播放本句" : "Play this line"
+        settings.l10n.t("speaker.previewLine")
     }
 
     private var stopLabel: String {
-        isChinese ? "停止播放" : "Stop preview"
+        settings.l10n.t("speaker.stopPreview")
     }
 
     private var durationHint: String {
-        isChinese ? "播放本句音频几秒" : "Preview this line for a few seconds"
+        settings.l10n.t("speaker.previewHint")
     }
 }

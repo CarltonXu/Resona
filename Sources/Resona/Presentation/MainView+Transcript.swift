@@ -929,7 +929,7 @@ private struct SpeakerSummaryBar: View {
                     HStack(spacing: 4) {
                         Image(systemName: "person.2.fill")
                             .font(Theme.TypeScale.metaCaption)
-                        Text(l.isChinese ? "管理参会人 (\(speakers.count))" : "Manage (\(speakers.count))")
+                        Text(l.tf("speaker.manageCountLabel", speakers.count))
                             .font(Theme.TypeScale.metaMono)
                         Image(systemName: "chevron.down")
                             .font(Theme.TypeScale.microBadgeBold)
@@ -951,8 +951,8 @@ private struct SpeakerSummaryBar: View {
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
                 .fixedSize()
-                .help(l.isChinese ? "管理本场参会人" : "Manage participants in this recording")
-                .accessibilityLabel(l.isChinese ? "管理参会人，\(speakers.count) 人" : "Manage participants, \(speakers.count)")
+                .help(l.t("speaker.manageHelp"))
+                .accessibilityLabel(l.tf("speaker.manageCountLabel", speakers.count))
                 .sheet(isPresented: $showDirectory) {
                     SpeakerManagementSheet(
                         speakerFilterKey: $speakerFilterKey,
@@ -966,21 +966,10 @@ private struct SpeakerSummaryBar: View {
                 }
             }
 
-            if speakerFilterKey != nil {
-                Button(l.t("transcript.clearFilter")) {
-                    speakerFilterKey = nil
-                }
-                .buttonStyle(.plain)
-                .font(Theme.TypeScale.metaCaptionMedium)
-                .foregroundStyle(Theme.accent)
-                .padding(.horizontal, 6)
-                .fixedSize()
-            }
-
             Button {
                 _ = appState.undoSpeakerEdit()
             } label: {
-                Label(l.isChinese ? "撤销" : "Undo", systemImage: "arrow.uturn.backward")
+                Label(l.t("speaker.undoAction"), systemImage: "arrow.uturn.backward")
             }
             .buttonStyle(SoftButtonStyle())
             .controlSize(.small)
@@ -1037,6 +1026,9 @@ private struct SpeakerSummaryBar: View {
             .help(l.t("voiceprint.tagTitle"))
 
             if speakers.count > 1 {
+                Divider()
+                    .frame(height: 12)
+                    .opacity(0.4)
                 Button {
                     speakerFilterKey = isFiltered ? nil : speaker.id
                 } label: {
@@ -1045,6 +1037,8 @@ private struct SpeakerSummaryBar: View {
                           : "line.3.horizontal.decrease.circle")
                         .font(Theme.TypeScale.metaCaption)
                         .foregroundStyle(isFiltered ? color : .secondary)
+                        .padding(.horizontal, 2)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()

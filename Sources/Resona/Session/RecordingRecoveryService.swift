@@ -26,6 +26,13 @@ struct RecordingRecoveryReport {
             return result.title
         }
     }
+
+    var recoveredItems: [(id: String, title: String)] {
+        results.compactMap { result in
+            guard result.outcome == .recovered else { return nil }
+            return (result.recordingID, result.title)
+        }
+    }
 }
 
 /// Boundary for interrupted-recording discovery and result aggregation.

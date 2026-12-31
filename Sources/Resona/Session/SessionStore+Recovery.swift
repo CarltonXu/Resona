@@ -205,6 +205,10 @@ extension SessionStore {
     /// leftover `mic-part*.m4a` slices, backfills `endedAt`, and returns
     /// recovered recording titles for user notification.
     func recoverInterruptedRecordingsIfNeeded() async -> [String] {
+        await recoverInterruptedRecordingsWithIDsIfNeeded().map(\.title)
+    }
+
+    func recoverInterruptedRecordingsWithIDsIfNeeded() async -> [(id: String, title: String)] {
         let store = self.store
         let recoveryService = FileRecordingRecoveryService(repository: store)
         let report = await recoveryService.recoverAll { candidates in
@@ -239,7 +243,7 @@ extension SessionStore {
                 break
             }
         }
-        return report.recoveredTitles
+        return report.recoveredItems
     }
 
     private nonisolated static func recoverRecording(_ candidate: RecordingRecoveryCandidate, store: RecordingStore) throws {

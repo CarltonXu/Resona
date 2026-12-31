@@ -149,9 +149,17 @@ struct SettingsStoragePage: View {
                             }
                         }
                     } else if let msg = appState.backupStatusMessage {
-                        Text(msg)
-                            .font(Theme.TypeScale.toolbarActionRegular)
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: 10) {
+                            Text(msg)
+                                .font(Theme.TypeScale.toolbarActionRegular)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button(l.t("storage.openMainLibrary")) {
+                                appState.pet.openMainWindow()
+                            }
+                            .buttonStyle(SoftButtonStyle())
+                            .controlSize(.small)
+                        }
                     }
 
                     if appState.isMigratingStorage {

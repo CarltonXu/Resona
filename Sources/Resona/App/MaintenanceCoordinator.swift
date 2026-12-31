@@ -104,18 +104,16 @@ final class MaintenanceCoordinator {
             await Task.detached(priority: .utility) {
                 store.pruneEmptyInterruptedRecordings()
             }.value
-            let recoveredTitles = await self.session.recoverInterruptedRecordingsIfNeeded()
-            guard !recoveredTitles.isEmpty else { return }
+            let recovered = await self.session.recoverInterruptedRecordingsWithIDsIfNeeded()
+            guard !recovered.isEmpty else { return }
 
-            let latestTitle = recoveredTitles[0]
-            let latestID = await Task.detached(priority: .utility) {
-                store.list().first(where: { $0.title == latestTitle })?.id
-            }.value
+            let latestID = recovered[0].id
+            let latestTitle = recovered[0].title
             self.library.refresh()
-            self.setRecoveredSessionsNotice?((recoveredTitles.count, latestTitle, latestID))
+            self.setRecoveredSessionsNotice?((recovered.count, latestTitle, latestID))
             if self.settings.osNotificationsEnabled {
                 self.notifications.notifyRecovery(
-                    count: recoveredTitles.count,
+                    count: recovered.count,
                     latestTitle: latestTitle,
                     latestID: latestID,
                     isChinese: self.settings.l10n.isChinese

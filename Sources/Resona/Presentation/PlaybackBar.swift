@@ -9,6 +9,8 @@ struct PlaybackBar: View {
     @EnvironmentObject var library: LibraryStore
     let recording: Recording
     @ObservedObject var player: PlaybackController
+    var filteredSpeakerName: String? = nil
+    var onClearSpeakerFilter: (() -> Void)? = nil
 
     @State private var isEditingTitle = false
     @State private var titleDraft = ""
@@ -424,14 +426,33 @@ struct PlaybackBar: View {
 
                 HStack(spacing: 8) {
                     if player.isFilteredPlaybackActive {
-                        Label(l.t("playback.filteredMode"),
-                              systemImage: "line.3.horizontal.decrease.circle.fill")
-                            .font(Theme.TypeScale.metaCaptionSemibold)
+                        let labelText = filteredSpeakerName.map { l.tf("playback.filteredSpeaker", $0) }
+                            ?? l.t("playback.filteredMode")
+                        Button {
+                            onClearSpeakerFilter?()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "line.3.horizontal.decrease.circle.fill")
+                                    .font(Theme.TypeScale.metaCaptionSemibold)
+                                Text(labelText)
+                                    .font(Theme.TypeScale.metaCaptionSemibold)
+                                    .lineLimit(1)
+                                if onClearSpeakerFilter != nil {
+                                    Image(systemName: "xmark")
+                                        .font(Theme.TypeScale.microBadgeBold)
+                                        .opacity(0.75)
+                                }
+                            }
                             .foregroundStyle(Theme.accent)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
                             .background(Theme.accentTint, in: Capsule())
-                            .fixedSize()
+                            .overlay(Capsule().stroke(Theme.accentBorder, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                        .help(l.t("playback.clearFilteredHelp"))
+                        .fixedSize()
                     }
                     if player.hasAudio && AudioRouteInspector.currentOutputTransportKind() == .bluetooth {
                         Label(l.t("playback.bluetoothHint"),

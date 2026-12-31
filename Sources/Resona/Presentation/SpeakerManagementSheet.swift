@@ -170,13 +170,13 @@ struct SpeakerManagementSheet: View {
                 Button {
                     _ = appState.undoSpeakerEdit()
                 } label: {
-                    Label(l.isChinese ? "撤销" : "Undo", systemImage: "arrow.uturn.backward")
+                    Label(l.t("speaker.undoAction"), systemImage: "arrow.uturn.backward")
                 }
                 .buttonStyle(SoftButtonStyle())
                 .keyboardShortcut("z", modifiers: .command)
-                .help(l.isChinese ? "撤销最近一次参会人修改 (⌘Z)" : "Undo latest participant edit (⌘Z)")
+                .help(l.t("speaker.undoHelp"))
             }
-            Button(l.isChinese ? "完成" : "Done") { dismiss() }
+            Button(l.t("speaker.doneAction")) { dismiss() }
                 .buttonStyle(PrimaryPillButtonStyle())
         }
         .padding(.horizontal, 20)
@@ -189,7 +189,7 @@ struct SpeakerManagementSheet: View {
     private var leftMasterPane: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                Text(l.isChinese ? "参会人" : "Participants")
+                Text(l.t("speaker.participantsTitle"))
                     .font(Theme.TypeScale.sectionTitle)
                 Spacer()
                 if singleLineUnknownCount > 0 {
@@ -371,7 +371,7 @@ struct SpeakerManagementSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             Divider().opacity(0.55)
             HStack(spacing: 8) {
-                Text(l.isChinese ? "已选 \(selectedForMerge.count) 人" : "\(selectedForMerge.count) selected")
+                Text(l.tf("speaker.selectedPeopleCount", selectedForMerge.count))
                     .font(Theme.TypeScale.metaCaptionSemibold)
                     .foregroundStyle(Theme.accent)
                 Spacer()
@@ -384,7 +384,7 @@ struct SpeakerManagementSheet: View {
                 .pickerStyle(.menu)
                 .frame(maxWidth: 130)
 
-                Button(l.isChinese ? "合并" : "Merge") {
+                Button(l.t("speaker.mergeAction")) {
                     guard let target = speakers.first(where: { $0.id == mergeTargetID }) else { return }
                     let sources = selectedSpeakers.filter { $0.id != target.id }
                     guard selectedSpeakers.count >= 2, !sources.isEmpty else { return }
@@ -421,7 +421,7 @@ struct SpeakerManagementSheet: View {
                     floatingMoveBar
                 }
             } else {
-                Text(l.isChinese ? "选择左侧参会人查看与整理发言" : "Select a participant to view utterances")
+                Text(l.t("speaker.selectPrompt"))
                     .font(Theme.TypeScale.uiControl)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
@@ -640,7 +640,7 @@ struct SpeakerManagementSheet: View {
                                     }
                                 }
                                 Divider()
-                                Button(l.isChinese ? "设为待识别" : "Mark unidentified") {
+                                Button(l.t("speaker.markUnidentified")) {
                                     _ = appState.moveSpeakerSegments([segment.id], to: nil, newName: nil)
                                     selectedSegmentIDs.remove(segment.id)
                                     clearInvalidFilter()
@@ -669,12 +669,12 @@ struct SpeakerManagementSheet: View {
         VStack(spacing: 0) {
             Divider().opacity(0.55)
             HStack(spacing: 8) {
-                Text(l.isChinese ? "已选 \(selectedSegmentIDs.count) 条" : "\(selectedSegmentIDs.count) selected")
+                Text(l.tf("speaker.selectedLinesCount", selectedSegmentIDs.count))
                     .font(Theme.TypeScale.metaCaptionSemibold)
                     .foregroundStyle(Theme.accent)
 
                 Picker("", selection: $destinationSpeakerID) {
-                    Text(l.isChinese ? "移到已有…" : "Move to…").tag("")
+                    Text(l.t("speaker.moveToExisting")).tag("")
                     ForEach(speakers.filter { $0.id != selectedSpeakerID && $0.speakerID != nil }) { speaker in
                         Text(speaker.displayName).tag(speaker.id)
                     }
@@ -683,7 +683,7 @@ struct SpeakerManagementSheet: View {
                 .pickerStyle(.menu)
                 .frame(maxWidth: 130)
 
-                Button(l.isChinese ? "移过去" : "Move") {
+                Button(l.t("speaker.moveAction")) {
                     guard let target = speakers.first(where: { $0.id == destinationSpeakerID }) else { return }
                     if appState.moveSpeakerSegments(selectedSegmentIDs, to: target, newName: nil) {
                         selectedSegmentIDs.removeAll()
@@ -694,13 +694,13 @@ struct SpeakerManagementSheet: View {
                 .controlSize(.small)
                 .disabled(destinationSpeakerID.isEmpty)
 
-                TextField(l.isChinese ? "或输入新名字" : "Or new name", text: $newSpeakerName)
+                TextField(l.t("speaker.orNewName"), text: $newSpeakerName)
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.small)
                     .frame(width: 110)
 
                 if !newSpeakerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Button(l.isChinese ? "新建" : "Create") {
+                    Button(l.t("speaker.createAction")) {
                         let name = newSpeakerName.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !name.isEmpty else { return }
                         if appState.moveSpeakerSegments(selectedSegmentIDs, to: nil, newName: name) {
@@ -715,7 +715,7 @@ struct SpeakerManagementSheet: View {
 
                 Spacer()
 
-                Button(l.isChinese ? "待识别" : "Unidentified") {
+                Button(l.t("speaker.unidentifiedShort")) {
                     if appState.moveSpeakerSegments(selectedSegmentIDs, to: nil, newName: nil) {
                         selectedSegmentIDs.removeAll()
                         clearInvalidFilter()
