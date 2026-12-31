@@ -868,8 +868,38 @@ private struct SpeakerSummaryBar: View {
         HStack(spacing: 6) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
+                    if speakers.count > 1 {
+                        Button {
+                            speakerFilterKey = nil
+                        } label: {
+                            Text(l.tf("speaker.allCount", document.segments.count))
+                                .font(speakerFilterKey == nil ? Theme.TypeScale.metaCaptionSemibold : Theme.TypeScale.metaCaption)
+                                .foregroundStyle(speakerFilterKey == nil ? Theme.accent : .secondary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(speakerFilterKey == nil ? Theme.accentTint : Theme.subtleFill, in: Capsule())
+                                .overlay(Capsule().stroke(speakerFilterKey == nil ? Theme.accentBorder : Theme.hairline, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                    }
                     ForEach(stripSpeakers) { speaker in
                         speakerPill(speaker)
+                    }
+                    if speakers.count > stripSpeakers.count {
+                        Button {
+                            showDirectory = true
+                        } label: {
+                            Text(l.tf("speaker.moreCount", speakers.count - stripSpeakers.count))
+                                .font(Theme.TypeScale.metaCaptionMedium)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Theme.subtleFill, in: Capsule())
+                                .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
                     }
                 }
             }

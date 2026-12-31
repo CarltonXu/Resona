@@ -11,14 +11,17 @@ struct SpeakerManagementSheet: View {
     let onTag: (Segment) -> Void
     let onRecluster: (() -> Void)?
 
+    @State private var batchMergeMode = false
     @State private var selectedForMerge: Set<String> = []
     @State private var mergeTargetID = ""
-    @State private var showingMergeConfirmation = false
     @State private var selectedSpeakerID: String?
     @State private var selectedSegmentIDs: Set<UUID> = []
     @State private var destinationSpeakerID = ""
     @State private var newSpeakerName = ""
     @State private var hideSingleLineUnknown = false
+    @State private var utteranceQuery = ""
+    @State private var inlineNameDraft = ""
+    @FocusState private var inlineNameFocused: Bool
 
     private var l: L10n { settings.l10n }
 
@@ -53,11 +56,6 @@ struct SpeakerManagementSheet: View {
         return "recording:\(library.selectedRecording?.id ?? "")"
     }
 
-    private var mergeSegmentCount: Int {
-        let keys = Set(selectedSpeakers.filter { $0.id != mergeTargetID }.map(\.id))
-        return segments.filter { keys.contains(speakerKey(for: $0)) }.count
-    }
-
     private var activeSpeaker: SpeakerSummary? {
         guard let selectedSpeakerID else { return nil }
         return speakers.first { $0.id == selectedSpeakerID }
@@ -65,49 +63,53 @@ struct SpeakerManagementSheet: View {
 
     private var activeSegments: [Segment] {
         guard let activeSpeaker else { return [] }
-        return segments.filter { speakerKey(for: $0) == activeSpeaker.id }
+        let base = segments.filter { speakerKey(for: $0) == activeSpeaker.id }
+        let q = utteranceQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return base }
+        return base.filter { $0.text.localizedCaseInsensitiveContains(q) }
+    }
+
+    private var visibleSpeakers: [SpeakerSummary] {
+        guard hideSingleLineUnknown else { return speakers }
+        let visible = speakers.filter { $0.isEnrolledProfile || $0.segmentCount > 1 || $0.id == selectedSpeakerID }
+        return visible.isEmpty ? speakers : visible
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    SpeakerMergeSuggestions(
-                        speakers: speakers,
-                        segments: segments,
-                        onReview: { ids in
-                            showingMergeConfirmation = false
-                            mergeTargetID = ""
-                            selectedForMerge = ids.intersection(Set(speakers.filter { $0.speakerID != nil }.map(\.id)))
-                            setDefaultMergeTarget()
-                            showingMergeConfirmation = !selectedForMerge.isEmpty
-                        }
-                    )
-                    mergeSection
-                    Divider()
-                    HStack(alignment: .top, spacing: 16) {
-                        speakerList
-                            .frame(width: 300, alignment: .topLeading)
-                        Divider()
-                        if activeSpeaker != nil {
-                            utteranceSection
-                        } else {
-                            Text(l.isChinese ? "选择参会人查看发言" : "Select a participant to view utterances")
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, minHeight: 180, alignment: .topLeading)
-                        }
-                    }
+            Divider().opacity(0.6)
+
+            SpeakerMergeSuggestions(
+                speakers: speakers,
+                segments: segments,
+                onReview: { ids in
+                    batchMergeMode = true
+                    selectedForMerge = ids.intersection(Set(mergeTargets.map(\.id)))
+                    setDefaultMergeTarget()
                 }
-                .padding(20)
+            )
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+
+            HStack(alignment: .top, spacing: 14) {
+                leftMasterPane
+                    .frame(width: 280)
+                    .frame(maxHeight: .infinity)
+                rightDetailPane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .padding(16)
         }
-        .frame(width: 760, height: 560)
+        .frame(width: 840, height: 580)
         .background(Theme.window)
         .onAppear {
             if selectedSpeakerID == nil { selectedSpeakerID = speakers.first?.id }
+            syncInlineNameDraft()
             setDefaultMergeTarget()
+        }
+        .onChange(of: selectedSpeakerID) { _, _ in
+            syncInlineNameDraft()
         }
         .onChange(of: speakers.map(\.id)) { _, ids in
             let valid = Set(ids)
@@ -117,35 +119,53 @@ struct SpeakerManagementSheet: View {
                 selectedSegmentIDs.removeAll()
             }
             if !valid.contains(mergeTargetID) { mergeTargetID = "" }
+            syncInlineNameDraft()
             setDefaultMergeTarget()
         }
         .onChange(of: activeSegments.map(\.id)) { _, ids in
             selectedSegmentIDs = selectedSegmentIDs.intersection(Set(ids))
         }
         .onChange(of: speakerContextKey) { _, _ in
+            batchMergeMode = false
             selectedForMerge.removeAll()
             selectedSegmentIDs.removeAll()
             selectedSpeakerID = nil
             mergeTargetID = ""
-            showingMergeConfirmation = false
             destinationSpeakerID = ""
             newSpeakerName = ""
+            utteranceQuery = ""
             speakerFilterKey = nil
         }
     }
 
+    // MARK: - Header
+
     private var header: some View {
         HStack(spacing: 12) {
-            Image(systemName: "person.2.fill")
-                .foregroundStyle(Theme.accent)
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Theme.accentTint)
+                    .frame(width: 38, height: 38)
+                Image(systemName: "person.2.fill")
+                    .font(Theme.TypeScale.pageSubtitleTitle)
+                    .foregroundStyle(Theme.accent)
+            }
             VStack(alignment: .leading, spacing: 2) {
-                Text(l.isChinese ? "管理参会人" : "Manage participants")
+                Text(l.t("speaker.manageTitle"))
                     .font(Theme.TypeScale.pageTitle)
-                Text(l.isChinese ? "本场 · \(speakers.count) 人 · \(segments.count) 条发言" : "This recording · \(speakers.count) participants · \(segments.count) utterances")
+                Text(l.tf("speaker.manageSummary", speakers.count, segments.count))
                     .font(Theme.TypeScale.metaCaption)
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            if let onRecluster, speakers.count > 1 {
+                Button {
+                    onRecluster()
+                } label: {
+                    Label(l.t("speaker.recluster"), systemImage: "wand.and.stars")
+                }
+                .buttonStyle(SoftButtonStyle())
+            }
             if appState.canUndoSpeakerEdit {
                 Button {
                     _ = appState.undoSpeakerEdit()
@@ -153,93 +173,22 @@ struct SpeakerManagementSheet: View {
                     Label(l.isChinese ? "撤销" : "Undo", systemImage: "arrow.uturn.backward")
                 }
                 .buttonStyle(SoftButtonStyle())
-            .help(l.isChinese ? "撤销最近一次参会人修改" : "Undo the latest participant edit")
-            .accessibilityLabel(l.isChinese ? "撤销参会人修改" : "Undo participant edit")
+                .keyboardShortcut("z", modifiers: .command)
+                .help(l.isChinese ? "撤销最近一次参会人修改 (⌘Z)" : "Undo latest participant edit (⌘Z)")
             }
             Button(l.isChinese ? "完成" : "Done") { dismiss() }
-                .buttonStyle(SoftButtonStyle())
+                .buttonStyle(PrimaryPillButtonStyle())
         }
-        .padding(20)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+        .background(Theme.surface)
     }
 
-    @ViewBuilder
-    private var mergeSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(l.isChinese ? "合并参会人" : "Merge participants")
-                    .font(Theme.TypeScale.sectionTitle)
-                Spacer()
-                if !selectedForMerge.isEmpty {
-                    Text(l.isChinese ? "已选 \(selectedForMerge.count) 人" : "\(selectedForMerge.count) selected")
-                        .font(Theme.TypeScale.metaCaption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            if showingMergeConfirmation && !selectedForMerge.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(l.isChinese ? "确认时选择保留者；未勾选的人也可以作为目标。" : "Choose the person to keep; an unselected person can also be the target.")
-                        .font(Theme.TypeScale.toolbarActionRegular)
-                        .foregroundStyle(.secondary)
-                    Picker(l.isChinese ? "保留为" : "Keep as", selection: $mergeTargetID) {
-                        ForEach(mergeTargets) { speaker in
-                            Text(speaker.displayName).tag(speaker.id)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    HStack(spacing: 12) {
-                        Label(l.isChinese ? "影响 \(mergeSegmentCount) 条" : "Affects \(mergeSegmentCount) utterances", systemImage: "arrow.triangle.merge")
-                        Label(l.isChinese ? "仅本场" : "This recording only", systemImage: "rectangle.inset.filled")
-                    }
-                    .font(Theme.TypeScale.metaCaption)
-                    .foregroundStyle(.secondary)
-                    HStack {
-                        Button(l.t("action.cancel")) {
-                            showingMergeConfirmation = false
-                            mergeTargetID = ""
-                            setDefaultMergeTarget()
-                        }
-                        .buttonStyle(SoftButtonStyle())
-                        Spacer()
-                        Button(l.isChinese ? "确认合并" : "Confirm merge") {
-                            guard let target = speakers.first(where: { $0.id == mergeTargetID }) else { return }
-                            let sources = selectedSpeakers.filter { $0.id != target.id }
-                            guard selectedSpeakers.count >= 2 else { return }
-                            if sources.count >= 1,
-                               appState.mergeRecordingSpeakers(from: sources, to: target) {
-                                selectedForMerge.removeAll()
-                                showingMergeConfirmation = false
-                                mergeTargetID = ""
-                                setDefaultMergeTarget()
-                                clearInvalidFilter()
-                            }
-                        }
-                        .buttonStyle(PrimaryPillButtonStyle())
-                        .disabled(mergeTargetID.isEmpty || mergeSegmentCount == 0)
-                    }
-                }
-                .padding(12)
-                .background(Theme.accentTint, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            } else {
-                HStack {
-                    Text(l.isChinese ? "勾选来源后开始合并；列表会随逐字稿实时更新。" : "Select source speakers to start a merge; the list updates with the transcript.")
-                        .font(Theme.TypeScale.metaCaption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button(l.isChinese ? "合并所选" : "Merge selected") {
-                        mergeTargetID = ""
-                        setDefaultMergeTarget()
-                        showingMergeConfirmation = true
-                    }
-                    .buttonStyle(PrimaryPillButtonStyle())
-                    .disabled(selectedForMerge.count < 2)
-                }
-            }
-        }
-    }
+    // MARK: - Left Master Pane
 
-    private var speakerList: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
+    private var leftMasterPane: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
                 Text(l.isChinese ? "参会人" : "Participants")
                     .font(Theme.TypeScale.sectionTitle)
                 Spacer()
@@ -248,207 +197,548 @@ struct SpeakerManagementSheet: View {
                         .toggleStyle(.checkbox)
                         .font(Theme.TypeScale.metaCaption)
                 }
-            }
-            HStack(spacing: 8) {
-                if singleLineUnknownCount > 0 {
-                    Button(l.t("speaker.selectFragments")) {
-                        selectedForMerge.formUnion(speakers.filter { $0.speakerID != nil && !$0.isEnrolledProfile && $0.segmentCount == 1 }.map(\.id))
-                        setDefaultMergeTarget()
+                if mergeTargets.count >= 2 {
+                    Button(l.t(batchMergeMode ? "speaker.exitBatchMerge" : "speaker.batchMerge")) {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            batchMergeMode.toggle()
+                            if !batchMergeMode { selectedForMerge.removeAll() }
+                        }
                     }
                     .buttonStyle(SoftButtonStyle())
                     .controlSize(.small)
                 }
-                if let onRecluster, speakers.count > 1 {
-                    Button {
-                        onRecluster()
-                    } label: {
-                        Label(l.t("speaker.recluster"), systemImage: "wand.and.stars")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+
+            Divider().opacity(0.55)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    ForEach(visibleSpeakers) { speaker in
+                        speakerRow(speaker)
                     }
-                    .buttonStyle(SoftButtonStyle())
                 }
+                .padding(8)
             }
-            if activeSpeaker?.speakerID == nil {
-                Text(l.isChinese ? "待识别人物请在发言列表多选后单独移动" : "Move unidentified utterances individually from the utterance list")
-                    .font(Theme.TypeScale.metaCaption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            ForEach(visibleSpeakers) { speaker in
-                speakerRow(speaker)
+
+            if batchMergeMode {
+                mergeFooter
             }
         }
-    }
-
-    private var visibleSpeakers: [SpeakerSummary] {
-        guard hideSingleLineUnknown else { return speakers }
-        let visible = speakers.filter { $0.isEnrolledProfile || $0.segmentCount > 1 || $0.id == selectedSpeakerID }
-        return visible.isEmpty ? speakers : visible
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Theme.hairline, lineWidth: 1)
+        )
     }
 
     private func speakerRow(_ speaker: SpeakerSummary) -> some View {
         let isActive = selectedSpeakerID == speaker.id
         let isSelected = selectedForMerge.contains(speaker.id)
-        let representative = representativeSegment(for: speaker)
-        return HStack(spacing: 10) {
-            Button {
-                showingMergeConfirmation = false
-                mergeTargetID = ""
-                if isSelected { selectedForMerge.remove(speaker.id) }
-                else { selectedForMerge.insert(speaker.id) }
-                setDefaultMergeTarget()
-            } label: {
-                Image(systemName: isSelected ? "checkmark.square.fill" : "square")
-                    .foregroundStyle(isSelected ? Theme.accent : .secondary)
+        let rep = representativeSegment(for: speaker)
+        let color = speakerColor(for: speaker, rep: rep)
+        let share = segments.isEmpty ? 0.0 : Double(speaker.segmentCount) / Double(segments.count)
+        let others = mergeTargets.filter { $0.id != speaker.id }
+
+        return HStack(spacing: 9) {
+            if batchMergeMode {
+                Button {
+                    if isSelected { selectedForMerge.remove(speaker.id) }
+                    else { selectedForMerge.insert(speaker.id) }
+                    setDefaultMergeTarget()
+                } label: {
+                    Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                        .foregroundStyle(isSelected ? Theme.accent : .secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(speaker.speakerID == nil)
+                .accessibilityLabel(l.isChinese ? "选择合并 \(speaker.displayName)" : "Select \(speaker.displayName) to merge")
             }
-            .buttonStyle(.plain)
-            .help(speakerFilterKey == speaker.id
-                  ? (l.isChinese ? "清除筛选" : "Clear filter")
-                  : (l.isChinese ? "筛选此参会人" : "Filter this participant"))
-            .accessibilityLabel(speakerFilterKey == speaker.id
-                                ? (l.isChinese ? "清除参会人筛选" : "Clear participant filter")
-                                : (l.isChinese ? "筛选\(speaker.displayName)" : "Filter \(speaker.displayName)"))
-            .disabled(speaker.speakerID == nil)
-            .help(speaker.speakerID == nil
-                 ? (l.isChinese ? "待识别人物请在发言列表多选后移动" : "Move unidentified utterances from the utterance list")
-                 : "")
+
             Button {
                 selectedSpeakerID = speaker.id
                 selectedSegmentIDs.removeAll()
                 destinationSpeakerID = ""
             } label: {
-                HStack(spacing: 8) {
-                    Text(SpeakerAvatarFormatter.badgeText(speakerName: speaker.displayName, speakerID: speaker.speakerID, track: speaker.track, isChinese: l.isChinese))
-                        .font(Theme.TypeScale.microBadgeBold)
-                        .foregroundStyle(.white)
-                        .frame(width: 24, height: 24)
-                        .background(Theme.accent, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                HStack(spacing: 9) {
+                    Text(SpeakerAvatarFormatter.badgeText(
+                        speakerName: speaker.displayName,
+                        speakerID: speaker.speakerID,
+                        track: speaker.track,
+                        isChinese: l.isChinese
+                    ))
+                    .font(Theme.TypeScale.microBadgeBold)
+                    .foregroundStyle(color)
+                    .frame(width: 28, height: 28)
+                    .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .stroke(color.opacity(0.28), lineWidth: 1)
+                    )
+
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(speaker.displayName).font(Theme.TypeScale.listTitle)
-                        Text(l.isChinese ? "\(speaker.segmentCount) 条 · \(duration(for: speaker))" : "\(speaker.segmentCount) utterances · \(duration(for: speaker))")
+                        HStack(spacing: 5) {
+                            Text(speaker.displayName)
+                                .font(Theme.TypeScale.listTitleSemibold)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(l.t(speaker.isEnrolledProfile ? "speaker.enrolledBadge" : "speaker.localBadge"))
+                                .font(Theme.TypeScale.microBadge)
+                                .foregroundStyle(speaker.isEnrolledProfile ? Theme.accent : .secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    speaker.isEnrolledProfile ? Theme.accentTint : Theme.subtleFill,
+                                    in: Capsule()
+                                )
+                        }
+                        Text(l.isChinese
+                             ? "\(speaker.segmentCount) 条 · \(duration(for: speaker))"
+                             : "\(speaker.segmentCount) · \(duration(for: speaker))")
                             .font(Theme.TypeScale.metaMono)
                             .foregroundStyle(.secondary)
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Theme.hairline)
+                                Capsule().fill(color)
+                                    .frame(width: max(4, geo.size.width * share))
+                            }
+                        }
+                        .frame(height: 2.5)
+                        .padding(.top, 2)
                     }
                 }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            Spacer()
-            if let representative {
-                SpeakerPreviewButton(segment: representative)
+
+            Spacer(minLength: 4)
+
+            if let rep {
+                SpeakerPreviewButton(segment: rep)
                     .accessibilityLabel(l.isChinese ? "试听\(speaker.displayName)" : "Preview \(speaker.displayName)")
             }
-            Button {
-                speakerFilterKey = speakerFilterKey == speaker.id ? nil : speaker.id
+
+            Menu {
+                if !others.isEmpty && speaker.speakerID != nil {
+                    Menu(l.t("speaker.mergeIntoShort")) {
+                        ForEach(others) { target in
+                            Button(target.displayName) {
+                                _ = appState.mergeRecordingSpeakers(from: [speaker], to: target)
+                                clearInvalidFilter()
+                            }
+                        }
+                    }
+                }
+                Button {
+                    speakerFilterKey = speakerFilterKey == speaker.id ? nil : speaker.id
+                } label: {
+                    Label(
+                        l.t(speakerFilterKey == speaker.id ? "transcript.clearFilter" : "transcript.filterSpeaker"),
+                        systemImage: "line.3.horizontal.decrease.circle"
+                    )
+                }
+                if let rep {
+                    Divider()
+                    Button {
+                        dismiss()
+                        DispatchQueue.main.async { onTag(rep) }
+                    } label: {
+                        Label(l.t("voiceprint.tagTitle"), systemImage: "person.crop.circle.badge.plus")
+                    }
+                }
             } label: {
-                Image(systemName: speakerFilterKey == speaker.id ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                    .foregroundStyle(speakerFilterKey == speaker.id ? Theme.accent : .secondary)
+                Image(systemName: "ellipsis")
+                    .font(Theme.TypeScale.metaCaptionSemibold)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+        }
+        .padding(9)
+        .background(isActive ? Theme.accentTint : Theme.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(isActive ? Theme.accentBorder : Color.clear, lineWidth: 1)
+        )
+    }
+
+    private var mergeFooter: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider().opacity(0.55)
+            HStack(spacing: 8) {
+                Text(l.isChinese ? "已选 \(selectedForMerge.count) 人" : "\(selectedForMerge.count) selected")
+                    .font(Theme.TypeScale.metaCaptionSemibold)
+                    .foregroundStyle(Theme.accent)
+                Spacer()
+                Picker("", selection: $mergeTargetID) {
+                    ForEach(mergeTargets) { speaker in
+                        Text(speaker.displayName).tag(speaker.id)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(maxWidth: 130)
+
+                Button(l.isChinese ? "合并" : "Merge") {
+                    guard let target = speakers.first(where: { $0.id == mergeTargetID }) else { return }
+                    let sources = selectedSpeakers.filter { $0.id != target.id }
+                    guard selectedSpeakers.count >= 2, !sources.isEmpty else { return }
+                    if appState.mergeRecordingSpeakers(from: sources, to: target) {
+                        selectedForMerge.removeAll()
+                        batchMergeMode = false
+                        mergeTargetID = ""
+                        setDefaultMergeTarget()
+                        clearInvalidFilter()
+                    }
+                }
+                .buttonStyle(PrimaryPillButtonStyle())
+                .controlSize(.small)
+                .disabled(selectedForMerge.count < 2 || mergeTargetID.isEmpty)
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
+        }
+        .background(Theme.accentTint.opacity(0.5))
+    }
+
+    // MARK: - Right Detail Pane
+
+    @ViewBuilder
+    private var rightDetailPane: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let activeSpeaker {
+                identityCard(for: activeSpeaker)
+                Divider().opacity(0.55)
+                utteranceToolbar(for: activeSpeaker)
+                Divider().opacity(0.45)
+                utteranceList
+                if !selectedSegmentIDs.isEmpty {
+                    floatingMoveBar
+                }
+            } else {
+                Text(l.isChinese ? "选择左侧参会人查看与整理发言" : "Select a participant to view utterances")
+                    .font(Theme.TypeScale.uiControl)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            }
+        }
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Theme.hairline, lineWidth: 1)
+        )
+    }
+
+    private func identityCard(for speaker: SpeakerSummary) -> some View {
+        let rep = representativeSegment(for: speaker)
+        let color = speakerColor(for: speaker, rep: rep)
+        let others = mergeTargets.filter { $0.id != speaker.id }
+        let isFiltered = speakerFilterKey == speaker.id
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Text(SpeakerAvatarFormatter.badgeText(
+                    speakerName: speaker.displayName,
+                    speakerID: speaker.speakerID,
+                    track: speaker.track,
+                    isChinese: l.isChinese
+                ))
+                .font(Theme.TypeScale.uiControlSemibold)
+                .foregroundStyle(color)
+                .frame(width: 34, height: 34)
+                .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        TextField(l.t("voiceprint.name"), text: $inlineNameDraft)
+                            .textFieldStyle(.plain)
+                            .font(Theme.TypeScale.pageSubtitleTitle)
+                            .focused($inlineNameFocused)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(inlineNameFocused ? Theme.window : Theme.subtleFill,
+                                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(inlineNameFocused ? Theme.accent : Color.clear, lineWidth: 1)
+                            )
+                            .onSubmit { commitInlineRename(for: speaker, rep: rep) }
+                            .frame(maxWidth: 200)
+
+                        Text(l.t(speaker.isEnrolledProfile ? "speaker.enrolledBadge" : "speaker.localBadge"))
+                            .font(Theme.TypeScale.microBadge)
+                            .foregroundStyle(speaker.isEnrolledProfile ? Theme.accent : .secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                speaker.isEnrolledProfile ? Theme.accentTint : Theme.subtleFill,
+                                in: Capsule()
+                            )
+                    }
+                    Text("\(speaker.track.displayName(l)) · \(speaker.segmentCount) \(l.isChinese ? "条" : "lines") · \(duration(for: speaker))")
+                        .font(Theme.TypeScale.metaCaption)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 6)
+                }
+
+                Spacer()
+
+                Button {
+                    speakerFilterKey = isFiltered ? nil : speaker.id
+                } label: {
+                    Label(
+                        l.t(isFiltered ? "speaker.filteredInTranscript" : "speaker.filterInTranscript"),
+                        systemImage: isFiltered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle"
+                    )
+                }
+                .buttonStyle(SoftButtonStyle())
+                .controlSize(.small)
+                .foregroundStyle(isFiltered ? Theme.accent : .primary)
+            }
+
+            HStack(spacing: 8) {
+                if !appState.voiceprints.profiles.isEmpty, let rep {
+                    Menu {
+                        ForEach(appState.voiceprints.profiles) { profile in
+                            Button(profile.name) {
+                                appState.tagSpeaker(
+                                    for: rep,
+                                    existingProfileID: profile.id,
+                                    name: profile.name,
+                                    role: profile.role,
+                                    relationship: profile.relationship,
+                                    notes: profile.notes,
+                                    applyToCluster: true
+                                )
+                            }
+                        }
+                    } label: {
+                        Label(l.t("speaker.linkProfilePrompt"), systemImage: "person.crop.circle.badge.checkmark")
+                            .font(Theme.TypeScale.metaCaptionMedium)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+
+                if !speaker.isEnrolledProfile, speaker.hasVoiceprint, let rep {
+                    Button {
+                        appState.tagSpeaker(
+                            for: rep,
+                            existingProfileID: nil,
+                            name: speaker.displayName,
+                            role: speaker.role ?? "",
+                            relationship: "",
+                            notes: "",
+                            applyToCluster: true,
+                            enrollSingleSegment: true
+                        )
+                    } label: {
+                        Label(l.t("speaker.saveToVoiceprint"), systemImage: "waveform.badge.plus")
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                    .controlSize(.small)
+                }
+
+                if !others.isEmpty && speaker.speakerID != nil {
+                    Menu {
+                        ForEach(others) { target in
+                            Button(target.displayName) {
+                                _ = appState.mergeRecordingSpeakers(from: [speaker], to: target)
+                                clearInvalidFilter()
+                            }
+                        }
+                    } label: {
+                        Label(l.t("speaker.mergeIntoShort"), systemImage: "arrow.triangle.merge")
+                            .font(Theme.TypeScale.metaCaptionMedium)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+                Spacer()
+            }
+        }
+        .padding(14)
+    }
+
+    private func utteranceToolbar(for speaker: SpeakerSummary) -> some View {
+        let allSelected = !activeSegments.isEmpty && activeSegments.allSatisfy { selectedSegmentIDs.contains($0.id) }
+        return HStack(spacing: 10) {
+            Button {
+                if allSelected {
+                    selectedSegmentIDs.removeAll()
+                } else {
+                    selectedSegmentIDs = Set(activeSegments.map(\.id))
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: allSelected ? "checkmark.square.fill" : "square")
+                        .foregroundStyle(allSelected ? Theme.accent : .secondary)
+                    Text(l.t(allSelected ? "speaker.deselectAll" : "speaker.selectAll"))
+                        .font(Theme.TypeScale.metaCaptionMedium)
+                }
             }
             .buttonStyle(.plain)
-            if let representative {
-                Button {
-                    dismiss()
-                    DispatchQueue.main.async { onTag(representative) }
-                } label: {
-                    Image(systemName: "pencil")
-                }
-                .buttonStyle(.plain)
-                .help(l.isChinese ? "编辑\(speaker.displayName)" : "Edit \(speaker.displayName)")
-                .accessibilityLabel(l.isChinese ? "编辑\(speaker.displayName)" : "Edit \(speaker.displayName)")
-            }
+
+            Text("(\(activeSegments.count))")
+                .font(Theme.TypeScale.metaMono)
+                .foregroundStyle(.secondary)
+
+            Spacer()
+
+            TextField(l.t("speaker.filterUtterancesPlaceholder"), text: $utteranceQuery)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .frame(width: 190)
         }
-        .padding(10)
-        .background(isActive ? Theme.accentTint : Theme.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Theme.subtleFill.opacity(0.5))
     }
 
-    @ViewBuilder
-    private var utteranceSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(l.isChinese ? "发言列表" : "Utterances")
-                    .font(Theme.TypeScale.sectionTitle)
-                Spacer()
-                Text(l.isChinese ? "已选 \(selectedSegmentIDs.count) 条" : "\(selectedSegmentIDs.count) selected")
-                    .font(Theme.TypeScale.metaCaption)
-                    .foregroundStyle(.secondary)
-            }
-            batchMoveBar
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(activeSegments) { segment in
-                        HStack(spacing: 8) {
-                            Button {
-                                if selectedSegmentIDs.contains(segment.id) { selectedSegmentIDs.remove(segment.id) }
-                                else { selectedSegmentIDs.insert(segment.id) }
+    private var utteranceList: some View {
+        let others = speakers.filter { $0.id != selectedSpeakerID && $0.speakerID != nil }
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 4) {
+                ForEach(activeSegments) { segment in
+                    let isChecked = selectedSegmentIDs.contains(segment.id)
+                    HStack(alignment: .top, spacing: 8) {
+                        Button {
+                            if isChecked { selectedSegmentIDs.remove(segment.id) }
+                            else { selectedSegmentIDs.insert(segment.id) }
+                        } label: {
+                            Image(systemName: isChecked ? "checkmark.square.fill" : "square")
+                                .foregroundStyle(isChecked ? Theme.accent : .secondary)
+                                .padding(.top, 2)
+                        }
+                        .buttonStyle(.plain)
+
+                        SpeakerPreviewButton(segment: segment)
+                            .padding(.top, 1)
+
+                        Text(segment.timeLabel)
+                            .font(Theme.TypeScale.metaMono)
+                            .foregroundStyle(.tertiary)
+                            .padding(.top, 2)
+
+                        Text(segment.text)
+                            .font(Theme.TypeScale.uiControl)
+                            .lineLimit(3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        if !others.isEmpty {
+                            Menu {
+                                ForEach(others) { target in
+                                    Button(target.displayName) {
+                                        _ = appState.moveSpeakerSegments([segment.id], to: target, newName: nil)
+                                        selectedSegmentIDs.remove(segment.id)
+                                        clearInvalidFilter()
+                                    }
+                                }
+                                Divider()
+                                Button(l.isChinese ? "设为待识别" : "Mark unidentified") {
+                                    _ = appState.moveSpeakerSegments([segment.id], to: nil, newName: nil)
+                                    selectedSegmentIDs.remove(segment.id)
+                                    clearInvalidFilter()
+                                }
                             } label: {
-                                Image(systemName: selectedSegmentIDs.contains(segment.id) ? "checkmark.square.fill" : "square")
-                                    .foregroundStyle(selectedSegmentIDs.contains(segment.id) ? Theme.accent : .secondary)
+                                Text(l.t("speaker.reassignTo"))
+                                    .font(Theme.TypeScale.metaCaption)
+                                    .foregroundStyle(.secondary)
                             }
-                            .buttonStyle(.plain)
-                            SpeakerPreviewButton(segment: segment)
-                            Text("\(segment.timeLabel)  \(segment.text)")
-                                .font(Theme.TypeScale.toolbarActionRegular)
-                                .lineLimit(2)
-                            Spacer()
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
                         }
-                        .padding(.vertical, 3)
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(isChecked ? Theme.accentTint : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
             }
-            .frame(height: 300)
+            .padding(10)
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private var floatingMoveBar: some View {
+        VStack(spacing: 0) {
+            Divider().opacity(0.55)
+            HStack(spacing: 8) {
+                Text(l.isChinese ? "已选 \(selectedSegmentIDs.count) 条" : "\(selectedSegmentIDs.count) selected")
+                    .font(Theme.TypeScale.metaCaptionSemibold)
+                    .foregroundStyle(Theme.accent)
+
+                Picker("", selection: $destinationSpeakerID) {
+                    Text(l.isChinese ? "移到已有…" : "Move to…").tag("")
+                    ForEach(speakers.filter { $0.id != selectedSpeakerID && $0.speakerID != nil }) { speaker in
+                        Text(speaker.displayName).tag(speaker.id)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(maxWidth: 130)
+
+                Button(l.isChinese ? "移过去" : "Move") {
+                    guard let target = speakers.first(where: { $0.id == destinationSpeakerID }) else { return }
+                    if appState.moveSpeakerSegments(selectedSegmentIDs, to: target, newName: nil) {
+                        selectedSegmentIDs.removeAll()
+                        clearInvalidFilter()
+                    }
+                }
+                .buttonStyle(PrimaryPillButtonStyle())
+                .controlSize(.small)
+                .disabled(destinationSpeakerID.isEmpty)
+
+                TextField(l.isChinese ? "或输入新名字" : "Or new name", text: $newSpeakerName)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                    .frame(width: 110)
+
+                if !newSpeakerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button(l.isChinese ? "新建" : "Create") {
+                        let name = newSpeakerName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !name.isEmpty else { return }
+                        if appState.moveSpeakerSegments(selectedSegmentIDs, to: nil, newName: name) {
+                            selectedSegmentIDs.removeAll()
+                            newSpeakerName = ""
+                            clearInvalidFilter()
+                        }
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                    .controlSize(.small)
+                }
+
+                Spacer()
+
+                Button(l.isChinese ? "待识别" : "Unidentified") {
+                    if appState.moveSpeakerSegments(selectedSegmentIDs, to: nil, newName: nil) {
+                        selectedSegmentIDs.removeAll()
+                        clearInvalidFilter()
+                    }
+                }
+                .buttonStyle(SoftButtonStyle())
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(Theme.accentTint.opacity(0.6))
         }
     }
 
-    @ViewBuilder
-    private var batchMoveBar: some View {
-        if !selectedSegmentIDs.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Picker(l.isChinese ? "移到" : "Move to", selection: $destinationSpeakerID) {
-                        Text(l.isChinese ? "选择人物" : "Choose person").tag("")
-                        ForEach(speakers.filter { $0.id != selectedSpeakerID && $0.speakerID != nil }) { speaker in
-                            Text(speaker.displayName).tag(speaker.id)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    HStack {
-                        TextField(l.isChinese ? "输入新名字" : "New name", text: $newSpeakerName)
-                            .textFieldStyle(.roundedBorder)
-                        Button(l.isChinese ? "移到所选人物" : "Move to person") {
-                            guard let target = speakers.first(where: { $0.id == destinationSpeakerID }) else { return }
-                            if appState.moveSpeakerSegments(selectedSegmentIDs, to: target, newName: nil) {
-                                selectedSegmentIDs.removeAll()
-                                clearInvalidFilter()
-                            }
-                        }
-                        .buttonStyle(SoftButtonStyle())
-                        .disabled(destinationSpeakerID.isEmpty)
-                        .help(l.isChinese ? "将选中发言移到所选人物" : "Move selected utterances to the chosen person")
-                    }
-                    HStack {
-                        Button(l.isChinese ? "新建本场人物" : "Create local person") {
-                            let name = newSpeakerName.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !name.isEmpty else { return }
-                            if appState.moveSpeakerSegments(selectedSegmentIDs, to: nil, newName: name) {
-                                selectedSegmentIDs.removeAll()
-                                newSpeakerName = ""
-                                clearInvalidFilter()
-                            }
-                        }
-                        .buttonStyle(SoftButtonStyle())
-                        Button(l.isChinese ? "设为待识别" : "Mark unidentified") {
-                            if appState.moveSpeakerSegments(selectedSegmentIDs, to: nil, newName: nil) {
-                                selectedSegmentIDs.removeAll()
-                                clearInvalidFilter()
-                            }
-                        }
-                        .buttonStyle(SoftButtonStyle())
-                    }
-                }
-                .padding(12)
-                .background(Theme.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }
-    }
+    // MARK: - Helpers
 
     private func speakerKey(for segment: Segment) -> String {
         segment.speakerID ?? "__track_\(segment.track.rawValue)"
+    }
+
+    private func speakerColor(for speaker: SpeakerSummary, rep: Segment?) -> Color {
+        if let rep { return Theme.speakerColor(for: rep) }
+        return speaker.track == .mic ? Theme.memoAccent : Theme.accent
     }
 
     private func representativeSegment(for speaker: SpeakerSummary) -> Segment? {
@@ -456,15 +746,39 @@ struct SpeakerManagementSheet: View {
     }
 
     private func duration(for speaker: SpeakerSummary) -> String {
-        let seconds = segments.filter { speakerKey(for: $0) == speaker.id }
-            .reduce(0) { $0 + max(0, $1.end - $1.start) }
+        let seconds = durationSeconds(for: speaker)
         return seconds >= 60 ? String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60) : String(format: "%.1fs", seconds)
+    }
+
+    private func durationSeconds(for speaker: SpeakerSummary) -> Double {
+        segments.filter { speakerKey(for: $0) == speaker.id }
+            .reduce(0) { $0 + max(0, $1.end - $1.start) }
+    }
+
+    private func syncInlineNameDraft() {
+        inlineNameDraft = activeSpeaker?.displayName ?? ""
+    }
+
+    private func commitInlineRename(for speaker: SpeakerSummary, rep: Segment?) {
+        let trimmed = inlineNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != speaker.displayName, let rep else {
+            syncInlineNameDraft()
+            return
+        }
+        appState.tagSpeaker(
+            for: rep,
+            existingProfileID: speaker.isEnrolledProfile ? speaker.speakerID : nil,
+            name: trimmed,
+            role: speaker.role ?? "",
+            relationship: "",
+            notes: "",
+            applyToCluster: true
+        )
     }
 
     private func setDefaultMergeTarget() {
         guard !selectedForMerge.isEmpty else { mergeTargetID = ""; return }
-        if showingMergeConfirmation,
-           speakers.contains(where: { $0.id == mergeTargetID && $0.speakerID != nil }) {
+        if speakers.contains(where: { $0.id == mergeTargetID && $0.speakerID != nil }) {
             return
         }
         let chosen = selectedSpeakers
@@ -472,11 +786,6 @@ struct SpeakerManagementSheet: View {
             .filter(\.isEnrolledProfile)
             .max { durationSeconds(for: $0) < durationSeconds(for: $1) }
         mergeTargetID = (preferred ?? chosen.max { durationSeconds(for: $0) < durationSeconds(for: $1) })?.id ?? ""
-    }
-
-    private func durationSeconds(for speaker: SpeakerSummary) -> Double {
-        segments.filter { speakerKey(for: $0) == speaker.id }
-            .reduce(0) { $0 + max(0, $1.end - $1.start) }
     }
 
     private func clearInvalidFilter() {
