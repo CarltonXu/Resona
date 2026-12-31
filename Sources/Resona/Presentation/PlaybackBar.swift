@@ -308,6 +308,7 @@ struct PlaybackBar: View {
                         } label: {
                             Label(l.t("action.delete"), systemImage: "trash")
                         }
+                        .disabled(!appState.canDeleteRecording(recording))
                     } label: {
                         Image(systemName: "ellipsis")
                             .font(Theme.TypeScale.uiControlSemibold)

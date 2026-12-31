@@ -505,6 +505,7 @@ extension MainView {
         Button(l.t("action.delete"), role: .destructive) {
             library.deletingRecording = recording
         }
+        .disabled(!appState.canDeleteRecording(recording))
     }
 
     private var selectionBinding: Binding<String?> {

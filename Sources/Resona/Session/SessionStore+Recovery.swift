@@ -237,7 +237,8 @@ extension SessionStore {
         }
         for result in report.results {
             if case let .recoverable(reason) = result.outcome {
-                let message = settings.l10n.tf("session.persistenceFailed", "\(result.title): \(reason)")
+                let detail = SessionLifecycle.normalizedFailureDetail("\(result.title): \(reason)")
+                let message = settings.l10n.tf("session.persistenceFailed", detail)
                 persistenceNotice = message
                 onError?(message)
                 break

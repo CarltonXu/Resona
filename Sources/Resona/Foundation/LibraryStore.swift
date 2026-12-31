@@ -55,6 +55,7 @@ final class LibraryStore: ObservableObject {
     var onSelectionChanged: (() -> Void)?
     var onError: ((String) -> Void)?
     var onRecordingDeleted: ((String) -> Void)?
+    var canDeleteRecording: ((Recording) -> Bool)?
 
     private let store: RecordingStore
     private let settings: AppSettings
@@ -727,6 +728,11 @@ final class LibraryStore: ObservableObject {
     }
 
     func delete(_ recording: Recording) {
+        if let canDeleteRecording, !canDeleteRecording(recording) {
+            deletingRecording = nil
+            onError?(settings.l10n.t("action.deleteBlockedActive"))
+            return
+        }
         let wasSelected = selectedRecordingID == recording.id
         artifactCache.removeValue(forKey: recording.id)
         artifactCacheOrder.removeAll { $0 == recording.id }

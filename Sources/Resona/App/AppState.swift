@@ -394,6 +394,9 @@ final class AppState: ObservableObject {
             self.speakerEditHistory.removeAll { $0.recordingID == deletedID }
             self.invalidateVoiceprintScan()
         }
+        library.canDeleteRecording = { [weak self] recording in
+            self?.canDeleteRecording(recording) ?? true
+        }
         intelligence.onError = { [weak self] message in
             self?.lastError = message
         }
@@ -719,6 +722,16 @@ final class AppState: ObservableObject {
     var hasWorkBlockingTermination: Bool {
         SessionPolicy.isSessionBusy(state: session.state, isImportingMedia: session.isImportingMedia)
             || session.isFinalizing || maintenanceCoordinator.isRecovering || isBackupBusy || isMigratingStorage
+    }
+
+    func canDeleteRecording(_ recording: Recording) -> Bool {
+        if session.ownsRecording(id: recording.id) {
+            return false
+        }
+        if videoWatch.isActive && session.currentRecording?.id == recording.id {
+            return false
+        }
+        return true
     }
 
     func confirmUpdateRestart() -> Bool {

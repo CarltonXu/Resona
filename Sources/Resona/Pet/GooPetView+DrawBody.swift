@@ -152,65 +152,66 @@ extension GooPetView {
         let tall = mood.isYawning ? 1.0 : 0.0
         let mode = outfitHeadphoneMode
 
-        // Headband: crisp layered metallic/matte band, hidden cleanly whenever
-        // a hat or fur hood covers the crown.
+        // Headband: classic bright cyan over-ear arch with crisp top highlight,
+        // hidden cleanly whenever a hat or fur hood covers the crown.
         if mode == .bareCrown {
             let bandCenter = PetPoint(x: c.x + turn * r * 0.35,
                                       y: c.y - (1 - squashY) * r * 0.5)
-            let arcRadius = r * 1.04 * (0.72 + 0.28 * squashY) * (1 + tall * 0.1)
+            let arcRadius = r * 1.05 * (0.72 + 0.28 * squashY) * (1 + tall * 0.1)
             let band = CGMutablePath()
             band.addArc(center: pt(bandCenter),
                         radius: arcRadius,
-                        startAngle: .pi * 0.08, endAngle: .pi * 0.92,
+                        startAngle: .pi * 0.07, endAngle: .pi * 0.93,
                         clockwise: false)
             bandLayer.path = band
-            bandLayer.lineWidth = max(2.5, r * 0.14)
+            bandLayer.lineWidth = max(3.0, r * 0.18)
 
             let highlight = CGMutablePath()
             highlight.addArc(center: pt(bandCenter),
-                             radius: arcRadius + r * 0.025,
+                             radius: arcRadius + r * 0.032,
                              startAngle: .pi * 0.18, endAngle: .pi * 0.82,
                              clockwise: false)
             bandHighlightLayer.path = highlight
-            bandHighlightLayer.lineWidth = max(1.0, r * 0.035)
+            bandHighlightLayer.lineWidth = max(1.2, r * 0.045)
         } else {
             bandLayer.path = nil
             bandHighlightLayer.path = nil
         }
 
-        // Over-ear headphone cups: plush earpad cushion + metallic housing + center cap.
+        // Thick sculpted over-ear headphone cups: plump ice-cyan earpad cushion
+        // + rich cyan dome housing + upper gloss highlight + driver medallion.
         let cupY: Double
         let cupScaleX: Double
         let cupScaleY: Double
         switch mode {
         case .fullHood:
             cupY = c.y - r * 0.08 * squashY
-            cupScaleX = 0.14
-            cupScaleY = 0.22
+            cupScaleX = 0.19
+            cupScaleY = 0.27
         case .crownHat:
             cupY = c.y - r * 0.02 * squashY
-            cupScaleX = 0.17
-            cupScaleY = 0.27
-        case .bareCrown:
-            cupY = c.y + r * 0.10 * squashY
-            cupScaleX = 0.21
+            cupScaleX = 0.24
             cupScaleY = 0.33
+        case .bareCrown:
+            cupY = c.y + r * 0.09 * squashY
+            cupScaleX = 0.30
+            cupScaleY = 0.39
         }
 
-        let squeezeL = max(0.35, PetFaceTurn.turned(x: -0.95, y: 0, turn: turn).squeeze)
-        let squeezeR = max(0.35, PetFaceTurn.turned(x: 0.95, y: 0, turn: turn).squeeze)
-        let cupOffsetX = mode == .bareCrown ? r * 1.00 : r * 0.93
+        let squeezeL = max(0.42, PetFaceTurn.turned(x: -0.95, y: 0, turn: turn).squeeze)
+        let squeezeR = max(0.42, PetFaceTurn.turned(x: 0.95, y: 0, turn: turn).squeeze)
+        let cupOffsetX = mode == .bareCrown ? r * 1.03 : r * 0.95
         let cupCenterL = PetPoint(x: c.x - cupOffsetX + turn * r * 0.3, y: cupY)
         let cupCenterR = PetPoint(x: c.x + cupOffsetX + turn * r * 0.3, y: cupY)
 
         let isHearing = (state.isRecording && !state.isPaused) || state.isWhispering || state.isWatching
         let activeLevel = isHearing ? min(1.0, state.level * 1.8) : 0.0
         let ringOpacity: Float = {
-            if (state.isRecording && !state.isPaused) || state.isWhispering { return 0.96 }
-            if state.isWatching { return 0.68 }
+            if (state.isRecording && !state.isPaused) || state.isWhispering { return 0.95 }
+            if state.isWatching { return 0.70 }
             return 0
         }()
-        let spinSpeed = 2.6 + activeLevel * 3.8
+        let spinSpeed = 2.8 + activeLevel * 3.8
         let spinAngle = clock * spinSpeed
 
         let sides: [(
@@ -219,63 +220,88 @@ extension GooPetView {
             sideSign: Double,
             cushion: CAShapeLayer,
             cup: CAShapeLayer,
+            gloss: CAShapeLayer,
             core: CAShapeLayer,
             persp: CALayer,
+            glow: CAShapeLayer,
             grad: CAGradientLayer,
             mask: CAShapeLayer
         )] = [
-            (cupCenterL, squeezeL, -1.0, cupCushionL, cupL, cupCoreL, ringPerspectiveL, ringGradientL, ringMaskL),
-            (cupCenterR, squeezeR, 1.0, cupCushionR, cupR, cupCoreR, ringPerspectiveR, ringGradientR, ringMaskR),
+            (cupCenterL, squeezeL, -1.0, cupCushionL, cupL, cupHighlightL, cupCoreL, ringPerspectiveL, ringGlowL, ringGradientL, ringMaskL),
+            (cupCenterR, squeezeR, 1.0, cupCushionR, cupR, cupHighlightR, cupCoreR, ringPerspectiveR, ringGlowR, ringGradientR, ringMaskR),
         ]
 
         for s in sides {
             let rx = r * cupScaleX * s.squeeze
             let ry = r * cupScaleY
-            let innerShift = -s.sideSign * rx * 0.16
-            s.cushion.path = ellipse(PetPoint(x: s.center.x + innerShift, y: s.center.y), rx * 1.06, ry * 1.05)
-            s.cup.path = ellipse(s.center, rx * 0.94, ry * 0.94)
-            s.core.path = ellipse(s.center, rx * 0.46, ry * 0.48)
+            // Inner cushion hugs the face; outer cyan dome protrudes outward for genuine thick depth.
+            let innerShift = -s.sideSign * rx * 0.24
+            let outerShift = s.sideSign * rx * 0.14
+            let domeCenter = PetPoint(x: s.center.x + outerShift, y: s.center.y)
 
-            // 3D colorful rotating halo ring on both earcups when hearing/listening
+            s.cushion.path = ellipse(PetPoint(x: s.center.x + innerShift, y: s.center.y), rx * 0.98, ry * 1.05)
+            s.cup.path = ellipse(domeCenter, rx * 0.88, ry * 0.94)
+            s.core.path = ellipse(PetPoint(x: domeCenter.x + s.sideSign * rx * 0.12, y: domeCenter.y),
+                                  rx * 0.42, ry * 0.45)
+
+            let highlightArc = CGMutablePath()
+            let scaleT = CGAffineTransform(translationX: pt(domeCenter).x, y: pt(domeCenter).y)
+                .scaledBy(x: rx * 0.64, y: ry * 0.72)
+            highlightArc.addArc(center: .zero, radius: 1.0,
+                                startAngle: .pi * 0.68, endAngle: .pi * 1.18,
+                                clockwise: false, transform: scaleT)
+            s.gloss.path = highlightArc
+            s.gloss.lineWidth = max(1.1, r * 0.045)
+
+            // 3D foreshortened colorful rotating halo hugging the exact elliptical perimeter of each thick earcup
             if ringOpacity > 0 {
-                let ringDiameter = ry * 1.82 * (1.0 + 0.07 * activeLevel)
+                let ringDiameter = ry * 2.28 * (1.0 + 0.08 * activeLevel)
                 let ringBounds = CGRect(x: 0, y: 0, width: ringDiameter, height: ringDiameter)
+                let aspectX = CGFloat(min(0.85, max(0.46, (rx * 1.24) / max(1, ry))))
                 s.persp.opacity = ringOpacity
                 s.persp.bounds = ringBounds
-                s.persp.position = pt(s.center)
+                s.persp.position = pt(domeCenter)
 
                 var t = CATransform3DIdentity
-                t.m34 = -1.0 / 220.0
-                let yawAngle = s.sideSign * (0.98 - (1.0 - s.squeeze) * 0.25)
-                t = CATransform3DRotate(t, CGFloat(yawAngle), 0, 1, 0)
+                t = CATransform3DRotate(t, CGFloat(s.sideSign * -0.07), 0, 0, 1)
+                t = CATransform3DScale(t, aspectX, 1.0, 1.0)
                 s.persp.transform = t
+
+                let lineW = max(2.4, ry * 0.24)
+                let inset = lineW * 0.65
+                let ringCircle = CGPath(ellipseIn: ringBounds.insetBy(dx: inset, dy: inset), transform: nil)
+                s.glow.bounds = ringBounds
+                s.glow.position = CGPoint(x: ringDiameter / 2, y: ringDiameter / 2)
+                s.glow.path = ringCircle
+                s.glow.lineWidth = lineW * 1.25
+                s.glow.opacity = Float(0.32 + 0.45 * activeLevel)
 
                 s.grad.bounds = ringBounds
                 s.grad.position = CGPoint(x: ringDiameter / 2, y: ringDiameter / 2)
                 s.grad.transform = CATransform3DMakeRotation(CGFloat(spinAngle * s.sideSign), 0, 0, 1)
-                let lineW = max(2.2, ry * 0.22)
-                let inset = lineW * 0.65
                 s.mask.bounds = ringBounds
                 s.mask.position = CGPoint(x: ringDiameter / 2, y: ringDiameter / 2)
-                s.mask.path = CGPath(ellipseIn: ringBounds.insetBy(dx: inset, dy: inset), transform: nil)
+                s.mask.path = ringCircle
                 s.mask.lineWidth = lineW
             } else {
                 s.persp.opacity = 0
             }
         }
 
-        // Subtle ambient rim glow (fixed, no jittering filter blur)
+        // Classic bright cyan ambient glow (fixed, crisp, zero jitter)
+        cyanLiquid.shadowColor = Self.cyan
         if (state.isRecording && !state.isPaused) || state.isWhispering {
-            cyanLiquid.shadowColor = NSColor(srgbRed: 0.36, green: 0.32, blue: 0.95, alpha: 1).cgColor
-            cyanLiquid.shadowRadius = 4.5 + 4.5 * activeLevel
-            cyanLiquid.shadowOpacity = 0.72
-        } else if state.isThinking || state.isWatching {
-            cyanLiquid.shadowColor = NSColor(srgbRed: 0.30, green: 0.92, blue: 1.0, alpha: 1).cgColor
-            cyanLiquid.shadowRadius = 3.5
-            cyanLiquid.shadowOpacity = 0.45
+            cyanLiquid.shadowRadius = 6.0 + 7.0 * activeLevel
+            cyanLiquid.shadowOpacity = 0.92
+        } else if state.isThinking {
+            cyanLiquid.shadowRadius = 5.5 + 2.5 * sin(clock * 4)
+            cyanLiquid.shadowOpacity = 0.68
+        } else if state.isWatching {
+            cyanLiquid.shadowRadius = 5.5
+            cyanLiquid.shadowOpacity = 0.65
         } else {
-            cyanLiquid.shadowRadius = 1.5
-            cyanLiquid.shadowOpacity = 0.22
+            cyanLiquid.shadowRadius = 2.5
+            cyanLiquid.shadowOpacity = 0.48
         }
     }
 }

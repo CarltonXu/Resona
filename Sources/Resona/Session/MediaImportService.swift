@@ -201,6 +201,7 @@ extension SessionStore {
             if let tempTranscodedURL {
                 try? fm.removeItem(at: tempTranscodedURL)
             }
+            activeOperationRecordingID = nil
         }
 
         do {
@@ -262,6 +263,7 @@ extension SessionStore {
             let (recording, directory) = try store.create(kind: .imported, title: title)
             createdRecording = recording
             createdDir = directory
+            activeOperationRecordingID = recording.id
 
             let systemM4AURL = directory.appendingPathComponent("system.m4a")
             if saveAudioToDisk && isPureM4A {

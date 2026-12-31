@@ -115,7 +115,7 @@ final class GooPetView: NSView {
     // Palette: indigo goo, cyan resonance headphone.
     private static let goo = NSColor(srgbRed: 0.20, green: 0.17, blue: 0.72, alpha: 1).cgColor
     private static let gooDark = NSColor(srgbRed: 0.10, green: 0.08, blue: 0.42, alpha: 1).cgColor
-    private static let cyan = NSColor(srgbRed: 0.30, green: 0.92, blue: 1.0, alpha: 1).cgColor
+    static let cyan = NSColor(srgbRed: 0.30, green: 0.92, blue: 1.0, alpha: 1).cgColor
     private static let ink = NSColor(srgbRed: 0.05, green: 0.04, blue: 0.22, alpha: 1).cgColor
 
     let ground = CAShapeLayer()
@@ -129,8 +129,10 @@ final class GooPetView: NSView {
     let bandHighlightLayer = CAShapeLayer()
     let cupCushionL = CAShapeLayer(), cupCushionR = CAShapeLayer()
     let cupL = CAShapeLayer(), cupR = CAShapeLayer()
+    let cupHighlightL = CAShapeLayer(), cupHighlightR = CAShapeLayer()
     let cupCoreL = CAShapeLayer(), cupCoreR = CAShapeLayer()
     let ringPerspectiveL = CALayer(), ringPerspectiveR = CALayer()
+    let ringGlowL = CAShapeLayer(), ringGlowR = CAShapeLayer()
     let ringGradientL = CAGradientLayer(), ringGradientR = CAGradientLayer()
     let ringMaskL = CAShapeLayer(), ringMaskR = CAShapeLayer()
     let shade = CAGradientLayer()
@@ -383,45 +385,45 @@ final class GooPetView: NSView {
         root.addSublayer(cyanLiquid)
 
         bandLayer.fillColor = nil
-        bandLayer.strokeColor = NSColor(srgbRed: 0.17, green: 0.18, blue: 0.25, alpha: 1).cgColor
+        bandLayer.strokeColor = Self.cyan
         bandLayer.lineCap = .round
         cyanLiquid.addSublayer(bandLayer)
 
         bandHighlightLayer.fillColor = nil
-        bandHighlightLayer.strokeColor = NSColor(srgbRed: 0.45, green: 0.48, blue: 0.62, alpha: 0.65).cgColor
+        bandHighlightLayer.strokeColor = NSColor(srgbRed: 0.78, green: 0.99, blue: 1.0, alpha: 0.85).cgColor
         bandHighlightLayer.lineCap = .round
         cyanLiquid.addSublayer(bandHighlightLayer)
 
-        let cushionFill = NSColor(srgbRed: 0.10, green: 0.11, blue: 0.15, alpha: 1).cgColor
-        let cushionStroke = NSColor(srgbRed: 0.24, green: 0.26, blue: 0.35, alpha: 1).cgColor
-        let shellFill = NSColor(srgbRed: 0.19, green: 0.21, blue: 0.30, alpha: 1).cgColor
-        let shellStroke = NSColor(srgbRed: 0.48, green: 0.52, blue: 0.68, alpha: 0.90).cgColor
-        let coreFill = NSColor(srgbRed: 0.10, green: 0.11, blue: 0.16, alpha: 1).cgColor
+        // Signature bright cyan real-headphone materials (zero dark/black slabs):
+        // soft ice-cyan plush cushion + classic bright cyan sculpted shell + crisp specular ridge.
+        let cushionFill = NSColor(srgbRed: 0.68, green: 0.96, blue: 1.0, alpha: 1).cgColor
+        let cushionStroke = NSColor(srgbRed: 0.16, green: 0.72, blue: 0.88, alpha: 0.95).cgColor
+        let shellFill = Self.cyan
+        let shellStroke = NSColor(srgbRed: 0.12, green: 0.64, blue: 0.84, alpha: 1).cgColor
+        let shellGloss = NSColor(srgbRed: 0.82, green: 0.99, blue: 1.0, alpha: 0.80).cgColor
+        let coreFill = NSColor(srgbRed: 0.56, green: 0.96, blue: 1.0, alpha: 1).cgColor
+        let coreStroke = NSColor(srgbRed: 0.14, green: 0.70, blue: 0.88, alpha: 0.90).cgColor
         let ringSpectrum: [CGColor] = [
-            NSColor(srgbRed: 0.36, green: 0.32, blue: 0.95, alpha: 1).cgColor,
-            NSColor(srgbRed: 0.18, green: 0.90, blue: 0.84, alpha: 1).cgColor,
-            NSColor(srgbRed: 0.62, green: 0.36, blue: 0.98, alpha: 1).cgColor,
-            NSColor(srgbRed: 0.98, green: 0.40, blue: 0.66, alpha: 1).cgColor,
-            NSColor(srgbRed: 0.18, green: 0.90, blue: 0.84, alpha: 1).cgColor,
-            NSColor(srgbRed: 0.36, green: 0.32, blue: 0.95, alpha: 1).cgColor,
+            NSColor(srgbRed: 0.25, green: 0.95, blue: 1.0, alpha: 1).cgColor,
+            NSColor(srgbRed: 0.34, green: 0.56, blue: 1.0, alpha: 1).cgColor,
+            NSColor(srgbRed: 0.68, green: 0.38, blue: 1.0, alpha: 1).cgColor,
+            NSColor(srgbRed: 1.0, green: 0.42, blue: 0.72, alpha: 1).cgColor,
+            NSColor(srgbRed: 0.28, green: 0.94, blue: 0.84, alpha: 1).cgColor,
+            NSColor(srgbRed: 0.25, green: 0.95, blue: 1.0, alpha: 1).cgColor,
         ]
 
-        for (cushion, cup, core, persp, grad, mask) in [
-            (cupCushionL, cupL, cupCoreL, ringPerspectiveL, ringGradientL, ringMaskL),
-            (cupCushionR, cupR, cupCoreR, ringPerspectiveR, ringGradientR, ringMaskR),
+        for (cushion, cup, glossArc, core, persp, glow, grad, mask) in [
+            (cupCushionL, cupL, cupHighlightL, cupCoreL, ringPerspectiveL, ringGlowL, ringGradientL, ringMaskL),
+            (cupCushionR, cupR, cupHighlightR, cupCoreR, ringPerspectiveR, ringGlowR, ringGradientR, ringMaskR),
         ] {
-            cushion.fillColor = cushionFill
-            cushion.strokeColor = cushionStroke
-            cushion.lineWidth = 1.0
-            cyanLiquid.addSublayer(cushion)
-
-            cup.fillColor = shellFill
-            cup.strokeColor = shellStroke
-            cup.lineWidth = 1.2
-            cyanLiquid.addSublayer(cup)
-
-            core.fillColor = coreFill
-            cyanLiquid.addSublayer(core)
+            persp.opacity = 0
+            glow.fillColor = nil
+            glow.strokeColor = Self.cyan
+            glow.shadowColor = Self.cyan
+            glow.shadowOffset = .zero
+            glow.shadowRadius = 4.5
+            glow.shadowOpacity = 0.85
+            persp.addSublayer(glow)
 
             grad.type = .conic
             grad.colors = ringSpectrum
@@ -431,8 +433,27 @@ final class GooPetView: NSView {
             mask.strokeColor = NSColor.white.cgColor
             grad.mask = mask
             persp.addSublayer(grad)
-            persp.opacity = 0
             cyanLiquid.addSublayer(persp)
+
+            cushion.fillColor = cushionFill
+            cushion.strokeColor = cushionStroke
+            cushion.lineWidth = 1.15
+            cyanLiquid.addSublayer(cushion)
+
+            cup.fillColor = shellFill
+            cup.strokeColor = shellStroke
+            cup.lineWidth = 1.35
+            cyanLiquid.addSublayer(cup)
+
+            glossArc.fillColor = nil
+            glossArc.strokeColor = shellGloss
+            glossArc.lineCap = .round
+            cyanLiquid.addSublayer(glossArc)
+
+            core.fillColor = coreFill
+            core.strokeColor = coreStroke
+            core.lineWidth = 1.0
+            cyanLiquid.addSublayer(core)
         }
 
         // Wardrobe (Tako-style outfits, Resona's drawing):

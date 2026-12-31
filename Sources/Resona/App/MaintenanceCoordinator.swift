@@ -101,8 +101,25 @@ final class MaintenanceCoordinator {
             guard let self else { return }
             defer { self.isRecovering = false }
             let store = self.store
+            var excludedDirs: Set<URL> = []
+            if let dir = self.session.currentDirectory {
+                excludedDirs.insert(dir)
+            }
+            var excludedIDs: Set<String> = []
+            if let activeID = self.session.currentRecording?.id {
+                excludedIDs.insert(activeID)
+            }
+            if let finalizingID = self.session.finalizingRecordingID {
+                excludedIDs.insert(finalizingID)
+            }
+            if let opID = self.session.activeOperationRecordingID {
+                excludedIDs.insert(opID)
+            }
             await Task.detached(priority: .utility) {
-                store.pruneEmptyInterruptedRecordings()
+                store.pruneEmptyInterruptedRecordings(
+                    excludingDirectories: excludedDirs,
+                    excludingRecordingIDs: excludedIDs
+                )
             }.value
             let recovered = await self.session.recoverInterruptedRecordingsWithIDsIfNeeded()
             guard !recovered.isEmpty else { return }

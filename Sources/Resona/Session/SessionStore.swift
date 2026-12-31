@@ -125,6 +125,8 @@ final class SessionStore: ObservableObject {
 
     private(set) var currentRecording: Recording?
     private(set) var currentDirectory: URL?
+    private var currentCapturePlan: RecordingCapturePlan?
+    var activeOperationRecordingID: String?
     var importTask: Task<Void, Never>?
     private var silenceMonitor = SilenceMonitor()
     private var meetingAutoStopTracker = MeetingAutoStopTracker()
@@ -207,6 +209,11 @@ final class SessionStore: ObservableObject {
         recording.sourceContext = source
         currentRecording = recording
         do {
+            try ensureSessionStorageReady(
+                for: recording,
+                in: directory,
+                lifecycle: activeManifestLifecycle
+            )
             try store.saveMetadataOnly(recording: recording, in: directory)
         } catch {
             reportPersistenceFailure(error, in: directory)
@@ -220,6 +227,11 @@ final class SessionStore: ObservableObject {
         mutate(&recording)
         currentRecording = recording
         do {
+            try ensureSessionStorageReady(
+                for: recording,
+                in: directory,
+                lifecycle: activeManifestLifecycle
+            )
             try store.saveMetadataOnly(recording: recording, in: directory)
         } catch {
             reportPersistenceFailure(error, in: directory)
@@ -440,7 +452,8 @@ final class SessionStore: ObservableObject {
             var (recording, directory) = try store.create(
                 kind: kind,
                 title: activeCustomTitle,
-                capturePlan: capturePlan
+                capturePlan: capturePlan,
+                protect: true
             )
             activeTrackOverride = nil
             activeCustomTitle = nil
@@ -453,6 +466,7 @@ final class SessionStore: ObservableObject {
             }
             currentRecording = recording
             currentDirectory = directory
+            currentCapturePlan = capturePlan
 
             let sessionID = UUID()
             activeSessionID = sessionID
@@ -561,6 +575,11 @@ final class SessionStore: ObservableObject {
             viewingLiveSession = true
             state = .recording
             do {
+                try ensureSessionStorageReady(
+                    for: recording,
+                    in: directory,
+                    lifecycle: .recording
+                )
                 try store.updateManifest(in: directory, lifecycle: .recording)
             } catch {
                 reportPersistenceFailure(error, in: directory)
@@ -663,8 +682,13 @@ final class SessionStore: ObservableObject {
         }
         let gate = callbackGate
         let selectedIDAtStop = selectedRecordingIDProvider?()
-        if let directory = currentDirectory {
+        if let recording = currentRecording, let directory = currentDirectory {
             do {
+                try ensureSessionStorageReady(
+                    for: recording,
+                    in: directory,
+                    lifecycle: .stopping
+                )
                 try store.updateManifest(in: directory, lifecycle: .stopping)
             } catch {
                 reportPersistenceFailure(error, in: directory)
@@ -687,7 +711,13 @@ final class SessionStore: ObservableObject {
         sessionID: UUID, engine: ASREngine?, gate: CallbackDrainGate,
         selectedIDAtStop: String?
     ) async {
-        defer { finalizeTask = nil }
+        let owningDirectory = currentDirectory
+        defer {
+            finalizeTask = nil
+            if let owningDirectory {
+                store.unprotectDirectory(owningDirectory)
+            }
+        }
         // The drain timeout runs from stop initiation and races engine
         // stop itself: a hung engine must not wedge the app in
         // `.stopping` before the wait loop is even reached.
@@ -734,7 +764,14 @@ final class SessionStore: ObservableObject {
             // `endedAt` unsealed until audio files finish finalizing so an interrupted
             // exit still qualifies for crash recovery.
             do {
-                try store.save(recording: recording, segments: segments, in: directory)
+                let repaired = try ensureSessionStorageReady(
+                    for: recording,
+                    in: directory,
+                    lifecycle: .stopping
+                )
+                if !repaired {
+                    try store.save(recording: recording, segments: segments, in: directory)
+                }
             } catch {
                 persistenceFailed = true
                 reportPersistenceFailure(error, in: directory)
@@ -778,6 +815,13 @@ final class SessionStore: ObservableObject {
         let partOffsetsSnapshot = micPartOffsets
         if let directory = finishedDirectory {
             do {
+                if let recording = currentRecording {
+                    try ensureSessionStorageReady(
+                        for: recording,
+                        in: directory,
+                        lifecycle: .finalizing
+                    )
+                }
                 try store.updateManifest(in: directory, lifecycle: .finalizing)
             } catch {
                 persistenceFailed = true
@@ -830,7 +874,14 @@ final class SessionStore: ObservableObject {
             currentRecording = recording
             finishedRecording = recording
             do {
-                try store.save(recording: recording, segments: finishedSegments, in: directory)
+                let repaired = try ensureSessionStorageReady(
+                    for: recording,
+                    in: directory,
+                    lifecycle: .finalizing
+                )
+                if !repaired {
+                    try store.save(recording: recording, segments: finishedSegments, in: directory)
+                }
             } catch {
                 persistenceFailed = true
                 reportPersistenceFailure(error, in: directory)
@@ -867,6 +918,7 @@ final class SessionStore: ObservableObject {
         resetDeviceRecoveryState()
         sessionTranslateEnabled = settings.autoTranslateMeeting
         finalizingRecordingID = nil
+        currentCapturePlan = nil
         state = .idle
         // Composition root lands on the finished recording, publishes
         // sessionFinished, runs stop-time automation and asks any
@@ -896,11 +948,15 @@ final class SessionStore: ObservableObject {
         suppressAutoPostProcessingOnStop = false
         activeSessionID = nil
         finalizingRecordingID = nil
-        if let dir = currentDirectory, segments.isEmpty {
-            try? FileManager.default.removeItem(at: dir)
+        if let dir = currentDirectory {
+            if segments.isEmpty {
+                try? FileManager.default.removeItem(at: dir)
+            }
+            store.unprotectDirectory(dir)
         }
         currentRecording = nil
         currentDirectory = nil
+        currentCapturePlan = nil
     }
 
     private func appendPartial(_ segment: Segment, sessionID: UUID) {
@@ -1298,8 +1354,15 @@ final class SessionStore: ObservableObject {
 
     @discardableResult
     private func persistSpeakerSegments(_ updated: [Segment]) -> Bool {
-        guard isActive, !isImportingMedia, let directory = currentDirectory else { return false }
+        guard isActive, !isImportingMedia,
+              let recording = currentRecording,
+              let directory = currentDirectory else { return false }
         do {
+            try ensureSessionStorageReady(
+                for: recording,
+                in: directory,
+                lifecycle: activeManifestLifecycle
+            )
             try VoiceprintTransaction.perform(store: voiceprints, directories: [directory]) {
                 try store.saveSegmentsOnly(updated, in: directory)
             }
@@ -1390,24 +1453,65 @@ final class SessionStore: ObservableObject {
         persistTask = nil
     }
 
+    func ownsRecording(id: String) -> Bool {
+        if activeOperationRecordingID == id {
+            return true
+        }
+        if SessionPolicy.isSessionBusy(state: state, isImportingMedia: isImportingMedia) {
+            return currentRecording?.id == id || finalizingRecordingID == id
+        }
+        return false
+    }
+
+    private var activeManifestLifecycle: RecordingLifecycle {
+        state == .stopping ? .stopping : .recording
+    }
+
+    @discardableResult
+    private func ensureSessionStorageReady(
+        for recording: Recording,
+        in directory: URL,
+        lifecycle: RecordingLifecycle
+    ) throws -> Bool {
+        let recreated = try store.ensureDirectoryAndManifest(
+            for: recording,
+            in: directory,
+            lifecycle: lifecycle,
+            capturePlan: currentCapturePlan
+        )
+        if recreated {
+            try store.save(recording: recording, segments: segments, in: directory)
+        }
+        return recreated
+    }
+
     private func persist() {
         guard let recording = currentRecording, let directory = currentDirectory else { return }
         do {
-            try store.save(recording: recording, segments: segments, in: directory,
-                           includeMarkdown: false)
+            let recreated = try ensureSessionStorageReady(
+                for: recording,
+                in: directory,
+                lifecycle: activeManifestLifecycle
+            )
+            if !recreated {
+                try store.save(recording: recording, segments: segments, in: directory,
+                               includeMarkdown: false)
+            }
+            persistenceNotice = nil
         } catch {
             reportPersistenceFailure(error, in: directory)
         }
     }
 
     private func reportPersistenceFailure(_ error: Error, in directory: URL) {
-        let message = settings.l10n.tf("session.persistenceFailed", error.localizedDescription)
+        let detail = SessionLifecycle.normalizedFailureDetail(error.localizedDescription)
+        let message = settings.l10n.tf("session.persistenceFailed", detail)
         persistenceNotice = message
         onError?(message)
         try? store.updateManifest(
             in: directory,
             lifecycle: .recoverable,
-            failureMessage: error.localizedDescription
+            failureMessage: detail
         )
     }
 

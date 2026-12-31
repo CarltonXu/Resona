@@ -148,6 +148,7 @@ final class CheckpointM4AAudioWriter {
     }
 
     private func openNextChunk() throws {
+        try FileManager.default.createDirectory(at: checkpointsDir, withIntermediateDirectories: true)
         let filename = RollingCheckpointPolicy.chunkFilename(prefix: prefix, index: chunkIndex)
         let url = checkpointsDir.appendingPathComponent(filename)
         currentWriter = try M4AAudioWriter(outputURL: url, inputFormat: inputFormat, bitRate: bitRate)

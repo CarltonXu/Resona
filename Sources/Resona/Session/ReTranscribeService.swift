@@ -31,6 +31,7 @@ extension SessionStore {
         onError?(nil)
         pendingImportQueue.removeAll()
         importQueueCount = 0
+        activeOperationRecordingID = recording.id
         isImportingMedia = true
         importProgress = 0
         importMediaTitle = recording.title
@@ -52,6 +53,7 @@ extension SessionStore {
         trackURLs: [(Track, URL)],
         overrides: ASRRunOverrides
     ) async {
+        defer { activeOperationRecordingID = nil }
         var engine: ASREngine?
         var acceptsSegments = true
 

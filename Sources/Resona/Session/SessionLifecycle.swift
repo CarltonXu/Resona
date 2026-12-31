@@ -46,6 +46,16 @@ enum SessionLifecycle {
         if elapsed >= timeout { return true }
         return flushCompleted && inFlight == 0
     }
+
+    /// Trims trailing sentence punctuation from nested error descriptions so
+    /// localized templates such as `"saving failed: %@."` never emit `..`.
+    static func normalizedFailureDetail(_ detail: String) -> String {
+        var trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        while let last = trimmed.last, last == "." || last == "。" {
+            trimmed.removeLast()
+        }
+        return trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 /// Thread-safe counter of ASR callbacks that have been emitted by an engine

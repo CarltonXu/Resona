@@ -274,6 +274,59 @@ func runBackupSafetyTests() {
             check(ids.contains(name), "recovery: discovers \(name)")
         }
         check(!ids.contains("intact"), "recovery: a stale legacy merge alone does not reopen an intact recording")
+
+        // Protected live-session directories & excluded/fresh recordings survive background pruning.
+        let plan = RecordingCapturePlan(capturesSystemAudio: true, capturesMicrophone: true,
+                                        savesAudioFiles: true, voiceprintEnabled: false)
+        let protected = try store.create(kind: .meeting, title: "Live Session", capturePlan: plan, protect: true)
+        let excludedByID = try recording("excluded-id")
+        let fresh = try recording("too-fresh")
+        store.pruneEmptyInterruptedRecordings(
+            excludingRecordingIDs: ["excluded-id"],
+            minimumAge: 30,
+            now: Date().addingTimeInterval(5)
+        )
+        check(fm.fileExists(atPath: protected.directory.path),
+              "prune: protects active session directory created with protect: true")
+        check(fm.fileExists(atPath: excludedByID.path),
+              "prune: protects explicitly excluded recording ID")
+        check(fm.fileExists(atPath: fresh.path),
+              "prune: honors minimumAge grace period")
+        store.unprotectDirectory(protected.directory)
+        store.pruneEmptyInterruptedRecordings()
+        check(!fm.fileExists(atPath: protected.directory.path),
+              "prune: removes empty unstarted folder once unprotected")
+
+        // Active-session storage self-healing recovers from a vanished session folder.
+        let healed = try store.create(kind: .memo, title: "Healed Session", capturePlan: plan, protect: true)
+        try fm.removeItem(at: healed.directory)
+        check(!fm.fileExists(atPath: healed.directory.path), "self-heal setup: folder missing on disk")
+        let didRepair = try store.ensureDirectoryAndManifest(
+            for: healed.recording, in: healed.directory, lifecycle: .recording, capturePlan: plan
+        )
+        check(didRepair, "self-heal: recreates missing folder and manifest")
+        check(!((try store.ensureDirectoryAndManifest(
+            for: healed.recording, in: healed.directory, lifecycle: .recording, capturePlan: plan
+        ))), "self-heal: becomes no-op once directory and manifest exist")
+        try store.save(recording: healed.recording, segments: [], in: healed.directory)
+        try store.updateManifest(in: healed.directory, lifecycle: .stopping)
+        check(store.loadManifest(in: healed.directory)?.lifecycle == .stopping,
+              "self-heal: manifest and recording metadata save cleanly after recovery")
+        store.unprotectDirectory(healed.directory)
+
+        // Error detail normalization avoids trailing double punctuation in persistenceFailed banners.
+        let enDetail = SessionLifecycle.normalizedFailureDetail("The folder “recording.json” doesn’t exist.")
+        checkEqual(
+            L10n(mode: "en").tf("session.persistenceFailed", enDetail),
+            "The recording was kept, but saving failed: The folder “recording.json” doesn’t exist. You can recover it later from the recovery records.",
+            "l10n: persistenceFailed strips duplicate trailing period"
+        )
+        let zhDetail = SessionLifecycle.normalizedFailureDetail("未能写入文件夹。")
+        checkEqual(
+            L10n(mode: "zh").tf("session.persistenceFailed", zhDetail),
+            "录音已保留，但保存失败：未能写入文件夹。可以稍后从恢复记录中继续处理。",
+            "l10n: Chinese persistenceFailed strips duplicate trailing period"
+        )
     } catch {
         check(false, "prune and recovery test setup: \(error)")
     }

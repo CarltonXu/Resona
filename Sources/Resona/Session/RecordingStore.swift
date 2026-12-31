@@ -17,6 +17,8 @@ final class RecordingStore: RecordingRepository {
 
     private(set) var rootURL: URL
     private var legacyRootURL: URL
+    private let protectionLock = NSLock()
+    private var protectedDirectories: Set<URL> = []
 
     init() {
         let base = DataStoragePaths.currentRootURL
@@ -39,10 +41,41 @@ final class RecordingStore: RecordingRepository {
 
     // MARK: - Create / save
 
+    func protectDirectory(_ directory: URL) {
+        let standardized = directory.standardizedFileURL
+        protectionLock.lock()
+        protectedDirectories.insert(standardized)
+        protectionLock.unlock()
+    }
+
+    func unprotectDirectory(_ directory: URL) {
+        let standardized = directory.standardizedFileURL
+        protectionLock.lock()
+        protectedDirectories.remove(standardized)
+        protectionLock.unlock()
+    }
+
+    private func isDirectoryProtected(_ directory: URL) -> Bool {
+        let standardized = directory.standardizedFileURL
+        protectionLock.lock()
+        let protected = protectedDirectories.contains(standardized)
+        protectionLock.unlock()
+        return protected
+    }
+
     func create(
         kind: RecordingKind,
         title customTitle: String? = nil,
         capturePlan: RecordingCapturePlan? = nil
+    ) throws -> (recording: Recording, directory: URL) {
+        try create(kind: kind, title: customTitle, capturePlan: capturePlan, protect: false)
+    }
+
+    func create(
+        kind: RecordingKind,
+        title customTitle: String? = nil,
+        capturePlan: RecordingCapturePlan? = nil,
+        protect: Bool
     ) throws -> (recording: Recording, directory: URL) {
         let now = Date()
         let stampFormatter = DateFormatter()
@@ -56,22 +89,64 @@ final class RecordingStore: RecordingRepository {
             suffix += 1
         }
         let directory = rootURL.appendingPathComponent(name, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let titleFormatter = DateFormatter()
-        titleFormatter.dateFormat = "yyyy-MM-dd HH:mm"
-        let defaultTitle = "\(titleFormatter.string(from: now)) \(kind.displayName(L10n(mode: "zh")))"
-        let recording = Recording(
-            id: name,
-            kind: kind,
-            title: customTitle.flatMap { $0.isEmpty ? nil : $0 } ?? defaultTitle,
-            startedAt: now,
-            endedAt: nil,
-            directoryName: name
-        )
-        try save(recording: recording, segments: [], in: directory)
-        try createManifest(
-            for: recording, lifecycle: .creating, capturePlan: capturePlan)
-        return (recording, directory)
+        if protect {
+            protectDirectory(directory)
+        }
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let titleFormatter = DateFormatter()
+            titleFormatter.dateFormat = "yyyy-MM-dd HH:mm"
+            let defaultTitle = "\(titleFormatter.string(from: now)) \(kind.displayName(L10n(mode: "zh")))"
+            let recording = Recording(
+                id: name,
+                kind: kind,
+                title: customTitle.flatMap { $0.isEmpty ? nil : $0 } ?? defaultTitle,
+                startedAt: now,
+                endedAt: nil,
+                directoryName: name
+            )
+            try save(recording: recording, segments: [], in: directory)
+            try createManifest(
+                for: recording, lifecycle: .creating, capturePlan: capturePlan)
+            return (recording, directory)
+        } catch {
+            if protect {
+                unprotectDirectory(directory)
+            }
+            throw error
+        }
+    }
+
+    /// Ensures an in-flight session folder and its manifest exist on disk
+    /// before persisting live or stop-time state, so externally removed
+    /// session folders self-heal rather than failing every subsequent save.
+    @discardableResult
+    func ensureDirectoryAndManifest(
+        for recording: Recording,
+        in directory: URL,
+        lifecycle: RecordingLifecycle,
+        capturePlan: RecordingCapturePlan? = nil
+    ) throws -> Bool {
+        let fm = FileManager.default
+        let dirExists = (try? DataStoragePaths.itemType(at: directory)) == .typeDirectory
+        let hasManifest = dirExists && manifestExists(in: directory)
+        if dirExists && hasManifest {
+            return false
+        }
+        if !dirExists {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        if !manifestExists(in: directory) {
+            try writeManifest(
+                RecordingManifest(
+                    recordingID: recording.id,
+                    lifecycle: lifecycle,
+                    capturePlan: capturePlan
+                ),
+                in: directory
+            )
+        }
+        return true
     }
 
     func createManifest(
@@ -495,15 +570,27 @@ final class RecordingStore: RecordingRepository {
     /// Remove ghost folders left behind when macOS terminates the process
     /// during a first-time TCC permission prompt (endedAt == nil, no
     /// transcript segments, and no real audio frames written).
-    func pruneEmptyInterruptedRecordings() {
+    func pruneEmptyInterruptedRecordings(
+        excludingDirectories: Set<URL> = [],
+        excludingRecordingIDs: Set<String> = [],
+        minimumAge: TimeInterval = 0,
+        now: Date = Date()
+    ) {
         let fm = FileManager.default
+        let excludedDirs = Set(excludingDirectories.map(\.standardizedFileURL))
         for directory in recoveryDirectories() {
+            let standardized = directory.standardizedFileURL
+            guard !excludedDirs.contains(standardized),
+                  !isDirectoryProtected(directory) else { continue }
             guard let recording = loadRecording(in: directory), recording.endedAt == nil,
+                  !excludingRecordingIDs.contains(recording.id),
                   recording.kind.isLiveCaptureKind, recording.kind != .screenWatch,
                   recording.directoryName == directory.lastPathComponent,
+                  minimumAge <= 0 || now.timeIntervalSince(recording.startedAt) >= minimumAge,
                   let segments = readableSegments(in: directory), segments.isEmpty,
                   let entries = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil),
                   entries.allSatisfy({ isEmptyRecordingArtifact($0, recording: recording) }) else { continue }
+            guard !isDirectoryProtected(directory) else { continue }
             try? fm.removeItem(at: directory)
         }
     }
